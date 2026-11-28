@@ -938,6 +938,27 @@ def _ocr_word(
     return str(image_to_string(bigger, config=config) or "").strip()
 
 
+def _is_digit_confused_wire(token: str) -> bool:
+    """True when an alphanumeric OCR token looks like a digit-confused wire number.
+
+    Leading/trailing O or I around digits (O06, O12, I05, 10O) and leading-zero
+    tails after a digit-confusable letter (S02, B01, G05, Z04) are misread wire
+    numbers, while real device tags (OL1, S1, S2, S10, G1, B1, L1, M1) stay tags.
+    """
+
+    if not token or "-" in token or not (2 <= len(token) <= 4):
+        return False
+    if not any(ch.isdigit() for ch in token) or not any(ch.isalpha() for ch in token):
+        return False
+    if not all(ch.isdigit() or ch in "OILSBZG" for ch in token):
+        return False
+    if re.fullmatch(r"[OI]+\d+[OI]*", token) or re.fullmatch(r"\d+[OI]+", token):
+        return True
+    if re.fullmatch(r"[OISBZG]0\d{1,2}", token):
+        return True
+    return False
+
+
 def _fix_token(raw: str) -> str:
     """Turn an OCR token into a tag or wire number. A letter read as a digit stays a letter.
 
@@ -949,7 +970,7 @@ def _fix_token(raw: str) -> str:
         return ""
     hyphenated = re.sub(r"[^A-Za-z0-9\-]", "", raw or "").upper()
     if (
-        is_device_tag(hyphenated)
+        (is_device_tag(hyphenated) and not _is_digit_confused_wire(hyphenated))
         or LEAD_WIRE_RE.match(hyphenated)
         or BUS_WIRE_RE.match(hyphenated)
         or HYPHEN_WIRE_RE.match(hyphenated)
@@ -958,7 +979,12 @@ def _fix_token(raw: str) -> str:
     text = re.sub(r"[^A-Za-z0-9]", "", raw or "").upper()
     if not text:
         return ""
-    if is_device_tag(text) or LEAD_WIRE_RE.match(text) or BUS_WIRE_RE.match(text) or text in CONVENTIONAL_WIRES:
+    if (
+        (is_device_tag(text) and not _is_digit_confused_wire(text))
+        or LEAD_WIRE_RE.match(text)
+        or BUS_WIRE_RE.match(text)
+        or text in CONVENTIONAL_WIRES
+    ):
         return text
     options: list[str] = []
     if all(char.isdigit() or char in "OILSBZG" for char in text):
