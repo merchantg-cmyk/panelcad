@@ -143,6 +143,7 @@ def ingest_paths(
     preview_dpi: int = 140,
     dpi: float | None = None,
     sheet_mm: tuple[float, float] | None = None,
+    image_cache: dict[str, tuple[Image.Image, Image.Image | None]] | None = None,
 ) -> list[dict[str, Any]]:
     pages: list[dict[str, Any]] = []
     index = 0
@@ -166,7 +167,16 @@ def ingest_paths(
         elif suffix == ".svg":
             pages.append(_ingest_svg(path, workspace, index=index))
         elif suffix in RASTER_EXTS:
-            pages.append(_ingest_image(path, workspace, index=index, dpi=dpi, sheet_mm=sheet_mm))
+            pages.append(
+                _ingest_image(
+                    path,
+                    workspace,
+                    index=index,
+                    dpi=dpi,
+                    sheet_mm=sheet_mm,
+                    image_cache=image_cache,
+                )
+            )
         else:
             raise ValueError(plain_print_error(ValueError(path.name), path))
         index = len(pages)
@@ -399,6 +409,7 @@ def _ingest_image(
     index: int,
     dpi: float | None = None,
     sheet_mm: tuple[float, float] | None = None,
+    image_cache: dict[str, tuple[Image.Image, Image.Image | None]] | None = None,
 ) -> dict[str, Any]:
     page_id = f"page_{index + 1:03d}"
     image = Image.open(path)
@@ -424,15 +435,24 @@ def _ingest_image(
             if orig_note:
                 dpi_note = orig_note
                 source_dpi = orig_dpi
+    effective_dpi = (
+        round(float(corrected.width) * 25.4 / max(float(width_mm), 1e-6), 2),
+        round(float(corrected.height) * 25.4 / max(float(height_mm), 1e-6), 2),
+    )
+    preview_dpi = source_dpi
+    if dpi_note or (not source_dpi and not dpi and max(corrected.width, corrected.height) >= 1600):
+        preview_dpi = effective_dpi
     folder = workspace.page_dir(page_id)
     preview = folder / "page.png"
-    _save_upright(corrected, preview, image, dpi=source_dpi)
+    _save_upright(corrected, preview, image, dpi=preview_dpi)
     sharp_path = ""
     sharp_img = getattr(prepared_scan, "sharp_image", None)
     if sharp_img is not None:
         sharp_file = folder / "page_sharp.png"
         _save_upright(sharp_img, sharp_file, image, dpi=source_dpi)
         sharp_path = str(sharp_file)
+    if image_cache is not None:
+        image_cache[page_id] = (corrected, sharp_img)
     meta = {
         "width_mm": width_mm,
         "height_mm": height_mm,
@@ -460,24 +480,18 @@ def _ingest_image(
         record["homography"] = angles["homography"]
     if angles.get("illumination_normalized") is not None:
         record["illumination_normalized"] = bool(angles["illumination_normalized"])
-    effective_dpi = (
-        round(float(corrected.width) * 25.4 / max(float(width_mm), 1e-6), 2),
-        round(float(corrected.height) * 25.4 / max(float(height_mm), 1e-6), 2),
-    )
     if dpi_note:
         record["dpi_note"] = dpi_note
         record["dpi_tag_ignored"] = True
         if source_dpi:
             record["source_dpi"] = round(float(source_dpi[0]), 3)
         record["dpi"] = round(float(effective_dpi[0]), 3)
-        _save_upright(corrected, preview, image, dpi=effective_dpi)
     elif source_dpi:
         record["dpi"] = round(float(source_dpi[0]), 3)
     elif dpi:
         record["dpi"] = float(dpi)
     elif max(corrected.width, corrected.height) >= 1600:
         record["dpi"] = round(float(effective_dpi[0]), 3)
-        _save_upright(corrected, preview, image, dpi=effective_dpi)
     workspace.write_json([], "pages", page_id, "words.json")
     workspace.write_json(record, "pages", page_id, "page.json")
     return record
@@ -672,10 +686,11 @@ def _save_upright(
     dpi: tuple[float, float] | None = None,
 ) -> None:
     chosen = dpi or _image_dpi(source)
+    kwargs: dict[str, Any] = {"compress_level": 1} if dest.suffix.lower() == ".png" else {}
     if chosen:
-        image.save(dest, dpi=(float(chosen[0]), float(chosen[1])))
+        image.save(dest, dpi=(float(chosen[0]), float(chosen[1])), **kwargs)
     else:
-        image.save(dest)
+        image.save(dest, **kwargs)
 
 
 def _assumed_sheet_mm(image: Image.Image) -> tuple[float, float]:

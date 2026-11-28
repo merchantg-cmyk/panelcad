@@ -8,6 +8,7 @@ and the one below it are read separately. A value that is not readable stays
 
 from __future__ import annotations
 
+import math
 import re
 from typing import Any
 
@@ -161,11 +162,39 @@ def _ink_levels(gray: np.ndarray) -> tuple[float, float, int]:
 
     if gray.size == 0:
         return 255.0, 0.0, 90
-    paper = float(np.percentile(gray, 90))
-    dark_px = gray[gray < paper - 25.0]
-    if dark_px.size == 0:
+    if gray.dtype != np.uint8:
+        paper = float(np.percentile(gray, 90))
+        dark_px = gray[gray < paper - 25.0]
+        if dark_px.size == 0:
+            return paper, paper, max(0, int(paper - 25))
+        dark = float(np.percentile(dark_px, 5))
+        thr = int(round(dark + 0.38 * (paper - dark)))
+        return paper, dark, min(int(paper - 15), max(40, thr))
+    total = int(gray.size)
+    hist = cv2.calcHist([gray], [0], None, [256], [0, 256]).ravel()
+    cdf = np.cumsum(hist, dtype=np.int64)
+
+    def _q(sub_cdf: np.ndarray, n: int, pct: float) -> float:
+        if n <= 1:
+            return float(np.searchsorted(sub_cdf, 0, side="right"))
+        pos = (n - 1) * (pct / 100.0)
+        lo = int(pos)
+        hi = min(n - 1, lo + 1)
+        frac = pos - lo
+        v_lo = int(np.searchsorted(sub_cdf, lo, side="right"))
+        if hi == lo or frac == 0.0:
+            return float(v_lo)
+        v_hi = int(np.searchsorted(sub_cdf, hi, side="right"))
+        return v_lo + frac * (v_hi - v_lo)
+
+    paper = _q(cdf, total, 90.0)
+    limit = int(math.ceil(paper - 25.0))
+    if limit <= 0:
         return paper, paper, max(0, int(paper - 25))
-    dark = float(np.percentile(dark_px, 5))
+    dark_total = int(cdf[min(255, limit - 1)])
+    if dark_total == 0:
+        return paper, paper, max(0, int(paper - 25))
+    dark = _q(cdf[: min(256, limit)], dark_total, 5.0)
     thr = int(round(dark + 0.38 * (paper - dark)))
     return paper, dark, min(int(paper - 15), max(40, thr))
 

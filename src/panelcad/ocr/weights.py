@@ -63,11 +63,36 @@ def candidate_roots() -> list[Path]:
     return []
 
 
+_ORIG_IS_DIR = Path.is_dir
+_ORIG_IS_FILE = Path.is_file
+_ORIG_CANDIDATE_ROOTS = candidate_roots
+_ORIG_COMPLETE = _complete
+_MODEL_ROOT_CACHE: dict[tuple[str, str], Path | None] = {}
+
+
 def model_root() -> Path | None:
+    override = os.environ.get("PANELCAD_OCR_MODELS", "").strip()
+    can_cache = (
+        Path.is_dir is _ORIG_IS_DIR
+        and Path.is_file is _ORIG_IS_FILE
+        and candidate_roots is _ORIG_CANDIDATE_ROOTS
+        and _complete is _ORIG_COMPLETE
+    )
+    key = (override, str(Path(__file__).resolve()))
+    if can_cache and key in _MODEL_ROOT_CACHE:
+        cached = _MODEL_ROOT_CACHE[key]
+        if cached is not None or not override:
+            return cached
+    found: Path | None = None
     for root in candidate_roots():
         if _complete(root):
-            return root
-    return None
+            found = root
+            break
+    if can_cache and (found is not None or not override):
+        if len(_MODEL_ROOT_CACHE) > 32:
+            _MODEL_ROOT_CACHE.clear()
+        _MODEL_ROOT_CACHE[key] = found
+    return found
 
 
 def model_directory(model_name: str) -> Path | None:

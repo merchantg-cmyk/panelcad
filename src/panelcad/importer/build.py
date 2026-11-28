@@ -1354,18 +1354,19 @@ def _family_or_unknown(
         if generic and generic != library_id:
             return generic, True, False
         if ground or class_clash:
-            if supported_tag_family(tag) or asked:
+            if supported_tag_family(tag, catalog=session.catalog) or asked:
                 if part is not None and part.pins and not ground:
                     return library_id, guessed, False
             return "", True, True
     if library_id:
         return library_id, guessed, False
-    if supported_tag_family(tag) or asked:
+    family = supported_tag_family(tag, catalog=session.catalog)
+    if family or asked:
         generic = generic_family_symbol(
             session.catalog,
             tag=tag,
             library_id="",
-            type_text=asked or supported_tag_family(tag),
+            type_text=asked or family,
             standard=standard,
         )
         if generic:

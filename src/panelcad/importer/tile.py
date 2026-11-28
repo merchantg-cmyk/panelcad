@@ -173,7 +173,7 @@ def crop_tile(page: dict[str, Any], tile: dict[str, Any], dest: Path) -> Path:
     box = _pixel_box(image.size, page, tile)
     crop = image.crop(box)
     dest.parent.mkdir(parents=True, exist_ok=True)
-    crop.save(dest)
+    crop.save(dest, compress_level=1)
     return dest
 
 
@@ -185,7 +185,7 @@ def draw_tile_overlay(page: dict[str, Any], tiles: list[dict[str, Any]], dest: P
         draw.rectangle((x0, y0, x1, y1), outline=(180, 40, 40), width=3)
         draw.text((x0 + 6, y0 + 6), tile["id"], fill=(180, 40, 40))
     dest.parent.mkdir(parents=True, exist_ok=True)
-    image.save(dest)
+    image.save(dest, compress_level=1)
     return dest
 
 

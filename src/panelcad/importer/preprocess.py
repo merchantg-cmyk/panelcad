@@ -408,6 +408,35 @@ def rectify_perspective(
     return Image.fromarray(warped), quad_list, h_list, True
 
 
+def _hist_median_and_dark(gray: np.ndarray) -> tuple[float, float]:
+    total = int(gray.size)
+    if total <= 0:
+        return 255.0, 0.0
+    hist = cv2.calcHist([gray], [0], None, [256], [0, 256]).ravel()
+    cdf = np.cumsum(hist, dtype=np.int64)
+    mid1 = (total - 1) // 2
+    mid2 = total // 2
+    v1 = int(np.searchsorted(cdf, mid1, side="right"))
+    v2 = int(np.searchsorted(cdf, mid2, side="right"))
+    median = 0.5 * (v1 + v2)
+    dark = float(cdf[199]) / float(total)
+    return median, dark
+
+
+def _hist_quantile(cdf: np.ndarray, total: int, q: float) -> float:
+    if total <= 1:
+        return float(np.searchsorted(cdf, 0, side="right"))
+    pos = (total - 1) * (q / 100.0)
+    lo_idx = int(pos)
+    hi_idx = min(total - 1, lo_idx + 1)
+    frac = pos - lo_idx
+    v_lo = int(np.searchsorted(cdf, lo_idx, side="right"))
+    if hi_idx == lo_idx or frac == 0.0:
+        return float(v_lo)
+    v_hi = int(np.searchsorted(cdf, hi_idx, side="right"))
+    return v_lo + frac * (v_hi - v_lo)
+
+
 def normalize_illumination(
     gray_or_image: np.ndarray | Image.Image,
     *,
@@ -421,6 +450,16 @@ def normalize_illumination(
     else:
         gray = gray_or_image
 
+    if gray.size == 0:
+        return gray, False
+
+    # A clean line drawing is already white. Rewriting it softens the tags.
+    # A photo or a faded sheet has a lower median or a large dark region.
+    if not force:
+        median, dark = _hist_median_and_dark(gray)
+        if median >= 248.0 and dark < 0.08:
+            return gray, False
+
     h, w = gray.shape[:2]
     ksize = max(31, (min(h, w) // 16) | 1)
     if ksize % 2 == 0:
@@ -429,15 +468,12 @@ def normalize_illumination(
     bg = cv2.morphologyEx(gray, cv2.MORPH_CLOSE, kernel)
     bg = cv2.GaussianBlur(bg, (0, 0), sigmaX=max(8.0, ksize * 0.25))
 
-    p98 = float(np.percentile(bg, 98))
-    p5 = float(np.percentile(bg, 5))
+    bg_hist = cv2.calcHist([bg], [0], None, [256], [0, 256]).ravel()
+    bg_cdf = np.cumsum(bg_hist, dtype=np.int64)
+    bg_total = int(bg.size)
+    p98 = _hist_quantile(bg_cdf, bg_total, 98.0)
+    p5 = _hist_quantile(bg_cdf, bg_total, 5.0)
     bg_spread = p98 - p5
-    # A clean line drawing is already white. Rewriting it softens the tags.
-    # A photo or a faded sheet has a lower median or a large dark region.
-    median = float(np.median(gray))
-    dark = float(np.mean(gray < 200))
-    if not force and median >= 248.0 and dark < 0.08:
-        return gray, False
     if not force and bg_spread < 12.0 and p5 >= 238.0:
         return gray, False
 
