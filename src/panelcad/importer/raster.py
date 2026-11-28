@@ -941,18 +941,17 @@ def _ocr_word(
 def _is_digit_confused_wire(token: str) -> bool:
     """True when an alphanumeric OCR token looks like a digit-confused wire number.
 
-    Leading/trailing O or I around digits (O06, O12, I05, 10O) and leading-zero
-    tails after a digit-confusable letter (S02, B01, G05, Z04) are misread wire
-    numbers, while real device tags (OL1, S1, S2, S10, G1, B1, L1, M1) stay tags.
+    A single leading O/I before digits (O06, O12, I05), a trailing O after
+    digits (11O -> 110), or a single digit-confusable letter before a
+    leading-zero tail (S02, B01, G05, Z04) is a misread wire number, while real
+    device tags (OL1, S1, S2, S10, G1, B1, L1, M1) stay tags.
     """
 
     if not token or "-" in token or not (2 <= len(token) <= 4):
         return False
-    if not any(ch.isdigit() for ch in token) or not any(ch.isalpha() for ch in token):
-        return False
-    if not all(ch.isdigit() or ch in "OILSBZG" for ch in token):
-        return False
-    if re.fullmatch(r"[OI]+\d+[OI]*", token) or re.fullmatch(r"\d+[OI]+", token):
+    if re.fullmatch(r"[OI]\d{1,3}", token):
+        return True
+    if re.fullmatch(r"\d{1,3}O", token):
         return True
     if re.fullmatch(r"[OISBZG]0\d{1,2}", token):
         return True
