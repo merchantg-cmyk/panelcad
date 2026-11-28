@@ -1056,10 +1056,21 @@ class ImportJob:
             if existing:
                 continue
             page = self._page(page_id)
-            tiles, skipped = partition_page_tiles(page)
+            cached = self._page_images.pop(page_id, None)
+            source_image: Image.Image | None = None
+            if cached is not None:
+                raw_img = cached[0]
+                source_image = raw_img if raw_img.mode == "RGB" else raw_img.convert("RGB")
+            elif page.get("image"):
+                try:
+                    with Image.open(page["image"]) as opened:
+                        source_image = opened.convert("RGB")
+                except OSError:
+                    source_image = None
+            tiles, skipped = partition_page_tiles(page, source_image=source_image)
             for tile in tiles:
                 dest = self.ws.path("pages", page_id, "tiles", f"{tile['id']}.png")
-                crop_tile(page, tile, dest)
+                crop_tile(page, tile, dest, source_image=source_image)
                 tile["crop"] = str(dest)
             for tile in skipped:
                 self._write_tile_skip(page_id, tile)
@@ -2059,6 +2070,9 @@ class ImportJob:
         pinned = _choose_raster_ocr_backend(image, width_mm, height_mm)
         prepared, angles = prepare_opencv(image)
         prepared.save(page["image"], compress_level=1)
+        page_id = str(page.get("id") or "")
+        if page_id:
+            self._page_images[page_id] = (prepared, None)
         fine_angle = float(angles.get("deskew_deg") or 0.0)
         page["deskew_deg"] = fine_angle
         strip_image: Image.Image | None = None

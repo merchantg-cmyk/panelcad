@@ -24,7 +24,11 @@ def tile_page(page: dict[str, Any]) -> list[dict[str, Any]]:
     return kept
 
 
-def partition_page_tiles(page: dict[str, Any]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+def partition_page_tiles(
+    page: dict[str, Any],
+    *,
+    source_image: Image.Image | None = None,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Tiles the vision pool reads, and the grid cells it skips.
 
     A skipped cell keeps its grid id and a reason (``title_band`` or ``blank``).
@@ -37,13 +41,16 @@ def partition_page_tiles(page: dict[str, Any]) -> tuple[list[dict[str, Any]], li
     visible, skipped = _trim_title_report(_grid(page, width, height), height)
     if not visible:
         return _grid(page, width, height), []
-    image_path = page.get("image")
-    if not image_path:
-        return visible, skipped
-    try:
-        image = Image.open(image_path)
-    except OSError:
-        return visible, skipped
+    if source_image is not None:
+        image = source_image
+    else:
+        image_path = page.get("image")
+        if not image_path:
+            return visible, skipped
+        try:
+            image = Image.open(image_path)
+        except OSError:
+            return visible, skipped
     kept: list[dict[str, Any]] = []
     for tile in visible:
         ink = _tile_ink(image, page, tile)
@@ -168,8 +175,17 @@ def _tile_ink(image: Image.Image, page: dict[str, Any], tile: dict[str, Any]) ->
     return float((pooled < 230).mean())
 
 
-def crop_tile(page: dict[str, Any], tile: dict[str, Any], dest: Path) -> Path:
-    image = Image.open(page["image"]).convert("RGB")
+def crop_tile(
+    page: dict[str, Any],
+    tile: dict[str, Any],
+    dest: Path,
+    *,
+    source_image: Image.Image | None = None,
+) -> Path:
+    if source_image is not None:
+        image = source_image if source_image.mode == "RGB" else source_image.convert("RGB")
+    else:
+        image = Image.open(page["image"]).convert("RGB")
     box = _pixel_box(image.size, page, tile)
     crop = image.crop(box)
     dest.parent.mkdir(parents=True, exist_ok=True)

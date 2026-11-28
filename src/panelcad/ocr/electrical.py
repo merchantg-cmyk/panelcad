@@ -114,7 +114,22 @@ def _suppress_overlaps(spans: list[OcrSpan]) -> list[OcrSpan]:
     kept = list(upright)
     rest = [span for span in spans if span not in upright]
     for span in sorted(rest, key=lambda item: (item.confidence * max(len(item.text), 1)), reverse=True):
-        if any(_iou(span, other) > 0.3 for other in kept):
+        x0 = span.left
+        y0 = span.top
+        x1 = x0 + span.width
+        y1 = y0 + span.height
+        overlapped = False
+        for other in kept:
+            ox0 = other.left
+            oy0 = other.top
+            ox1 = ox0 + other.width
+            oy1 = oy0 + other.height
+            if x1 <= ox0 or ox1 <= x0 or y1 <= oy0 or oy1 <= y0:
+                continue
+            if _iou(span, other) > 0.3:
+                overlapped = True
+                break
+        if overlapped:
             continue
         kept.append(span)
     return kept
@@ -607,6 +622,8 @@ def _join_designations(spans: list[OcrSpan]) -> list[OcrSpan]:
         progressed = True
         while progressed:
             progressed = False
+            if not _DESIGNATION_LEFT.match(current.text):
+                break
             for other_index, nxt in enumerate(ordered):
                 if other_index == index or other_index in used:
                     continue
@@ -616,7 +633,7 @@ def _join_designations(spans: list[OcrSpan]) -> list[OcrSpan]:
                 gap = nxt.left - (current.left + current.width)
                 if gap < -3 or gap > 1.15 * height:
                     continue
-                if not (_DESIGNATION_LEFT.match(current.text) and _DESIGNATION_RIGHT.match(nxt.text)):
+                if not _DESIGNATION_RIGHT.match(nxt.text):
                     continue
                 if current.text.endswith("-"):
                     text = f"{current.text}{nxt.text}"

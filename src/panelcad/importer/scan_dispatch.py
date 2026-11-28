@@ -68,17 +68,40 @@ def is_narrow_strip_row(blocks: list[dict[str, Any]]) -> bool:
     return len(narrow) >= 3
 
 
-def block_row_in_any_turn(gray: Any, rgb: Any, ppm: float) -> bool:
+def block_row_in_any_turn(
+    gray: Any,
+    rgb: Any,
+    ppm: float,
+    *,
+    ink_levels: tuple[float, float, int] | None = None,
+    ink_mask: Any = None,
+) -> bool:
     """True when ``find_block_row`` hits a narrow strip row upright or after a 90° turn."""
 
     import cv2
+    import numpy as np
 
-    from panelcad.importer.strip_scan import find_block_row
+    from panelcad.importer.strip_scan import _ink_levels, find_block_row
 
-    if is_narrow_strip_row(find_block_row(gray, rgb, ppm)):
+    if ppm <= 0 or gray.size == 0:
+        return False
+    levels = _ink_levels(gray) if ink_levels is None else ink_levels
+    if ink_mask is None:
+        ink_mask = (gray < levels[2]).astype(np.uint8)
+    if is_narrow_strip_row(
+        find_block_row(gray, rgb, ppm, ink_levels=levels, ink_mask=ink_mask)
+    ):
         return True
     for flag in (cv2.ROTATE_90_CLOCKWISE, cv2.ROTATE_90_COUNTERCLOCKWISE):
-        if is_narrow_strip_row(find_block_row(cv2.rotate(gray, flag), cv2.rotate(rgb, flag), ppm)):
+        if is_narrow_strip_row(
+            find_block_row(
+                cv2.rotate(gray, flag),
+                cv2.rotate(rgb, flag),
+                ppm,
+                ink_levels=levels,
+                ink_mask=cv2.rotate(ink_mask, flag),
+            )
+        ):
             return True
     return False
 
@@ -89,16 +112,22 @@ def raw_has_terminal_strip(image: Image.Image, width_mm: float, height_mm: float
     import numpy as np
     import cv2
 
+    from panelcad.importer.strip_scan import _ink_levels
+
     rgb = np.asarray(image.convert("RGB"))
     if rgb.size == 0 or width_mm <= 0:
         return False
     gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
+    levels = _ink_levels(gray)
+    ink_mask = (gray < levels[2]).astype(np.uint8)
     ppm = rgb.shape[1] / width_mm
-    if block_row_in_any_turn(gray, rgb, ppm):
+    if block_row_in_any_turn(gray, rgb, ppm, ink_levels=levels, ink_mask=ink_mask):
         return True
     if height_mm > 0:
         alt = rgb.shape[1] / height_mm
-        if abs(alt - ppm) > 0.05 and block_row_in_any_turn(gray, rgb, alt):
+        if abs(alt - ppm) > 0.05 and block_row_in_any_turn(
+            gray, rgb, alt, ink_levels=levels, ink_mask=ink_mask
+        ):
             return True
     return False
 

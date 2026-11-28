@@ -569,8 +569,16 @@ def _text_scores(
             configure_tesseract()
         except ImportError:
             return []
+    probe = image if image.mode == "L" else image.convert("L")
+    long_side = max(probe.size)
+    if long_side >= 800 and abs(long_side - target_long) > 1:
+        scale = float(target_long) / float(long_side)
+        probe = probe.resize(
+            (max(1, int(round(probe.width * scale))), max(1, int(round(probe.height * scale)))),
+            Image.Resampling.LANCZOS,
+        )
     scores: list[float] = []
-    current = image
+    current = probe
     for quarter in range(4):
         if quarter:
             current = current.transpose(Image.Transpose.ROTATE_270)
@@ -695,12 +703,17 @@ def _glyph_quarter(image: Image.Image) -> int | None:
     the tag scores.
     """
 
+    scale = 900.0 / float(max(image.size))
+    gray = image if image.mode == "L" else image.convert("L")
+    probe = gray.resize(
+        (max(1, int(gray.width * scale)), max(1, int(gray.height * scale)))
+    )
     scores: list[int] = []
-    current = image
+    current = probe
     for quarter in range(4):
         if quarter:
             current = current.transpose(Image.Transpose.ROTATE_270)
-        scores.append(_glyph_balance(current))
+        scores.append(_glyph_balance(current, pre_scaled=True))
     best_q = max(range(4), key=lambda index: scores[index])
     best = scores[best_q]
     second = max(score for index, score in enumerate(scores) if index != best_q)
@@ -709,15 +722,19 @@ def _glyph_quarter(image: Image.Image) -> int | None:
     return best_q
 
 
-def _glyph_balance(image: Image.Image) -> int:
+def _glyph_balance(image: Image.Image, *, pre_scaled: bool = False) -> int:
     """Ink in the top third of each letter band, minus the bottom third."""
 
     import numpy as np
 
-    scale = 900.0 / float(max(image.size))
-    probe = image.convert("L").resize(
-        (max(1, int(image.width * scale)), max(1, int(image.height * scale)))
-    )
+    if pre_scaled:
+        probe = image if image.mode == "L" else image.convert("L")
+    else:
+        scale = 900.0 / float(max(image.size))
+        gray = image if image.mode == "L" else image.convert("L")
+        probe = gray.resize(
+            (max(1, int(gray.width * scale)), max(1, int(gray.height * scale)))
+        )
     arr = np.asarray(probe)
     ink = arr < 160
     if int(ink.sum()) < 200:
@@ -771,7 +788,7 @@ def _text_score(
     decide the rotation. The long side stays near ``target_long`` px.
     """
 
-    probe = image.convert("L")
+    probe = image if image.mode == "L" else image.convert("L")
     long_side = max(probe.size)
     # Shrink a large sheet, and enlarge a small scan, so tags stay readable.
     if long_side >= 800 and abs(long_side - target_long) > 1:
