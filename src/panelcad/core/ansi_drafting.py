@@ -8,6 +8,7 @@ same values the renderer uses. A value the reader could not see stays ``?``.
 from __future__ import annotations
 
 import re
+from functools import lru_cache
 from typing import Any
 
 from panelcad.core.geometry import match_page_size
@@ -87,6 +88,7 @@ ANSI_PAGE_NAMES = {
 }
 
 
+@lru_cache(maxsize=2048)
 def jic_prefix(tag: str) -> str:
     """JIC prefix on a tag, or empty when the tag is not a JIC device."""
 
@@ -189,8 +191,10 @@ def ansi_drafting_issues(project: Project, catalog: Any) -> list[str]:
             if jic_prefix(comp.id) and not lib.startswith("nema."):
                 issues.append(f"{sheet.id}: {comp.id} is a JIC tag on {lib or 'no library part'}")
 
-        if sheet.kind == "schematic":
+        drawn_style = ""
+        if sheet.kind in {"schematic", "panel_layout", "door_layout", "terminal"}:
             drawn_style = sheet_drawing_style(sheet, project)
+        if sheet.kind == "schematic":
             for wire in sheet.wires:
                 mark = wire.drawn_mark(ladder=drawn_style == "ladder")
                 if wire.inferred and not str(mark).startswith(_UNREADABLE):
@@ -215,14 +219,26 @@ def ansi_drafting_issues(project: Project, catalog: Any) -> list[str]:
                 sheet,
                 catalog,
                 coil_style=coil or "circle",
-                drawing_style=sheet_drawing_style(sheet, project),
+                drawing_style=drawn_style,
                 project=project,
                 sheet_no=index + 1,
             )
         except KeyError as exc:
             issues.append(f"{sheet.id}: sheet cannot be drawn ({exc})")
             continue
-        issues.extend(_painted(project, sheet, probe, index, pitch, catalog, occupied_rung_indices, nema_line_from_index))
+        issues.extend(
+            _painted(
+                project,
+                sheet,
+                probe,
+                index,
+                pitch,
+                catalog,
+                occupied_rung_indices,
+                nema_line_from_index,
+                drawn_style=drawn_style,
+            )
+        )
         if sheet.kind == "schematic":
             for ann in xref_annotations(project, catalog, sheet):
                 if ann.style != "nema":
@@ -253,57 +269,64 @@ def _painted(
     catalog: Any,
     occupied_rung_indices: Any,
     nema_line_from_index: Any,
+    *,
+    drawn_style: str | None = None,
 ) -> list[str]:
     issues: list[str] = []
     sid = sheet.id
     widths = {round(value, 2) for value in probe.strokes}
     if BORDER_STROKE not in widths:
         issues.append(f"{sid}: border is not {BORDER_STROKE} mm")
-    drawn_style = ""
-    from panelcad.core.ladder import sheet_drawing_style
+    if drawn_style is None:
+        from panelcad.core.ladder import sheet_drawing_style
 
-    drawn_style = sheet_drawing_style(sheet, project)
+        drawn_style = sheet_drawing_style(sheet, project)
+    texts_by_str: dict[str, list[float]] = {}
+    for text, size in probe.texts:
+        texts_by_str.setdefault(text, []).append(size)
     if drawn_style == "ladder" and sheet.kind == "schematic":
         if RAIL_STROKE not in widths:
             issues.append(f"{sid}: ladder rails are not {RAIL_STROKE} mm")
         indexes = sorted(occupied_rung_indices(project, sheet, catalog))
         for rung in indexes:
             line = str(nema_line_from_index(index + 1, rung))
-            if not any(text == line and abs(size - RUNG_NUMBER_MM) < 0.05 for text, size in probe.texts):
+            if not any(abs(size - RUNG_NUMBER_MM) < 0.05 for size in texts_by_str.get(line, ())):
                 issues.append(f"{sid}: rung {line} is missing or not {RUNG_NUMBER_MM} mm")
-        if not any(text == "A" and abs(size - ZONE_LABEL_MM) < 0.05 for text, size in probe.texts):
+        if not any(abs(size - ZONE_LABEL_MM) < 0.05 for size in texts_by_str.get("A", ())):
             issues.append(f"{sid}: zone lettering is not {ZONE_LABEL_MM} mm")
         hot = str(getattr(sheet, "rail_hot", "") or project.title_block.rail_hot or "L1")
-        if not any(text == hot and abs(size - RAIL_LABEL_MM) < 0.05 for text, size in probe.texts):
+        if not any(abs(size - RAIL_LABEL_MM) < 0.05 for size in texts_by_str.get(hot, ())):
             issues.append(f"{sid}: rail caption {hot} is not {RAIL_LABEL_MM} mm")
+        ret = str(getattr(sheet, "rail_return", "") or project.title_block.rail_return or "L2")
         for wire in sheet.wires:
             mark = str(wire.drawn_mark(ladder=True) or "")
             if not mark:
                 continue
-            if not any(text == mark and abs(size - MARK_SIZE) < 0.05 for text, size in probe.texts):
+            if not any(abs(size - MARK_SIZE) < 0.05 for size in texts_by_str.get(mark, ())):
                 # A rail name drawn as the rail caption is not also a mid-wire mark.
-                if mark in {hot, str(getattr(sheet, "rail_return", "") or project.title_block.rail_return or "L2")}:
+                if mark in {hot, ret}:
                     continue
                 issues.append(f"{sid}: wire number {mark} is not drawn at {MARK_SIZE} mm")
+        from panelcad.render.terminal_strip import TAG_SIZE as STRIP_TAG_MM
+        from panelcad.render.terminal_strip import WIRE_SIZE as STRIP_WIRE_MM
+
+        allowed = (TAG_SIZE, COIL_TAG_MM, CONTACT_TAG_MM)
+        if getattr(sheet, "kind", "") == "terminal":
+            allowed = allowed + (STRIP_TAG_MM, STRIP_WIRE_MM)
         for comp in sheet.components:
-            if "offpage" in str(comp.library_id or ""):
-                continue
             lib = str(comp.library_id or "")
             if "offpage" in lib or "needs_info" in lib or comp.id in {"?", ""}:
                 continue
-            from panelcad.render.terminal_strip import TAG_SIZE as STRIP_TAG_MM
-            from panelcad.render.terminal_strip import WIRE_SIZE as STRIP_WIRE_MM
-
-            allowed = (TAG_SIZE, COIL_TAG_MM, CONTACT_TAG_MM)
-            if getattr(sheet, "kind", "") == "terminal":
-                allowed = allowed + (STRIP_TAG_MM, STRIP_WIRE_MM)
-            if not any(text == comp.id and any(abs(size - item) < 0.05 for item in allowed) for text, size in probe.texts):
+            if not any(
+                any(abs(size - item) < 0.05 for item in allowed)
+                for size in texts_by_str.get(comp.id, ())
+            ):
                 issues.append(
                     f"{sid}: tag {comp.id} is not drawn at {TAG_SIZE}, {COIL_TAG_MM}, or {CONTACT_TAG_MM} mm"
                 )
     drawing_number = str(project.title_block.drawing_number or "")
-    if drawing_number and not any(text == drawing_number for text, _size in probe.texts):
+    if drawing_number and drawing_number not in texts_by_str:
         issues.append(f"{sid}: title block does not show drawing number {drawing_number}")
-    if not any(text == "NEMA/ANSI" for text, _size in probe.texts):
+    if "NEMA/ANSI" not in texts_by_str:
         issues.append(f"{sid}: title block does not show NEMA/ANSI")
     return issues

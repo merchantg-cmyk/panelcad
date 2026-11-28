@@ -9,11 +9,14 @@ rungs, and spare terminals in a column clear of the title block.
 
 from __future__ import annotations
 
+from functools import lru_cache
 from typing import Any
 
 from panelcad.api.session import Session
 from panelcad.core.models import Component, Sheet
 from panelcad.library.catalog import Catalog
+
+_UNSET = object()
 
 # A seal-in drop is this tall. A control wire longer than this is a wander.
 _DROP_MM = 28.0
@@ -175,9 +178,14 @@ def _taken_ends(wires: list[Any], skip: str) -> set[str]:
     return taken
 
 
-def _power_device(comp: Component) -> bool:
-    lib = str(comp.library_id or "").lower()
+@lru_cache(maxsize=1024)
+def _power_device_lib(library_id: str) -> bool:
+    lib = library_id.lower()
     return "fuse" in lib or "transformer" in lib
+
+
+def _power_device(comp: Component) -> bool:
+    return _power_device_lib(comp.library_id or "")
 
 
 def _facing_pin(catalog: Catalog, comp: Component, side: str) -> str:
@@ -274,6 +282,62 @@ def _park_primary_offpage_feeds(session: Session, sheet: Sheet) -> None:
     clear_route_cache()
 
 
+def _build_wire_info(
+    sheet: Sheet, project: Any, by_id: dict[str, Component], devices: dict[str, Any]
+) -> dict[str, Any]:
+    from panelcad.core.ladder import is_rail_ref, rail_names
+    from panelcad.core.pin_geometry import parse_pin_ref
+
+    hot, ret = rail_names(sheet, project)
+    pin_sides: dict[str, dict[str, str]] = {}
+    for cid, dev in devices.items():
+        if dev is not None:
+            pin_sides[cid] = {str(p.id): str(p.side) for p in dev.pins}
+
+    wired_sides: dict[str, set[str]] = {}
+    rails_touched: dict[str, set[str]] = {}
+    wired_to_right_load: set[str] = set()
+
+    for wire in sheet.wires:
+        parsed: list[tuple[str, str]] = []
+        raw_heads: list[str] = []
+        for text in (wire.frm, wire.to):
+            s = str(text or "")
+            try:
+                ref, pin = parse_pin_ref(s)
+                parsed.append((ref, pin))
+                raw_heads.append(ref)
+                sides_map = pin_sides.get(ref)
+                if sides_map is not None:
+                    side = sides_map.get(pin)
+                    if side:
+                        wired_sides.setdefault(ref, set()).add(side)
+            except ValueError:
+                head = s.split(".")[0]
+                parsed.append((head, ""))
+                raw_heads.append(head)
+        if len(raw_heads) == 2:
+            a_head, b_head = raw_heads
+            if is_rail_ref(str(wire.frm), hot, ret):
+                rails_touched.setdefault(b_head.upper(), set()).add(a_head.upper())
+            if is_rail_ref(str(wire.to), hot, ret):
+                rails_touched.setdefault(a_head.upper(), set()).add(b_head.upper())
+        if len(parsed) == 2:
+            (a_ref, a_pin), (b_ref, b_pin) = parsed
+            if a_pin and b_pin:
+                if b_ref in by_id and _is_rung_load(by_id[b_ref].library_id):
+                    if pin_sides.get(b_ref, {}).get(b_pin) == "right":
+                        wired_to_right_load.add(a_ref)
+                if a_ref in by_id and _is_rung_load(by_id[a_ref].library_id):
+                    if pin_sides.get(a_ref, {}).get(a_pin) == "right":
+                        wired_to_right_load.add(b_ref)
+    return {
+        "wired_sides": wired_sides,
+        "rails_touched": rails_touched,
+        "wired_to_right_load": wired_to_right_load,
+    }
+
+
 def _layout(session: Session, sheet: Sheet, *, snap: bool) -> int:
     catalog = session.catalog
     comps = [comp for comp in sheet.components if _device(catalog, comp) is not None]
@@ -282,20 +346,21 @@ def _layout(session: Session, sheet: Sheet, *, snap: bool) -> int:
     by_id = {comp.id: comp for comp in comps}
     devices = {comp.id: _device(catalog, comp) for comp in comps}
     adj = _graph(sheet, by_id)
+    wire_info = _build_wire_info(sheet, session.project, by_id, devices)
     for wire in sheet.wires:
         wire.points = []
     placed: set[str] = set()
-    moved = _place_power(sheet, session, by_id, devices, placed)
+    moved = _place_power(sheet, session, by_id, devices, placed, wire_info=wire_info)
     primary_return = _route_primary_return(session, sheet, by_id, devices)
     floor = _prev_bottom(by_id, devices, placed)
     if primary_return is not None:
         floor = max(floor, primary_return + 3.0)
     power_floor = floor
-    rungs = _rungs(sheet, by_id, devices, adj, placed)
+    rungs = _rungs(sheet, by_id, devices, adj, placed, wire_info=wire_info)
     control_ids: list[str] = []
     for series, parallel in rungs:
         y, floor = _rung_y(session, sheet, by_id, devices, series, floor, snap=snap)
-        moved += _place_row(sheet, by_id, devices, series, y)
+        moved += _place_row(sheet, by_id, devices, series, y, wire_info=wire_info)
         for aux_id, under_id in parallel:
             drop = _drop(devices[under_id], devices[aux_id])
             moved += _place_on(by_id[aux_id], devices[aux_id], by_id[under_id].x, y + drop)
@@ -310,7 +375,7 @@ def _layout(session: Session, sheet: Sheet, *, snap: bool) -> int:
         floor = max(floor, _prev_bottom(by_id, devices, set(series) | {aux for aux, _under in parallel}))
     moved += _squeeze_control_rows(session, sheet, by_id, devices, power_floor, control_ids)
     moved += _place_terminals(
-        sheet, session, by_id, devices, adj, placed, floor, power_floor, control_ids
+        sheet, session, by_id, devices, adj, placed, floor, power_floor, control_ids, wire_info=wire_info
     )
     _arch_blocked_wires(session, sheet, by_id)
     return moved
@@ -379,31 +444,77 @@ def elementary_layout_issues(session: Session, sheet: Sheet) -> list[str]:
     not look at panel or terminal sheets.
     """
 
-    from panelcad.core.ladder import is_ladder_sheet
-    from panelcad.render.wiring import clear_route_cache
+    from panelcad.core.ladder import is_ladder_sheet, rail_names
+    from panelcad.render.sheet_labels import place_device_tags
+    from panelcad.render.wiring import route_sheet_wires
 
-    if not is_ladder_sheet(sheet, session.project):
+    ladder = is_ladder_sheet(sheet, session.project)
+    if not ladder:
         return []
-    clear_route_cache()
     catalog = session.catalog
+    by_id = {c.id: c for c in sheet.components}
+    devices = {c.id: _device(catalog, c) for c in sheet.components}
+    rails = rail_names(sheet, session.project)
+    routes: dict[str, Any] | None
+    try:
+        routes = route_sheet_wires(sheet, catalog, project=session.project)
+    except Exception:  # noqa: BLE001
+        routes = None
+    raw_tags: dict[str, Any] | None
+    try:
+        raw_tags = place_device_tags(
+            sheet, catalog, ladder=ladder, project=session.project, sheet_no=1
+        )
+    except Exception:  # noqa: BLE001
+        raw_tags = None
+
     issues: list[str] = []
-    issues.extend(_off_rung(sheet, catalog))
-    issues.extend(_bad_routes(session, sheet, catalog))
-    issues.extend(_stacked_notes(session, sheet))
-    issues.extend(_body_problems(session, sheet, catalog))
-    issues.extend(_device_tags_clear_bodies(session, sheet, catalog))
-    issues.extend(_wires_cross_device_labels(session, sheet, catalog))
-    issues.extend(_terminal_gate(session, sheet, catalog))
-    issues.extend(_loads_on_the_right(session, sheet, catalog))
-    issues.extend(_own_pin_wires(sheet))
-    issues.extend(_contacts_only_rungs(sheet))
+    issues.extend(_off_rung(sheet, catalog, by_id=by_id, devices=devices))
+    issues.extend(
+        _bad_routes(
+            session,
+            sheet,
+            catalog,
+            routes=routes,
+            by_id=by_id,
+            devices=devices,
+            rails=rails,
+        )
+    )
+    issues.extend(_stacked_notes(session, sheet, ladder=ladder))
+    issues.extend(_body_problems(session, sheet, catalog, by_id=by_id, devices=devices))
+    issues.extend(
+        _device_tags_clear_bodies(
+            session,
+            sheet,
+            catalog,
+            ladder=ladder,
+            raw_tags=raw_tags,
+            by_id=by_id,
+            devices=devices,
+        )
+    )
+    issues.extend(
+        _wires_cross_device_labels(
+            session,
+            sheet,
+            catalog,
+            ladder=ladder,
+            raw_tags=raw_tags,
+            routes=routes,
+        )
+    )
+    issues.extend(_terminal_gate(session, sheet, catalog, devices=devices, raw_tags=raw_tags))
+    issues.extend(_loads_on_the_right(session, sheet, catalog, devices=devices))
+    issues.extend(_own_pin_wires(sheet, rails=rails))
+    issues.extend(_contacts_only_rungs(sheet, by_id=by_id))
     issues.extend(_fuse_across_rails(sheet))
-    issues.extend(_fuse_dangling_pins(sheet, catalog))
-    issues.extend(_rail_without_a_load(sheet))
-    issues.extend(_rail_gaps(session, sheet, catalog))
-    issues.extend(_shorted_numbers(session, sheet))
-    issues.extend(_return_pin_shorts(session, sheet))
-    issues.extend(_transformer_control_rules(session, sheet))
+    issues.extend(_fuse_dangling_pins(sheet, catalog, devices=devices))
+    issues.extend(_rail_without_a_load(sheet, by_id=by_id))
+    issues.extend(_rail_gaps(session, sheet, catalog, by_id=by_id, devices=devices, rails=rails))
+    issues.extend(_shorted_numbers(session, sheet, by_id=by_id, rails=rails))
+    issues.extend(_return_pin_shorts(session, sheet, rails=rails))
+    issues.extend(_transformer_control_rules(session, sheet, rails=rails))
     return issues
 
 
@@ -418,7 +529,7 @@ def _is_control_elementary(sheet: Sheet) -> bool:
     return control > 0 and power == 0
 
 
-def _place_power(sheet, session, by_id, devices, placed) -> int:
+def _place_power(sheet, session, by_id, devices, placed, *, wire_info=None) -> int:
     transformer = next((comp for comp in by_id.values() if _role(comp.library_id) == "transformer"), None)
     if transformer is None:
         return 0
@@ -488,7 +599,8 @@ def _place_power(sheet, session, by_id, devices, placed) -> int:
             lower_fuse = remaining_primary.pop(0)
     primary_placed = [fuse for fuse in (upper_fuse, lower_fuse) if fuse is not None]
     if primary_placed and any(
-        not _pin_side_wired(sheet, comp.id, devices[comp.id], "left") for comp in primary_placed
+        not _pin_side_wired(sheet, comp.id, devices[comp.id], "left", wire_info=wire_info)
+        for comp in primary_placed
     ):
         from panelcad.core.ladder import rail_xs
 
@@ -550,7 +662,7 @@ def _place_right_of(comp, device, anchor_comp, anchor_device, y: float) -> int:
     return _place_on(comp, device, float(anchor_comp.x) + width + 14.0, y)
 
 
-def _rungs(sheet, by_id, devices, adj, placed) -> list[tuple[list[str], list[tuple[str, str]]]]:
+def _rungs(sheet, by_id, devices, adj, placed, *, wire_info=None) -> list[tuple[list[str], list[tuple[str, str]]]]:
     outputs = [
         comp.id
         for comp in by_id.values()
@@ -572,7 +684,7 @@ def _rungs(sheet, by_id, devices, adj, placed) -> list[tuple[list[str], list[tup
         claimed.update(nodes)
     rungs: list[tuple[list[str], list[tuple[str, str]]]] = []
     for output, nodes in groups:
-        series, parallel = _split_parallel(sheet, output, nodes, by_id, adj)
+        series, parallel = _split_parallel(sheet, output, nodes, by_id, adj, wire_info=wire_info)
         rungs.append((series, parallel))
     rungs.sort(key=lambda item: _rung_key(item[0], by_id))
     return _park_unwired_holding_contacts(by_id, adj, rungs)
@@ -593,7 +705,9 @@ def _reachable(origin: str, by_id, adj, claimed: set[str]) -> set[str]:
     return seen
 
 
-def _split_parallel(sheet, output: str, nodes: set[str], by_id, adj) -> tuple[list[str], list[tuple[str, str]]]:
+def _split_parallel(
+    sheet, output: str, nodes: set[str], by_id, adj, *, wire_info=None
+) -> tuple[list[str], list[tuple[str, str]]]:
     series_nodes = set(nodes)
     parallel: list[tuple[str, str]] = []
     for ref in list(nodes):
@@ -606,7 +720,7 @@ def _split_parallel(sheet, output: str, nodes: set[str], by_id, adj) -> tuple[li
             under = _under_contact(nbrs, by_id, nodes - {ref}, adj)
             parallel.append((ref, under))
             series_nodes.discard(ref)
-    series = _path_order(series_nodes, adj, by_id, output, sheet=sheet)
+    series = _path_order(series_nodes, adj, by_id, output, sheet=sheet, wire_info=wire_info)
     return series, parallel
 
 
@@ -627,7 +741,9 @@ def _connected(start: str, goal: str, nodes: set[str], adj) -> bool:
     return False
 
 
-def _path_order(nodes: set[str], adj, by_id, output: str, sheet: Sheet | None = None) -> list[str]:
+def _path_order(
+    nodes: set[str], adj, by_id, output: str, sheet: Sheet | None = None, *, wire_info=None
+) -> list[str]:
     if not nodes:
         return [output] if output else []
     node_set = set(nodes)
@@ -638,7 +754,12 @@ def _path_order(nodes: set[str], adj, by_id, output: str, sheet: Sheet | None = 
     ends = [ref for ref in nodes if len(nbrs(ref)) <= 1]
     ranked = sorted(ends or list(nodes), key=lambda ref: (_contact_rank(by_id[ref].library_id), ref))
     hot = str(getattr(sheet, "rail_hot", "") or "L1") if sheet is not None else "L1"
-    facing = [ref for ref in ranked if _touches_rail(sheet, ref, hot)]
+    if wire_info is not None:
+        rails_touched = wire_info["rails_touched"]
+        hot_u = hot.upper()
+        facing = [ref for ref in ranked if hot_u in rails_touched.get(ref.upper(), ())]
+    else:
+        facing = [ref for ref in ranked if _touches_rail(sheet, ref, hot)]
     start = facing[0] if facing else ranked[0]
     ordered = [start]
     prev: str | None = None
@@ -812,6 +933,7 @@ def _squeeze_control_rows(
     power block.
     """
 
+    from panelcad.core.pin_geometry import pin_world
     from panelcad.render.titleblock import working_rect
     from panelcad.render.wiring import clear_route_cache
 
@@ -832,7 +954,11 @@ def _squeeze_control_rows(
             neighbors[a].add(b)
             neighbors[b].add(a)
 
-    def cohort(ref: str) -> list[str]:
+    cohort_by_ref: dict[str, list[str]] = {}
+    cohort_set_by_ref: dict[str, set[str]] = {}
+    for ref in ids:
+        if ref in cohort_by_ref:
+            continue
         seen = {ref}
         stack = [ref]
         while stack:
@@ -842,26 +968,49 @@ def _squeeze_control_rows(
                     continue
                 seen.add(nbr)
                 stack.append(nbr)
-        return [item for item in ids if item in seen]
+        ordered_cohort = [item for item in ids if item in seen]
+        frozen = set(ordered_cohort)
+        for member in ordered_cohort:
+            cohort_by_ref[member] = ordered_cohort
+            cohort_set_by_ref[member] = frozen
+
+    def cohort(ref: str) -> list[str]:
+        return cohort_by_ref.get(ref, [ref])
+
+    pin_y_cache: dict[str, float] = {}
+    tag_headroom_cache: dict[str, float] = {}
+
+    def headroom(ref: str) -> float:
+        cached = tag_headroom_cache.get(ref)
+        if cached is not None:
+            return cached
+        val = _tag_headroom(by_id[ref], devices[ref])
+        tag_headroom_cache[ref] = val
+        return val
 
     def shift(refs: list[str], dy: float) -> int:
         count = 0
         for ref in refs:
             by_id[ref].y = float(by_id[ref].y) + dy
+            pin_y_cache.pop(ref, None)
             count += 1
         return count
 
     def device_pin_y(ref: str) -> float:
         """Representative pin world-Y so series mates match despite body offsets."""
 
-        from panelcad.core.pin_geometry import pin_world
-
+        cached = pin_y_cache.get(ref)
+        if cached is not None:
+            return cached
         comp = by_id[ref]
         device = devices[ref]
-        pins = list(getattr(device, "pins", None) or [])
+        pins = getattr(device, "pins", None)
         if not pins:
-            return float(comp.y)
-        return float(pin_world(comp, pins[0])[1])
+            val = float(comp.y)
+        else:
+            val = float(pin_world(comp, pins[0])[1])
+        pin_y_cache[ref] = val
+        return val
 
     def rung_mates(ref: str) -> list[str]:
         """Wire cohort members that share this device's pin Y (one rung line).
@@ -882,26 +1031,27 @@ def _squeeze_control_rows(
 
     def _pair_need(upper_ref: str, lower_ref: str) -> float:
         upper_h = float(devices[upper_ref].schematic_height)
-        lower_head = _tag_headroom(by_id[lower_ref], devices[lower_ref])
+        lower_head = headroom(lower_ref)
         return upper_h + max(_GAP, lower_head + 1.5)
 
     def _band_headroom(band_refs: list[str]) -> float:
-        return max((_tag_headroom(by_id[r], devices[r]) for r in band_refs), default=0.0)
+        return max((headroom(r) for r in band_refs), default=0.0)
 
     def _can_lift_band(band: list[str], ignore: set[str] | None = None) -> float:
         """Maximum upward shift for ``band`` that keeps it clear of power_floor and all upper symbols/tags."""
         skip = set(band) | (ignore or set())
-        band_top = min(float(by_id[item].y) - _tag_headroom(by_id[item], devices[item]) for item in band)
+        band_top = min(float(by_id[item].y) - headroom(item) for item in band)
         max_up = max(0.0, band_top - (power_floor + _GAP))
         band_pin = min(device_pin_y(item) for item in band)
         span_lo = min(float(by_id[item].x) for item in band)
         span_hi = max(
             float(by_id[item].x) + float(devices[item].schematic_width) for item in band
         )
+        band_set = set(band)
         for other in ids:
             if other in skip or other not in by_id:
                 continue
-            if set(rung_mates(other)) & set(band):
+            if set(rung_mates(other)) & band_set:
                 continue
             ox = float(by_id[other].x)
             ow = float(devices[other].schematic_width)
@@ -918,7 +1068,7 @@ def _squeeze_control_rows(
             # Seal-in under a start button: same column, drop band, and wired to that start.
             under_start = False
             other_pin = device_pin_y(other)
-            other_mates = set(cohort(other))
+            other_mates = cohort_set_by_ref.get(other, {other})
             for start in ids:
                 lib = by_id[start].library_id.lower()
                 if "pb_no" not in lib or "aux" in lib:
@@ -958,7 +1108,7 @@ def _squeeze_control_rows(
                 continue
             grp = list(rung_mates(r) or [r])
             # Attach any seal-in aux sitting immediately below a start button in this band.
-            grp_cohort = set(cohort(r))
+            grp_cohort = cohort_set_by_ref.get(r, {r})
             for cand in ids:
                 if cand in grp or cand in seen_refs or cand not in grp_cohort:
                     continue
@@ -1085,6 +1235,8 @@ def _place_terminals(
     floor: float,
     power_floor: float,
     control_ids: list[str] | None = None,
+    *,
+    wire_info=None,
 ) -> int:
     """Terminals sit on a real rung, in tag order, each with a straight drop to L2.
 
@@ -1110,7 +1262,7 @@ def _place_terminals(
     # A pin id that happens to sit on the right is not that landing: the next
     # redraw would retarget the pin and shift the whole column.
     _hot, ret = rail_names(sheet, session.project)
-    if loose and not _lands_on_rail(sheet, loose[-1].id, ret):
+    if loose and not _lands_on_rail(sheet, loose[-1].id, ret, wire_info=wire_info):
         x_right = min(x_right, right_rail - 56.0 - width)
     _wx, wy, _ww, wh = working_rect(sheet)
     limit = wy + wh - _TITLE_CLEAR - half
@@ -1197,6 +1349,7 @@ def _place_terminals(
                     value = max(value, _bottom(comp, devices[ref]) + strip_pad)
                 return value
 
+            lifted_any = False
             need = clear_y - limit
             top_y = min(float(by_id[ref].y) for ref in control_refs)
             room = max(0.0, top_y - (fixed_bottom + _GAP))
@@ -1204,7 +1357,7 @@ def _place_terminals(
             if up > 0.05:
                 for ref in control_refs:
                     by_id[ref].y = float(by_id[ref].y) - up
-                clear_route_cache()
+                lifted_any = True
                 clear_y = _recompute_clear()
             if clear_y > limit + 0.2:
                 from panelcad.core.pin_geometry import pin_world as _pin_world
@@ -1251,11 +1404,13 @@ def _place_terminals(
                         for ref in lower_refs:
                             by_id[ref].y = float(by_id[ref].y) - pull
                         pulled = True
-                        clear_route_cache()
+                        lifted_any = True
                         clear_y = _recompute_clear()
                         break
                     if not pulled:
                         break
+            if lifted_any:
+                clear_route_cache()
     pin_y = min(clear_y, limit)
     pitch = width + 14.0
     x = x_right - pitch * (len(loose) - 1)
@@ -1380,6 +1535,7 @@ def _arch_blocked_wires(session, sheet, by_id) -> None:
             break
 
 
+@lru_cache(maxsize=1024)
 def _is_rung_load(library_id: str) -> bool:
     """Coil, relay, timer, pilot, or the overload that sits with the coil at L2."""
 
@@ -1387,12 +1543,14 @@ def _is_rung_load(library_id: str) -> bool:
     return _role(lib) == "output" or "ol_contact" in lib
 
 
-def _lands_on_rail(sheet: Sheet, ref: str, rail: str) -> bool:
+def _lands_on_rail(sheet: Sheet, ref: str, rail: str, *, wire_info=None) -> bool:
     """True when a wire from ``ref`` ends on the named rail, not merely on a right-hand pin."""
 
     want = str(rail or "").strip().upper()
     if not want:
         return False
+    if wire_info is not None:
+        return want in wire_info["rails_touched"].get(ref.upper(), ())
     for wire in sheet.wires:
         ends = [str(wire.frm or ""), str(wire.to or "")]
         refs = {end.split(".")[0].upper() for end in ends}
@@ -1401,7 +1559,9 @@ def _lands_on_rail(sheet: Sheet, ref: str, rail: str) -> bool:
     return False
 
 
-def _pin_side_wired(sheet: Sheet, ref: str, device, side: str) -> bool:
+def _pin_side_wired(sheet: Sheet, ref: str, device, side: str, *, wire_info=None) -> bool:
+    if wire_info is not None:
+        return side in wire_info["wired_sides"].get(ref, ())
     from panelcad.core.pin_geometry import parse_pin_ref
 
     pins = {str(pin.id): str(pin.side) for pin in device.pins}
@@ -1416,9 +1576,11 @@ def _pin_side_wired(sheet: Sheet, ref: str, device, side: str) -> bool:
     return False
 
 
-def _wired_to_right_pin(sheet: Sheet, ref: str, by_id, devices) -> bool:
+def _wired_to_right_pin(sheet: Sheet, ref: str, by_id, devices, *, wire_info=None) -> bool:
     """True when ``ref`` is tied to another load's right-hand port."""
 
+    if wire_info is not None:
+        return ref in wire_info["wired_to_right_load"]
     from panelcad.core.pin_geometry import parse_pin_ref
 
     for wire in sheet.wires:
@@ -1441,7 +1603,7 @@ def _wired_to_right_pin(sheet: Sheet, ref: str, by_id, devices) -> bool:
     return False
 
 
-def _place_row(sheet, by_id, devices, refs: list[str], y: float) -> int:
+def _place_row(sheet, by_id, devices, refs: list[str], y: float, *, wire_info=None) -> int:
     """Contacts from the left rail. A load with a return wire sits against L2.
 
     A device with no wire on the rail side is kept clear of that rail. The
@@ -1453,10 +1615,14 @@ def _place_row(sheet, by_id, devices, refs: list[str], y: float) -> int:
     left, right = rail_xs(sheet)
     loads = [ref for ref in refs if _is_rung_load(by_id[ref].library_id)]
     contacts = [ref for ref in refs if ref not in loads]
-    at_rail = [ref for ref in loads if _pin_side_wired(sheet, ref, devices[ref], "right")]
+    at_rail = [ref for ref in loads if _pin_side_wired(sheet, ref, devices[ref], "right", wire_info=wire_info)]
     # An overload wired to the coil's right pin sits between that coil and L2.
     # No rail wire is added. The confirmed edge is what places it.
-    return_side = [ref for ref in loads if ref not in at_rail and _wired_to_right_pin(sheet, ref, by_id, devices)]
+    return_side = [
+        ref
+        for ref in loads
+        if ref not in at_rail and _wired_to_right_pin(sheet, ref, by_id, devices, wire_info=wire_info)
+    ]
     held = [ref for ref in loads if ref not in at_rail and ref not in return_side]
     edge = right - 14.0
     moved = 0
@@ -1474,7 +1640,7 @@ def _place_row(sheet, by_id, devices, refs: list[str], y: float) -> int:
         edge -= 10.0
     row = [*contacts, *held]
     origin = left + 18.0
-    if row and not _pin_side_wired(sheet, row[0], devices[row[0]], "left"):
+    if row and not _pin_side_wired(sheet, row[0], devices[row[0]], "left", wire_info=wire_info):
         origin = left + 56.0
     x = origin
     limit = edge - 8.0 if at_rail else right - 56.0
@@ -1649,6 +1815,7 @@ def _device(catalog: Catalog, comp: Component):
         return None
 
 
+@lru_cache(maxsize=1024)
 def _role(library_id: str) -> str:
     lib = library_id.lower()
     if "control_transformer" in lib or (".transformer" in lib) or lib.endswith("transformer"):
@@ -1672,6 +1839,7 @@ def _role(library_id: str) -> str:
     return "contact"
 
 
+@lru_cache(maxsize=1024)
 def _contact_rank(library_id: str) -> int:
     lib = library_id.lower()
     if "estop" in lib:
@@ -1689,6 +1857,7 @@ def _contact_rank(library_id: str) -> int:
     return 5
 
 
+@lru_cache(maxsize=1024)
 def _output_rank(library_id: str) -> int:
     """Sort control rungs: coil/relay, then pilot, then other loads.
 
@@ -1705,11 +1874,20 @@ def _output_rank(library_id: str) -> int:
     return 3
 
 
-def _off_rung(sheet: Sheet, catalog: Catalog) -> list[str]:
+def _off_rung(
+    sheet: Sheet,
+    catalog: Catalog,
+    *,
+    by_id: dict[str, Component] | None = None,
+    devices: dict[str, Any] | None = None,
+) -> list[str]:
     from panelcad.core.pin_geometry import parse_pin_ref, pin_world
 
     issues: list[str] = []
-    by_id = {comp.id: comp for comp in sheet.components}
+    if by_id is None:
+        by_id = {comp.id: comp for comp in sheet.components}
+    if devices is None:
+        devices = {comp.id: _device(catalog, comp) for comp in sheet.components}
     for wire in sheet.wires:
         try:
             a_ref, a_pin = parse_pin_ref(wire.frm)
@@ -1724,8 +1902,8 @@ def _off_rung(sheet: Sheet, catalog: Catalog) -> list[str]:
             continue
         if "terminal" in {a_role, b_role}:
             continue
-        a_dev = _device(catalog, by_id[a_ref])
-        b_dev = _device(catalog, by_id[b_ref])
+        a_dev = devices.get(a_ref)
+        b_dev = devices.get(b_ref)
         if a_dev is None or b_dev is None:
             continue
         try:
@@ -1742,16 +1920,53 @@ def _off_rung(sheet: Sheet, catalog: Catalog) -> list[str]:
     return issues
 
 
-def _bad_routes(session: Session, sheet: Sheet, catalog: Catalog) -> list[str]:
+def _bad_routes(
+    session: Session,
+    sheet: Sheet,
+    catalog: Catalog,
+    *,
+    routes: Any = _UNSET,
+    by_id: dict[str, Component] | None = None,
+    devices: dict[str, Any] | None = None,
+    rails: tuple[str, str] | None = None,
+) -> list[str]:
+    from panelcad.core.ladder import rail_names
     from panelcad.core.pin_geometry import parse_pin_ref
-    from panelcad.render.wiring import route_sheet_wires
+    from panelcad.core.route import path_hits_obstacles
+    from panelcad.render.titleblock import title_block_rect
+    from panelcad.render.wiring import component_obstacle, route_sheet_wires
 
     issues: list[str] = []
-    try:
-        routes = route_sheet_wires(sheet, catalog, project=session.project)
-    except Exception:  # noqa: BLE001
+    if routes is _UNSET:
+        try:
+            routes = route_sheet_wires(sheet, catalog, project=session.project)
+        except Exception:  # noqa: BLE001
+            return [f"{sheet.id}: ladder wires could not be routed"]
+    elif routes is None:
         return [f"{sheet.id}: ladder wires could not be routed"]
+    if by_id is None:
+        by_id = {comp.id: comp for comp in sheet.components}
+    if devices is None:
+        devices = {comp.id: _device(catalog, comp) for comp in sheet.components}
+    if rails is None:
+        rails = rail_names(sheet, session.project)
+
+    comp_obs: list[tuple[str, tuple[float, float, float, float]]] = []
+    obs_by_id: dict[str, tuple[float, float, float, float]] = {}
+    for comp in sheet.components:
+        device = devices.get(comp.id)
+        if device is None:
+            device = catalog.get(comp.library_id)
+        if (device.category or "").lower().startswith("connection.notes"):
+            continue
+        box = component_obstacle(sheet, catalog, comp)
+        comp_obs.append((comp.id, box))
+        obs_by_id[comp.id] = box
+    tx, ty, tw, th = title_block_rect(sheet)
+    title_rect = (tx, ty, tx + tw, ty + th)
+
     roles: dict[str, str] = {}
+
     def _end_ref(text: str) -> str:
         try:
             ref, _pin = parse_pin_ref(text)
@@ -1762,7 +1977,7 @@ def _bad_routes(session: Session, sheet: Sheet, catalog: Catalog) -> list[str]:
     for wire in sheet.wires:
         ends = set()
         for ref in (_end_ref(wire.frm), _end_ref(wire.to)):
-            comp = next((item for item in sheet.components if item.id == ref), None)
+            comp = by_id.get(ref)
             if comp is not None:
                 ends.add(_role(comp.library_id))
         roles[wire.id] = "power" if ends & {"transformer", "fuse"} else "terminal" if "terminal" in ends else "control"
@@ -1792,12 +2007,19 @@ def _bad_routes(session: Session, sheet: Sheet, catalog: Catalog) -> list[str]:
                 abs(float(a.x) - float(b.x)) <= 0.8 and abs(float(a.y) - float(b.y)) > 2.0
                 for a, b in zip(pts, pts[1:], strict=False)
             )
-            if has_vert and not _valid_terminal_bypass(sheet, catalog, session.project, wire, pts):
+            if has_vert and not _valid_terminal_bypass(
+                sheet,
+                catalog,
+                session.project,
+                wire,
+                pts,
+                comp_obs=comp_obs,
+                title_rect=title_rect,
+                rails=rails,
+            ):
                 issues.append(f"{sheet.id}: {wire.id} loops around the terminals")
         if kind == "power" and _power_jog(pts):
             issues.append(f"{sheet.id}: {wire.id} jogs through the power block")
-    from panelcad.core.route import path_hits_obstacles
-    from panelcad.render.wiring import sheet_obstacles
 
     for wire in sheet.wires:
         pts = routes.get(wire.id) or []
@@ -1810,11 +2032,21 @@ def _bad_routes(session: Session, sheet: Sheet, catalog: Catalog) -> list[str]:
             except ValueError:
                 continue
             skip.add(ref)
-        walls = sheet_obstacles(sheet, catalog, skip=skip)
+        walls = [box for cid, box in comp_obs if cid not in skip]
+        walls.append(title_rect)
         if path_hits_obstacles(pts, walls, skip_ends=False):
             issues.append(f"{sheet.id}: {wire.id} runs through a symbol")
             continue
-        if _crosses_own_body(sheet, catalog, wire, pts):
+        if _crosses_own_body(
+            sheet,
+            catalog,
+            wire,
+            pts,
+            by_id=by_id,
+            devices=devices,
+            rails=rails,
+            obs_by_id=obs_by_id,
+        ):
             issues.append(f"{sheet.id}: {wire.id} runs through a symbol")
     return issues
 
@@ -1825,6 +2057,10 @@ def _valid_terminal_bypass(
     project: Any,
     wire: Any,
     pts: list[Any],
+    *,
+    comp_obs: list[tuple[str, tuple[float, float, float, float]]] | None = None,
+    title_rect: tuple[float, float, float, float] | None = None,
+    rails: tuple[str, str] | None = None,
 ) -> bool:
     """True only for a single-side, single-channel bypass clearing a blocking terminal box.
 
@@ -1833,7 +2069,7 @@ def _valid_terminal_bypass(
     down after reaching the rail column are all rejected as terminal loops.
     """
 
-    from panelcad.core.ladder import endpoint_is_rail, ladder_route
+    from panelcad.core.ladder import is_rail_ref, ladder_route, rail_names
     from panelcad.core.pin_geometry import parse_pin_ref
     from panelcad.core.route import path_hits_obstacles
     from panelcad.render.wiring import _path_enters_own_body, sheet_obstacles, wire_ends
@@ -1856,7 +2092,11 @@ def _valid_terminal_bypass(
         except ValueError:
             pass
     # Only allow a vertical detour when the straight pin-to-pin line is physically blocked.
-    walls = sheet_obstacles(sheet, catalog, skip=skip)
+    if comp_obs is not None and title_rect is not None:
+        walls = [box for cid, box in comp_obs if cid not in skip]
+        walls.append(title_rect)
+    else:
+        walls = sheet_obstacles(sheet, catalog, skip=skip)
     if not path_hits_obstacles(plain, walls, skip_ends=False) and not _path_enters_own_body(
         sheet, catalog, wire, plain
     ):
@@ -1879,8 +2119,9 @@ def _valid_terminal_bypass(
     }
     if len(off_row_h) != 1:
         return False
-    a_rail = endpoint_is_rail(sheet, wire.frm, project)
-    b_rail = endpoint_is_rail(sheet, wire.to, project)
+    hot, ret = rails if rails is not None else rail_names(sheet, project)
+    a_rail = is_rail_ref(wire.frm, hot, ret)
+    b_rail = is_rail_ref(wire.to, hot, ret)
     if a_rail ^ b_rail:
         # A rail bypass lands directly on the rail at the channel Y (4 points, no drop-back).
         return len(pts) <= 4
@@ -1899,7 +2140,17 @@ def _power_jog(pts) -> bool:
     return longs >= 2
 
 
-def _crosses_own_body(sheet: Sheet, catalog: Catalog, wire, pts) -> bool:
+def _crosses_own_body(
+    sheet: Sheet,
+    catalog: Catalog,
+    wire,
+    pts,
+    *,
+    by_id: dict[str, Component] | None = None,
+    devices: dict[str, Any] | None = None,
+    rails: tuple[str, str] | None = None,
+    obs_by_id: dict[str, tuple[float, float, float, float]] | None = None,
+) -> bool:
     """A wire through a fuse/transformer body, or a far-pin rail wire into the body.
 
     Device–device hops (T1.H4→FU2.1) used to skip the fuse in ``sheet_obstacles``
@@ -1907,10 +2158,10 @@ def _crosses_own_body(sheet: Sheet, catalog: Catalog, wire, pts) -> bool:
     sits on the far side of the landed pin, a path through the body must fail.
     """
 
-    from panelcad.core.ladder import endpoint_is_rail, rail_names
+    from panelcad.core.ladder import is_rail_ref, rail_names
     from panelcad.core.route import path_hits_obstacles
     from panelcad.core.pin_geometry import parse_pin_ref, pin_world
-    from panelcad.render.wiring import component_obstacle
+    from panelcad.render.wiring import _path_enters_own_body, component_obstacle
 
     def parsed(text: str) -> tuple[str, str]:
         try:
@@ -1923,12 +2174,18 @@ def _crosses_own_body(sheet: Sheet, catalog: Catalog, wire, pts) -> bool:
     b_ref, b_pin = parsed(wire.to)
     if a_ref and a_ref == b_ref:
         return True
-    hot, ret = rail_names(sheet, None)
-    by_id = {comp.id: comp for comp in sheet.components}
+    hot, ret = rails if rails is not None else rail_names(sheet, None)
+    if by_id is None:
+        by_id = {comp.id: comp for comp in sheet.components}
+
+    def _get_device(ref: str, comp: Component | None):
+        if devices is not None:
+            return devices.get(ref)
+        return _device(catalog, comp) if comp is not None else None
 
     def far_pin(rail_ref: str, device_ref: str, pin_id: str) -> bool:
         comp = by_id.get(device_ref)
-        device = _device(catalog, comp) if comp is not None else None
+        device = _get_device(device_ref, comp)
         if device is None or not pin_id:
             return False
         # Control-transformer secondary (X*) feeds L1/L2 from the right of the
@@ -1956,7 +2213,7 @@ def _crosses_own_body(sheet: Sheet, catalog: Catalog, wire, pts) -> bool:
             return False
         if "offpage" in str(other.library_id or "").lower():
             return False
-        device = _device(catalog, comp)
+        device = _get_device(device_ref, comp)
         if device is None or not pin_id:
             return False
         landed = next((pin for pin in device.pins if str(pin.id) == pin_id), None)
@@ -1974,12 +2231,13 @@ def _crosses_own_body(sheet: Sheet, catalog: Catalog, wire, pts) -> bool:
         comp = by_id.get(device_ref)
         if comp is None or not pts:
             return True
-        return path_hits_obstacles(pts, [component_obstacle(sheet, catalog, comp)], skip_ends=True)
+        obs = obs_by_id.get(device_ref) if obs_by_id is not None else None
+        if obs is None:
+            obs = component_obstacle(sheet, catalog, comp)
+        return path_hits_obstacles(pts, [obs], skip_ends=True)
 
     # Universal strict interior check: no wire segment may pass through the
     # body interior of either of its own endpoint symbols (terminal boxes included).
-    from panelcad.render.wiring import _path_enters_own_body
-
     if _path_enters_own_body(sheet, catalog, wire, pts):
         return True
 
@@ -1991,13 +2249,10 @@ def _crosses_own_body(sheet: Sheet, catalog: Catalog, wire, pts) -> bool:
 
     # Far-pin rail landings: any symbol body (terminal boxes included).
     device_ref = ""
-    rail_ref = ""
-    if endpoint_is_rail(sheet, wire.frm, None) and far_pin(a_ref, b_ref, b_pin):
+    if is_rail_ref(wire.frm, hot, ret) and far_pin(a_ref, b_ref, b_pin):
         device_ref = b_ref
-        rail_ref = a_ref
-    elif endpoint_is_rail(sheet, wire.to, None) and far_pin(b_ref, a_ref, a_pin):
+    elif is_rail_ref(wire.to, hot, ret) and far_pin(b_ref, a_ref, a_pin):
         device_ref = a_ref
-        rail_ref = b_ref
     if not device_ref:
         return False
     device_comp = by_id.get(device_ref)
@@ -2038,16 +2293,18 @@ def _straight_terminal_jumper(sheet: Sheet, catalog: Catalog, pts) -> bool:
     return True
 
 
-def _stacked_notes(session: Session, sheet: Sheet) -> list[str]:
+def _stacked_notes(session: Session, sheet: Sheet, *, ladder: bool | None = None) -> list[str]:
     from panelcad.core.ladder import is_ladder_sheet
     from panelcad.render.sheet_labels import sheet_text_boxes
 
+    if ladder is None:
+        ladder = is_ladder_sheet(sheet, session.project)
     try:
         boxes = sheet_text_boxes(
             session.project,
             session.catalog,
             sheet,
-            ladder=is_ladder_sheet(sheet, session.project),
+            ladder=ladder,
             sheet_no=1,
         )
     except Exception:  # noqa: BLE001
@@ -2060,7 +2317,16 @@ def _stacked_notes(session: Session, sheet: Sheet) -> list[str]:
     return []
 
 
-def _device_tags_clear_bodies(session: Session, sheet: Sheet, catalog: Catalog) -> list[str]:
+def _device_tags_clear_bodies(
+    session: Session,
+    sheet: Sheet,
+    catalog: Catalog,
+    *,
+    ladder: bool | None = None,
+    raw_tags: Any = _UNSET,
+    by_id: dict[str, Component] | None = None,
+    devices: dict[str, Any] | None = None,
+) -> list[str]:
     """Printed device tags must stay >= 1 mm clear of other bodies and anchored to their own symbol."""
 
     from math import hypot
@@ -2070,23 +2336,29 @@ def _device_tags_clear_bodies(session: Session, sheet: Sheet, catalog: Catalog) 
     from panelcad.render.label_avoid import TAG_REACH, resolve_labels
     from panelcad.render.sheet_labels import _expects_visible_tag, place_device_tags
 
-    ladder = is_ladder_sheet(sheet, session.project)
+    if ladder is None:
+        ladder = is_ladder_sheet(sheet, session.project)
+    if devices is None:
+        devices = {comp.id: _device(catalog, comp) for comp in sheet.components}
     # Check both natural tag placement and final resolved placement so neither a
     # cramped layout nor a collision-pass nudge can hide a tag touching another
     # symbol or drifting off its own symbol.
     layout_sets: list[dict[str, tuple[float, float, str, float]]] = []
-    try:
-        raw_layouts = place_device_tags(
-            sheet,
-            catalog,
-            ladder=ladder,
-            project=session.project,
-            sheet_no=1,
-        )
-        if raw_layouts:
-            layout_sets.append(dict(raw_layouts))
-    except Exception:  # noqa: BLE001
-        pass
+    if raw_tags is _UNSET:
+        try:
+            raw_layouts = place_device_tags(
+                sheet,
+                catalog,
+                ladder=ladder,
+                project=session.project,
+                sheet_no=1,
+            )
+            if raw_layouts:
+                layout_sets.append(dict(raw_layouts))
+        except Exception:  # noqa: BLE001
+            pass
+    elif raw_tags:
+        layout_sets.append(dict(raw_tags))
     try:
         resolved_layouts = dict(
             resolve_labels(
@@ -2112,7 +2384,7 @@ def _device_tags_clear_bodies(session: Session, sheet: Sheet, catalog: Catalog) 
     bodies: dict[str, tuple[float, float, float, float]] = {}
     inks: dict[str, tuple[float, float, float, float]] = {}
     for comp in sheet.components:
-        device = _device(catalog, comp)
+        device = devices.get(comp.id)
         if device is None or "offpage" in comp.library_id.lower():
             continue
         scale = comp.visual_scale()
@@ -2137,7 +2409,7 @@ def _device_tags_clear_bodies(session: Session, sheet: Sheet, catalog: Catalog) 
 
     for layouts in layout_sets:
         for comp in sheet.components:
-            device = _device(catalog, comp)
+            device = devices.get(comp.id)
             if device is None or "offpage" in comp.library_id.lower():
                 continue
             if not _expects_visible_tag(comp, device):
@@ -2201,7 +2473,15 @@ def _device_tags_clear_bodies(session: Session, sheet: Sheet, catalog: Catalog) 
     return issues
 
 
-def _wires_cross_device_labels(session: Session, sheet: Sheet, catalog: Catalog) -> list[str]:
+def _wires_cross_device_labels(
+    session: Session,
+    sheet: Sheet,
+    catalog: Catalog,
+    *,
+    ladder: bool | None = None,
+    raw_tags: Any = _UNSET,
+    routes: Any = _UNSET,
+) -> list[str]:
     """A conductor must not run through a device tag (e.g. 109 through M1-13)."""
 
     from panelcad.core.ink import text_box
@@ -2209,19 +2489,29 @@ def _wires_cross_device_labels(session: Session, sheet: Sheet, catalog: Catalog)
     from panelcad.render.sheet_labels import place_device_tags
     from panelcad.render.wiring import route_sheet_wires
 
-    try:
-        layouts = place_device_tags(
-            sheet,
-            catalog,
-            ladder=is_ladder_sheet(sheet, session.project),
-            project=session.project,
-            sheet_no=1,
-        )
-    except Exception:  # noqa: BLE001
+    if raw_tags is _UNSET:
+        if ladder is None:
+            ladder = is_ladder_sheet(sheet, session.project)
+        try:
+            layouts = place_device_tags(
+                sheet,
+                catalog,
+                ladder=ladder,
+                project=session.project,
+                sheet_no=1,
+            )
+        except Exception:  # noqa: BLE001
+            return []
+    elif raw_tags is None:
         return []
-    try:
-        routes = route_sheet_wires(sheet, catalog, project=session.project)
-    except Exception:  # noqa: BLE001
+    else:
+        layouts = raw_tags
+    if routes is _UNSET:
+        try:
+            routes = route_sheet_wires(sheet, catalog, project=session.project)
+        except Exception:  # noqa: BLE001
+            return []
+    elif routes is None:
         return []
     issues: list[str] = []
     for comp in sheet.components:
@@ -2293,16 +2583,27 @@ def _segment_hits_box(
     return False
 
 
-def _body_problems(session: Session, sheet: Sheet, catalog: Catalog) -> list[str]:
+def _body_problems(
+    session: Session,
+    sheet: Sheet,
+    catalog: Catalog,
+    *,
+    by_id: dict[str, Component] | None = None,
+    devices: dict[str, Any] | None = None,
+) -> list[str]:
     from panelcad.core.route import component_aabb
     from panelcad.core.pin_geometry import pin_world
     from panelcad.render.titleblock import working_rect
 
+    if by_id is None:
+        by_id = {comp.id: comp for comp in sheet.components}
+    if devices is None:
+        devices = {comp.id: _device(catalog, comp) for comp in sheet.components}
     issues: list[str] = []
     boxes: list[tuple[str, tuple[float, float, float, float], float]] = []
     outputs: list[tuple[str, float]] = []
     for comp in sheet.components:
-        device = _device(catalog, comp)
+        device = devices.get(comp.id)
         if device is None or "offpage" in comp.library_id.lower():
             continue
         box = component_aabb(
@@ -2333,8 +2634,8 @@ def _body_problems(session: Session, sheet: Sheet, catalog: Catalog) -> list[str
         for b, by in outputs[i + 1 :]:
             if abs(ay - by) <= _PIN_TOL:
                 issues.append(f"{sheet.id}: {a} and {b} share one rung")
-    rung_ys = [py for name, _box, py in boxes if _role(next(c.library_id for c in sheet.components if c.id == name)) != "terminal"]
-    terminals = [(name, box, py) for name, box, py in boxes if _role(next(c.library_id for c in sheet.components if c.id == name)) == "terminal"]
+    rung_ys = [py for name, _box, py in boxes if _role(by_id[name].library_id) != "terminal"]
+    terminals = [(name, box, py) for name, box, py in boxes if _role(by_id[name].library_id) == "terminal"]
     for name, box, py in terminals:
         for rung_y in rung_ys:
             if abs(rung_y - py) <= _PIN_TOL:
@@ -2362,17 +2663,18 @@ def _body_problems(session: Session, sheet: Sheet, catalog: Catalog) -> list[str
         wired.setdefault(b_ref, set()).add(a_ref)
     terminal_ids = {name for name, _box, _py in terminals}
     by_py = {name: py for name, _box, py in boxes}
+    box_by_name = {name: box for name, box, _py in boxes}
     for name, _box, py in boxes:
-        comp = next(item for item in sheet.components if item.id == name)
+        comp = by_id[name]
         if _role(comp.library_id) not in {"aux", "contact"}:
             continue
         sharing = [term for term in terminal_ids if abs(by_py[term] - py) <= _PIN_TOL]
         allowed = wired.get(name, set()) & terminal_ids
-        aux_box = next(box for box_name, box, _py in boxes if box_name == name)
+        aux_box = box_by_name[name]
         for term in sharing:
             if term in allowed:
                 continue
-            term_box = next(box for box_name, box, _py in boxes if box_name == term)
+            term_box = box_by_name[term]
             gap = max(0.0, max(aux_box[0], term_box[0]) - min(aux_box[2], term_box[2]))
             if gap < 40.0:
                 issues.append(f"{sheet.id}: {name} shares the terminal row")
@@ -2380,17 +2682,26 @@ def _body_problems(session: Session, sheet: Sheet, catalog: Catalog) -> list[str
     return issues
 
 
-def _terminal_gate(session: Session, sheet: Sheet, catalog: Catalog) -> list[str]:
+def _terminal_gate(
+    session: Session,
+    sheet: Sheet,
+    catalog: Catalog,
+    *,
+    devices: dict[str, Any] | None = None,
+    raw_tags: Any = _UNSET,
+) -> list[str]:
     """Reject a jumper nest and terminals parked in the gap between rungs."""
 
     from panelcad.core.pin_geometry import pin_world
     from panelcad.render.sheet_labels import place_device_tags
 
+    if devices is None:
+        devices = {comp.id: _device(catalog, comp) for comp in sheet.components}
     issues: list[str] = []
     terminals: list[tuple[str, float, float, float]] = []
     device_ys: list[float] = []
     for comp in sheet.components:
-        device = _device(catalog, comp)
+        device = devices.get(comp.id)
         if device is None:
             continue
         pin = _pin_named(device, "", "left")
@@ -2406,10 +2717,15 @@ def _terminal_gate(session: Session, sheet: Sheet, catalog: Catalog) -> list[str
         on_rung = any(abs(py - y) <= _PIN_TOL for y in device_ys)
         if between and not on_rung:
             issues.append(f"{sheet.id}: {name} floats between rungs")
-    try:
-        tags = place_device_tags(sheet, catalog, ladder=True, project=session.project, sheet_no=1)
-    except Exception:  # noqa: BLE001
+    if raw_tags is _UNSET:
+        try:
+            tags = place_device_tags(sheet, catalog, ladder=True, project=session.project, sheet_no=1)
+        except Exception:  # noqa: BLE001
+            tags = {}
+    elif raw_tags is None:
         tags = {}
+    else:
+        tags = raw_tags
     for name, _py, top, bot in terminals:
         layout = tags.get(name)
         if layout is None:
@@ -2420,14 +2736,14 @@ def _terminal_gate(session: Session, sheet: Sheet, catalog: Catalog) -> list[str
     return issues
 
 
-def _own_pin_wires(sheet: Sheet) -> list[str]:
+def _own_pin_wires(sheet: Sheet, *, rails: tuple[str, str] | None = None) -> list[str]:
     """A wire between a device's own pins bypasses that device. It must not be issued."""
 
     from panelcad.core.ladder import rail_names
     from panelcad.core.pin_geometry import parse_pin_ref
 
-    hot, ret = rail_names(sheet, None)
-    rails = {hot, ret, "L1", "L2", "L3", "N", "X1", "X2"}
+    hot, ret = rails if rails is not None else rail_names(sheet, None)
+    rail_set = {hot, ret, "L1", "L2", "L3", "N", "X1", "X2"}
     issues: list[str] = []
     for wire in sheet.wires:
         try:
@@ -2435,13 +2751,15 @@ def _own_pin_wires(sheet: Sheet) -> list[str]:
             b_ref, _b_pin = parse_pin_ref(wire.to)
         except ValueError:
             a_ref, b_ref = str(wire.frm).split(".")[0], str(wire.to).split(".")[0]
-        if not a_ref or a_ref != b_ref or a_ref in rails:
+        if not a_ref or a_ref != b_ref or a_ref in rail_set:
             continue
         issues.append(f"{sheet.id}: {wire.id} connects {a_ref}'s own pins")
     return issues
 
 
-def _fuse_dangling_pins(sheet: Sheet, catalog: Catalog) -> list[str]:
+def _fuse_dangling_pins(
+    sheet: Sheet, catalog: Catalog, *, devices: dict[str, Any] | None = None
+) -> list[str]:
     """A fuse with only one pin wired leaves the other end as a dangling stub.
 
     The line-side pin is terminated by a wire to an off-page/source arrow (never
@@ -2451,22 +2769,25 @@ def _fuse_dangling_pins(sheet: Sheet, catalog: Catalog) -> list[str]:
 
     from panelcad.core.pin_geometry import parse_pin_ref
 
+    if devices is None:
+        devices = {comp.id: _device(catalog, comp) for comp in sheet.components}
+    wired_by_ref: dict[str, set[str]] = {}
+    for wire in sheet.wires:
+        for text in (wire.frm, wire.to):
+            try:
+                ref, pin = parse_pin_ref(text)
+            except ValueError:
+                continue
+            if ref and pin:
+                wired_by_ref.setdefault(ref, set()).add(str(pin))
     issues: list[str] = []
     for comp in sheet.components:
         if "fuse" not in str(comp.library_id or "").lower():
             continue
-        device = _device(catalog, comp)
+        device = devices.get(comp.id)
         if device is None or not device.pins:
             continue
-        wired: set[str] = set()
-        for wire in sheet.wires:
-            for text in (wire.frm, wire.to):
-                try:
-                    ref, pin = parse_pin_ref(text)
-                except ValueError:
-                    continue
-                if ref == comp.id and pin:
-                    wired.add(str(pin))
+        wired = wired_by_ref.get(comp.id)
         if not wired:
             continue
         for pin in device.pins:
@@ -2527,7 +2848,7 @@ def _fuse_across_rails(sheet: Sheet) -> list[str]:
     return issues
 
 
-def _rail_without_a_load(sheet: Sheet) -> list[str]:
+def _rail_without_a_load(sheet: Sheet, *, by_id: dict[str, Component] | None = None) -> list[str]:
     """A device landed on a rail, with no path from it through a load.
 
     The drawing is a straight rail tie. A fuse, contact, or button may touch
@@ -2557,7 +2878,8 @@ def _rail_without_a_load(sheet: Sheet) -> list[str]:
 
     for wire in sheet.wires:
         add(end_ref(wire.frm), end_ref(wire.to))
-    by_id = {comp.id: comp for comp in sheet.components}
+    if by_id is None:
+        by_id = {comp.id: comp for comp in sheet.components}
 
     def is_load(ref: str) -> bool:
         comp = by_id.get(ref)
@@ -2609,7 +2931,7 @@ def _rail_without_a_load(sheet: Sheet) -> list[str]:
     return issues
 
 
-def _contacts_only_rungs(sheet: Sheet) -> list[str]:
+def _contacts_only_rungs(sheet: Sheet, *, by_id: dict[str, Component] | None = None) -> list[str]:
     """An L1-to-L2 path of only contacts is not a rung. It must not be issued."""
 
     from panelcad.core.pin_geometry import parse_pin_ref
@@ -2635,7 +2957,8 @@ def _contacts_only_rungs(sheet: Sheet) -> list[str]:
         add(end_ref(wire.frm), end_ref(wire.to))
     if hot not in adj or ret not in adj:
         return []
-    by_id = {comp.id: comp for comp in sheet.components}
+    if by_id is None:
+        by_id = {comp.id: comp for comp in sheet.components}
 
     def carries_a_load(ref: str) -> bool:
         if ref in {hot, ret}:
@@ -2670,7 +2993,13 @@ def _contacts_only_rungs(sheet: Sheet) -> list[str]:
     ]
 
 
-def _shorted_numbers(session: Session, sheet: Sheet) -> list[str]:
+def _shorted_numbers(
+    session: Session,
+    sheet: Sheet,
+    *,
+    by_id: dict[str, Component] | None = None,
+    rails: tuple[str, str] | None = None,
+) -> list[str]:
     """One node with two printed numbers, or a primary net landed on the return.
 
     Rails do not join rungs. A fuse or a transformer primary (H1–H4) that
@@ -2679,10 +3008,12 @@ def _shorted_numbers(session: Session, sheet: Sheet) -> list[str]:
     """
 
     from panelcad.core.ansi_drafting import _SHEET_LINE
-    from panelcad.core.ladder import endpoint_is_rail, rail_names
+    from panelcad.core.ladder import is_rail_ref, rail_names
     from panelcad.core.pin_geometry import parse_pin_ref
 
-    _hot, ret = rail_names(sheet, session.project)
+    hot, ret = rails if rails is not None else rail_names(sheet, session.project)
+    if by_id is None:
+        by_id = {comp.id: comp for comp in sheet.components}
     parent: dict[str, str] = {}
 
     def find(node: str) -> str:
@@ -2702,7 +3033,7 @@ def _shorted_numbers(session: Session, sheet: Sheet) -> list[str]:
         ends: list[tuple[str, str]] = []
         pins: list[str] = []
         for text in (wire.frm, wire.to):
-            if endpoint_is_rail(sheet, text, session.project):
+            if is_rail_ref(text, hot, ret):
                 ends.append(("rail", str(text).split(".")[0].upper()))
                 continue
             try:
@@ -2725,6 +3056,7 @@ def _shorted_numbers(session: Session, sheet: Sheet) -> list[str]:
             key = find(pins[0]) if pins else f"wire:{wire.id}"
             nets.setdefault(key, []).append((wire, ends))
     issues: list[str] = []
+    ret_upper = ret.upper()
     for items in nets.values():
         numbers = sorted(
             {
@@ -2739,9 +3071,9 @@ def _shorted_numbers(session: Session, sheet: Sheet) -> list[str]:
         to_return = False
         for _wire, ends in items:
             for kind, name in ends:
-                if kind == "rail" and name == ret.upper():
+                if kind == "rail" and name == ret_upper:
                     to_return = True
-                if kind == "pin" and _pin_is_primary(sheet, name):
+                if kind == "pin" and _pin_is_primary(sheet, name, by_id=by_id):
                     primary = True
         if primary and to_return:
             label = numbers[0] if numbers else items[0][0].id
@@ -2749,9 +3081,14 @@ def _shorted_numbers(session: Session, sheet: Sheet) -> list[str]:
     return issues
 
 
-def _pin_is_primary(sheet: Sheet, token: str) -> bool:
+def _pin_is_primary(
+    sheet: Sheet, token: str, *, by_id: dict[str, Component] | None = None
+) -> bool:
     ref, _, pin = token.partition(".")
-    comp = next((item for item in sheet.components if item.id == ref), None)
+    if by_id is not None:
+        comp = by_id.get(ref)
+    else:
+        comp = next((item for item in sheet.components if item.id == ref), None)
     if comp is None:
         return False
     lib = comp.library_id.lower()
@@ -2760,13 +3097,21 @@ def _pin_is_primary(sheet: Sheet, token: str) -> bool:
     return "transformer" in lib and pin.upper().startswith("H")
 
 
-def _rail_gaps(session: Session, sheet: Sheet, catalog: Catalog) -> list[str]:
+def _rail_gaps(
+    session: Session,
+    sheet: Sheet,
+    catalog: Catalog,
+    *,
+    by_id: dict[str, Component] | None = None,
+    devices: dict[str, Any] | None = None,
+    rails: tuple[str, str] | None = None,
+) -> list[str]:
     """A pin drawn in the rail column with no wire to that rail is not a landing."""
 
-    from panelcad.core.ladder import endpoint_is_rail, rail_names, rail_xs
+    from panelcad.core.ladder import is_rail_ref, rail_names, rail_xs
     from panelcad.core.pin_geometry import parse_pin_ref, pin_world
 
-    hot, ret = rail_names(sheet, session.project)
+    hot, ret = rails if rails is not None else rail_names(sheet, session.project)
     left, right = rail_xs(sheet)
     near = 42.0
     wired_left: set[str] = set()
@@ -2779,14 +3124,16 @@ def _rail_gaps(session: Session, sheet: Sheet, catalog: Catalog) -> list[str]:
             ref, pin = str(text).split(".")[0], ""
         return ref, pin
 
-    by_id = {comp.id: comp for comp in sheet.components}
+    if by_id is None:
+        by_id = {comp.id: comp for comp in sheet.components}
+    if devices is None:
+        devices = {comp.id: _device(catalog, comp) for comp in sheet.components}
     for wire in sheet.wires:
         for text in (wire.frm, wire.to):
-            if endpoint_is_rail(sheet, text, session.project):
+            if is_rail_ref(text, hot, ret):
                 continue
             ref, pin_id = end_pin(text)
-            comp = by_id.get(ref)
-            device = _device(catalog, comp) if comp is not None else None
+            device = devices.get(ref)
             if device is None:
                 continue
             side = ""
@@ -2800,7 +3147,7 @@ def _rail_gaps(session: Session, sheet: Sheet, catalog: Catalog) -> list[str]:
                 wired_right.add(ref)
     issues: list[str] = []
     for comp in sheet.components:
-        device = _device(catalog, comp)
+        device = devices.get(comp.id)
         if device is None:
             continue
         role = _role(comp.library_id)
@@ -2822,22 +3169,24 @@ def _rail_gaps(session: Session, sheet: Sheet, catalog: Catalog) -> list[str]:
     return issues
 
 
-def _return_pin_shorts(session: Session, sheet: Sheet) -> list[str]:
+def _return_pin_shorts(
+    session: Session, sheet: Sheet, *, rails: tuple[str, str] | None = None
+) -> list[str]:
     """A return landed on a pin that already carries a different wire number.
 
     The tee shorts that net to the return. A pin whose only wire is the return,
     or a tee that keeps the same number, is a normal landing.
     """
 
-    from panelcad.core.ladder import endpoint_is_rail, rail_names
+    from panelcad.core.ladder import is_rail_ref, rail_names
     from panelcad.core.pin_geometry import parse_pin_ref
 
-    _hot, ret = rail_names(sheet, session.project)
+    hot, ret = rails if rails is not None else rail_names(sheet, session.project)
     ret_name = ret.upper()
     by_pin: dict[tuple[str, str], list[Any]] = {}
     for wire in sheet.wires:
         for text in (wire.frm, wire.to):
-            if endpoint_is_rail(sheet, text, session.project):
+            if is_rail_ref(text, hot, ret):
                 continue
             try:
                 ref, pin = parse_pin_ref(text)
@@ -2851,7 +3200,7 @@ def _return_pin_shorts(session: Session, sheet: Sheet) -> list[str]:
         for wire in wires:
             ends = (str(wire.frm), str(wire.to))
             to_return = any(
-                endpoint_is_rail(sheet, end, session.project)
+                is_rail_ref(end, hot, ret)
                 and str(end).split(".")[0].upper() == ret_name
                 for end in ends
             )
@@ -2869,29 +3218,39 @@ def _return_pin_shorts(session: Session, sheet: Sheet) -> list[str]:
     return issues
 
 
-def _transformer_control_rules(session: Session, sheet: Sheet) -> list[str]:
+def _transformer_control_rules(
+    session: Session, sheet: Sheet, *, rails: tuple[str, str] | None = None
+) -> list[str]:
     """Control transformer primary never lands on L1/L2; X1 feeds L1 through a secondary fuse."""
 
     from panelcad.core.ladder import rail_names
     from panelcad.importer.electrical_rules import validate_transformer_control_rules
 
-    hot, ret = rail_names(sheet, session.project)
+    hot, ret = rails if rails is not None else rail_names(sheet, session.project)
     violations = validate_transformer_control_rules(sheet, hot_rail=hot, return_rail=ret)
     return [f"{sheet.id}: {item.message}" for item in violations]
 
 
-def _loads_on_the_right(session: Session, sheet: Sheet, catalog: Catalog) -> list[str]:
+def _loads_on_the_right(
+    session: Session,
+    sheet: Sheet,
+    catalog: Catalog,
+    *,
+    devices: dict[str, Any] | None = None,
+) -> list[str]:
     """A coil, overload, or pilot belongs just left of L2, not mid-sheet."""
 
     from panelcad.core.ladder import rail_xs
     from panelcad.core.pin_geometry import pin_world
 
+    if devices is None:
+        devices = {comp.id: _device(catalog, comp) for comp in sheet.components}
     _left, right = rail_xs(sheet)
     issues: list[str] = []
     # (comp.id, left_x, right_x, is_load)
     by_y: dict[float, list[tuple[str, float, float, bool]]] = {}
     for comp in sheet.components:
-        device = _device(catalog, comp)
+        device = devices.get(comp.id)
         if device is None:
             continue
         load = _is_rung_load(comp.library_id)
