@@ -237,7 +237,7 @@ class NetWireSpec(BaseModel):
     color: str = ""
     wire_type: str = Field(default="", alias="type")
 
-    model_config = {"populate_by_name": True}
+    model_config = ConfigDict(populate_by_name=True, defer_build=True)
 
 
 class CrossReference(BaseModel):

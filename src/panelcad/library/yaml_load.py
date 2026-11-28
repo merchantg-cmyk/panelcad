@@ -8,6 +8,8 @@ of that. Both are safe loaders, so no tags beyond the YAML core schema.
 
 from __future__ import annotations
 
+import os
+from pathlib import Path
 from typing import Any
 
 import yaml
@@ -35,3 +37,32 @@ def safe_load(text: str) -> Any:
 
 def loader_name() -> str:
     return _Loader.__name__
+
+
+_FILE_CACHE: dict[tuple[str, int, int, int, int], Any] = {}
+_FILE_CACHE_MAX = 128
+
+
+def load_file_cached(path: Path | str) -> Any:
+    """Parse ``path`` via ``safe_load`` and cache in-memory by realpath, mtime, and size."""
+
+    p = Path(path)
+    st = p.stat()
+    key = (
+        os.path.realpath(p),
+        int(st.st_mtime_ns),
+        int(st.st_size),
+        id(_Loader),
+        id(safe_load),
+    )
+    if key in _FILE_CACHE:
+        return _FILE_CACHE[key]
+    data = safe_load(p.read_text(encoding="utf-8"))
+    _FILE_CACHE[key] = data
+    while len(_FILE_CACHE) > _FILE_CACHE_MAX:
+        _FILE_CACHE.pop(next(iter(_FILE_CACHE)))
+    return data
+
+
+def clear_file_cache() -> None:
+    _FILE_CACHE.clear()

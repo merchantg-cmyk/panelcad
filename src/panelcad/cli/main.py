@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import csv
 import json
 import sys
 from pathlib import Path
@@ -2166,6 +2165,8 @@ def io_generate_cmd(
                 )
             )
         if points is not None:
+            import csv
+
             raw = points.read_text(encoding="utf-8-sig")
             reader = csv.DictReader(raw.splitlines())
             by_ref = {row["ref"]: row for row in added}
