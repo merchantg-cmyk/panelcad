@@ -312,12 +312,6 @@ def series_rung_ys(sheet: Sheet, catalog) -> list[float]:
     return used
 
 
-def on_series_rung(points: list[Point], series_ys: list[float], tol: float = 3.0) -> bool:
-    if not points or not series_ys:
-        return False
-    return all(any(abs(p.y - y) < tol for y in series_ys) for p in points)
-
-
 def ladder_route(ax: float, ay: float, bx: float, by: float) -> list[Point]:
     """Axis-aligned rung: through contacts, vertical only for a parallel branch."""
 

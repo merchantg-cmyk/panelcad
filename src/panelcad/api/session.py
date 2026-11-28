@@ -40,7 +40,6 @@ from panelcad.core.layout import (
     tray_aabb,
     place_on_rail,
     rail_height,
-    separate_vertically,
 )
 from panelcad.render.titleblock import lift_off_title_block, working_rect
 from panelcad.library.panel import (

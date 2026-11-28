@@ -69,10 +69,6 @@ class StandardEnclosure:
     def panel_width_in(self) -> float:
         return self.panel_width_mm / INCH_MM
 
-    @property
-    def volume_in3(self) -> float:
-        return self.height_in * self.width_in * self.depth_in
-
     def display_name(self, *, units: str = "in") -> str:
         nema = f"NEMA {self.nema}" if self.nema else "enclosure"
         mat = self.material or "steel"

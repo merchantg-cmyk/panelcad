@@ -22,7 +22,6 @@ _ARTICLE_COMMENT = re.compile(
     r'article:\s*["\']([^"\']+)["\']\s*#\s*(https?://\S+)',
     re.I,
 )
-_URL_IN_COMMENT = re.compile(r"(https?://\S+)")
 
 
 class TripCurveLimit(BaseModel):

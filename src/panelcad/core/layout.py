@@ -18,8 +18,6 @@ MODULE_GAP_MM = 1.0
 BACKPLATE_CLEAR_MM = 50.0
 RAIL_CLEAR_MM = 20.0  # free space under a hanging module before the next rail body
 WALL_MM = 8.0
-GUTTER_X_MM = 40.0
-GUTTER_Y_MM = 50.0
 DEPTH_WIREWAY_MM = 40.0
 TRAY_MM = 40.0
 # Clear space from a duct face to the DIN module (top) or to the module side.
@@ -664,29 +662,6 @@ def settle_catalog_footprints(session: Any, sheet_id: str) -> list[str]:
             enc.height_mm += (comp.y + height + margin) - (enc.y + enc.height_mm)
             warnings.append(f"{comp.id} backplate zone extended the enclosure")
     return warnings
-
-
-def separate_vertically(
-    boxes: list[tuple[str, float, float, float, float]],
-    gap: float = 6.0,
-) -> list[tuple[str, float, float, float, float]]:
-    """Push later parts down until no two rectangles overlap."""
-    ordered = sorted(boxes, key=lambda b: (b[2], b[1], b[0]))
-    placed: list[tuple[str, float, float, float, float]] = []
-    for ref, x, y, w, h in ordered:
-        guard = 0
-        while guard < 80:
-            guard += 1
-            hit = False
-            for _oid, ox, oy, ow, oh in placed:
-                if rects_overlap(x, y, w, h, ox, oy, ow, oh):
-                    y = oy + oh + gap
-                    hit = True
-                    break
-            if not hit:
-                break
-        placed.append((ref, snap_mm(x), snap_mm(y), w, h))
-    return placed
 
 
 CAB_W = (300.0, 400.0, 500.0, 600.0, 800.0, 1000.0, 1200.0)

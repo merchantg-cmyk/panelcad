@@ -30,7 +30,6 @@ _TERM_RE = re.compile(r"^([A-Za-z]+[A-Za-z0-9]*?)[-.](\d+)$")
 FAMILY_ROLES = frozenset(
     {"coil", "contact", "parent", "breaker", "disconnect", "drive", "operator", "plc"}
 )
-ANCHOR_ROLES = frozenset({"coil", "parent", "breaker", "disconnect", "drive", "operator", "plc"})
 
 
 def _device(catalog: Catalog, comp: Component) -> Device | None:

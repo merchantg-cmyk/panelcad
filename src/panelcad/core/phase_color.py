@@ -82,7 +82,6 @@ _WINDINGS = (
     ("T2", "T5"),
     ("T3", "T6"),
 )
-_END_PINS = {"U2", "V2", "W2", "T4", "T5", "T6"}
 # When two phases reach one pin in the same number of hops, the pin keeps the
 # phase its name already means (T1 stays L1). That is the forward path. The
 # reversing contactor still holds the swapped color on its own poles.
@@ -109,7 +108,6 @@ _CANONICAL_PHASE = {
     "W1": "L3",
     "T": "L3",
 }
-_LINE_PINS = ("L1", "L2", "L3")
 _STAR_LOAD = {"T1", "T2", "T3"}
 _GROUND_NETS = {"PE", "GND", "GROUND", "EARTH"}
 _NEUTRAL_NETS = {"N", "NEUTRAL", "PEN"}

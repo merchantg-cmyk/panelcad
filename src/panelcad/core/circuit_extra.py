@@ -930,20 +930,6 @@ def _plc_control(session: Any, symbols: Any, extra: dict[str, Any], *, starter: 
     return parts
 
 
-def _c(
-    connect: Any,
-    end: Any,
-    a: _Part,
-    pa: str,
-    b: _Part,
-    pb: str,
-    net: str,
-    sheet: str | None,
-    to_sheet: str | None = None,
-) -> None:
-    connect(end(a, pa), end(b, pb), net, sheet_id=sheet, to_sheet=to_sheet)
-
-
 def _wire_reversing(parts: list[_Part], branch: str, symbols: Any, connect: Any, end: Any) -> None:
     pins = symbols.pins
     branch_part = _one(parts, "disconnect" if branch == "disconnect" else "breaker")
@@ -1151,10 +1137,6 @@ def _wire_plc_io(
     extra["_power_sheet"] = power_sheet
 
 
-# Parallel power lanes stay further apart than the 0.75 mm different-number join test.
-_LANE = 1.85
-
-
 def _route_star_delta_power(
     session: Any,
     sheet_id: str,
@@ -1359,7 +1341,6 @@ def _route_star_delta_power(
         # end window instead of crossing in the middle of the sheet.
         n_pins = len(pins)
         duck_left = mb[2] + 2.4
-        duck_right = duck_left + (n_pins - 1) * PITCH
         # Bottom end (last index) takes the rightmost drop. Its run then
         # starts to the right of the shorter stubs, so those stubs are not
         # a parallel run sitting one fraction of a grid off the shelf.

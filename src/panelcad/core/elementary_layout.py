@@ -885,9 +885,6 @@ def _squeeze_control_rows(
         lower_head = _tag_headroom(by_id[lower_ref], devices[lower_ref])
         return upper_h + max(_GAP, lower_head + 1.5)
 
-    def _band_headroom(band_refs: list[str]) -> float:
-        return max((_tag_headroom(by_id[r], devices[r]) for r in band_refs), default=0.0)
-
     def _can_lift_band(band: list[str], ignore: set[str] | None = None) -> float:
         """Maximum upward shift for ``band`` that keeps it clear of power_floor and all upper symbols/tags."""
         skip = set(band) | (ignore or set())
@@ -2008,34 +2005,6 @@ def _crosses_own_body(sheet: Sheet, catalog: Catalog, wire, pts) -> bool:
     # Secondary fuse → L1 must still fail when the path cuts through the fuse
     # body — the earlier exemption hid those through-body wires.
     return hits_body(device_ref)
-
-
-def _straight_terminal_jumper(sheet: Sheet, catalog: Catalog, pts) -> bool:
-    """A jumper that stays on the terminal pin line is the rung, not a loop."""
-
-    from panelcad.core.route import path_hits_obstacles
-    from panelcad.core.pin_geometry import pin_world
-    from panelcad.render.wiring import component_obstacle
-
-    ys = [float(point.y) for point in pts]
-    if not ys or max(ys) - min(ys) > _PIN_TOL:
-        return False
-    y = sum(ys) / len(ys)
-    for comp in sheet.components:
-        if _role(comp.library_id) != "terminal":
-            if path_hits_obstacles(pts, [component_obstacle(sheet, catalog, comp)], skip_ends=True):
-                return False
-            continue
-        device = _device(catalog, comp)
-        if device is None:
-            continue
-        pin = _pin_named(device, "", "left")
-        if pin is None:
-            continue
-        _px, py = pin_world(comp, pin)
-        if abs(py - y) > _PIN_TOL and path_hits_obstacles(pts, [component_obstacle(sheet, catalog, comp)], skip_ends=True):
-            return False
-    return True
 
 
 def _stacked_notes(session: Session, sheet: Sheet) -> list[str]:

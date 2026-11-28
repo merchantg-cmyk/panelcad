@@ -31,9 +31,6 @@ class Point(BaseModel):
     x: float
     y: float
 
-    def as_tuple(self) -> tuple[float, float]:
-        return (self.x, self.y)
-
 
 class Page(BaseModel):
     model_config = ConfigDict(defer_build=True)

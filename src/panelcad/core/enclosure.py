@@ -243,12 +243,6 @@ def format_length(mm: float, units: str) -> str:
     return f"{mm:.0f} mm"
 
 
-def format_box(h_mm: float, w_mm: float, d_mm: float, units: str) -> str:
-    return (
-        f"{format_length(h_mm, units)} × {format_length(w_mm, units)} × {format_length(d_mm, units)}"
-    )
-
-
 def _merged_props(device: Device, component: Component | None) -> dict[str, Any]:
     props: dict[str, Any] = dict(device.properties or {})
     if component is not None:
@@ -753,12 +747,6 @@ def _is_contactor(part: SizedPart) -> bool:
     if _part_role(part) in _CONTACTOR_ROLES:
         return True
     return (part.category or "").lower().startswith("switching.contactor")
-
-
-def _is_overload(part: SizedPart) -> bool:
-    if _part_role(part) == "overload":
-        return True
-    return (part.category or "").lower().startswith("protection.overload")
 
 
 def _is_motor_cluster(part: SizedPart) -> bool:
@@ -1636,31 +1624,6 @@ def frame_on_box(
 def usable_inner_width(box: StandardEnclosure, options: SizingOptions) -> float:
     side = options.duct_face_mm if options.side_ducts else 0.0
     return max(80.0, box.panel_width_mm - 2.0 * options.wall_gutter_mm - 2.0 * side)
-
-
-def pick_enclosure(
-    library: EnclosureLibrary,
-    need_w: float,
-    need_h: float,
-    need_d: float,
-    options: SizingOptions,
-) -> tuple[StandardEnclosure | None, list[StandardEnclosure]]:
-    """Smallest catalog box whose usable back panel and depth cover the need."""
-
-    pool = _candidate_boxes(library, options)
-    fitting = [
-        box
-        for box in pool
-        if box.panel_width_mm + 1e-6 >= need_w
-        and box.panel_height_mm + 1e-6 >= need_h
-        and box.depth_mm + 1e-6 >= need_d
-    ]
-    if fitting:
-        return fitting[0], fitting
-    if pool:
-        fallback = max(pool, key=lambda b: (b.panel_width_mm * b.panel_height_mm, b.depth_mm))
-        return fallback, []
-    return None, []
 
 
 def heat_report(

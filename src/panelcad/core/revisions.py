@@ -284,12 +284,6 @@ def _near(a: Box, b: Box, gap: float) -> bool:
     )
 
 
-def merge_boxes(boxes: list[Box], gap: float = MERGE_GAP) -> list[Box]:
-    """Union boxes whose edges are within ``gap`` millimetres."""
-
-    return [box for box, _note in _merge_noted([(box, "") for box in boxes], gap)]
-
-
 def _merge_noted(items: list[tuple[Box, str]], gap: float = MERGE_GAP) -> list[tuple[Box, str]]:
     """Union nearby boxes. A note is kept only when every merged box has one."""
 

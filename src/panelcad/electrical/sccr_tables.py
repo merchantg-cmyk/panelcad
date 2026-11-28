@@ -257,13 +257,6 @@ CITATIONS: tuple[Citation, ...] = (
 )
 
 
-def citation_by_id(citation_id: str) -> Citation:
-    for item in CITATIONS:
-        if item.id == citation_id:
-            return item
-    raise KeyError(citation_id)
-
-
 def citation_markdown() -> str:
     """Citation table written next to the sample report pages."""
 
