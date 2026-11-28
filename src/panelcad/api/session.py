@@ -192,13 +192,12 @@ def _project_snapshot(session: "Session") -> tuple[bytes, str]:
 
     import shutil
     import tempfile
-    from panelcad.io.yaml_format import save_project
 
     folder = Path(tempfile.mkdtemp(prefix="panelcad-report-"))
     dest = folder / "project.pcad.yaml"
     source = str(session.path or "")
     try:
-        save_project(session.project, dest)
+        _lazy_get("save_project")(session.project, dest)
         return dest.read_bytes(), source
     finally:
         shutil.rmtree(folder, ignore_errors=True)
@@ -3274,9 +3273,7 @@ class Session(SessionTroubleshootMixin, SessionReconstructMixin, SessionPortsMix
                 _log_io("error", f"needs_info_library {_safe_io_error(exc)}")
             self._push_share_event(dest, previous)
             try:
-                from panelcad.io.yaml_format import save_project
-
-                save_project(self.project, dest)
+                _lazy_get("save_project")(self.project, dest)
             except Exception:
                 self._pop_share_event()
                 raise
@@ -8206,3 +8203,40 @@ def create_project(name: str) -> Session:
 
 def open_project(path: Path | str) -> Session:
     return Session.open(path)
+
+
+_LAZY_ATTRS: dict[str, tuple[str, str | None]] = {
+    "project_share": ("panelcad.io.share", None),
+    "load_project": ("panelcad.io.yaml_format", "load_project"),
+    "save_project": ("panelcad.io.yaml_format", "save_project"),
+    "wire_rows": ("panelcad.render.reports", "wire_rows"),
+    "write_csv": ("panelcad.render.reports", "write_csv"),
+    "parse_pin_ref": ("panelcad.render.sheet", "parse_pin_ref"),
+    "sheet_to_svg": ("panelcad.render.svg", "sheet_to_svg"),
+    "working_rect": ("panelcad.render.titleblock", "working_rect"),
+    "lift_off_title_block": ("panelcad.render.titleblock", "lift_off_title_block"),
+}
+
+
+def _lazy_get(name: str) -> Any:
+    val = globals().get(name)
+    if val is None:
+        val = __getattr__(name)
+    return val
+
+
+def __getattr__(name: str) -> Any:
+    spec = _LAZY_ATTRS.get(name)
+    if spec is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    mod_name, attr = spec
+    import importlib
+
+    mod = importlib.import_module(mod_name)
+    value = mod if attr is None else getattr(mod, attr)
+    globals()[name] = value
+    return value
+
+
+def __dir__() -> list[str]:
+    return sorted(set(globals()) | set(_LAZY_ATTRS))
