@@ -165,86 +165,89 @@ def ansi_drafting_issues(project: Project, catalog: Any) -> list[str]:
     from panelcad.core.xref import occupied_rung_indices, resolve_settings, xref_annotations, xref_style
     from panelcad.core.zones import nema_line_from_index
     from panelcad.render.contents import draw_sheet_body
+    from panelcad.render.label_avoid import share_resolved_labels
     from panelcad.render.titleblock import draw_sheet_frame
+    from panelcad.render.wire_labels import share_wire_marks
 
     pitch = float(resolve_settings(project).rung_pitch_mm)
     if abs(pitch - DEFAULT_RUNG_PITCH_MM) > 0.05:
         issues.append(f"rung pitch is {pitch} mm, not {DEFAULT_RUNG_PITCH_MM} mm (0.5 in)")
 
-    for index, sheet in enumerate(project.sheets):
-        name, orient = match_page_size(*sheet.page.dimensions())
-        if name != "custom" and (sheet.page.size.upper() != name or sheet.page.orientation != orient):
-            issues.append(
-                f"{sheet.id}: page is {sheet.page.size} {sheet.page.orientation}, "
-                f"measured sheet is {name} {orient}"
-            )
-        if name == "custom":
-            width, height = sheet.page.dimensions()
-            issues.append(f"{sheet.id}: {width:.1f}×{height:.1f} mm is not an ANSI or ISO sheet size")
-        if xref_style(project, sheet) != "nema":
-            issues.append(f"{sheet.id}: cross-reference style is not NEMA")
+    with share_resolved_labels(), share_wire_marks():
+        for index, sheet in enumerate(project.sheets):
+            name, orient = match_page_size(*sheet.page.dimensions())
+            if name != "custom" and (sheet.page.size.upper() != name or sheet.page.orientation != orient):
+                issues.append(
+                    f"{sheet.id}: page is {sheet.page.size} {sheet.page.orientation}, "
+                    f"measured sheet is {name} {orient}"
+                )
+            if name == "custom":
+                width, height = sheet.page.dimensions()
+                issues.append(f"{sheet.id}: {width:.1f}×{height:.1f} mm is not an ANSI or ISO sheet size")
+            if xref_style(project, sheet) != "nema":
+                issues.append(f"{sheet.id}: cross-reference style is not NEMA")
 
-        for comp in sheet.components:
-            lib = str(comp.library_id or "")
-            if any(bit in lib for bit in ("offpage", "connection.node", "needs_info", "notes")):
+            for comp in sheet.components:
+                lib = str(comp.library_id or "")
+                if any(bit in lib for bit in ("offpage", "connection.node", "needs_info", "notes")):
+                    continue
+                if jic_prefix(comp.id) and not lib.startswith("nema."):
+                    issues.append(f"{sheet.id}: {comp.id} is a JIC tag on {lib or 'no library part'}")
+
+            drawn_style = ""
+            if sheet.kind in {"schematic", "panel_layout", "door_layout", "terminal"}:
+                drawn_style = sheet_drawing_style(sheet, project)
+            if sheet.kind == "schematic":
+                for wire in sheet.wires:
+                    mark = wire.drawn_mark(ladder=drawn_style == "ladder")
+                    if wire.inferred and not str(mark).startswith(_UNREADABLE):
+                        issues.append(f"{sheet.id}: unreadable wire {wire.id} is drawn as {mark!r}")
+                    elif str(wire.number or "").strip() and not _wire_number_ok(str(wire.number)):
+                        issues.append(f"{sheet.id}: wire number {wire.number!r} is not a sheet/line, rail, or ?")
+
+            if sheet.kind not in {"schematic", "panel_layout", "door_layout", "terminal"}:
                 continue
-            if jic_prefix(comp.id) and not lib.startswith("nema."):
-                issues.append(f"{sheet.id}: {comp.id} is a JIC tag on {lib or 'no library part'}")
-
-        drawn_style = ""
-        if sheet.kind in {"schematic", "panel_layout", "door_layout", "terminal"}:
-            drawn_style = sheet_drawing_style(sheet, project)
-        if sheet.kind == "schematic":
-            for wire in sheet.wires:
-                mark = wire.drawn_mark(ladder=drawn_style == "ladder")
-                if wire.inferred and not str(mark).startswith(_UNREADABLE):
-                    issues.append(f"{sheet.id}: unreadable wire {wire.id} is drawn as {mark!r}")
-                elif str(wire.number or "").strip() and not _wire_number_ok(str(wire.number)):
-                    issues.append(f"{sheet.id}: wire number {wire.number!r} is not a sheet/line, rail, or ?")
-
-        if sheet.kind not in {"schematic", "panel_layout", "door_layout", "terminal"}:
-            continue
-        probe = _Probe()
-        try:
-            draw_sheet_frame(
-                probe,
-                project,
-                sheet,
-                sheet_index=index,
-                sheet_count=len(project.sheets),
-                catalog=catalog,
+            probe = _Probe()
+            try:
+                draw_sheet_frame(
+                    probe,
+                    project,
+                    sheet,
+                    sheet_index=index,
+                    sheet_count=len(project.sheets),
+                    catalog=catalog,
+                )
+                draw_sheet_body(
+                    probe,
+                    sheet,
+                    catalog,
+                    coil_style=coil or "circle",
+                    drawing_style=drawn_style,
+                    project=project,
+                    sheet_no=index + 1,
+                )
+            except KeyError as exc:
+                issues.append(f"{sheet.id}: sheet cannot be drawn ({exc})")
+                continue
+            issues.extend(
+                _painted(
+                    project,
+                    sheet,
+                    probe,
+                    index,
+                    pitch,
+                    catalog,
+                    occupied_rung_indices,
+                    nema_line_from_index,
+                    drawn_style=drawn_style,
+                )
             )
-            draw_sheet_body(
-                probe,
-                sheet,
-                catalog,
-                coil_style=coil or "circle",
-                drawing_style=drawn_style,
-                project=project,
-                sheet_no=index + 1,
-            )
-        except KeyError as exc:
-            issues.append(f"{sheet.id}: sheet cannot be drawn ({exc})")
-            continue
-        issues.extend(
-            _painted(
-                project,
-                sheet,
-                probe,
-                index,
-                pitch,
-                catalog,
-                occupied_rung_indices,
-                nema_line_from_index,
-                drawn_style=drawn_style,
-            )
-        )
-        if sheet.kind == "schematic":
-            for ann in xref_annotations(project, catalog, sheet):
-                if ann.style != "nema":
-                    issues.append(f"{sheet.id}: cross-reference on {ann.owner} uses {ann.style}")
-                if abs(float(ann.size) - XREF_SIZE) > 0.05:
-                    issues.append(f"{sheet.id}: cross-reference lettering is {ann.size} mm, not {XREF_SIZE} mm")
+            if sheet.kind == "schematic":
+                for ann in xref_annotations(project, catalog, sheet):
+                    if ann.style != "nema":
+                        issues.append(f"{sheet.id}: cross-reference on {ann.owner} uses {ann.style}")
+                    if abs(float(ann.size) - XREF_SIZE) > 0.05:
+                        issues.append(f"{sheet.id}: cross-reference lettering is {ann.size} mm, not {XREF_SIZE} mm")
 
     if style not in {"ladder", "schematic", "freeform"}:
         issues.append(f"drawing style {style or 'blank'} is not ladder, schematic, or freeform")

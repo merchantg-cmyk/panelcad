@@ -445,77 +445,80 @@ def elementary_layout_issues(session: Session, sheet: Sheet) -> list[str]:
     """
 
     from panelcad.core.ladder import is_ladder_sheet, rail_names
+    from panelcad.render.label_avoid import share_resolved_labels
     from panelcad.render.sheet_labels import place_device_tags
+    from panelcad.render.wire_labels import share_wire_marks
     from panelcad.render.wiring import route_sheet_wires
 
     ladder = is_ladder_sheet(sheet, session.project)
     if not ladder:
         return []
-    catalog = session.catalog
-    by_id = {c.id: c for c in sheet.components}
-    devices = {c.id: _device(catalog, c) for c in sheet.components}
-    rails = rail_names(sheet, session.project)
-    routes: dict[str, Any] | None
-    try:
-        routes = route_sheet_wires(sheet, catalog, project=session.project)
-    except Exception:  # noqa: BLE001
-        routes = None
-    raw_tags: dict[str, Any] | None
-    try:
-        raw_tags = place_device_tags(
-            sheet, catalog, ladder=ladder, project=session.project, sheet_no=1
-        )
-    except Exception:  # noqa: BLE001
-        raw_tags = None
+    with share_resolved_labels(), share_wire_marks():
+        catalog = session.catalog
+        by_id = {c.id: c for c in sheet.components}
+        devices = {c.id: _device(catalog, c) for c in sheet.components}
+        rails = rail_names(sheet, session.project)
+        routes: dict[str, Any] | None
+        try:
+            routes = route_sheet_wires(sheet, catalog, project=session.project)
+        except Exception:  # noqa: BLE001
+            routes = None
+        raw_tags: dict[str, Any] | None
+        try:
+            raw_tags = place_device_tags(
+                sheet, catalog, ladder=ladder, project=session.project, sheet_no=1
+            )
+        except Exception:  # noqa: BLE001
+            raw_tags = None
 
-    issues: list[str] = []
-    issues.extend(_off_rung(sheet, catalog, by_id=by_id, devices=devices))
-    issues.extend(
-        _bad_routes(
-            session,
-            sheet,
-            catalog,
-            routes=routes,
-            by_id=by_id,
-            devices=devices,
-            rails=rails,
+        issues: list[str] = []
+        issues.extend(_off_rung(sheet, catalog, by_id=by_id, devices=devices))
+        issues.extend(
+            _bad_routes(
+                session,
+                sheet,
+                catalog,
+                routes=routes,
+                by_id=by_id,
+                devices=devices,
+                rails=rails,
+            )
         )
-    )
-    issues.extend(_stacked_notes(session, sheet, ladder=ladder))
-    issues.extend(_body_problems(session, sheet, catalog, by_id=by_id, devices=devices))
-    issues.extend(
-        _device_tags_clear_bodies(
-            session,
-            sheet,
-            catalog,
-            ladder=ladder,
-            raw_tags=raw_tags,
-            by_id=by_id,
-            devices=devices,
+        issues.extend(_stacked_notes(session, sheet, ladder=ladder))
+        issues.extend(_body_problems(session, sheet, catalog, by_id=by_id, devices=devices))
+        issues.extend(
+            _device_tags_clear_bodies(
+                session,
+                sheet,
+                catalog,
+                ladder=ladder,
+                raw_tags=raw_tags,
+                by_id=by_id,
+                devices=devices,
+            )
         )
-    )
-    issues.extend(
-        _wires_cross_device_labels(
-            session,
-            sheet,
-            catalog,
-            ladder=ladder,
-            raw_tags=raw_tags,
-            routes=routes,
+        issues.extend(
+            _wires_cross_device_labels(
+                session,
+                sheet,
+                catalog,
+                ladder=ladder,
+                raw_tags=raw_tags,
+                routes=routes,
+            )
         )
-    )
-    issues.extend(_terminal_gate(session, sheet, catalog, devices=devices, raw_tags=raw_tags))
-    issues.extend(_loads_on_the_right(session, sheet, catalog, devices=devices))
-    issues.extend(_own_pin_wires(sheet, rails=rails))
-    issues.extend(_contacts_only_rungs(sheet, by_id=by_id))
-    issues.extend(_fuse_across_rails(sheet))
-    issues.extend(_fuse_dangling_pins(sheet, catalog, devices=devices))
-    issues.extend(_rail_without_a_load(sheet, by_id=by_id))
-    issues.extend(_rail_gaps(session, sheet, catalog, by_id=by_id, devices=devices, rails=rails))
-    issues.extend(_shorted_numbers(session, sheet, by_id=by_id, rails=rails))
-    issues.extend(_return_pin_shorts(session, sheet, rails=rails))
-    issues.extend(_transformer_control_rules(session, sheet, rails=rails))
-    return issues
+        issues.extend(_terminal_gate(session, sheet, catalog, devices=devices, raw_tags=raw_tags))
+        issues.extend(_loads_on_the_right(session, sheet, catalog, devices=devices))
+        issues.extend(_own_pin_wires(sheet, rails=rails))
+        issues.extend(_contacts_only_rungs(sheet, by_id=by_id))
+        issues.extend(_fuse_across_rails(sheet))
+        issues.extend(_fuse_dangling_pins(sheet, catalog, devices=devices))
+        issues.extend(_rail_without_a_load(sheet, by_id=by_id))
+        issues.extend(_rail_gaps(session, sheet, catalog, by_id=by_id, devices=devices, rails=rails))
+        issues.extend(_shorted_numbers(session, sheet, by_id=by_id, rails=rails))
+        issues.extend(_return_pin_shorts(session, sheet, rails=rails))
+        issues.extend(_transformer_control_rules(session, sheet, rails=rails))
+        return issues
 
 
 def _is_control_elementary(sheet: Sheet) -> bool:
