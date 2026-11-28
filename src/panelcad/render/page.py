@@ -18,8 +18,10 @@ from PySide6.QtGui import QColor, QPageLayout, QPageSize, QPagedPaintDevice, QPa
 from panelcad.core.models import Project, Sheet
 from panelcad.library.catalog import Catalog
 from panelcad.render.contents import draw_sheet_body
+from panelcad.render.label_avoid import share_resolved_labels
 from panelcad.render.qt_painter import QtPainter
 from panelcad.render.titleblock import draw_sheet_frame, share_title_nameplate
+from panelcad.render.wire_labels import share_wire_marks
 
 PAPER = QColor("#f7f4ea")  # on-screen sheet theme; print/PDF uses white
 PRINT_PAPER = QColor("#ffffff")
@@ -291,7 +293,7 @@ def paint_project_on_device(
         configure_full_page(device, w0, h0)
     painter = QPainter(device)
     try:
-        with share_title_nameplate():
+        with share_title_nameplate(), share_resolved_labels(), share_wire_marks():
             _paint_project_pages(
                 painter,
                 device,
@@ -323,6 +325,7 @@ def _paint_project_pages(
     fit_to_page: bool,
 ) -> None:
     total = sheet_count_override if sheet_count_override is not None else len(project.sheets)
+    sheet_index_map = {id(s): idx for idx, s in enumerate(project.sheets)}
     for i, sheet in enumerate(pages):
         width, height = sheet.page.dimensions()
         if i > 0:
@@ -342,8 +345,8 @@ def _paint_project_pages(
             # still carries margin x/y and may disagree with a locked preview page.
             page = paint_rect_mm(device, painter)
             fit_sheet_to_rect(painter, width, height, page)
-        if number_from_project and sheet in project.sheets:
-            idx = project.sheets.index(sheet)
+        if number_from_project and id(sheet) in sheet_index_map:
+            idx = sheet_index_map[id(sheet)]
         elif sheet_index_override is not None and len(pages) == 1:
             idx = sheet_index_override
         else:
