@@ -822,14 +822,6 @@ def test_prop_cleanup_harness_gap_ids_ordering_and_rollback(
     digit_wire=st.sampled_from(["O06", "O12", "I05", "S02"]),
 )
 @example(digit_wire="O06")
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "FOUND BUG: _fix_token returns device tag 'O06' instead of wire number '006' "
-        "because is_device_tag() short-circuits before digit-confusion translation; "
-        "minimal counterexample: digit_wire='O06'"
-    ),
-)
 def test_prop_fix_token_digit_confusion_becomes_wire(digit_wire: str) -> None:
     """BUG-069 (src/panelcad/importer/raster.py::_fix_token):
     Digit-confused OCR wire tokens like 'O06' must translate to numeric wire numbers ('006'),

@@ -487,15 +487,6 @@ def test_prop_drawn_ink_tags_and_wire_labels_clear_terminal_tags(
 # ===========================================================================
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "FOUND BUG: layout_elementary + _flip_aux_off_conductors places a flipped aux_no tag at "
-        "comp.y - 2.5 instead of ink_top - 2.5, failing elementary_layout_issues with "
-        "'device label CR2 is placed off its own symbol'; minimal counterexample: "
-        "2-rung NEMA ladder with aux_no contacts and seal_in=True"
-    ),
-)
 @example(
     spec={
         "standard": "NEMA/ANSI",
