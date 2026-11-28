@@ -2293,13 +2293,6 @@ def _end_tags(item: dict[str, Any]) -> set[str]:
     } - {""}
 
 
-def _lands_on(item: dict[str, Any], tag: str) -> bool:
-    if item.get("kind") not in {"return", "wire_number"}:
-        return False
-    ends = {str(item.get("from") or "").split(".")[0].upper(), str(item.get("to") or "").split(".")[0].upper()}
-    return tag in ends
-
-
 def _replacement_on_another_net(session: Session, unit: list[dict[str, Any]]) -> str:
     """A replacement number that already names some other net.
 
@@ -2825,13 +2818,6 @@ def _redraw(session: Session) -> None:
     for sheet in session.project.sheets:
         if getattr(sheet, "kind", "") == "schematic" and _is_control_elementary(sheet):
             layout_elementary(session, sheet)
-
-
-def _sheet_is_clean(session: Session) -> bool:
-    try:
-        return _issue(session)
-    except Exception:
-        return False
 
 
 def _apply(session: Session, accepted: list[dict[str, Any]]) -> list[dict[str, Any]]:

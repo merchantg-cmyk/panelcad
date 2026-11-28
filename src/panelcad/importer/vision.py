@@ -246,8 +246,6 @@ def backend_for(
     return ExternalVision()
 
 
-# Each detection the model returns. bbox is millimetres on the crop.
-DETECTION_KEYS = ("tag", "wire_number", "symbol_class", "bbox", "confidence")
 # Bump this when the prompt wording or the tool schema changes. Every tile trace records it.
 PROMPT_VERSION = "2026-11-06.1"
 

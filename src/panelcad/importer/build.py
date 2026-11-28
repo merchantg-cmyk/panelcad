@@ -205,35 +205,6 @@ def _apply_page_size(created: Any, sheet: dict[str, Any]) -> None:
         page.height_mm = height
 
 
-def link_wire_ends(devices: list[dict[str, Any]], wires: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Fill from_tag/to_tag from geometry when the crop did not name the ends."""
-
-    if len(devices) < 2:
-        return wires
-    edges = _mst(devices)
-    linked = []
-    for wire in wires:
-        item = dict(wire)
-        if item.get("from_tag") and item.get("to_tag"):
-            linked.append(item)
-            continue
-        if item.get("x") is None or not edges:
-            linked.append(item)
-            continue
-        best = None
-        best_d = 1e9
-        for a, b in edges:
-            dist = _seg_dist(float(item["x"]), float(item["y"]), a, b)
-            if dist < best_d:
-                best_d = dist
-                best = (a, b)
-        if best is not None and best_d <= 90.0:
-            item["from_tag"] = best[0]["tag"]
-            item["to_tag"] = best[1]["tag"]
-        linked.append(item)
-    return linked
-
-
 def _place_sheet(session: Session, sheet_id: str, sheet: dict[str, Any], report: dict[str, Any]) -> None:
     from panelcad.importer.raster import orient_ladder_devices
     from panelcad.library.panel import LayoutNotReadyError
@@ -867,81 +838,6 @@ def _connect_traced(
     return (f"{a}.{pa}", f"{b}.{pb}")
 
 
-def _connect(
-    session: Session,
-    sheet_id: str,
-    wire: dict[str, Any],
-    used: set[tuple[str, str]],
-) -> tuple[str, str] | None:
-    src = session.project.sheet(sheet_id)
-    a = str(wire.get("from_tag") or "")
-    b = str(wire.get("to_tag") or "")
-    if not a or not b or a == b:
-        return None
-    try:
-        comp_a = src.component(a)
-        comp_b = src.component(b)
-    except KeyError:
-        return None
-    pins_a = _pins(session, comp_a)
-    pins_b = _pins(session, comp_b)
-    preferred = []
-    if wire.get("from_pin") and wire.get("to_pin"):
-        preferred.append((str(wire["from_pin"]), str(wire["to_pin"])))
-    side_a = _facing(comp_a.x, comp_a.y, comp_b.x, comp_b.y)
-    side_b = _facing(comp_b.x, comp_b.y, comp_a.x, comp_a.y)
-    ordered_a = _order_pins(session, comp_a, pins_a, side_a)
-    ordered_b = _order_pins(session, comp_b, pins_b, side_b)
-    for pa in ordered_a:
-        for pb in ordered_b:
-            preferred.append((pa, pb))
-    for pa, pb in preferred:
-        key_a = (a, pa)
-        key_b = (b, pb)
-        if key_a in used or key_b in used:
-            continue
-        try:
-            _import_wire(
-                session,
-                f"{a}.{pa}",
-                f"{b}.{pb}",
-                net=str(wire.get("number") or ""),
-                number=str(wire.get("number") or ""),
-                sheet_id=sheet_id,
-            )
-        except Exception:  # noqa: BLE001
-            continue
-        used.add(key_a)
-        used.add(key_b)
-        return (f"{a}.{pa}", f"{b}.{pb}")
-    return None
-
-
-def _pins(session: Session, comp: Any) -> list[str]:
-    try:
-        device = session.catalog.get(comp.library_id)
-    except KeyError:
-        return []
-    return [pin.id for pin in device.pins]
-
-
-def _order_pins(session: Session, comp: Any, pins: list[str], side: str) -> list[str]:
-    try:
-        device = session.catalog.get(comp.library_id)
-    except KeyError:
-        return pins
-    by_id = {pin.id: pin for pin in device.pins}
-    facing = [pin for pin in pins if by_id.get(pin) and by_id[pin].side == side]
-    rest = [pin for pin in pins if pin not in facing]
-    return facing + rest
-
-
-def _facing(ax: float, ay: float, bx: float, by: float) -> str:
-    if abs(bx - ax) >= abs(by - ay):
-        return "right" if bx >= ax else "left"
-    return "bottom" if by >= ay else "top"
-
-
 def _apply_photo_targets(
     session: Session,
     stitched: dict[str, Any],
@@ -1288,11 +1184,6 @@ def _geometry_library(device: dict[str, Any]) -> str:
     if not incoming or device.get("guess"):
         return ""
     return incoming
-
-
-def _library_id_is_ground(library_id: str) -> bool:
-    lib = str(library_id or "").lower()
-    return "terminals.pe" in lib or ".pe_" in lib or lib.endswith(".pe")
 
 
 def _family_or_unknown(
@@ -3191,43 +3082,3 @@ def _stamp_open_stubs(session: Session, stitched: dict[str, Any]) -> None:
             else:
                 props.pop("print_open_stubs", None)
             comp.properties = props
-
-
-def _mst(devices: list[dict[str, Any]]) -> list[tuple[dict[str, Any], dict[str, Any]]]:
-    if len(devices) < 2:
-        return []
-    remaining = set(range(1, len(devices)))
-    tree = {0}
-    edges: list[tuple[dict[str, Any], dict[str, Any]]] = []
-    while remaining:
-        best_i = 0
-        best_j = next(iter(remaining))
-        best_d = 1e18
-        for i in tree:
-            for j in remaining:
-                dist = _dist(devices[i], devices[j])
-                if dist < best_d:
-                    best_d = dist
-                    best_i, best_j = i, j
-        edges.append((devices[best_i], devices[best_j]))
-        tree.add(best_j)
-        remaining.remove(best_j)
-    return edges
-
-
-def _dist(a: dict[str, Any], b: dict[str, Any]) -> float:
-    dx = float(a.get("x") or 0) - float(b.get("x") or 0)
-    dy = float(a.get("y") or 0) - float(b.get("y") or 0)
-    return dx * dx + dy * dy
-
-
-def _seg_dist(px: float, py: float, a: dict[str, Any], b: dict[str, Any]) -> float:
-    ax, ay = float(a.get("x") or 0), float(a.get("y") or 0)
-    bx, by = float(b.get("x") or 0), float(b.get("y") or 0)
-    dx, dy = bx - ax, by - ay
-    length = dx * dx + dy * dy
-    if length <= 1e-6:
-        return (px - ax) ** 2 + (py - ay) ** 2
-    t = max(0.0, min(1.0, ((px - ax) * dx + (py - ay) * dy) / length))
-    cx, cy = ax + t * dx, ay + t * dy
-    return ((px - cx) ** 2 + (py - cy) ** 2) ** 0.5

@@ -11,15 +11,12 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from panelcad.sharpen.from_print import FROM_PRINT_OPS
 from panelcad.sharpen.loop import DEFAULT_HOST, DEFAULT_MODEL, ModelClient, SharpenResult, run_sharpen
 from panelcad.sharpen.tasks import Task
 
 WEAK_NUM_CTX = 8192
 WEAK_TEXT_CHARS = 12_000
 SKILL_REPEAT = 10
-
-FROM_PRINT_SKILLS: tuple[str, ...] = FROM_PRINT_OPS
 
 
 def prompt_text_chars(messages: list[dict[str, str]]) -> int:

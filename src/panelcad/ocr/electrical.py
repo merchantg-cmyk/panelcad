@@ -775,10 +775,3 @@ def _font_files() -> list[Path]:
             found.append(path)
             seen.add(key)
     return found
-
-
-def clear_prototype_bank() -> None:
-    """Drop the cached prototypes. Tests use this when they need a fresh bank."""
-
-    global _BANK
-    _BANK = None
