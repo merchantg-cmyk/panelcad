@@ -91,13 +91,6 @@ class SessionReconstructMixin:
 
         return identify(self, photo_id, vision=vision, recordings=recordings)
 
-    def reconstruct_library_choices(self, query: str = "", *, limit: int = 8) -> list[dict[str, Any]]:
-        """Published parts for the missing-info editor. Does not change the project."""
-
-        from panelcad.reconstruct.feedback import library_choices
-
-        return library_choices(self, query, limit=limit)
-
     def reconstruct_apply_missing_info(
         self,
         item_id: str,
@@ -269,11 +262,6 @@ class SessionReconstructMixin:
             inferred=inferred,
             note=note,
         )
-
-    def reconstruct_synthesize_schematic(self, sheet_id: str | None = None) -> dict[str, Any]:
-        from panelcad.reconstruct.service import synthesize_reconstruct_schematic
-
-        return synthesize_reconstruct_schematic(self, sheet_id=sheet_id)
 
     def reconstruct_apply_to_print(self, sheet_id: str | None = None) -> dict[str, Any]:
         from panelcad.reconstruct.service import apply_to_print

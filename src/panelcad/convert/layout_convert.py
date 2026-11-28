@@ -12,7 +12,6 @@ from typing import Any
 from panelcad.convert.table import nema_alias_for, rail_pair_for, target_standard
 from panelcad.core.circuit_builder import _Part
 from panelcad.core.power_sheet import is_power_sheet
-from panelcad.core.refs import sheet_drawing_standard
 
 _AC_HOT = {"L1", "X1", "H1", "120", "120V", "120VAC"}
 _AC_RET = {"L2", "N", "X2", "H2", "NEUTRAL"}
@@ -1924,10 +1923,6 @@ def consolidate_control_sheets(session: Any, ctrl_sids: list[str]) -> dict[str, 
         "removed_sheets": removed_sids,
         "target_for_sheet": target_for_sheet,
     }
-
-
-def sheet_is_target(project: Any, sheet: Any, target: str) -> bool:
-    return sheet_drawing_standard(project, sheet) == target_standard(target)
 
 
 consolidate_multipage_iec = consolidate_control_sheets

@@ -58,7 +58,6 @@ class SheetBar(QWidget):
         self.closed_btn.clicked.connect(self._closed_menu)
         layout.addWidget(self.closed_btn)
         self._session: Session | None = None
-        self._on_switch: Callable[[str], None] | None = None
 
     def set_session(self, session: Session) -> None:
         self._session = session

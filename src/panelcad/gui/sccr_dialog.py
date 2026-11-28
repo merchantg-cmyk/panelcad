@@ -212,21 +212,3 @@ def _optional_float(text: str) -> float | None:
         return float(text)
     except ValueError:
         return None
-
-
-def grab_dialog(session: Session, path: Path | str) -> Path:
-    """Show the dialog offscreen and save a screenshot. Used by the report artifacts."""
-
-    from PySide6.QtWidgets import QApplication
-
-    if QApplication.instance() is None:
-        QApplication([])
-    dialog = SccrDialog(session)
-    dialog.show()
-    QApplication.processEvents()
-    image = dialog.grab()
-    dest = Path(path)
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    image.save(str(dest))
-    dialog.close()
-    return dest

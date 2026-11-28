@@ -282,10 +282,3 @@ def apply_sidecar(project: Any, project_path: Path) -> None:
             for wire in getattr(sheet, "wires", []) or []:
                 if wire.id == wire_id or (row.get("number") and wire.number == row.get("number") and wire.frm == row.get("from")):
                     wire.inferred = True
-
-
-def public_paths(store: Reconstruction) -> dict[str, Any]:
-    return {
-        "photos": [Photo.model_dump(item) if hasattr(item, "model_dump") else item for item in store.photos],
-        "prints": [PrintSource.model_dump(item) if hasattr(item, "model_dump") else item for item in store.prints],
-    }

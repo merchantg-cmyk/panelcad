@@ -17,8 +17,6 @@ from pydantic import BaseModel, Field
 # import the importer.
 REVIEW_CONFIDENCE_FLOOR = 0.6
 
-STOP_REASONS = ("missing_info", "low_confidence", "possible_missed_device")
-
 REASON_LABEL = {
     "missing_info": "Missing info",
     "low_confidence": "Low confidence",

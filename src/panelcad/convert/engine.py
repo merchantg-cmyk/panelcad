@@ -63,7 +63,6 @@ from panelcad.convert.table import (
 from panelcad.core.models import Project
 from panelcad.core.refs import resolve_ref_prefix, sheet_drawing_standard
 
-_BASE = re.compile(r"^([A-Za-z]+)(\d+)(.*)$")
 _VENDOR_NOTE = (
     "Leave the vendor symbol on the sheet, or pick a counterpart "
     "from the library and place it yourself."

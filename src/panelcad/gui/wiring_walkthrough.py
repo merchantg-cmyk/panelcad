@@ -51,7 +51,6 @@ class WiringWalkthroughPanel(QWidget):
         self.setObjectName("wiring-walkthrough-panel")
         self.session: Session | None = session
         self._syncing = False
-        self._schedule: WireByWireSchedule | None = None
 
         root = QVBoxLayout(self)
         root.setContentsMargins(6, 6, 6, 6)
@@ -159,12 +158,10 @@ class WiringWalkthroughPanel(QWidget):
                 mode = get_panel_wiring_mode(self.session)
                 step = get_walkthrough_step(self.session)
             except Exception:
-                self._schedule = None
                 self.wire_by_wire_table.setRowCount(0)
                 self.step_label.setText("No panel layout sheet")
                 return
 
-            self._schedule = sched
             idx = self.mode_combo.findData(mode)
             if idx >= 0:
                 self.mode_combo.setCurrentIndex(idx)

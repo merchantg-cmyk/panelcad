@@ -20,17 +20,6 @@ _MEASURED_DESC = re.compile(
     r"Measured envelope(?: \(unconfirmed, was (?P<was>[^)]+)\)| (?P<size>[\d.]+×[\d.]+×[\d.]+) mm)"
 )
 
-LAYOUT_PROP_KEYS = (
-    "reconstruct_item",
-    "reconstruct_photo",
-    "photo_region_x",
-    "photo_region_y",
-    "photo_region_w",
-    "photo_region_h",
-    "envelope_confirmed",
-    "dim_source",
-)
-
 # Person-confirmed envelope fields. ``assign_part`` writes the same names for a
 # SKU, so an envelope switch must keep these and drop every other assignment key.
 ENVELOPE_SIZE_KEYS = frozenset(
@@ -62,10 +51,6 @@ def assignment_keys_to_strip() -> frozenset[str]:
     from panelcad.library.parts import ASSIGNED_KEYS
 
     return frozenset(ASSIGNED_KEYS) - ENVELOPE_SIZE_KEYS
-
-
-def ready_items(store: Reconstruction) -> list[ObservedItem]:
-    return [item for item in store.items if item_is_layout_ready(item) and item.role == "part"]
 
 
 def measured_envelope_description(width: float, height: float, depth: float) -> str:
@@ -266,24 +251,6 @@ def apply_item_status_to_component(component: Any, item: ObservedItem) -> None:
     component.properties = {k: v for k, v in merged.items() if v not in ("", None)}
 
 
-def measured_face_mm(photo: Any) -> tuple[float, float] | None:
-    """Face width and height from the scale the tech marked. None if unscaled."""
-
-    metric = metric_scale(photo)
-    if metric is None or not metric.get("ready"):
-        return None
-    face_w = float(getattr(photo, "face_width_mm", 0) or 0)
-    face_h = float(getattr(photo, "face_height_mm", 0) or 0)
-    if face_w > 0 and face_h > 0:
-        return (face_w, face_h)
-    dest_w, dest_h = rectified_size(photo)
-    width = dest_w * float(metric["sx"])
-    height = dest_h * float(metric["sy"])
-    if width <= 0 or height <= 0:
-        return None
-    return (width, height)
-
-
 def din_rail_face_y(photo: Any) -> float | None:
     """Face Y of a marked 35 mm DIN rail, before the enclosure origin is added."""
 
@@ -376,20 +343,3 @@ def target_sheet_kind(role: str) -> str:
     if role in {"door_inside", "door_outside"}:
         return "door_layout"
     return "panel_layout"
-
-
-def component_is_reconstructed(comp: Any) -> bool:
-    props = getattr(comp, "properties", None) or {}
-    return bool(props.get("reconstruct_item") or props.get("reconstruct_photo"))
-
-
-def reconstructed_layout_ready(comp: Any, device: Any = None) -> bool:
-    """Same layout-ready rule as ``is_layout_ready(device, component)``."""
-
-    if device is None:
-        from panelcad.library.catalog import default_catalog
-
-        device = default_catalog().devices.get(str(getattr(comp, "library_id", "") or ""))
-    if device is None:
-        return False
-    return is_layout_ready(device, comp)

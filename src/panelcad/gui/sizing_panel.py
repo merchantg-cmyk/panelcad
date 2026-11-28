@@ -95,9 +95,6 @@ class SizingPanel(QWidget):
         self.report.setPlainText(str(result.get("report") or result.get("error") or ""))
         return result
 
-    def show_report(self, text: str) -> None:
-        self.report.setPlainText(text)
-
     def load_project(self, session: Any) -> None:
         """Fill the form from the first schematic motor and show its stored sizing."""
 

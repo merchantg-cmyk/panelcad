@@ -145,7 +145,3 @@ def same_netlist(
         end for _s, a, b, _n in norm for end in (a, b) if not _is_offpage_end(end)
     }
     return real_before == real_after
-
-
-def dump_rewrites(rows: list[dict[str, str]]) -> list[dict[str, Any]]:
-    return [dict(row) for row in rows]
