@@ -85,19 +85,20 @@ def _env_override(key: str) -> str:
     return value
 
 
+_SYSTEM_TESSERACT_PATHS = (
+    "/usr/bin/tesseract",
+    "/usr/local/bin/tesseract",
+    r"C:\Program Files\Tesseract-OCR\tesseract.exe",
+    r"C:\Program Files (x86)\Tesseract-OCR\tesseract.exe",
+)
+
+
 def _system_tesseract_candidates() -> list[str]:
     found: list[str] = []
     located = shutil.which("tesseract")
     if located:
         found.append(located)
-    found.extend(
-        [
-            "/usr/bin/tesseract",
-            "/usr/local/bin/tesseract",
-            r"C:\Program Files\Tesseract-OCR\tesseract.exe",
-            r"C:\Program Files (x86)\Tesseract-OCR\tesseract.exe",
-        ]
-    )
+    found.extend(_SYSTEM_TESSERACT_PATHS)
     return found
 
 
@@ -108,27 +109,48 @@ def _existing(path: str) -> str:
     return ""
 
 
+def _which_tesseract_cached() -> str:
+    path_env = os.environ.get("PATH", "")
+    dir_mtimes: list[tuple[str, int]] = []
+    for entry in path_env.split(os.pathsep):
+        if not entry:
+            continue
+        try:
+            dir_mtimes.append((entry, int(os.stat(entry).st_mtime_ns)))
+        except OSError:
+            dir_mtimes.append((entry, 0))
+    key = (path_env, tuple(dir_mtimes))
+    if key in _WHICH_CACHE:
+        cached = _WHICH_CACHE[key]
+        if not cached or Path(cached).is_file():
+            return cached
+    located = shutil.which("tesseract") or ""
+    if len(_WHICH_CACHE) >= 32:
+        _WHICH_CACHE.clear()
+    _WHICH_CACHE[key] = located
+    return located
+
+
 def find_tesseract() -> str:
     """Tesseract binary, or empty when none of the lookup steps finds a file."""
 
-    if _can_use_find_cache():
-        key = (
-            os.environ.get("PATH", ""),
-            os.environ.get("TESSERACT_CMD", ""),
-            os.environ.get("PANELCAD_TESSERACT", ""),
-            os.environ.get("TESSDATA_PREFIX", ""),
-            str(_INSTALL_ROOT),
-        )
-        if key in _FIND_CACHE:
-            cached = _FIND_CACHE[key]
-            if not cached or Path(cached).is_file():
-                return cached
-        found = _find_tesseract_uncached()
-        if len(_FIND_CACHE) > 32:
-            _FIND_CACHE.clear()
-        _FIND_CACHE[key] = found
-        return found
-    return _find_tesseract_uncached()
+    if not _can_use_find_cache():
+        return _find_tesseract_uncached()
+    for key in ("TESSERACT_CMD", "PANELCAD_TESSERACT"):
+        found = _existing(_env_override(key))
+        if found:
+            return found
+    bundled = bundled_executable()
+    if bundled is not None:
+        return str(bundled)
+    located = _existing(_which_tesseract_cached())
+    if located:
+        return located
+    for candidate in _SYSTEM_TESSERACT_PATHS:
+        found = _existing(candidate)
+        if found:
+            return found
+    return ""
 
 
 def _find_tesseract_uncached() -> str:
@@ -153,10 +175,11 @@ _ORIG_OS_ISFILE = os.path.isfile
 _ORIG_OS_ISDIR = os.path.isdir
 _ORIG_OS_EXISTS = os.path.exists
 _ORIG_INSTALL_ROOT = install_root
+_ORIG_BUNDLED_RUNTIME_DIR = bundled_runtime_dir
 _ORIG_BUNDLED_EXECUTABLE = bundled_executable
 _ORIG_EXISTING = _existing
 _ORIG_SYSTEM_TESSERACT_CANDIDATES = _system_tesseract_candidates
-_FIND_CACHE: dict[tuple[str, ...], str] = {}
+_WHICH_CACHE: dict[tuple[str, tuple[tuple[str, int], ...]], str] = {}
 
 
 def _can_use_find_cache() -> bool:
@@ -168,6 +191,7 @@ def _can_use_find_cache() -> bool:
         and os.path.isdir is _ORIG_OS_ISDIR
         and os.path.exists is _ORIG_OS_EXISTS
         and install_root is _ORIG_INSTALL_ROOT
+        and bundled_runtime_dir is _ORIG_BUNDLED_RUNTIME_DIR
         and bundled_executable is _ORIG_BUNDLED_EXECUTABLE
         and _existing is _ORIG_EXISTING
         and _system_tesseract_candidates is _ORIG_SYSTEM_TESSERACT_CANDIDATES

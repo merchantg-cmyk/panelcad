@@ -46,6 +46,22 @@ def _complete(root: Path) -> bool:
     return True
 
 
+_DEFAULT_ROOT_CACHE: tuple[str, Path | None] | None = None
+
+
+def _default_models_root() -> Path | None:
+    global _DEFAULT_ROOT_CACHE
+    raw = str(__file__)
+    cached = _DEFAULT_ROOT_CACHE
+    if cached is not None and cached[0] == raw:
+        return cached[1]
+    here = Path(raw).resolve()
+    # src/panelcad/ocr/weights.py -> checkout or %USERPROFILE%\\PanelCAD
+    root = here.parents[3] / "resources" / "ocr" / "electrical" / "models" if len(here.parents) > 3 else None
+    _DEFAULT_ROOT_CACHE = (raw, root)
+    return root
+
+
 def candidate_roots() -> list[Path]:
     """Override first. Otherwise the models shipped next to this install.
 
@@ -56,43 +72,15 @@ def candidate_roots() -> list[Path]:
     override = os.environ.get("PANELCAD_OCR_MODELS", "").strip()
     if override:
         return [Path(override)]
-    here = Path(__file__).resolve()
-    # src/panelcad/ocr/weights.py -> checkout or %USERPROFILE%\\PanelCAD
-    if len(here.parents) > 3:
-        return [here.parents[3] / "resources" / "ocr" / "electrical" / "models"]
-    return []
-
-
-_ORIG_IS_DIR = Path.is_dir
-_ORIG_IS_FILE = Path.is_file
-_ORIG_CANDIDATE_ROOTS = candidate_roots
-_ORIG_COMPLETE = _complete
-_MODEL_ROOT_CACHE: dict[tuple[str, str], Path | None] = {}
+    root = _default_models_root()
+    return [root] if root is not None else []
 
 
 def model_root() -> Path | None:
-    override = os.environ.get("PANELCAD_OCR_MODELS", "").strip()
-    can_cache = (
-        Path.is_dir is _ORIG_IS_DIR
-        and Path.is_file is _ORIG_IS_FILE
-        and candidate_roots is _ORIG_CANDIDATE_ROOTS
-        and _complete is _ORIG_COMPLETE
-    )
-    key = (override, str(Path(__file__).resolve()))
-    if can_cache and key in _MODEL_ROOT_CACHE:
-        cached = _MODEL_ROOT_CACHE[key]
-        if cached is not None or not override:
-            return cached
-    found: Path | None = None
     for root in candidate_roots():
         if _complete(root):
-            found = root
-            break
-    if can_cache and (found is not None or not override):
-        if len(_MODEL_ROOT_CACHE) > 32:
-            _MODEL_ROOT_CACHE.clear()
-        _MODEL_ROOT_CACHE[key] = found
-    return found
+            return root
+    return None
 
 
 def model_directory(model_name: str) -> Path | None:

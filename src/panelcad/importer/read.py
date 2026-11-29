@@ -664,7 +664,20 @@ _CONTACT_CATEGORIES = (
 )
 
 
-_PREFIX_CONTACTS_CACHE: dict[int, tuple[weakref.ref[Any], int, dict[str, bool]]] = {}
+_PREFIX_CONTACTS_CACHE: dict[int, tuple[weakref.ref[Any], Any, dict[str, bool]]] = {}
+_PREFIX_CONTACTS_CACHE_MAX = 64
+
+
+def _devices_cache_stamp(devices: Any) -> Any:
+    if devices is None:
+        return None
+    version = getattr(devices, "_version", None)
+    if version is not None:
+        return ("v", version, len(devices))
+    try:
+        return ("i", tuple((k, id(v)) for k, v in devices.items()))
+    except Exception:  # noqa: BLE001
+        return ("n", len(devices))
 
 
 def _build_prefix_contacts_map(catalog: Any) -> dict[str, bool]:
@@ -695,22 +708,24 @@ def _prefix_owns_contacts(prefix: str, catalog: Any) -> bool | None:
 
     cat_id = id(catalog)
     devices = getattr(catalog, "devices", None)
-    dev_count = len(devices) if devices is not None else -1
+    stamp = _devices_cache_stamp(devices)
     entry = _PREFIX_CONTACTS_CACHE.get(cat_id)
     if entry is not None:
-        ref, cached_count, prefix_map = entry
-        if ref() is catalog and cached_count == dev_count:
+        ref, cached_stamp, prefix_map = entry
+        if ref() is catalog and cached_stamp == stamp:
             return prefix_map.get(prefix)
     prefix_map = _build_prefix_contacts_map(catalog)
     try:
         ref = weakref.ref(catalog)
     except TypeError:
         return prefix_map.get(prefix)
-    if len(_PREFIX_CONTACTS_CACHE) > 64:
+    if len(_PREFIX_CONTACTS_CACHE) >= _PREFIX_CONTACTS_CACHE_MAX:
         dead = [key for key, (old_ref, _, _) in _PREFIX_CONTACTS_CACHE.items() if old_ref() is None]
         for key in dead:
             _PREFIX_CONTACTS_CACHE.pop(key, None)
-    _PREFIX_CONTACTS_CACHE[cat_id] = (ref, dev_count, prefix_map)
+        while len(_PREFIX_CONTACTS_CACHE) >= _PREFIX_CONTACTS_CACHE_MAX:
+            _PREFIX_CONTACTS_CACHE.pop(next(iter(_PREFIX_CONTACTS_CACHE)))
+    _PREFIX_CONTACTS_CACHE[cat_id] = (ref, stamp, prefix_map)
     return prefix_map.get(prefix)
 
 
