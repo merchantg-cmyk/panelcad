@@ -267,13 +267,21 @@ def read_pixels(
     # A one-pixel template only hits when the grid lands on the stroke. Dilate
     # the ink so a match within the stroke width still counts.
     match_ink = cv2.dilate(binary, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3)))
-    try:
-        devices = [
-            _match_symbol(tok, match_ink, ppm, rgb.shape, catalog, standard, height_mm=height_mm)
-            for tok in labeled["tags"]
-        ]
-    finally:
-        _clear_score_cache()
+    score_cache: dict[tuple[tuple[int, ...], bytes], np.ndarray] = {}
+    devices = [
+        _match_symbol(
+            tok,
+            match_ink,
+            ppm,
+            rgb.shape,
+            catalog,
+            standard,
+            height_mm=height_mm,
+            score_cache=score_cache,
+        )
+        for tok in labeled["tags"]
+    ]
+    del score_cache
     if not is_layout and not ocr_error:
         devices.extend(_coils_from_ink(gray, binary, devices, ppm, catalog, standard, match_ink=match_ink))
         devices.extend(_fuses_from_ink(gray, match_ink, devices, ppm, catalog, standard))
@@ -1752,6 +1760,7 @@ def _match_symbol(
     standard: str,
     *,
     height_mm: float = 0.0,
+    score_cache: dict[tuple[tuple[int, ...], bytes], np.ndarray] | None = None,
 ) -> dict[str, Any]:
     tag = str(token["text"])
     candidates = _candidates(catalog, tag_prefix(tag), standard, tag)
@@ -1760,7 +1769,9 @@ def _match_symbol(
     best: tuple[float, Any, float, float] | None = None
     scores: list[tuple[float, Any]] = []
     for device in candidates[:12]:
-        score, ox, oy = _search_template(binary, device, ppm, shape, left, base_y)
+        score, ox, oy = _search_template(
+            binary, device, ppm, shape, left, base_y, score_cache=score_cache
+        )
         scores.append((score, device))
         if best is None or score > best[0]:
             best = (score, device, ox, oy)
@@ -1910,6 +1921,7 @@ def _search_template(
     x_span: tuple[float, float] = (-8.0, 14.0),
     y_span: tuple[float, float] = (-6.0, 18.0),
     cover_origin: bool = False,
+    score_cache: dict[tuple[tuple[int, ...], bytes], np.ndarray] | None = None,
 ) -> tuple[float, float, float]:
     # A caption sits above the body or under it. The default window is the OCR
     # tag, which is not the symbol origin. Open it by the body size so the
@@ -1928,18 +1940,21 @@ def _search_template(
     best_score = 0.0
     best_xy = (left, base_y)
     for tmpl in templates:
-        score, ox, oy = _score_template(binary, tmpl, ppm, left, base_y, x_span, y_span, cover_origin)
+        score, ox, oy = _score_template(
+            binary,
+            tmpl,
+            ppm,
+            left,
+            base_y,
+            x_span,
+            y_span,
+            cover_origin,
+            score_cache=score_cache,
+        )
         if score > best_score:
             best_score = score
             best_xy = (ox, oy)
     return best_score, best_xy[0], best_xy[1]
-
-
-_SCORE_RESP_CACHE: dict[int, tuple[Any, dict[tuple[tuple[int, ...], bytes], np.ndarray]]] = {}
-
-
-def _clear_score_cache() -> None:
-    _SCORE_RESP_CACHE.clear()
 
 
 def _score_template(
@@ -1951,6 +1966,8 @@ def _score_template(
     x_span: tuple[float, float],
     y_span: tuple[float, float],
     cover_origin: bool,
+    *,
+    score_cache: dict[tuple[tuple[int, ...], bytes], np.ndarray] | None = None,
 ) -> tuple[float, float, float]:
     if tmpl is None:
         return 0.0, left, base_y
@@ -1959,23 +1976,20 @@ def _score_template(
     total = int(np.count_nonzero(tmpl))
     if total < 8 or page_h < th or page_w < tw:
         return 0.0, left, base_y
-    b_id = id(binary)
-    entry = _SCORE_RESP_CACHE.get(b_id)
-    if entry is None or entry[0] is not binary:
-        _SCORE_RESP_CACHE.clear()
-        entry = (binary, {})
-        _SCORE_RESP_CACHE[b_id] = entry
-    resp_map = entry[1]
-    t_key = (tmpl.shape, tmpl.tobytes())
-    response = resp_map.get(t_key)
-    if response is None:
-        # A 1.5 mm lattice steps over the peak. One pixel shift changes the fraction
-        # from a sure hit to a miss, so the window is scored at every pixel.
-        # Caching full-frame responses per (binary, tmpl) preserves exact FFT tie-breaking.
+    # A 1.5 mm lattice steps over the peak. One pixel shift changes the fraction
+    # from a sure hit to a miss, so the window is scored at every pixel.
+    # Callers that scan many tags on one immutable page image pass a local
+    # per-call score_cache to reuse full-frame responses with exact FFT tie-breaking.
+    if score_cache is not None:
+        t_key = (tmpl.shape, tmpl.tobytes())
+        response = score_cache.get(t_key)
+        if response is None:
+            response = cv2.matchTemplate(binary, tmpl, cv2.TM_CCORR)
+            if len(score_cache) >= 64:
+                score_cache.clear()
+            score_cache[t_key] = response
+    else:
         response = cv2.matchTemplate(binary, tmpl, cv2.TM_CCORR)
-        if len(resp_map) > 64:
-            resp_map.clear()
-        resp_map[t_key] = response
     x0 = max(0, int(round((left + x_span[0]) * ppm)))
     x1 = min(response.shape[1], int(round((left + x_span[1]) * ppm)))
     y0 = max(0, int(round((base_y + y_span[0]) * ppm)))
@@ -1998,12 +2012,59 @@ def _score_template(
 _TEMPLATE_CACHE: dict[tuple[Any, ...], np.ndarray | None] = {}
 
 
+def _prim_template_sig(prim: Any) -> Any:
+    if isinstance(prim, dict):
+        return tuple(sorted((str(k), repr(v)) for k, v in prim.items()))
+    pts = getattr(prim, "points", None)
+    pts_t = tuple(tuple(pt) if isinstance(pt, (list, tuple)) else pt for pt in pts) if pts else ()
+    return (
+        getattr(prim, "type", ""),
+        getattr(prim, "x", 0.0),
+        getattr(prim, "y", 0.0),
+        getattr(prim, "w", 0.0),
+        getattr(prim, "h", 0.0),
+        getattr(prim, "x2", 0.0),
+        getattr(prim, "y2", 0.0),
+        getattr(prim, "r", 0.0),
+        getattr(prim, "start", 0.0),
+        getattr(prim, "sweep", 0.0),
+        pts_t,
+        getattr(prim, "text", ""),
+        getattr(prim, "size", 0.0),
+        getattr(prim, "fill", False),
+    )
+
+
 def _template_cache_key(device: Any, ppm: float, style: str) -> tuple[Any, ...]:
     lib_id = str(getattr(device, "library_id", "") or "")
     sw = float(getattr(device, "schematic_width", 0) or 0)
     sh = float(getattr(device, "schematic_height", 0) or 0)
-    n_prims = len(getattr(device, "primitives", ()) or ())
-    return (lib_id, round(float(ppm), 4), style, sw, sh, n_prims)
+    prims = tuple(_prim_template_sig(p) for p in (getattr(device, "primitives", ()) or ()))
+    pins = tuple(
+        (
+            getattr(p, "id", ""),
+            getattr(p, "x", 0.0),
+            getattr(p, "y", 0.0),
+            getattr(p, "side", ""),
+            getattr(p, "label", ""),
+        )
+        for p in (getattr(device, "pins", ()) or ())
+    )
+    props = getattr(device, "properties", None)
+    props_t = tuple(sorted((str(k), repr(v)) for k, v in props.items())) if isinstance(props, dict) and props else ()
+    return (
+        lib_id,
+        float(ppm),
+        style,
+        sw,
+        sh,
+        str(getattr(device, "category", "") or ""),
+        str(getattr(device, "block_kind", "") or ""),
+        str(getattr(device, "standard", "") or ""),
+        pins,
+        prims,
+        props_t,
+    )
 
 
 def _active_ink_bbox(img: np.ndarray) -> tuple[int, int, int, int] | None:
@@ -3356,6 +3417,7 @@ def align_vision_devices(
     ppm = rgb.shape[1] / width_mm
     gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
     binary = cv2.dilate(_ink(gray), cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3)))
+    score_cache: dict[tuple[tuple[int, ...], bytes], np.ndarray] = {}
     aligned: list[dict[str, Any]] = []
     for device in devices:
         item = dict(device)
@@ -3370,7 +3432,7 @@ def align_vision_devices(
             item["type"] = pixel.get("type") or item.get("type") or item.get("symbol") or ""
             aligned.append(item)
             continue
-        snapped = _snap_tag_to_ink(item, binary, ppm, catalog, standard)
+        snapped = _snap_tag_to_ink(item, binary, ppm, catalog, standard, score_cache=score_cache)
         if snapped is not None:
             item.update(snapped)
         aligned.append(item)
@@ -3400,6 +3462,8 @@ def _snap_tag_to_ink(
     ppm: float,
     catalog: Any,
     standard: str,
+    *,
+    score_cache: dict[tuple[tuple[int, ...], bytes], np.ndarray] | None = None,
 ) -> dict[str, Any] | None:
     tag = str(device.get("tag") or "")
     candidates = _candidates(catalog, tag_prefix(tag), standard, tag)
@@ -3427,6 +3491,7 @@ def _snap_tag_to_ink(
             x_span=(-16.0, 16.0),
             y_span=(-16.0, 16.0),
             cover_origin=True,
+            score_cache=score_cache,
         )
         total = ink_count.get(part.library_id)
         if total is None:
