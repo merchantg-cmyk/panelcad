@@ -538,6 +538,7 @@ class SymbolSet:
     softstarter: str
     motor_6lead: str
     transformer: str
+    secondary_fuse: str
     pins: PinScheme
 
     def contactor(self, rating_kw: float) -> str:
@@ -587,6 +588,7 @@ IEC_SYMBOLS = SymbolSet(
     softstarter="iec.drives.softstarter",
     motor_6lead="iec.loads.motor_3ph_6lead",
     transformer="iec.power.control_transformer",
+    secondary_fuse="iec.protection.fuse_10a",
     pins=IEC_PINS,
 )
 
@@ -616,6 +618,7 @@ NEMA_SYMBOLS = SymbolSet(
     softstarter="nema.drives.softstarter",
     motor_6lead="nema.loads.motor_3ph_6lead",
     transformer="nema.power.control_transformer",
+    secondary_fuse="nema.protection.fuse_10a",
     pins=NEMA_PINS,
 )
 
@@ -1291,8 +1294,10 @@ def _share_panel_controls(
             standin = _standin(existing, role)
             extra["supply_part"] = standin
             extra["shared_supply"] = standin.ref
-            parts[:] = [part for part in parts if part.role not in {"psu", "transformer"}]
-            _strip_rung_roles(extra, {"psu", "transformer"})
+            parts[:] = [
+                part for part in parts if part.role not in {"psu", "transformer", "secondary_fuse"}
+            ]
+            _strip_rung_roles(extra, {"psu", "transformer", "secondary_fuse"})
             ctrl = extra.get("control_voltage")
             wanted = "transformer" if ctrl is not None and float(ctrl) >= 100 else "psu"
             if role != wanted and ctrl is not None:

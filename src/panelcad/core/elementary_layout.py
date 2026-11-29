@@ -177,7 +177,7 @@ def _taken_ends(wires: list[Any], skip: str) -> set[str]:
 
 def _power_device(comp: Component) -> bool:
     lib = str(comp.library_id or "").lower()
-    return "fuse" in lib or "transformer" in lib
+    return "fuse" in lib or "transformer" in lib or "psu" in lib or "power_supply" in lib
 
 
 def _facing_pin(catalog: Catalog, comp: Component, side: str) -> str:
@@ -565,7 +565,7 @@ def _rungs(sheet, by_id, devices, adj, placed) -> list[tuple[list[str], list[tup
     for comp in by_id.values():
         # Off-page arrows and fuses are parked with the power block — never their
         # own control rungs (that shoved CR1/M1-23 onto the title).
-        if comp.id in claimed or _role(comp.library_id) in {"terminal", "transformer", "fuse", "offpage"}:
+        if comp.id in claimed or _role(comp.library_id) in {"terminal", "transformer", "psu", "fuse", "offpage"}:
             continue
         nodes = _reachable(comp.id, by_id, adj, claimed)
         groups.append((comp.id, nodes))
@@ -586,7 +586,7 @@ def _reachable(origin: str, by_id, adj, claimed: set[str]) -> set[str]:
         for nbr in adj.get(node, ()):
             if nbr in seen or nbr in claimed:
                 continue
-            if _role(by_id[nbr].library_id) in {"terminal", "transformer", "output"} and nbr != origin:
+            if _role(by_id[nbr].library_id) in {"terminal", "transformer", "psu", "output"} and nbr != origin:
                 continue
             seen.add(nbr)
             stack.append(nbr)
@@ -1653,6 +1653,8 @@ def _role(library_id: str) -> str:
     lib = library_id.lower()
     if "control_transformer" in lib or (".transformer" in lib) or lib.endswith("transformer"):
         return "transformer"
+    if "psu" in lib or "power_supply" in lib or ".power.supply" in lib:
+        return "psu"
     if "fuse" in lib:
         return "fuse"
     if "terminal" in lib:
@@ -1720,7 +1722,7 @@ def _off_rung(sheet: Sheet, catalog: Catalog) -> list[str]:
             continue
         a_role = _role(by_id[a_ref].library_id)
         b_role = _role(by_id[b_ref].library_id)
-        if "transformer" in {a_role, b_role} or "fuse" in {a_role, b_role}:
+        if "transformer" in {a_role, b_role} or "psu" in {a_role, b_role} or "fuse" in {a_role, b_role}:
             continue
         if "terminal" in {a_role, b_role}:
             continue
@@ -1765,7 +1767,7 @@ def _bad_routes(session: Session, sheet: Sheet, catalog: Catalog) -> list[str]:
             comp = next((item for item in sheet.components if item.id == ref), None)
             if comp is not None:
                 ends.add(_role(comp.library_id))
-        roles[wire.id] = "power" if ends & {"transformer", "fuse"} else "terminal" if "terminal" in ends else "control"
+        roles[wire.id] = "power" if ends & {"transformer", "psu", "fuse"} else "terminal" if "terminal" in ends else "control"
     for wire in sheet.wires:
         pts = routes.get(wire.id) or []
         kind = roles.get(wire.id, "control")
@@ -2566,7 +2568,7 @@ def _rail_without_a_load(sheet: Sheet) -> list[str]:
         lib = comp.library_id.lower()
         role = _role(lib)
         # An off-page is the rest of the rung. It is not a bare rail tie.
-        return role in {"output", "terminal", "transformer", "offpage"} or "ol_contact" in lib
+        return role in {"output", "terminal", "transformer", "psu", "offpage"} or "ol_contact" in lib
 
     def reaches_load(start: str) -> bool:
         seen = {start}
@@ -2645,7 +2647,7 @@ def _contacts_only_rungs(sheet: Sheet) -> list[str]:
             return True
         lib = comp.library_id.lower()
         role = _role(lib)
-        return role in {"output", "terminal", "transformer", "fuse"} or "ol_contact" in lib
+        return role in {"output", "terminal", "transformer", "psu", "fuse"} or "ol_contact" in lib
 
     found: list[tuple[str, ...]] = []
     seen: set[tuple[str, ...]] = set()
@@ -2804,7 +2806,7 @@ def _rail_gaps(session: Session, sheet: Sheet, catalog: Catalog) -> list[str]:
         if device is None:
             continue
         role = _role(comp.library_id)
-        if role in {"transformer", "offpage"}:
+        if role in {"transformer", "psu", "offpage"}:
             continue
         left_pins = [pin for pin in device.pins if str(pin.side) == "left"]
         right_pins = [pin for pin in device.pins if str(pin.side) == "right"]

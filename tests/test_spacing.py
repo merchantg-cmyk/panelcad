@@ -364,6 +364,8 @@ def test_title_block_parts_are_not_listed_again_as_over_dense():
 
     path = Path(__file__).resolve().parents[1] / "examples" / "dol_starter.pcad.yaml"
     session = Session.open(path)
+    # Place M1 onto the title block to exercise deduplication against page_over_dense.
+    session.move("M1", 42.5, 210.0, sheet_id="power")
     row = session.page_density("power")["sheets"][0]
     assert "M1" not in row["outside"]
     assert row["severity"] != "error"

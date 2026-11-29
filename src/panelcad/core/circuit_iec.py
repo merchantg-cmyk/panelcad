@@ -89,6 +89,16 @@ def _place_supply(session: Any, sheet_id: str, parts: list[_Part]) -> None:
     supply.x = wx + (30.0 if has_primary else 8.0)
     # Clear of the L+ rail. The tag sits above the body.
     supply.y = wy + 26.0
+    sec_fuse = next((p for p in parts if p.role == "secondary_fuse"), None)
+    if sec_fuse is not None:
+        sec_fuse.rotation = 0
+        sec_fuse.scale = 1.0
+        fu_dev = _dev(session, sec_fuse)
+        sw = float(device.schematic_width)
+        x1_pin = next((p for p in device.pins if p.id == "X1"), device.pins[0])
+        fu_in = next((p for p in fu_dev.pins if p.id == (sec_fuse.align_pin or "1")), fu_dev.pins[0])
+        sec_fuse.x = supply.x + sw + 10.0
+        sec_fuse.y = supply.y + float(x1_pin.y) - float(fu_in.y)
 
 
 def _dev(session: Any, part: _Part):
@@ -236,7 +246,7 @@ def _layout_columns(
     right_limit = wx + ww - 14.0
     occupied: list[tuple[float, float, float, float]] = []
     for part in parts:
-        if part.role in {"psu", "transformer"}:
+        if part.role in {"psu", "transformer", "secondary_fuse"}:
             occupied.append(_box(session, part))
     placed: set[int] = set()
     # Leave a gutter so an Auto contact can sit left of the first column.
@@ -248,7 +258,7 @@ def _layout_columns(
             placed.add(id(part))
 
     for rung in rungs:
-        contacts = [p for p in (rung.get("contacts") or []) if p.role not in {"psu", "transformer"}]
+        contacts = [p for p in (rung.get("contacts") or []) if p.role not in {"psu", "transformer", "secondary_fuse"}]
         fresh = [p for p in contacts if id(p) not in placed]
         output = rung.get("output")
         seal = rung.get("seal")

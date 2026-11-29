@@ -58,7 +58,7 @@ sheets:
   - id: M1
     library_id: iec.loads.motor_3ph
     x: 42.5
-    y: 210.0
+    y: 205.0
     rotation: 0
     mirror: false
     properties: {}
@@ -171,8 +171,8 @@ sheets:
       address: 192.168.1.11
   - id: H2
     library_id: iec.operators.pilot_light
-    x: 220.0
-    y: 40.0
+    x: 295.0
+    y: 30.0
     rotation: 0
     mirror: false
     properties: {}
@@ -233,7 +233,7 @@ sheets:
       station: '1'
   - id: U1
     library_id: adc.durapulse.gs21_20p5
-    x: 280.0
+    x: 296.0
     y: 76.0
     rotation: 0
     mirror: false

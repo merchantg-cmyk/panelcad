@@ -745,25 +745,21 @@ def test_ce_routed_wires_strictly_orthogonal():
         assert abs(a.x - b.x) <= 1e-3 or abs(a.y - b.y) <= 1e-3
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="COUNTEREXAMPLE on 8ee58c0: build_motor_circuit 120V wires T1.X1 straight to X1 without secondary OCPD",
-)
 def test_ce_120v_builder_transformer_x1_protected():
     sess = Session.create("ce_120v")
     build_motor_circuit(sess, kind="dol", control="local", control_voltage=120, standard="NEMA/ANSI")
     mc = sess.project.sheets[1]
     assert validate_transformer_control_rules(mc, hot_rail=mc.rail_hot, return_rail=mc.rail_return) == []
+    assert elementary_layout_issues(sess, mc) == []
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="COUNTEREXAMPLE on 8ee58c0: elementary_layout_issues rejects 24V DOL PSU PS1 as no-load rail short",
-)
 def test_ce_24v_builder_passes_elementary_layout_issues():
     sess = Session.create("ce_24v")
     build_motor_circuit(sess, kind="dol", control="local", standard="NEMA/ANSI")
     assert elementary_layout_issues(sess, sess.project.sheets[1]) == []
+    sess_plc = Session.create("ce_plc")
+    build_motor_circuit(sess_plc, kind="plc_motor", control="local", standard="NEMA/ANSI")
+    assert not any("w22 runs through a symbol" in msg for msg in elementary_layout_issues(sess_plc, sess_plc.project.sheets[1]))
 
 
 def test_ce_pack_din_gap0_and_wide_device():
@@ -783,10 +779,6 @@ def test_ce_pack_din_gap0_and_wide_device():
         assert sits_fully_on_a_rail(Component(id=ref, library_id="test.wide", x=x, y=y), d_wide, live_w)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="COUNTEREXAMPLE on 8ee58c0: dol_starter and scan_ladder_demo examples have through-body wires and title-block hit",
-)
 def test_ce_examples_no_through_body_or_title_block_hit():
     cat = default_catalog()
     dol = load_project(EXAMPLES_DIR / "dol_starter.pcad.yaml")

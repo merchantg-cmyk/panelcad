@@ -54,6 +54,7 @@ CONTROL_RANK = {
     "timer": 0,
     "relay": 10,
     "transformer": 20,
+    "secondary_fuse": 20,
     "psu": 21,
     "plc": 30,
 }
@@ -582,7 +583,7 @@ def _circuit_group(parts: list[Any]) -> str:
         (
             part
             for part in parts
-            if part.ref and not part.family and part.role not in {"psu", "transformer", "estop"}
+            if part.ref and not part.family and part.role not in {"psu", "transformer", "secondary_fuse", "estop"}
         ),
         None,
     )

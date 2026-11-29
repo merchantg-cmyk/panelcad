@@ -166,8 +166,7 @@ def dol_control_parts(symbols: Any, extra: dict[str, Any]) -> list[_Part]:
     """
 
     pins = symbols.pins
-    supply, supply_role, hot, _ret = _supply_spec(symbols, extra)
-    psu = _ctrl(supply, supply_role, hot, properties=_primary_props(supply_role, extra))
+    supplies = _supply_parts(symbols, extra)
     estop = _ctrl(symbols.estop, "estop", pins.estop_in)
     stop = _ctrl(symbols.pb_nc, "stop", pins.stop_in)
     start = _ctrl(symbols.pb_no, "start", pins.start_in)
@@ -197,7 +196,7 @@ def dol_control_parts(symbols: Any, extra: dict[str, Any]) -> list[_Part]:
             "out_net": "RUN",
         }
     ]
-    return [psu, estop, stop, start, olc, coil, seal]
+    return [*supplies, estop, stop, start, olc, coil, seal]
 
 
 def _supply_spec(symbols: Any, extra: dict[str, Any]) -> tuple[str, str, str, str]:
@@ -205,6 +204,15 @@ def _supply_spec(symbols: Any, extra: dict[str, Any]) -> tuple[str, str, str, st
     if ctrl is not None and float(ctrl) >= 100:
         return symbols.transformer, "transformer", symbols.pins.cpt_hot, symbols.pins.cpt_ret
     return symbols.psu, "psu", symbols.pins.psu_plus, symbols.pins.psu_minus
+
+
+def _supply_parts(symbols: Any, extra: dict[str, Any]) -> list[_Part]:
+    supply, supply_role, hot, _ret = _supply_spec(symbols, extra)
+    psu = _ctrl(supply, supply_role, hot, properties=_primary_props(supply_role, extra))
+    if supply_role == "transformer":
+        sec_fuse = _ctrl(symbols.secondary_fuse, "secondary_fuse", "1", skip_layout=True)
+        return [psu, sec_fuse]
+    return [psu]
 
 
 def _primary_props(role: str, extra: dict[str, Any]) -> dict[str, Any]:
@@ -315,8 +323,7 @@ def _layout_reversing(
 
 def _reversing_control(session: Any, symbols: Any, extra: dict[str, Any]) -> list[_Part]:
     pins = symbols.pins
-    supply, supply_role, hot, _ret = _supply_spec(symbols, extra)
-    psu = _ctrl(supply, supply_role, hot, properties=_primary_props(supply_role, extra))
+    supplies = _supply_parts(symbols, extra)
     estop = _ctrl(symbols.estop, "estop", pins.estop_in)
     stop = _ctrl(symbols.pb_nc, "stop", pins.stop_in)
     olc = _ctrl(symbols.ol_contact, "ol_contact", pins.ol_nc_in, family="overload", suffix="-95", skip_layout=True)
@@ -328,7 +335,7 @@ def _reversing_control(session: Any, symbols: Any, extra: dict[str, Any]) -> lis
     fwd_ilock = _ctrl(symbols.aux_nc, "fwd_ilock", pins.aux_nc_in, family="fwd", suffix="-21", skip_layout=True)
     rev_coil = _ctrl(symbols.coil, "rev_coil", "A1", family="rev", suffix="", skip_layout=True)
     rev_seal = _ctrl(symbols.aux_no, "rev_seal", pins.aux_no_in, family="rev", suffix="-13", skip_layout=True)
-    parts = [psu, estop, stop, olc, fwd_pb, rev_ilock, fwd_coil, fwd_seal, rev_pb, fwd_ilock, rev_coil, rev_seal]
+    parts = [*supplies, estop, stop, olc, fwd_pb, rev_ilock, fwd_coil, fwd_seal, rev_pb, fwd_ilock, rev_coil, rev_seal]
     extra["_rungs"] = [
         {
             "contacts": [estop, stop, olc, fwd_pb, rev_ilock],
@@ -539,8 +546,7 @@ def _layout_star_delta(
 
 def _star_delta_control(session: Any, symbols: Any, extra: dict[str, Any]) -> list[_Part]:
     pins = symbols.pins
-    supply, supply_role, hot, _ret = _supply_spec(symbols, extra)
-    psu = _ctrl(supply, supply_role, hot, properties=_primary_props(supply_role, extra))
+    supplies = _supply_parts(symbols, extra)
     estop = _ctrl(symbols.estop, "estop", pins.estop_in)
     stop = _ctrl(symbols.pb_nc, "stop", pins.stop_in)
     olc = _ctrl(symbols.ol_contact, "ol_contact", pins.ol_nc_in, family="overload", suffix="-95", skip_layout=True)
@@ -621,7 +627,7 @@ def _star_delta_control(session: Any, symbols: Any, extra: dict[str, Any]) -> li
     star_coil = _ctrl(symbols.coil, "star_coil", "A1", family="star", suffix="", skip_layout=True)
     delta_coil = _ctrl(symbols.coil, "delta_coil", "A1", family="delta", suffix="", skip_layout=True)
     parts = [
-        psu, estop, stop, olc, start, main_coil, main_seal, main_tr, timer,
+        *supplies, estop, stop, olc, start, main_coil, main_seal, main_tr, timer,
         tr_nc, tr_no, delta_ilock, star_ilock, star_coil, delta_coil,
     ]
     extra["_rungs"] = [
@@ -697,12 +703,11 @@ def _layout_soft_starter(
 
 def _soft_starter_control(session: Any, symbols: Any, extra: dict[str, Any]) -> list[_Part]:
     pins = symbols.pins
-    supply, supply_role, hot, _ret = _supply_spec(symbols, extra)
+    supplies = _supply_parts(symbols, extra)
     wiring = extra.get("control_wiring") or "3wire"
-    psu = _ctrl(supply, supply_role, hot, properties=_primary_props(supply_role, extra))
     estop = _ctrl(symbols.estop, "estop", pins.estop_in)
     coil = _ctrl(symbols.coil, "ss_coil", "A1", family="softstarter", suffix="", skip_layout=True)
-    parts = [psu, estop, coil]
+    parts = [*supplies, estop, coil]
     extra["_rungs"] = []
     if wiring == "2wire":
         sel = _ctrl(
@@ -800,13 +805,12 @@ def _layout_plc_motor(
 
 def _plc_control(session: Any, symbols: Any, extra: dict[str, Any], *, starter: str) -> list[_Part]:
     pins = symbols.pins
-    supply, supply_role, hot, _ret = _supply_spec(symbols, extra)
+    supplies = _supply_parts(symbols, extra)
     dol = starter != "vfd"
     hoa_on = extra.get("hoa", True)
     io_run = extra.get("io_run") or "I0_0"
     io_ol = extra.get("io_ol") or "I0_1"
     io_auto = extra.get("io_auto") or "I0_2"
-    psu = _ctrl(supply, supply_role, hot, properties=_primary_props(supply_role, extra))
     estop = _ctrl(symbols.estop, "estop", pins.estop_in)
     stop = _ctrl(symbols.pb_nc, "stop", pins.stop_in)
     hoa = None
@@ -829,9 +833,9 @@ def _plc_control(session: Any, symbols: Any, extra: dict[str, Any], *, starter: 
         )
     start = _ctrl(symbols.pb_no, "start", pins.start_in)
     cr_no = _ctrl(symbols.aux_no, "cr_no", pins.aux_no_in, family="relay", suffix="-13", skip_layout=True)
-    parts = [psu, estop, stop, start, cr_no]
+    parts = [*supplies, estop, stop, start, cr_no]
     if hoa is not None:
-        parts.insert(3, hoa)
+        parts.insert(len(supplies) + 2, hoa)
     extra["_rungs"] = []
     coil = None
     seal = None

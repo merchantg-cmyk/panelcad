@@ -155,9 +155,17 @@ def _side_from_port(sheet: Sheet, catalog: Catalog, ref: str) -> Side | None:
         from panelcad.render.io_ladder import io_pin_layout, is_io_module
 
         if is_io_module(device):
+            from panelcad.render.io_ladder import CARD_W
+
             laid = io_pin_layout(device)
-            lx, _ly = laid.get(pid, (0.0, 0.0))
-            return "left" if lx < 1.0 else "right"
+            lx, ly = laid.get(pid, (0.0, 0.0))
+            if ly < 1.0:
+                return "top"
+            if lx < 1.0:
+                return "left"
+            if lx >= CARD_W - 1.0:
+                return "right"
+            return "bottom"
         try:
             return pin_side_world(comp, resolve_pin(device, comp, pid))  # type: ignore[return-value]
         except KeyError:
@@ -1026,7 +1034,10 @@ def route_wire(
     if is_io_sheet(sheet) and not is_generated_io_sheet(sheet):
         from panelcad.core.geometry import manhattan_route
 
-        return manhattan_route(ax, ay, a_side, bx, by, b_side, stub=2.0)
+        naive = manhattan_route(ax, ay, a_side, bx, by, b_side, stub=2.0)
+        io_walls = sheet_obstacles(sheet, catalog, skip=set())
+        if not (io_walls and path_hits_obstacles(naive, io_walls, skip_ends=True)):
+            return naive
     from panelcad.core.ladder import is_iec_column_sheet, is_ladder_sheet, ladder_route
 
     if is_ladder_sheet(sheet, project) or is_generated_io_sheet(sheet) or is_iec_column_sheet(sheet, project):
