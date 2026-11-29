@@ -654,10 +654,6 @@ def test_comms_isolation_eth_com1_and_network_sheet():
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="COUNTEREXAMPLE on 8ee58c0: assign_wire_numbers(mode='incremental') skips non-blank unlocked wires and fails to unify differing unlocked numbers in the same net",
-)
 def test_counterexample_incremental_net_uniformity():
     cat = _build_catalog()
     proj = Project(
@@ -684,10 +680,6 @@ def test_counterexample_incremental_net_uniformity():
     assert len(nums) == 1
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="COUNTEREXAMPLE on 8ee58c0: number_wires(overwrite=True) omits unlocked non-protected rail wires from used set but skips overwriting them at _touches_rail, causing duplicate wire numbers across distinct nets",
-)
 def test_counterexample_overwrite_true_conflict_free_with_rail():
     cat = _build_catalog()
     proj = Project(
@@ -714,10 +706,6 @@ def test_counterexample_overwrite_true_conflict_free_with_rail():
     assert wire_number_conflicts(proj, cat) == []
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="COUNTEREXAMPLE on 8ee58c0: _sync_shared_pin checks is_locked(other) instead of is_protected(other), overwriting conventional wire number '120'",
-)
 def test_counterexample_conventional_120_immutability():
     cat = _build_catalog()
     w2 = Wire(id="W2", frm="K1.A1", to="K3.A1", number="120", number_locked=False)
@@ -749,10 +737,6 @@ def test_counterexample_conventional_120_immutability():
     assert w2.number == "120"
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="COUNTEREXAMPLE on 8ee58c0: end_is_comms uses case-sensitive sheet.component(ref) while _end_key uses ref.upper(), merging lowercase-ref links on a catalog CommPort",
-)
 def test_counterexample_comms_port_case_insensitive_isolation():
     cat = _build_catalog()
     proj = Project(
