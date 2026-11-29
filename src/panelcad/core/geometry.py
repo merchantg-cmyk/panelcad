@@ -133,10 +133,18 @@ def manhattan_route(
     else:
         pts.append(Point(x=ex, y=sy))
     pts.extend([Point(x=ex, y=ey), Point(x=bx, y=by)])
-    # Drop zero-length segments.
+    # Drop exact consecutive duplicates and strictly collinear interior vertices
+    # without erasing the target endpoint or introducing diagonals.
     cleaned: list[Point] = []
     for p in pts:
-        if cleaned and abs(cleaned[-1].x - p.x) < 1e-6 and abs(cleaned[-1].y - p.y) < 1e-6:
+        if cleaned and cleaned[-1].x == p.x and cleaned[-1].y == p.y:
             continue
         cleaned.append(p)
-    return cleaned
+    out: list[Point] = []
+    for p in cleaned:
+        while len(out) >= 2 and (
+            (out[-2].x == out[-1].x == p.x) or (out[-2].y == out[-1].y == p.y)
+        ):
+            out.pop()
+        out.append(p)
+    return out

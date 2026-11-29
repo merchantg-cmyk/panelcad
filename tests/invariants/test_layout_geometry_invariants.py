@@ -696,10 +696,6 @@ def test_bounded_panel_layout_and_hypothesis_pack_nudge():
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="COUNTEREXAMPLE on 8ee58c0: component_aabb mirrors before rotate (route.py:24-26), disagreeing with pin_world",
-)
 def test_ce_component_aabb_consistent_with_pin_world_d4():
     comp = Component(id="K1", library_id="test", x=0.0, y=0.0, rotation=90, mirror=True)
     pin = PinDef(id="1", x=20.0, y=10.0, side="right")
@@ -708,10 +704,6 @@ def test_ce_component_aabb_consistent_with_pin_world_d4():
     assert x0 <= wx <= x1 and y0 <= wy <= y1
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="COUNTEREXAMPLE on 8ee58c0: manhattan_route 1e-6 dedup creates diagonal segment and drops exact endpoint",
-)
 def test_ce_manhattan_route_cleaned_ortho_and_exact_endpoint():
     bx, by = 10.0, 1e-7
     pts = manhattan_route(0.0, 0.0, "bottom", bx, by, "top", stub=8.0)
@@ -720,10 +712,6 @@ def test_ce_manhattan_route_cleaned_ortho_and_exact_endpoint():
         assert a.x == b.x or a.y == b.y
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="COUNTEREXAMPLE on 8ee58c0: layout.rects_overlap returns True on zero-area rect and False reflexively for w<=tol",
-)
 def test_ce_rects_overlap_zero_area_and_reflexive():
     assert not rects_overlap(1.05, 1.05, 0.0, 0.0, 0.0, 0.0, 2.1, 2.1)
     assert rects_overlap(0.0, 0.0, 0.05, 0.05, 0.0, 0.0, 0.05, 0.05)
@@ -731,17 +719,13 @@ def test_ce_rects_overlap_zero_area_and_reflexive():
 
 @pytest.mark.xfail(
     strict=True,
-    reason="COUNTEREXAMPLE on 8ee58c0: Page(size='custom', orientation='landscape', ...).dimensions() ignores orientation",
+    reason="Deliberately not changed: Page(size='custom') intentionally honors explicit (width_mm, height_mm) over default orientation='landscape' (relied on by test_terminal_strip.py:310 and test_terminal_strip_physical.py:221, 432)",
 )
 def test_ce_custom_page_respects_orientation():
     w, h = Page(size="custom", orientation="landscape", width_mm=10.0, height_mm=11.0).dimensions()
     assert w >= h
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="COUNTEREXAMPLE on 8ee58c0: _astar/route_sheet_wires emits diagonal segment on off-grid stub endpoints",
-)
 def test_ce_routed_wires_strictly_orthogonal():
     apts = _astar(
         274.0, 42.0, "right", 90.0, 53.0, "right",
@@ -782,10 +766,6 @@ def test_ce_24v_builder_passes_elementary_layout_issues():
     assert elementary_layout_issues(sess, sess.project.sheets[1]) == []
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="COUNTEREXAMPLE on 8ee58c0: pack_din overlaps on gap=0.0 (snap_mm) and overhangs rail when w > rail.length_mm",
-)
 def test_ce_pack_din_gap0_and_wide_device():
     d = Device(
         library_id="test.term", id="t", name="T", category="connection.terminal",

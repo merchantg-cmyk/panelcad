@@ -21,9 +21,9 @@ def component_aabb(x: float, y: float, width: float, height: float, rotation: in
     xs: list[float] = []
     ys: list[float] = []
     for px, py in ((0.0, 0.0), (width, 0.0), (width, height), (0.0, height)):
-        if mirror:
-            px = -px
         rx, ry = rotate_point(px, py, rotation)
+        if mirror:
+            rx = -rx
         xs.append(x + rx)
         ys.append(y + ry)
     return (min(xs), min(ys), max(xs), max(ys))
@@ -1391,7 +1391,34 @@ def _astar(
         cur = came[cur]
         cells.append(cur)
     cells.reverse()
+    gx0, gy0 = _xy(*cells[0])
+    gx1, gy1 = _xy(*cells[-1])
+
+    def _elbow(
+        p0x: float,
+        p0y: float,
+        p1x: float,
+        p1y: float,
+        prefer_h_first: bool,
+    ) -> Point | None:
+        if abs(p0x - p1x) <= 1e-6 or abs(p0y - p1y) <= 1e-6:
+            return None
+        cand_a = Point(x=p1x, y=p0y) if prefer_h_first else Point(x=p0x, y=p1y)
+        cand_b = Point(x=p0x, y=p1y) if prefer_h_first else Point(x=p1x, y=p0y)
+        p0, p1 = Point(x=p0x, y=p0y), Point(x=p1x, y=p1y)
+        if not path_hits_obstacles([p0, cand_a, p1], obstacles, skip_ends=False):
+            return cand_a
+        if not path_hits_obstacles([p0, cand_b, p1], obstacles, skip_ends=False):
+            return cand_b
+        return cand_a
+
     pts = [Point(x=ax, y=ay), Point(x=sx, y=sy)]
+    start_elbow = _elbow(sx, sy, gx0, gy0, a_side in ("left", "right"))
+    if start_elbow is not None:
+        pts.append(start_elbow)
     pts.extend(Point(x=x, y=y) for x, y in (_xy(i, j) for i, j in cells))
+    end_elbow = _elbow(gx1, gy1, ex, ey, b_side in ("top", "bottom"))
+    if end_elbow is not None:
+        pts.append(end_elbow)
     pts.extend((Point(x=ex, y=ey), Point(x=bx, y=by)))
     return _simplify(pts)
