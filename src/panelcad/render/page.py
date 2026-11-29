@@ -325,6 +325,8 @@ def _paint_project_pages(
             fit_sheet_to_rect(painter, width, height, page)
         if number_from_project and id(sheet) in sheet_index_map:
             idx = sheet_index_map[id(sheet)]
+        elif number_from_project and sheet in project.sheets:
+            idx = project.sheets.index(sheet)
         elif sheet_index_override is not None and len(pages) == 1:
             idx = sheet_index_override
         else:

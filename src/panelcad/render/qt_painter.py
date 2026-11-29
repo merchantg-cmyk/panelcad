@@ -81,6 +81,8 @@ def _gui_font_metrics(family: str, bold: bool) -> tuple[QFont, QFontMetricsF]:
     cached = _FONT_CACHE.get(key)
     if cached is not None:
         return cached
+    if len(_FONT_CACHE) >= 64:
+        _FONT_CACHE.clear()
     font = _make_font(family, bold)
     fm = QFontMetricsF(font)
     _FONT_CACHE[key] = (font, fm)

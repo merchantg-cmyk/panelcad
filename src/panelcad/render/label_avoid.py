@@ -164,12 +164,6 @@ def _device_key(device: object) -> str:
 
 
 def _library_key(project: Project, catalog: Catalog) -> tuple:
-    cache = _CACHE.get()
-    if cache is not None:
-        ckey = ("__lib_key__", id(project), id(catalog))
-        hit = cache.get(ckey)
-        if hit is not None:
-            return hit
     ids: set[str] = set()
     for page in project.sheets:
         for comp in page.components:
@@ -182,21 +176,12 @@ def _library_key(project: Project, catalog: Catalog) -> tuple:
             rows.append((lib_id, "missing"))
             continue
         rows.append((lib_id, _device_key(device)))
-    res = tuple(rows)
-    if cache is not None:
-        cache[ckey] = res
-    return res
+    return tuple(rows)
 
 
 def _project_key(project: Project) -> str:
     """Other pages too: a cross-reference moves when a coil on another sheet moves."""
 
-    cache = _CACHE.get()
-    if cache is not None:
-        ckey = ("__proj_key__", id(project))
-        hit = cache.get(ckey)
-        if hit is not None:
-            return hit
     title_json = project.title_block.model_dump_json() if project.title_block is not None else "null"
     pages = []
     for page in project.sheets:
@@ -225,10 +210,7 @@ def _project_key(project: Project) -> str:
     hasher.update(title_json.encode("utf-8"))
     hasher.update(b"\0")
     hasher.update(_blob({"name": project.name, "sheets": pages}).encode("utf-8"))
-    res = hasher.hexdigest()
-    if cache is not None:
-        cache[ckey] = res
-    return res
+    return hasher.hexdigest()
 
 
 def _digest(value: object) -> str:
