@@ -550,10 +550,6 @@ def test_hypothesis_stateful_session_undo_redo() -> None:
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="COUNTEREXAMPLE on 8ee58c0: diff_value/apply_value conflates bool/int/float and signed zero via ==",
-)
 def test_ce1_history_preserves_exact_python_types_and_signed_zero() -> None:
     """diff_value/apply_value must preserve bool vs int, float vs int, and -0.0 vs 0.0."""
     cases: list[tuple[Any, Any]] = [
@@ -567,10 +563,6 @@ def test_ce1_history_preserves_exact_python_types_and_signed_zero() -> None:
         assert _exact_equal(res, new)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="COUNTEREXAMPLE on 8ee58c0: Session.set_component_properties(1 -> True) skips undo due to 1 == True",
-)
 def test_ce1b_session_properties_bool_vs_int_pushes_undo() -> None:
     """Changing a component property from int 1 to bool True must record an undo step."""
     s = _new_session("PropType")
@@ -582,10 +574,6 @@ def test_ce1b_session_properties_bool_vs_int_pushes_undo() -> None:
     assert len(s._undo) == depth + 1
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="COUNTEREXAMPLE on 8ee58c0: diff_value/apply_value shares mutable references without copying",
-)
 def test_ce2_history_patch_and_applied_value_are_mutation_isolated() -> None:
     """Mutating `new` after diff_value must not corrupt apply_value(old, patch)."""
     old = {"a": 1}
@@ -596,19 +584,11 @@ def test_ce2_history_patch_and_applied_value_are_mutation_isolated() -> None:
     assert apply_value(old, patch) == expected
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="COUNTEREXAMPLE on 8ee58c0: diff_value(nan1, nan2) is not None and == fails for NaN",
-)
 def test_ce3_history_nan_reflexivity() -> None:
     """diff_value on equal NaN structures should be None (reflexive)."""
     assert diff_value({"x": float("nan")}, {"x": float("nan")}) is None
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="COUNTEREXAMPLE on 8ee58c0: failing Session.place appends component before panel check and commits in finally",
-)
 def test_ce4_failed_place_rolls_back_and_preserves_redo() -> None:
     """A failing Session.place must roll back partial mutation, skip undo push, and keep _redo."""
     s = _new_session("PlaceFail")
@@ -624,28 +604,35 @@ def test_ce4_failed_place_rolls_back_and_preserves_redo() -> None:
     assert s.can_redo()
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="COUNTEREXAMPLE on 8ee58c0: drop_wire_routes mutates project without pushing an undo step",
-)
 def test_ce5_untracked_mutator_drop_wire_routes_records_undo() -> None:
-    """Public mutating Session methods like drop_wire_routes must record an undo step."""
+    """All 8 previously untracked public Session mutators must be tracked and drop_wire_routes records undo."""
+    from panelcad.api.session import _ACTIVITY_METHODS
+
+    for name in (
+        "drop_wire_routes",
+        "drop_stale_assignment",
+        "lift_symbols_off_title_block",
+        "snap_layout_positions",
+        "reconstruct_record_wire_landing",
+        "reconstruct_synthesize_schematic",
+        "reconstruct_apply_to_print",
+        "reconstruct_accept_terminal_strip",
+    ):
+        assert name in _ACTIVITY_METHODS
     s = _new_session("Untracked")
     s.place("iec.operators.pb_no", ref="S1", x=10.0, y=10.0, snap=False)
     s.place("iec.contactors.coil", ref="K1", x=40.0, y=10.0, snap=False)
     w = s.wire("S1.14", "K1.A1")
     s.set_wire_route(w.id, [(15.0, 10.0), (35.0, 10.0)])
+    saved_points = list(s.find_wire(wire_id=w.id).points)
+    assert saved_points
     depth = len(s._undo)
     assert s.drop_wire_routes() == 1
     assert len(s._undo) == depth + 1
     assert s.undo()
-    assert s.find_wire(wire_id=w.id).points == [(15.0, 10.0), (35.0, 10.0)]
+    assert s.find_wire(wire_id=w.id).points == saved_points
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="COUNTEREXAMPLE on 8ee58c0: _cancel_command skips _restore_history when only active_sheet_id/_wire_seq changed",
-)
 def test_ce6_failed_undoable_restores_active_sheet_and_wire_seq() -> None:
     """A failed _undoable must restore active_sheet_id and _wire_seq even if project is unchanged."""
     s = _new_session("CancelSeq")
@@ -664,10 +651,6 @@ def test_ce6_failed_undoable_restores_active_sheet_and_wire_seq() -> None:
     assert s._wire_seq == 5
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="COUNTEREXAMPLE on 8ee58c0: nested failing _undoable calls end_command instead of rolling back",
-)
 def test_ce7_nested_failing_undoable_rolls_back_inner_mutation() -> None:
     """A failing _undoable must roll back its partial mutation even inside an outer command."""
     s = _new_session("NestedFail")
@@ -683,10 +666,6 @@ def test_ce7_nested_failing_undoable_rolls_back_inner_mutation() -> None:
         assert s.sheet().component("S1").x == 10.0
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="COUNTEREXAMPLE on 8ee58c0: _entry_snap uses stack.index(entry) equality instead of identity",
-)
 def test_ce8_entry_snap_matches_materialize_on_duplicate_patch_entries() -> None:
     """_entry_snap(stack[i]) must equal _materialize(stack, i, None) even when patches repeat."""
     s = _new_session("Collision")

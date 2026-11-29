@@ -407,9 +407,8 @@ class Session(SessionTroubleshootMixin, SessionReconstructMixin, SessionPortsMix
             return entry["snap"]
         if isinstance(entry, dict) and "patch" in entry:
             for stack, tip in ((self._undo, self._undo_tip), (self._redo, self._redo_tip)):
-                try:
-                    index = stack.index(entry)
-                except ValueError:
+                index = next((i for i, item in enumerate(stack) if item is entry), None)
+                if index is None:
                     continue
                 return self._materialize(stack, index, tip if index == len(stack) - 1 else None)
         return entry if isinstance(entry, dict) else {}
@@ -438,9 +437,25 @@ class Session(SessionTroubleshootMixin, SessionReconstructMixin, SessionPortsMix
 
         if not before:
             return False
-        if before.get("project") != self.project.model_dump(mode="python"):
+        from panelcad.api.history import values_equal
+
+        if not values_equal(before.get("project"), self.project.model_dump(mode="python")):
             return True
         return before.get("catalog") is not self.catalog
+
+    def _snapshot_changed(self, before: dict[str, Any] | None) -> bool:
+        """True when any field captured by ``_history_snapshot`` changed."""
+
+        if not before:
+            return False
+        if self._drawing_changed(before):
+            return True
+        if before.get("active_sheet_id") != self.active_sheet_id:
+            return True
+        if before.get("wire_seq") != self._wire_seq:
+            return True
+        cur_path = str(self.path) if self.path else ""
+        return before.get("path") != cur_path
 
     def _push_undo(self, snap: dict[str, Any], name: str) -> None:
         self._store_history(self._undo, snap, name, "_undo_tip")
@@ -524,8 +539,10 @@ class Session(SessionTroubleshootMixin, SessionReconstructMixin, SessionPortsMix
             return
         snap = self._history_snapshot()
         if self._undo and self._undo_tip is not None:
+            from panelcad.api.history import values_equal
+
             last = self._undo_tip
-            if last.get("project") == snap.get("project") and last.get("catalog") is snap.get("catalog"):
+            if values_equal(last.get("project"), snap.get("project")) and last.get("catalog") is snap.get("catalog"):
                 return
         self._push_undo(snap, name)
 
@@ -576,7 +593,7 @@ class Session(SessionTroubleshootMixin, SessionReconstructMixin, SessionPortsMix
         before = self._command_before
         self._command_before = None
         self._command_name = ""
-        if before is not None and self._drawing_changed(before):
+        if before is not None and self._snapshot_changed(before):
             self._restore_history(before)
 
     @contextmanager
@@ -604,6 +621,8 @@ class Session(SessionTroubleshootMixin, SessionReconstructMixin, SessionPortsMix
         if self._restoring:
             raise RuntimeError("cannot edit while undoing")
         nested = self._history_lock > 0
+        inner_before = self._history_snapshot() if nested else None
+        prev_name = self._command_name if nested else ""
         opened = self.begin_command(summary or op)
         failed = True
         try:
@@ -614,6 +633,9 @@ class Session(SessionTroubleshootMixin, SessionReconstructMixin, SessionPortsMix
                 if failed:
                     if nested:
                         self.end_command()
+                        self._command_name = prev_name
+                        if inner_before is not None and self._snapshot_changed(inner_before):
+                            self._restore_history(inner_before)
                     else:
                         self._cancel_command()
                 else:
@@ -670,7 +692,7 @@ class Session(SessionTroubleshootMixin, SessionReconstructMixin, SessionPortsMix
         self._history_lock = 0
         self._command_before = None
         self._command_name = ""
-        if before is not None and self._drawing_changed(before):
+        if before is not None and self._snapshot_changed(before):
             self._restore_history(before)
 
     def can_undo(self) -> bool:
@@ -1741,8 +1763,8 @@ class Session(SessionTroubleshootMixin, SessionReconstructMixin, SessionPortsMix
             properties=stored,
             scale=stored_scale,
         )
-        sheet.components.append(comp)
         self._stamp_device_panel(sheet, comp, panel)
+        sheet.components.append(comp)
         return comp
 
     def place_from_bom(
@@ -1859,9 +1881,9 @@ class Session(SessionTroubleshootMixin, SessionReconstructMixin, SessionPortsMix
                 rail = nearest_rail(sheet, py)
                 if rail is not None:
                     comp.x, comp.y = place_on_rail(device, rail, px)
-            sheet.components.append(comp)
             if not comp.panel:
                 self._stamp_device_panel(sheet, comp, None)
+            sheet.components.append(comp)
         else:
             comp = self.place(
                 library_id, ref=cid, x=px, y=py, sheet_id=sheet.id, properties=props, snap=snap
@@ -3117,6 +3139,8 @@ class Session(SessionTroubleshootMixin, SessionReconstructMixin, SessionPortsMix
                 return wire
 
         nested = self._history_lock > 0
+        inner_before = self._history_snapshot() if nested else None
+        prev_name = self._command_name if nested else ""
         opened = self.begin_command("reconnect_wire")
         failed = True
         try:
@@ -3258,8 +3282,14 @@ class Session(SessionTroubleshootMixin, SessionReconstructMixin, SessionPortsMix
             failed = False
         finally:
             if opened:
-                if failed and not nested:
-                    self._cancel_command()
+                if failed:
+                    if nested:
+                        self.end_command()
+                        self._command_name = prev_name
+                        if inner_before is not None and self._snapshot_changed(inner_before):
+                            self._restore_history(inner_before)
+                    else:
+                        self._cancel_command()
                 else:
                     self.end_command()
         self.emit("reconnect_wire", f"reconnect {wire.id} {wire.frm} → {wire.to}")
@@ -8187,6 +8217,20 @@ _ACTIVITY_METHODS: dict[str, Any] = {
     "step_walkthrough": lambda s, r, a, k: f"walkthrough step {int(r.get('step_index', 0)) + 1}/{r.get('total_steps', 0)}",
     "mark_wire_installed": lambda s, r, a, k: f"wire {r.get('wire_number', '')} installed={r.get('installed')}",
     "add_wire_by_wire_sheet": _summary_generic("wire-by-wire sheet"),
+    "drop_wire_routes": lambda s, r, a, k: f"drop routes {r}",
+    "drop_stale_assignment": _summary_generic("drop stale assignment"),
+    "lift_symbols_off_title_block": lambda s, r, a, k: f"lift symbols {len(r) if isinstance(r, list) else 0}",
+    "snap_layout_positions": _summary_generic("snap layout"),
+    "reconstruct_record_wire_landing": lambda s, r, a, k: (
+        f"wire landing {r.get('wire_id') or r.get('number') or ''}".strip()
+    ),
+    "reconstruct_synthesize_schematic": lambda s, r, a, k: (
+        f"synthesize schematic {r.get('schematic_sheet') or ''}".strip()
+    ),
+    "reconstruct_apply_to_print": lambda s, r, a, k: f"apply to print {len(r.get('placed') or [])}",
+    "reconstruct_accept_terminal_strip": lambda s, r, a, k: (
+        f"accept strip {(r.get('item') or {}).get('tag') or (r.get('item') or {}).get('id')}"
+    ),
 }
 
 
@@ -8201,12 +8245,18 @@ def _install_activity_notes() -> None:
         def _wrap(orig=orig, name=name, fmt=fmt):  # noqa: B023
             def inner(self: Session, *args: Any, **kwargs: Any) -> Any:
                 tracked = name not in _SKIP_CHECKPOINT
+                nested = self._history_lock > 0 if tracked else False
                 opened = self.begin_command(name) if tracked else False
+                failed = True
                 try:
                     result = orig(self, *args, **kwargs)
+                    failed = False
                 finally:
                     if opened:
-                        self.end_command()
+                        if failed and not nested:
+                            self._cancel_command()
+                        else:
+                            self.end_command()
                 try:
                     self.emit(name, fmt(self, result, args, kwargs))
                 except Exception:  # noqa: BLE001
