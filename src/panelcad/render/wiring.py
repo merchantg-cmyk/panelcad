@@ -6,10 +6,19 @@ from panelcad.core.geometry import Point, Side
 from panelcad.core.layout import is_generated_io_sheet, is_io_sheet, is_layout_sheet, is_network_sheet
 from panelcad.core.models import Component, Device, Project, Sheet, Wire
 from panelcad.core.route import (
+    GRID,
     LANE_GAP,
     STUB,
     Rect,
+    _clean_ortho_points,
+    _copy_pts,
+    _count_crossings,
+    _ensure_stub_vertices,
+    _on_page,
     _open_stub,
+    _pin_exit_ok,
+    _seg_kind,
+    _snap_clear_z_midpoint,
     component_aabb,
     present_route,
     expand_rect,
@@ -19,6 +28,7 @@ from panelcad.core.route import (
     pull_path,
     route_orthogonal,
     runs_along_lanes,
+    shared_lane_length,
 )
 from panelcad.library.catalog import Catalog
 from panelcad.memory import CountLRU, sheet_cache_limit
@@ -1020,6 +1030,7 @@ def route_wire(
     extra_obstacles: list[Rect] | None = None,
     project: Project | None = None,
     lanes: list[Rect] | None = None,
+    foreign_paths: list[list[Point]] | None = None,
 ) -> list[Point]:
     ax, ay, a_side, bx, by, b_side = wire_ends(sheet, catalog, wire, project)
     # A stored diagonal (the old midpoint fallback) is not a route.
@@ -1036,23 +1047,56 @@ def route_wire(
     if is_io_sheet(sheet) and not is_generated_io_sheet(sheet):
         from panelcad.core.geometry import manhattan_route
 
-        naive = manhattan_route(ax, ay, a_side, bx, by, b_side, stub=2.0)
         io_walls = sheet_obstacles(sheet, catalog, skip=set())
         if extra_obstacles:
             io_walls = [*io_walls, *extra_obstacles]
-        if not (io_walls and path_hits_obstacles(naive, io_walls, skip_ends=True)):
-            return naive
         wx, wy, ww, wh = working_rect(sheet)
         bounds = (wx, wy + 4.0, wx + ww, wy + wh - 2.0)
         clear_a = _open_stub(ax, ay, a_side, io_walls, 2.0 * STUB)
         clear_b = _open_stub(bx, by, b_side, io_walls, 2.0 * STUB)
-        io_stub = 2.0 if min(clear_a, clear_b) < 10.0 else STUB
+        min_clear = min(clear_a, clear_b)
+        facing_h = (a_side == "right" and b_side == "left" and bx > ax) or (
+            a_side == "left" and b_side == "right" and ax > bx
+        )
+        facing_v = (a_side == "bottom" and b_side == "top" and by > ay) or (
+            a_side == "top" and b_side == "bottom" and ay > by
+        )
+        can_wide_stub = min_clear >= 5.0 and (
+            (not facing_h or abs(bx - ax) >= 12.0) and (not facing_v or abs(by - ay) >= 12.0)
+        )
+        for cand_stub in ((5.0, 2.0) if can_wide_stub else (2.0,)):
+            naive = manhattan_route(ax, ay, a_side, bx, by, b_side, stub=cand_stub)
+            if not (io_walls and path_hits_obstacles(naive, io_walls, skip_ends=True)):
+                if not (lanes and runs_along_lanes(naive, lanes)):
+                    return _snap_clear_z_midpoint(
+                        naive, a_side, b_side, io_walls, list(lanes or []), foreign_paths, bounds
+                    )
+        io_stub = 2.0 if min_clear < 4.5 else (5.0 if min_clear < 10.0 else STUB)
         plain = route_orthogonal(
-            ax, ay, a_side, bx, by, b_side, io_walls, bounds=bounds, stub=io_stub
+            ax,
+            ay,
+            a_side,
+            bx,
+            by,
+            b_side,
+            io_walls,
+            bounds=bounds,
+            stub=io_stub,
+            foreign_paths=foreign_paths,
         )
         if lanes and runs_along_lanes(plain, lanes):
             return route_orthogonal(
-                ax, ay, a_side, bx, by, b_side, io_walls, bounds=bounds, stub=io_stub, lanes=lanes
+                ax,
+                ay,
+                a_side,
+                bx,
+                by,
+                b_side,
+                io_walls,
+                bounds=bounds,
+                stub=io_stub,
+                lanes=lanes,
+                foreign_paths=foreign_paths,
             )
         return plain
     from panelcad.core.ladder import is_iec_column_sheet, is_ladder_sheet, ladder_route
@@ -1124,10 +1168,21 @@ def route_wire(
     bounds = (wx, wy + 4.0, wx + ww, wy + wh - 2.0)
     # Keep a route that already clears other conductors. Only a wire that sits
     # on one of them is sent around that lane.
-    plain = route_orthogonal(ax, ay, a_side, bx, by, b_side, obstacles, bounds=bounds)
+    plain = route_orthogonal(
+        ax, ay, a_side, bx, by, b_side, obstacles, bounds=bounds, foreign_paths=foreign_paths
+    )
     if lanes and runs_along_lanes(plain, lanes):
         return route_orthogonal(
-            ax, ay, a_side, bx, by, b_side, obstacles, bounds=bounds, lanes=lanes
+            ax,
+            ay,
+            a_side,
+            bx,
+            by,
+            b_side,
+            obstacles,
+            bounds=bounds,
+            lanes=lanes,
+            foreign_paths=foreign_paths,
         )
     return plain
 
@@ -1149,7 +1204,10 @@ def _route_key(sheet: Sheet, project: Project | None, catalog: Catalog | None) -
         return (
             "bare",
             id(sheet),
-            tuple((comp.id, round(comp.x, 3), round(comp.y, 3), comp.rotation) for comp in sheet.components),
+            tuple(
+                (comp.id, round(comp.x, 3), round(comp.y, 3), comp.rotation, bool(comp.mirror), round(comp.visual_scale(), 4))
+                for comp in sheet.components
+            ),
             tuple((wire.id, wire.frm, wire.to, len(wire.points or [])) for wire in sheet.wires),
         )
     from panelcad.render.label_avoid import drawing_key
@@ -1204,8 +1262,12 @@ def _straight_routes(
         if is_ladder_sheet(sheet, project)
         else {}
     )
+    manual_ids: set[str] = set()
+    wire_keys: dict[str, str] = {}
+    wire_sides: dict[str, tuple[Side, Side]] = {}
     for wire in sheet.wires:
         key = _conductor_key(wire)
+        wire_keys[wire.id] = key
         foreign = [
             path
             for path, prior_key in zip(prior, prior_keys)
@@ -1214,10 +1276,16 @@ def _straight_routes(
         if wire.id in terminal_planned:
             pts = terminal_planned[wire.id]
         else:
-            pts = route_wire(sheet, catalog, wire, project=project)
+            pts = route_wire(sheet, catalog, wire, project=project, foreign_paths=foreign)
         manual = False
         if wire.points and len(pts) >= 2 and _orthogonal(pts):
             manual = True
+            manual_ids.add(wire.id)
+        try:
+            _ax, _ay, a_side, _bx, _by, b_side = wire_ends(sheet, catalog, wire, project)
+            wire_sides[wire.id] = (a_side, b_side)
+        except (KeyError, ValueError):
+            pass
         if hand_io and not manual and foreign and _io_route_clashes(pts, foreign):
             pts = _io_shift_mid(pts, foreign)
         if hand_io and not manual and prior and (
@@ -1231,7 +1299,9 @@ def _straight_routes(
                 len(pulled) > 6 and needs_separation(pulled, prior)
             ):
                 corridors = _lane_corridors(prior)
-                repaired = route_wire(sheet, catalog, wire, project=project, lanes=corridors)
+                repaired = route_wire(
+                    sheet, catalog, wire, project=project, lanes=corridors, foreign_paths=foreign
+                )
                 if (
                     not _cuts_symbol(repaired, io_symbols)
                     and not (bool(foreign) and _io_route_clashes(repaired, foreign))
@@ -1264,6 +1334,7 @@ def _straight_routes(
                     bounds=(wx, wy + 4.0, wx + ww, wy + wh - 2.0),
                     lanes=corridors,
                     allow_astar=False,
+                    foreign_paths=foreign,
                 )
                 if not _cuts_symbol(repaired, symbols) and not needs_separation(repaired, foreign):
                     pts = repaired
@@ -1274,7 +1345,248 @@ def _straight_routes(
         out[wire.id] = pts
         prior.append(pts)
         prior_keys.append(key)
+    if (hand_io or not skip_pull) and len(out) >= 1:
+        active_symbols = io_symbols if hand_io else symbols
+        active_walls = io_walls if hand_io else walls
+        wx, wy, ww, wh = working_rect(sheet)
+        bounds = (wx, wy + 4.0, wx + ww, wy + wh - 2.0)
+        _nudge_corridors(
+            sheet,
+            catalog,
+            out,
+            wire_keys=wire_keys,
+            wire_sides=wire_sides,
+            manual_ids=manual_ids,
+            symbols=active_symbols,
+            walls=active_walls,
+            bounds=bounds,
+            hand_io=hand_io,
+        )
     return out
+
+
+def _move_interior_run(
+    points: list[Point], seg_idx: int, kind: str, target: float
+) -> list[Point]:
+    out = _copy_pts(points)
+    if kind == "h":
+        out[seg_idx].y = target
+        out[seg_idx + 1].y = target
+    else:
+        out[seg_idx].x = target
+        out[seg_idx + 1].x = target
+    return out
+
+
+def _parallel_min_gap(
+    kind: str,
+    channel: float,
+    lo: float,
+    hi: float,
+    others: list[list[Point]],
+    *,
+    min_overlap: float = 4.0,
+) -> float:
+    best = 1e9
+    for path in others:
+        for a, b in zip(path, path[1:]):
+            okind = _seg_kind(a, b)
+            if okind != kind:
+                continue
+            if kind == "h":
+                olo, ohi = (a.x, b.x) if a.x <= b.x else (b.x, a.x)
+                och = (a.y + b.y) * 0.5
+            else:
+                olo, ohi = (a.y, b.y) if a.y <= b.y else (b.y, a.y)
+                och = (a.x + b.x) * 0.5
+            if min(hi, ohi) - max(lo, olo) >= min_overlap:
+                d = abs(channel - och)
+                if d < best:
+                    best = d
+    return best
+
+
+def _min_seg_obstacle_dist(
+    kind: str, channel: float, lo: float, hi: float, symbols: list[Rect]
+) -> float:
+    best = 1e9
+    for rx0, ry0, rx1, ry1 in symbols:
+        if kind == "h":
+            if hi <= rx0 or lo >= rx1:
+                continue
+            d = (ry0 - channel) if channel <= ry0 else ((channel - ry1) if channel >= ry1 else 0.0)
+        else:
+            if hi <= ry0 or lo >= ry1:
+                continue
+            d = (rx0 - channel) if channel <= rx0 else ((channel - rx1) if channel >= rx1 else 0.0)
+        if d < best:
+            best = d
+    return best
+
+
+def _nudge_corridors(
+    sheet: Sheet,
+    catalog: Catalog,
+    routes: dict[str, list[Point]],
+    *,
+    wire_keys: dict[str, str],
+    wire_sides: dict[str, tuple[Side, Side]],
+    manual_ids: set[str],
+    symbols: list[Rect],
+    walls: list[Rect],
+    bounds: Rect,
+    hand_io: bool,
+) -> None:
+    """Snap interior runs onto 2.5 mm grid and open tight parallel pairs to 5.0 mm when free."""
+
+    target_gap = 2.0 * GRID  # 5.0 mm preferred parallel spacing
+    phase_ids = {w.id for w in sheet.wires if _phase_ends(sheet, catalog, w) is not None}
+
+    def _try_move(
+        wid: str,
+        clean: list[Point],
+        seg_idx: int,
+        kind: str,
+        target: float,
+        a_side: Side,
+        b_side: Side,
+        foreign: list[list[Point]],
+        same: list[list[Point]],
+        base_cross: int,
+    ) -> list[Point] | None:
+        raw = _move_interior_run(clean, seg_idx, kind, target)
+        simp = _clean_ortho_points(raw)
+        if len(simp) > len(clean):
+            return None
+        if abs(simp[0].x - clean[0].x) > 1e-6 or abs(simp[0].y - clean[0].y) > 1e-6:
+            return None
+        if abs(simp[-1].x - clean[-1].x) > 1e-6 or abs(simp[-1].y - clean[-1].y) > 1e-6:
+            return None
+        if not _pin_exit_ok(simp, a_side, b_side) or not _on_page(simp, bounds):
+            return None
+        cand = _ensure_stub_vertices(simp, a_side, b_side, symbols)
+        if path_hits_obstacles(cand, walls, skip_ends=True):
+            return None
+        if _cuts_symbol(cand, symbols):
+            return None
+        if foreign:
+            if shared_lane_length(cand, foreign, min_len=0.5) > 0.05:
+                return None
+            if needs_separation(cand, foreign):
+                return None
+            if hand_io and _touches_foreign(cand, foreign):
+                return None
+            if _count_crossings(cand, foreign) > base_cross:
+                return None
+        if same and any(
+            shared_lane_length(cand, [sp], min_len=8.0) > 8.0 for sp in same
+        ):
+            return None
+        return cand
+
+    # Pass 1: Snap off-grid interior channels onto 2.5 mm grid.
+    for wire in sheet.wires:
+        wid = wire.id
+        if wid in manual_ids or wid in phase_ids or wid not in wire_sides:
+            continue
+        pts = routes.get(wid)
+        if not pts or len(pts) < 4:
+            continue
+        a_side, b_side = wire_sides[wid]
+        if a_side in ("top", "bottom") and b_side in ("top", "bottom") and abs(pts[-1].y - pts[0].y) < 2.0 * STUB + 0.4:
+            continue
+        clean = _clean_ortho_points(pts)
+        if len(clean) < 4:
+            continue
+        key = wire_keys.get(wid, "")
+        foreign = [p for oid, p in routes.items() if oid != wid and wire_keys.get(oid, "") != key]
+        same = [p for oid, p in routes.items() if oid != wid and wire_keys.get(oid, "") == key]
+        for i in range(1, len(clean) - 2):
+            a, b = clean[i], clean[i + 1]
+            kind = _seg_kind(a, b)
+            if not kind:
+                continue
+            ch = (a.y + b.y) * 0.5 if kind == "h" else (a.x + b.x) * 0.5
+            nearest = round(ch / GRID) * GRID
+            if abs(ch - nearest) <= 0.05:
+                continue
+            base_cross = _count_crossings(routes[wid], foreign)
+            for target in (nearest, nearest - GRID, nearest + GRID):
+                if abs(target - ch) > GRID + 0.05:
+                    continue
+                cand = _try_move(wid, clean, i, kind, target, a_side, b_side, foreign, same, base_cross)
+                if cand is not None:
+                    routes[wid] = cand
+                    clean = _clean_ortho_points(cand)
+                    break
+
+    # Pass 2: Open tight parallel foreign corridors (< 5.0 mm) to 5.0 mm on grid when room exists.
+    for _ in range(2):
+        changed = False
+        for wire in sheet.wires:
+            wid = wire.id
+            if wid in manual_ids or wid in phase_ids or wid not in wire_sides:
+                continue
+            pts = routes.get(wid)
+            if not pts or len(pts) < 4:
+                continue
+            a_side, b_side = wire_sides[wid]
+            if a_side in ("top", "bottom") and b_side in ("top", "bottom") and abs(pts[-1].y - pts[0].y) < 2.0 * STUB + 0.4:
+                continue
+            clean = _clean_ortho_points(pts)
+            if len(clean) < 4:
+                continue
+            key = wire_keys.get(wid, "")
+            foreign = [p for oid, p in routes.items() if oid != wid and wire_keys.get(oid, "") != key]
+            if not foreign:
+                continue
+            same = [p for oid, p in routes.items() if oid != wid and wire_keys.get(oid, "") == key]
+            for i in range(1, len(clean) - 2):
+                a, b = clean[i], clean[i + 1]
+                kind = _seg_kind(a, b)
+                if not kind:
+                    continue
+                if kind == "h":
+                    ch = (a.y + b.y) * 0.5
+                    lo, hi = (a.x, b.x) if a.x <= b.x else (b.x, a.x)
+                else:
+                    ch = (a.x + b.x) * 0.5
+                    lo, hi = (a.y, b.y) if a.y <= b.y else (b.y, a.y)
+                if hi - lo < 4.0:
+                    continue
+                cur_gap = _parallel_min_gap(kind, ch, lo, hi, foreign)
+                if cur_gap >= target_gap - 0.05:
+                    continue
+                cur_obs = _min_seg_obstacle_dist(kind, ch, lo, hi, symbols)
+                base_cross = _count_crossings(routes[wid], foreign)
+                base_grid = round(ch / GRID) * GRID
+                best_cand: list[Point] | None = None
+                best_key: tuple[int, float, float] | None = None
+                for step in (GRID, -GRID, 2.0 * GRID, -2.0 * GRID):
+                    target = base_grid + step
+                    if abs(target - ch) <= 0.05:
+                        continue
+                    new_gap = _parallel_min_gap(kind, target, lo, hi, foreign)
+                    if new_gap <= cur_gap + 0.1:
+                        continue
+                    new_obs = _min_seg_obstacle_dist(kind, target, lo, hi, symbols)
+                    if new_obs < min(2.2, cur_obs - 0.1):
+                        continue
+                    cand = _try_move(wid, clean, i, kind, target, a_side, b_side, foreign, same, base_cross)
+                    if cand is None:
+                        continue
+                    reached = 0 if new_gap >= target_gap - 0.05 else 1
+                    score = (reached, -min(new_gap, target_gap), abs(target - ch))
+                    if best_key is None or score < best_key:
+                        best_key = score
+                        best_cand = cand
+                if best_cand is not None:
+                    routes[wid] = best_cand
+                    clean = _clean_ortho_points(best_cand)
+                    changed = True
+                    break
+        if not changed:
+            break
 
 
 def _touches_foreign(points: list[Point], others: list[list[Point]]) -> bool:
@@ -1304,8 +1616,8 @@ def _io_shift_mid(points: list[Point], others: list[list[Point]]) -> list[Point]
 
     ``manhattan_route`` puts every jog at the midpoint between the two stubs,
     so neighbouring channels with staggered pins share one vertical (or
-    horizontal) and get junction dots where they meet. Step the jog sideways a
-    lane at a time, inside the gap between the stubs, until it is clear. The
+    horizontal) and get junction dots where they meet. Step the jog sideways on
+    the 2.5 mm grid, inside the gap between the stubs, until it is clear. The
     ends and stubs stay on their pins. No clear slot keeps the route as it was.
     """
 
@@ -1318,24 +1630,26 @@ def _io_shift_mid(points: list[Point], others: list[list[Point]]) -> list[Point]
         return points
     lo, hi = (min(sa.x, eb.x), max(sa.x, eb.x)) if vertical else (min(sa.y, eb.y), max(sa.y, eb.y))
     mid = m1.x if vertical else m1.y
-    step = 2.0 * LANE_GAP
-    k = 1
-    while True:
-        moved = False
-        for sign in (1.0, -1.0):
-            c = mid + sign * k * step
-            if not (lo + LANE_GAP <= c <= hi - LANE_GAP):
-                continue
-            moved = True
-            if vertical:
-                cand = [a, sa, Point(x=c, y=sa.y), Point(x=c, y=eb.y), eb, b]
-            else:
-                cand = [a, sa, Point(x=sa.x, y=c), Point(x=eb.x, y=c), eb, b]
-            if not _io_route_clashes(cand, others):
-                return cand
-        if not moved:
-            return points
-        k += 1
+    base = round(mid / GRID) * GRID
+    for step in (2.0 * GRID, GRID):
+        k = 1
+        while True:
+            moved = False
+            for sign in (1.0, -1.0):
+                c = base + sign * k * step
+                if not (lo + LANE_GAP <= c <= hi - LANE_GAP):
+                    continue
+                moved = True
+                if vertical:
+                    cand = [a, sa, Point(x=c, y=sa.y), Point(x=c, y=eb.y), eb, b]
+                else:
+                    cand = [a, sa, Point(x=sa.x, y=c), Point(x=eb.x, y=c), eb, b]
+                if not _io_route_clashes(cand, others):
+                    return cand
+            if not moved:
+                break
+            k += 1
+    return points
 
 
 def _cuts_symbol(points: list[Point], walls: list[Rect]) -> bool:
