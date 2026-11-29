@@ -1359,10 +1359,24 @@ def _astar(
     def heur(i: int, j: int) -> float:
         return abs(i - ei) + abs(j - ej)
 
+    dirs = ((1, 0), (-1, 0), (0, 1), (0, -1))
+    side_dir = {"right": 0, "left": 1, "bottom": 2, "top": 3}
+    opp_dir = (1, 0, 3, 2)
+    start_rev = opp_dir[side_dir[a_side]]
+    end_rev = side_dir[b_side]
+    sgx, sgy = _xy(si, sj)
+    egx, egy = _xy(ei, ej)
+    # Off-grid perpendicular offset means reversing 180° onto the stub creates a
+    # parallel double-bar hairpin rather than shortening the stub collinearly.
+    start_off_perp = (
+        abs(sgy - sy) > 1e-6 if a_side in ("left", "right") else abs(sgx - sx) > 1e-6
+    )
+    end_off_perp = (
+        abs(egy - ey) > 1e-6 if b_side in ("left", "right") else abs(egx - ex) > 1e-6
+    )
     heap: list[tuple[float, float, int, int, int | None]] = [(heur(si, sj), 0.0, si, sj, None)]
     came: dict[tuple[int, int], tuple[int, int]] = {}
     best = {(si, sj): 0.0}
-    dirs = ((1, 0), (-1, 0), (0, 1), (0, -1))
     found = False
     while heap:
         _f, g, i, j, pdir = heapq.heappop(heap)
@@ -1375,7 +1389,12 @@ def _astar(
             ni, nj = i + di, j + dj
             if blocked(ni, nj, di, dj):
                 continue
-            ng = g + 1.0 + (TURN if pdir is not None and pdir != d else 0.0)
+            step_turn = TURN if pdir is not None and pdir != d else 0.0
+            if start_off_perp and pdir is None and d == start_rev:
+                step_turn += TURN * 10.0
+            if end_off_perp and (ni, nj) == (ei, ej) and d == end_rev:
+                step_turn += TURN * 10.0
+            ng = g + 1.0 + step_turn
             prev = best.get((ni, nj))
             if prev is not None and ng >= prev - 1e-9:
                 continue

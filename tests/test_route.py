@@ -345,3 +345,43 @@ def test_routing_time_stays_near_the_plain_router():
     )
     # A full extra grid search was about 0.69 s on this sheet.
     assert reversing_s < 0.45, reversing_s
+
+
+def test_manhattan_route_zero_gap_facing_pins_no_backtrack():
+    """Touching top/bottom facing pins must not overshoot into backtracking spikes."""
+
+    from panelcad.core.geometry import manhattan_route
+
+    pts = manhattan_route(48.0, 205.0, "bottom", 50.5, 205.0, "top", stub=6.0)
+    assert [(p.x, p.y) for p in pts] == [(48.0, 205.0), (50.5, 205.0)]
+    pts_rev = manhattan_route(50.5, 205.0, "top", 48.0, 205.0, "bottom", stub=6.0)
+    assert [(p.x, p.y) for p in pts_rev] == [(50.5, 205.0), (48.0, 205.0)]
+
+
+def test_dol_starter_power_and_control_routes_have_no_hairpins_or_backtracks():
+    """dol_starter power drops have positive gaps and control w16 exits without a stub hairpin."""
+
+    from pathlib import Path
+
+    from panelcad.render.wiring import clear_route_cache, route_sheet_wires
+
+    session = Session.open(Path(__file__).resolve().parents[1] / "examples" / "dol_starter.pcad.yaml")
+
+    power = session.project.sheet("power")
+    clear_route_cache()
+    p_routes = route_sheet_wires(power, session.catalog, project=session.project)
+    for wid in ("w7", "w8", "w9"):
+        pts = p_routes[wid]
+        ys = [p.y for p in pts]
+        assert ys == sorted(ys), (wid, pts)
+        assert ys[-1] - ys[0] >= 3.0, (wid, pts)
+
+    control = session.project.sheet("control")
+    clear_route_cache()
+    c_routes = route_sheet_wires(control, session.catalog, project=session.project)
+    w16 = c_routes["w16"]
+    assert len(w16) <= 8, w16
+    for a, b in zip(w16, w16[1:]):
+        assert abs(a.x - b.x) <= 1e-3 or abs(a.y - b.y) <= 1e-3, w16
+    # First bend leaves H1.X2 vertically up without folding back left parallel to the stub.
+    assert w16[1].x > w16[0].x and abs(w16[2].x - w16[1].x) <= 1e-3 and w16[2].y < w16[1].y, w16

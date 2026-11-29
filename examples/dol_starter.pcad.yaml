@@ -37,28 +37,28 @@ sheets:
   - id: Q1
     library_id: iec.breakers.mcb_3p_32a
     x: 40.0
-    y: 22.5
+    y: 21.0
     rotation: 0
     mirror: false
     properties: {}
   - id: K1
     library_id: iec.contactors.ac3_9a
     x: 37.5
-    y: 82.5
+    y: 79.5
     rotation: 0
     mirror: false
     properties: {}
   - id: F1
     library_id: iec.protection.overload_9a
     x: 40.0
-    y: 155.0
+    y: 152.5
     rotation: 0
     mirror: false
     properties: {}
   - id: M1
     library_id: iec.loads.motor_3ph
     x: 42.5
-    y: 205.0
+    y: 207.0
     rotation: 0
     mirror: false
     properties: {}
