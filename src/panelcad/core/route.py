@@ -782,6 +782,7 @@ def pull_path(
         kind, index = hit
         before = _crowd_cost(pts, same, other)
         before_share = shared_lane_length(pts, other, min_len=0.5)
+        seg_share = shared_lane_length([pts[index], pts[index + 1]], other, min_len=0.5)
         best: tuple[int, list[Point], float] | None = None
         for step in range(1, 10):
             for sign in (1, -1):
@@ -789,9 +790,14 @@ def pull_path(
                 if cand is None or len(cand) < 2:
                     continue
                 # Any shared channel longer than half a millimetre still counts.
-                # Landing on a different number does not clear the one we left.
+                # Landing on a different number does not clear the one we left;
+                # when clearing a near-parallel (wide-overlap) segment whose
+                # collinear share is already 0, forbid introducing any new share.
                 share = shared_lane_length(cand, other, min_len=0.5)
-                if share > before_share - 0.05:
+                if seg_share > 0.05:
+                    if share > before_share - 0.05:
+                        continue
+                elif share > before_share + 0.05:
                     continue
                 if walls and path_hits_obstacles(cand, walls, skip_ends=True):
                     continue

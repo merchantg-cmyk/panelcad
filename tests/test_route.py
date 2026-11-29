@@ -385,3 +385,73 @@ def test_dol_starter_power_and_control_routes_have_no_hairpins_or_backtracks():
         assert abs(a.x - b.x) <= 1e-3 or abs(a.y - b.y) <= 1e-3, w16
     # First bend leaves H1.X2 vertically up without folding back left parallel to the stub.
     assert w16[1].x > w16[0].x and abs(w16[2].x - w16[1].x) <= 1e-3 and w16[2].y < w16[1].y, w16
+
+
+def test_pull_path_separates_wide_overlap_without_collinear_share():
+    """pull_path must nudge segments in the (ALIGN, LANE_GAP) wide-overlap band,
+    not reject every candidate because collinear shared_lane_length is already 0,
+    and still refuse landing on another foreign wire."""
+
+    from panelcad.core.route import LANE_GAP, needs_separation, pull_path, shared_lane_length
+
+    prior_a = [Point(x=10.0, y=10.0), Point(x=10.0, y=60.0)]
+    prior_b = [Point(x=13.5, y=10.0), Point(x=13.5, y=60.0)]
+    # Candidate vertical at x=11.0 is 1.0 mm from prior_a (ALIGN < 1.0 < LANE_GAP):
+    # collinear share is 0.0, yet needs_separation is True. Stepping +2.5 lands on prior_b
+    # (x=13.5) and must be rejected; stepping -2.5 (x=8.5) is still 1.5 mm from prior_a;
+    # a clean lane clear of both must be chosen.
+    cand = [
+        Point(x=30.0, y=10.0),
+        Point(x=11.0, y=10.0),
+        Point(x=11.0, y=60.0),
+        Point(x=30.0, y=60.0),
+    ]
+    assert shared_lane_length(cand, [prior_a, prior_b], min_len=0.5) == 0.0
+    assert needs_separation(cand, [prior_a, prior_b])
+
+    pulled = pull_path(cand, [prior_a, prior_b], keys=["A", "B"], own="C")
+    assert not needs_separation(pulled, [prior_a, prior_b]), pulled
+    assert shared_lane_length(pulled, [prior_a, prior_b], min_len=0.5) <= 0.05, pulled
+    vert_xs = [a.x for a, b in zip(pulled, pulled[1:]) if abs(a.x - b.x) < 1e-3 and abs(a.y - b.y) > 10.0]
+    assert vert_xs and all(abs(x - 10.0) >= LANE_GAP and abs(x - 13.5) >= LANE_GAP for x in vert_xs), pulled
+
+
+def test_dol_starter_control_w13_routes_above_plc_without_bottom_wrap():
+    """dol_starter control START wire w13 routes cleanly above A1 (no bottom wrap around A1)."""
+
+    from pathlib import Path
+
+    from panelcad.core.checks import _label_covered, _on_title_block
+    from panelcad.core.route import needs_separation
+    from panelcad.render.wiring import clear_route_cache, route_sheet_wires, wire_ends
+
+    session = Session.open(Path(__file__).resolve().parents[1] / "examples" / "dol_starter.pcad.yaml")
+    control = session.project.sheet("control")
+    clear_route_cache()
+    routes = route_sheet_wires(control, session.catalog, project=session.project)
+
+    w13 = next(w for w in control.wires if w.id == "w13")
+    ax, ay, _as, bx, by, _bs = wire_ends(control, session.catalog, w13, session.project)
+    pts = routes["w13"]
+
+    # Exact pin landing
+    assert abs(pts[0].x - ax) <= 1e-6 and abs(pts[0].y - ay) <= 1e-6, pts
+    assert abs(pts[-1].x - bx) <= 1e-6 and abs(pts[-1].y - by) <= 1e-6, pts
+    # Orthogonal and minimal bends (<= 4 bends -> <= 6 vertices)
+    assert len(pts) <= 6, pts
+    for a, b in zip(pts, pts[1:]):
+        assert abs(a.x - b.x) <= 1e-3 or abs(a.y - b.y) <= 1e-3, pts
+    # Passes above A1 (y < A1.y = 100) and never wraps below A1.I0_1 (y = 140)
+    a1 = control.component("A1")
+    assert max(p.y for p in pts) <= by + 1e-3, pts
+    assert any(
+        abs(a.y - b.y) <= 1e-3 and abs(a.x - b.x) > 50.0 and a.y < a1.y
+        for a, b in zip(pts, pts[1:])
+    ), pts
+    # Obstacle, lane-separation, label, and title-block cleanliness
+    obstacles = sheet_obstacles(control, session.catalog, skip=set())
+    assert not path_hits_obstacles(pts, obstacles, skip_ends=True), pts
+    foreign = [routes[w.id] for w in control.wires if w.id != "w13"]
+    assert not needs_separation(pts, foreign), pts
+    assert _label_covered(session.project, session.catalog) == []
+    assert _on_title_block(session.project, session.catalog) == []
