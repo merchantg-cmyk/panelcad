@@ -53,7 +53,7 @@ def store_control_voltage(session: Any, sheet: Any, extra: dict[str, Any] | None
         return
     try:
         value = float(raw)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return
     if not math.isfinite(value) or value <= 0:
         return

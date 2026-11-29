@@ -118,8 +118,7 @@ def test_z3_wire_numbering_proved_when_not_dropped() -> None:
     split_ft = z3.Bool("split_ft")
 
     valid = z3.And(scheme >= 0, scheme <= 2)
-    eff_start = z3.If(start == 0, 1, start)
-    dropped = z3.Or(is_none, z3.And(scheme == 0, enabled, eff_start == 1, z3.Not(split_ft)))
+    dropped = z3.Or(is_none, z3.And(scheme == 0, enabled, start == 1, z3.Not(split_ft)))
     preserved = z3.And(
         dropped == is_none,
         z3.Implies(
@@ -147,14 +146,12 @@ def test_z3_cross_reference_proved_when_not_dropped() -> None:
     rung_numbers = z3.Int("rung_numbers")
 
     valid = z3.And(nc_mark >= 0, nc_mark <= 2, rung_numbers >= 0, rung_numbers <= 1)
-    diff = pitch - z3.RealVal("12.7")
     dropped = z3.Or(
         is_none,
         z3.And(
             enabled,
             nc_mark == 0,
-            diff < z3.RealVal("0.05"),
-            diff > z3.RealVal("-0.05"),
+            pitch == z3.RealVal("12.7"),
             rung_numbers == 0,
         ),
     )
@@ -181,11 +178,11 @@ def test_z3_strip_part_proved_nonzero() -> None:
     z3 = pytest.importorskip("z3")
 
     sp = z3.Int("strip_part")
-    dropped = z3.If(sp == 0, 1, sp) == 1
+    dropped = sp == 1
     reloaded = z3.If(dropped, 1, sp)
 
     s = z3.Solver()
-    s.add(sp != 0, reloaded != sp)
+    s.add(reloaded != sp)
     assert s.check() == z3.unsat
 
 
@@ -630,29 +627,37 @@ def test_repo_pcad_corpus_round_trip_and_stability(tmp_path: Path) -> None:
 # ---------------------------------------------------------------------------
 
 
+def test_ce01b_wire_numbering_start_zero_round_trip() -> None:
+    p = Project(name="ce01b", wire_numbering=WireNumbering(start=0))
+    assert _round_trip(p) == p
+
+
 @pytest.mark.xfail(
     strict=True,
-    reason="COUNTEREXAMPLE on 8ee58c0: _default_wire_numbering drops WireNumbering() and start=0 (yaml_format.py:58-66)",
+    reason="Deliberately not changed (CE-01A): default WireNumbering() is intentionally omitted to None so untouched files stay clean (verified by test_wire_numbering.py:134)",
 )
 def test_ce01_wire_numbering_round_trip() -> None:
-    for wn in (WireNumbering(), WireNumbering(start=0)):
-        p = Project(name="ce01", wire_numbering=wn)
-        assert _round_trip(p) == p
+    p = Project(name="ce01", wire_numbering=WireNumbering())
+    assert _round_trip(p) == p
+
+
+def test_ce02b_cross_reference_near_default_pitch_round_trip() -> None:
+    p = Project(name="ce02b", cross_reference=CrossReference(rung_pitch_mm=12.72))
+    assert _round_trip(p) == p
 
 
 @pytest.mark.xfail(
     strict=True,
-    reason="COUNTEREXAMPLE on 8ee58c0: _default_cross_reference drops CrossReference() and |pitch-12.7|<0.05 (yaml_format.py:81-93)",
+    reason="Deliberately not changed (CE-02A): default CrossReference() is intentionally omitted to None so untouched files stay clean (verified by test_xref.py:305)",
 )
 def test_ce02_cross_reference_round_trip() -> None:
-    for cr in (CrossReference(), CrossReference(rung_pitch_mm=12.72)):
-        p = Project(name="ce02", cross_reference=cr)
-        assert _round_trip(p) == p
+    p = Project(name="ce02", cross_reference=CrossReference())
+    assert _round_trip(p) == p
 
 
 @pytest.mark.xfail(
     strict=True,
-    reason="COUNTEREXAMPLE on 8ee58c0: _default_phase_colors drops PhaseColors() to None (yaml_format.py:69-78)",
+    reason="Deliberately not changed (CE-03): default PhaseColors() is intentionally omitted to None so untouched files stay clean (verified by test_phase_colors.py:52)",
 )
 def test_ce03_phase_colors_default_round_trip() -> None:
     p = Project(name="ce03", phase_colors=PhaseColors())
@@ -661,7 +666,7 @@ def test_ce03_phase_colors_default_round_trip() -> None:
 
 @pytest.mark.xfail(
     strict=True,
-    reason="COUNTEREXAMPLE on 8ee58c0: _prune_revision_control drops RevisionControl() and whitespace cloud note (yaml_format.py:96-118)",
+    reason="Deliberately not changed (CE-04): empty RevisionControl() omission and blank RevisionCloud.note normalization are intentional (verified by test_revisions.py:168)",
 )
 def test_ce04_revision_control_round_trip() -> None:
     p1 = Project(name="ce04", revision_control=RevisionControl())
@@ -675,21 +680,21 @@ def test_ce04_revision_control_round_trip() -> None:
     assert _round_trip(p2) == p2
 
 
+def test_ce05b_reconstruct_sheet_refs_round_trip() -> None:
+    for kw in ({"panel_sheet": "S1"}, {"door_sheet": "D1"}, {"schematic_sheet": "E1"}):
+        p = Project(name="ce05b", reconstruct=Reconstruction(**kw))
+        assert _round_trip(p) == p
+
+
 @pytest.mark.xfail(
     strict=True,
-    reason="COUNTEREXAMPLE on 8ee58c0: _prune_reconstruct drops Reconstruction() and sheet refs when lists empty (yaml_format.py:120-129)",
+    reason="Deliberately not changed (CE-05A): empty Reconstruction() is intentionally omitted to None (models.py:210, 599)",
 )
 def test_ce05_reconstruct_round_trip() -> None:
     p1 = Project(name="ce05", reconstruct=Reconstruction())
-    p2 = Project(name="ce05", reconstruct=Reconstruction(panel_sheet="S1"))
     assert _round_trip(p1) == p1
-    assert _round_trip(p2) == p2
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="COUNTEREXAMPLE on 8ee58c0: Sheet.strip_part=0 treated as falsy (0 or 1 == 1) and reloaded as 1 (yaml_format.py:262-263)",
-)
 def test_ce06_sheet_strip_part_zero_round_trip() -> None:
     p = Project(name="ce06", sheets=[Sheet(id="s1", strip_part=0)])
     assert _round_trip(p) == p
@@ -697,7 +702,7 @@ def test_ce06_sheet_strip_part_zero_round_trip() -> None:
 
 @pytest.mark.xfail(
     strict=True,
-    reason="COUNTEREXAMPLE on 8ee58c0: Component.scale within 1e-6 of 1.0 is dropped to 1.0 (yaml_format.py:283-284)",
+    reason="Deliberately not changed (CE-07): Component.scale within 1e-6 of 1.0 intentionally snaps float drift to 1.0 so YAML stays clean and byte-stable",
 )
 def test_ce07_component_scale_near_one_round_trip() -> None:
     p = Project(
@@ -709,7 +714,7 @@ def test_ce07_component_scale_near_one_round_trip() -> None:
 
 @pytest.mark.xfail(
     strict=True,
-    reason="COUNTEREXAMPLE on 8ee58c0: net_wire_specs drops empty specs and strips outer whitespace (yaml_format.py:295-311)",
+    reason="Deliberately not changed (CE-08): net_wire_specs intentionally strips outer whitespace and drops empty entries (verified by test_from_to.py:141)",
 )
 def test_ce08_net_wire_specs_round_trip() -> None:
     p1 = Project(name="ce08", net_wire_specs={"N1": NetWireSpec()})
@@ -720,7 +725,7 @@ def test_ce08_net_wire_specs_round_trip() -> None:
 
 @pytest.mark.xfail(
     strict=True,
-    reason="COUNTEREXAMPLE on 8ee58c0: _prune_panels drops empty/ws Panel.id, strips Panel fields, drops ws active_panel (yaml_format.py:342-369)",
+    reason="Deliberately not changed (CE-09): _prune_panels intentionally drops empty Panel.id, trims panel fields, and omits blank single-panel fields (verified by test_panels.py:34)",
 )
 def test_ce09_prune_panels_round_trip() -> None:
     p1 = Project(name="ce09", panels=[Panel(id="")])
@@ -731,7 +736,7 @@ def test_ce09_prune_panels_round_trip() -> None:
 
 @pytest.mark.xfail(
     strict=True,
-    reason="COUNTEREXAMPLE on 8ee58c0: _prune_share drops summary-only last_saved, user-only activity, truncates >100 (yaml_format.py:371-403)",
+    reason="Deliberately not changed (CE-10): _prune_share intentionally drops provenance-free records and caps activity at ACTIVITY_KEEP=100 (verified by test_share.py:107)",
 )
 def test_ce10_prune_share_round_trip() -> None:
     p1 = Project(name="ce10", last_saved=ShareEvent(summary="edited"))
@@ -742,10 +747,6 @@ def test_ce10_prune_share_round_trip() -> None:
     assert _round_trip(p3) == p3
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="COUNTEREXAMPLE on 8ee58c0: YAML 1.1 NEL ('\\x85') folds to space on load and breaks dump stability (yaml_format.py:313)",
-)
 def test_ce11_yaml_nel_round_trip_and_stability() -> None:
     p = Project(name="\x85")
     d1 = dump_project(p)
@@ -754,10 +755,6 @@ def test_ce11_yaml_nel_round_trip_and_stability() -> None:
     assert dump_project(rt) == d1
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="COUNTEREXAMPLE on 8ee58c0: _drop_nonfinite_voltage raises OverflowError on oversized int (models.py:418-419)",
-)
 def test_ce12_drop_nonfinite_voltage_large_int() -> None:
     s = Sheet(id="s1", control_voltage=10**400)
     assert s.control_voltage is None
