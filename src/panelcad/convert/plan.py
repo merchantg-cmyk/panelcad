@@ -1054,8 +1054,10 @@ def valid_decision_options(
             except Exception:  # noqa: BLE001
                 pass
 
+        from collections.abc import Mapping
+
         devices_iter = getattr(catalog, "devices", {})
-        dev_values = list(devices_iter.values()) if isinstance(devices_iter, dict) else list(devices_iter)
+        dev_values = list(devices_iter.values()) if isinstance(devices_iter, Mapping) else list(devices_iter)
         compatible: list[str] = []
         for dev in dev_values:
             lid = str(getattr(dev, "library_id", "") or "")

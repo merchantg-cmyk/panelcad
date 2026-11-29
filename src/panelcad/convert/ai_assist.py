@@ -968,9 +968,11 @@ def suggest_symbol_counterpart(
         except KeyError:
             pass
 
+    from collections.abc import Mapping
+
     target_candidates: list[dict[str, Any]] = []
     devices_iter = getattr(catalog, "devices", {})
-    if isinstance(devices_iter, dict):
+    if isinstance(devices_iter, Mapping):
         dev_values = list(devices_iter.values())
     else:
         dev_values = list(devices_iter)

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 import re
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping, MutableMapping
 from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import urlparse
@@ -832,100 +832,155 @@ def _article_sources(text: str) -> dict[str, str]:
     return found
 
 
-class _LazyCloneDict(dict):
-    """Dict sharing cached entries until read or mutated, cloning lazily on demand."""
+class _LazyCloneDict(MutableMapping[Any, Any]):
+    """Mapping sharing cached entries until read or mutated, cloning lazily on demand.
 
-    def __init__(self, source: dict[str, Any], clone_fn: Callable[[Any], Any]) -> None:
-        super().__init__(source)
-        self._shared: set[Any] = set(source.keys())
+    Subclasses ``MutableMapping`` rather than ``dict`` so CPython's C-level
+    ``dict(mapping)`` / ``{**mapping}`` / ``other.update(mapping)`` paths always
+    go through ``__getitem__`` / ``items()`` instead of exposing uncloned cached
+    values from an underlying ``dict`` table.
+    """
+
+    def __init__(self, source: Mapping[Any, Any], clone_fn: Callable[[Any], Any]) -> None:
+        self._data: dict[Any, Any] = dict(source)
+        self._shared: set[Any] = set(self._data.keys())
         self._clone_fn = clone_fn
+        self._version = 0
 
     def __getitem__(self, key: Any) -> Any:
-        val = super().__getitem__(key)
+        val = self._data[key]
         if key in self._shared:
             val = self._clone_fn(val)
-            super().__setitem__(key, val)
+            self._data[key] = val
             self._shared.discard(key)
         return val
 
+    def __iter__(self):
+        return iter(self._data)
+
+    def __len__(self) -> int:
+        return len(self._data)
+
+    def __contains__(self, key: object) -> bool:
+        return key in self._data
+
     def get(self, key: Any, default: Any = None) -> Any:
-        if key in self._shared:
+        if key in self._data:
             return self[key]
-        return super().get(key, default)
+        return default
 
     def setdefault(self, key: Any, default: Any = None) -> Any:
-        if key in self._shared:
+        if key in self._data:
             return self[key]
-        return super().setdefault(key, default)
+        self._data[key] = default
+        self._version += 1
+        return default
 
     def __setitem__(self, key: Any, value: Any) -> None:
         self._shared.discard(key)
-        super().__setitem__(key, value)
+        self._data[key] = value
+        self._version += 1
 
     def __delitem__(self, key: Any) -> None:
+        del self._data[key]
         self._shared.discard(key)
-        super().__delitem__(key)
+        self._version += 1
 
     def pop(self, key: Any, *args: Any) -> Any:
-        if key in self._shared:
-            val = self._clone_fn(super().pop(key))
-            self._shared.discard(key)
+        if len(args) > 1:
+            raise TypeError(f"pop expected at most 2 arguments, got {1 + len(args)}")
+        if key in self._data:
+            val = self._data.pop(key)
+            if key in self._shared:
+                self._shared.discard(key)
+                val = self._clone_fn(val)
+            self._version += 1
             return val
-        return super().pop(key, *args)
+        if args:
+            return args[0]
+        raise KeyError(key)
 
     def popitem(self) -> tuple[Any, Any]:
-        key, val = super().popitem()
+        key, val = self._data.popitem()
         if key in self._shared:
             self._shared.discard(key)
             val = self._clone_fn(val)
+        self._version += 1
         return key, val
 
     def clear(self) -> None:
+        if self._data:
+            self._version += 1
         self._shared.clear()
-        super().clear()
+        self._data.clear()
 
     def update(self, *args: Any, **kwargs: Any) -> None:
         tmp = dict(*args, **kwargs)
-        self._shared.difference_update(tmp.keys())
-        super().update(tmp)
+        if tmp:
+            self._shared.difference_update(tmp.keys())
+            self._data.update(tmp)
+            self._version += 1
 
     def _materialize_all(self) -> None:
         if self._shared:
             clone_fn = self._clone_fn
+            data = self._data
             for k in list(self._shared):
-                super().__setitem__(k, clone_fn(super().__getitem__(k)))
+                data[k] = clone_fn(data[k])
             self._shared.clear()
+
+    def keys(self):
+        return self._data.keys()
 
     def values(self):
         self._materialize_all()
-        return super().values()
+        return self._data.values()
 
     def items(self):
         self._materialize_all()
-        return super().items()
+        return self._data.items()
 
     def copy(self) -> dict[Any, Any]:
         self._materialize_all()
-        return dict(self)
+        return dict(self._data)
+
+    def __copy__(self) -> dict[Any, Any]:
+        return self.copy()
 
     def __eq__(self, other: object) -> bool:
-        self._materialize_all()
-        return super().__eq__(other)
+        if isinstance(other, _LazyCloneDict):
+            self._materialize_all()
+            other._materialize_all()
+            return self._data == other._data
+        if isinstance(other, Mapping):
+            self._materialize_all()
+            return self._data == dict(other)
+        return NotImplemented
 
     def __ne__(self, other: object) -> bool:
-        return not self.__eq__(other)
+        eq = self.__eq__(other)
+        return NotImplemented if eq is NotImplemented else not eq
 
     def __or__(self, other: Any) -> dict[Any, Any]:
-        self._materialize_all()
-        return super().__or__(other)
+        if isinstance(other, Mapping):
+            out = self.copy()
+            out.update(other)
+            return out
+        return NotImplemented
 
     def __ror__(self, other: Any) -> dict[Any, Any]:
-        self._materialize_all()
-        return super().__ror__(other)
+        if isinstance(other, Mapping):
+            out = dict(other)
+            out.update(self.items())
+            return out
+        return NotImplemented
 
     def __ior__(self, other: Any):
         self.update(other)
         return self
+
+    def __repr__(self) -> str:
+        return repr(self._data)
 
 
 def _fast_clone_output_trip(ot: OutputTrip | None) -> OutputTrip | None:

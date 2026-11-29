@@ -2622,43 +2622,14 @@ def _xref_findings(project: Project, catalog: Catalog) -> list[Finding]:
     return findings
 
 
-_ENCLOSURE_DEFAULTS_CACHE_KEY: tuple[Any, ...] | None = None
-_ENCLOSURE_DEFAULTS_CACHE_VAL: dict[str, Any] | None = None
-
-
-def _cached_enclosure_defaults() -> dict[str, Any]:
-    global _ENCLOSURE_DEFAULTS_CACHE_KEY, _ENCLOSURE_DEFAULTS_CACHE_VAL
-    from panelcad.library.enclosures import enclosure_search_paths, load_enclosures
-
-    paths = enclosure_search_paths()
-    mtimes: list[tuple[str, int]] = []
-    for p in paths:
-        if p.is_file():
-            try:
-                mtimes.append((str(p), p.stat().st_mtime_ns))
-            except OSError:
-                pass
-    key = (
-        os.environ.get("PANELCAD_ENCLOSURE_PATH", ""),
-        os.environ.get("PANELCAD_USER_LIB", ""),
-        tuple(mtimes),
-    )
-    if _ENCLOSURE_DEFAULTS_CACHE_KEY == key and _ENCLOSURE_DEFAULTS_CACHE_VAL is not None:
-        return dict(_ENCLOSURE_DEFAULTS_CACHE_VAL)
-    defaults = dict(load_enclosures().defaults)
-    _ENCLOSURE_DEFAULTS_CACHE_KEY = key
-    _ENCLOSURE_DEFAULTS_CACHE_VAL = defaults
-    return dict(defaults)
-
-
 def _sizing_options(project: Project):
     from panelcad.core.enclosure import options_from_defaults
+    from panelcad.library.enclosures import load_enclosures
 
     stored = project.properties.get("enclosure_sizing") or {}
-    defaults = _cached_enclosure_defaults()
+    defaults = dict(load_enclosures().defaults)
     if isinstance(stored, dict):
         defaults.update(stored)
-        return options_from_defaults(defaults)
     return options_from_defaults(defaults)
 
 

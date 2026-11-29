@@ -211,6 +211,8 @@ class Catalog:
             yaml.safe_dump(data, sort_keys=False, allow_unicode=True),
             encoding="utf-8",
         )
+        _lib_yaml.invalidate_file_cache(dest)
+        _CATALOG_CACHE.clear()
         loaded = _device_from_raw(lib_name, raw)
         self.devices[loaded.library_id] = loaded
         self._device_files[loaded.library_id] = dest
