@@ -117,7 +117,7 @@ def _grab_screenshot() -> bytes | None:
 def _log_io(action: str, path: object = None) -> None:
     try:
         log_mod = sys.modules.get("panelcad.diag.log")
-        if log_mod is None or not log_mod._configured:
+        if log_mod is None:
             return
         log_mod.log_io(action, path)
     except Exception:  # noqa: BLE001
@@ -131,7 +131,7 @@ def _note_project(session: Session) -> None:
         if stored is not None:
             session.path = stored
         crash_mod = sys.modules.get("panelcad.diag.crash")
-        if crash_mod is None or not crash_mod._started:
+        if crash_mod is None:
             return
         crash_mod.note_open_project(session.path, name, session=session)
     except Exception:  # noqa: BLE001
@@ -143,7 +143,7 @@ def _bind_primary(session: Session) -> None:
 
     try:
         crash_mod = sys.modules.get("panelcad.diag.crash")
-        if crash_mod is None or not crash_mod._started:
+        if crash_mod is None:
             return
         crash_mod.set_recovery_session(session)
     except Exception:  # noqa: BLE001
@@ -153,7 +153,7 @@ def _bind_primary(session: Session) -> None:
 def _remember_saved(session: Session) -> None:
     try:
         crash_mod = sys.modules.get("panelcad.diag.crash")
-        if crash_mod is None or not crash_mod._started:
+        if crash_mod is None:
             return
         crash_mod.remember_saved(session)
     except Exception:  # noqa: BLE001
