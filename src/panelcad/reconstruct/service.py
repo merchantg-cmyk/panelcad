@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from panelcad.reconstruct.checklist import next_open, parse_landing, public_step, rebuild_checklist
+from panelcad.reconstruct.checklist import _next_prefix, next_open, parse_landing, public_step, rebuild_checklist
 from panelcad.reconstruct.geometry import (
     build_scale,
     mm_per_px,
@@ -896,7 +896,7 @@ def _corners(raw: list[Any]) -> list[tuple[float, float]]:
 
 def _items_from_extract(session: Any, store: Reconstruction, photo: Photo, extract: dict[str, Any]) -> list[ObservedItem]:
     created: list[ObservedItem] = []
-    next_item = _id_factory("i", [item.id for item in store.items])
+    next_item = _next_prefix("i", [item.id for item in store.items])
     width = float(photo.width_px or 1)
     height = float(photo.height_px or 1)
     for raw in extract.get("devices") or []:
@@ -1407,22 +1407,6 @@ def _confirm_wire(session: Any, wire_id: str) -> None:
                 wire.inferred = False
                 return
     raise KeyError(f"no wire '{wire_id}'")
-
-
-def _id_factory(prefix: str, used: list[str]):
-    seen = set(used)
-    index = 1
-
-    def _next() -> str:
-        nonlocal index
-        while f"{prefix}{index}" in seen:
-            index += 1
-        token = f"{prefix}{index}"
-        seen.add(token)
-        index += 1
-        return token
-
-    return _next
 
 
 def next_question(session: Any) -> dict[str, Any]:

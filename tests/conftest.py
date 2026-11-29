@@ -62,20 +62,7 @@ enable_pytest_faulthandler()
 # A collection started inside a Qt callback, a widget destructor or a worker
 # thread frees PySide wrappers at the wrong moment (0xC0000374 / 0xC0000005 on
 # Windows). Collect between tests instead, at a point with no Qt frame active.
-_GC_THRESHOLD = gc.get_threshold()
 gc.disable()
-
-
-def _collect_if_due() -> None:
-    counts = gc.get_count()
-    gen = -1
-    for index in range(min(len(counts), len(_GC_THRESHOLD))):
-        if _GC_THRESHOLD[index] and counts[index] > _GC_THRESHOLD[index]:
-            gen = index
-        else:
-            break
-    if gen >= 0:
-        gc.collect(gen)
 
 
 _GC_DIAG = os.environ.get("PANELCAD_GC_DIAG", "").strip()

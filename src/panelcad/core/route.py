@@ -5,7 +5,7 @@ from __future__ import annotations
 import heapq
 from typing import Iterable
 
-from panelcad.core.geometry import Point, Side, manhattan_route, rotate_point
+from panelcad.core.geometry import Point, Side, manhattan_route, rotate_point, stub_end
 
 GRID = 2.5
 PAD = 2.5
@@ -912,16 +912,6 @@ def _simplify(points: list[Point]) -> list[Point]:
     return compact
 
 
-def _stub_end(x: float, y: float, side: Side, stub: float) -> tuple[float, float]:
-    if side == "left":
-        return (x - stub, y)
-    if side == "right":
-        return (x + stub, y)
-    if side == "top":
-        return (x, y - stub)
-    return (x, y + stub)
-
-
 def _path_cost(points: list[Point]) -> float:
     """Length plus corners, plus a penalty for running far off the pin-to-pin box."""
     if len(points) < 2:
@@ -982,8 +972,8 @@ def _channel_routes(
     """3–4 corner paths that run entirely above / below / left / right of obstacles."""
     if not obstacles:
         return []
-    sx, sy = _stub_end(ax, ay, a_side, stub)
-    ex, ey = _stub_end(bx, by, b_side, stub)
+    sx, sy = stub_end(ax, ay, a_side, stub)
+    ex, ey = stub_end(bx, by, b_side, stub)
     # Title block spans the sheet — do not park a channel under it.
     cluster = [r for r in obstacles if (r[2] - r[0]) < 200.0 and (r[3] - r[1]) < 120.0]
     if not cluster:
@@ -1050,8 +1040,8 @@ def _local_detours(
     hits = [r for r in obstacles if path_hits_obstacles(naive, [r])]
     if not hits:
         return []
-    sx, sy = _stub_end(ax, ay, a_side, stub)
-    ex, ey = _stub_end(bx, by, b_side, stub)
+    sx, sy = stub_end(ax, ay, a_side, stub)
+    ex, ey = stub_end(bx, by, b_side, stub)
     out: list[list[Point]] = []
     boxes = list(hits)
     if len(hits) > 1:
@@ -1137,7 +1127,7 @@ def _open_stub(x: float, y: float, side: Side, obstacles: list[Rect], stub: floa
 
     length = stub
     while length > 1.0:
-        sx, sy = _stub_end(x, y, side, length)
+        sx, sy = stub_end(x, y, side, length)
         blocked = False
         for rect in obstacles:
             if _inside(x, y, rect):
@@ -1306,8 +1296,8 @@ def _astar(
     stub: float,
     lanes: list[Rect] | None = None,
 ) -> list[Point] | None:
-    sx, sy = _stub_end(ax, ay, a_side, stub)
-    ex, ey = _stub_end(bx, by, b_side, stub)
+    sx, sy = stub_end(ax, ay, a_side, stub)
+    ex, ey = stub_end(bx, by, b_side, stub)
     si, sj = _cell(sx, sy)
     ei, ej = _cell(ex, ey)
 

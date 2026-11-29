@@ -3307,55 +3307,6 @@ def _assert_geometry(truth, built, catalog) -> None:
         assert problems <= truth_kinds.get(title, set()), (title, problems, truth_kinds.get(title))
 
 
-def _recordings_for_page(job: ImportJob, page_id: str) -> dict:
-    page = job._page(page_id)
-    info = page.get("classification") or {}
-    src_w, src_h = float(page["width_mm"]), float(page["height_mm"])
-    dst_w, dst_h = (420.0, 297.0) if src_w >= src_h else (297.0, 420.0)
-    merged = job.ws.read_json("pages", page_id, "merged.json") or {}
-    scaled = _scale_facts(merged, src_w, src_h, dst_w, dst_h)
-    scan_page = {"id": page_id, "width_mm": dst_w, "height_mm": dst_h}
-    recordings = {
-        f"{page_id}:classify": {
-            "kind": info.get("kind") or "other",
-            "title": info.get("title") or "",
-            "project": info.get("project") or "",
-            "description": info.get("description") or "",
-            "company": info.get("company") or "",
-            "address": info.get("address") or "",
-            "customer": info.get("customer") or "",
-            "location": info.get("location") or "",
-            "drawn_by": info.get("drawn_by") or "",
-            "scale": info.get("scale") or "",
-            "date": info.get("date") or "",
-            "rev_description": info.get("rev_description") or "",
-            "drawing_number": info.get("drawing_number") or "",
-            "rev": info.get("rev") or "",
-            "sheet_number": info.get("sheet_number") or "",
-            "sheet_count": info.get("sheet_count") or "",
-            "standard": info.get("standard") or "",
-            "confidence": float(info.get("confidence") or 0.9),
-        }
-    }
-    for tile in tile_page(scan_page):
-        recordings[f"{page_id}:{tile['id']}"] = slice_facts(scaled, tile)
-    return recordings
-
-
-def _scale_facts(facts: dict, src_w: float, src_h: float, dst_w: float, dst_h: float) -> dict:
-    sx = dst_w / src_w if src_w else 1.0
-    sy = dst_h / src_h if src_h else 1.0
-    out = {"devices": [], "wires": [], "xrefs": [], "texts": []}
-    for key in out:
-        for item in facts.get(key) or []:
-            copy = dict(item)
-            if copy.get("x") is not None and copy.get("y") is not None:
-                copy["x"] = round(float(copy["x"]) * sx, 2)
-                copy["y"] = round(float(copy["y"]) * sy, 2)
-            out[key].append(copy)
-    return out
-
-
 def _write_artifacts(
     *,
     scan_path: Path,

@@ -1423,6 +1423,21 @@ def finish_power_routes(session: Any, sheet_id: str, parts: list[_Part], kind: s
         comp = sheet.component(ref)
         return pin_world(comp, catalog.get(comp.library_id).pin(pin))
 
+    from panelcad.core.route import component_aabb
+
+    def _aabb(ref: str) -> tuple[float, float, float, float]:
+        comp = sheet.component(ref)
+        device = catalog.get(comp.library_id)
+        scale = comp.visual_scale()
+        return component_aabb(
+            comp.x,
+            comp.y,
+            float(device.schematic_width) * scale,
+            float(device.schematic_height) * scale,
+            int(comp.rotation or 0),
+            bool(comp.mirror),
+        )
+
     def _ends(wire: Any) -> tuple[str, str, str, str] | None:
         try:
             a_ref, a_pin = parse_pin_ref(wire.frm)
@@ -1466,21 +1481,6 @@ def finish_power_routes(session: Any, sheet_id: str, parts: list[_Part], kind: s
             rx, ry = _xy(rev.ref, rev_pin)
             line_legs.append((wire, str(wire.net or rev_pin), ox, oy, rx, ry))
         if line_legs:
-            from panelcad.core.route import component_aabb
-
-            def _aabb(ref: str) -> tuple[float, float, float, float]:
-                comp = sheet.component(ref)
-                device = catalog.get(comp.library_id)
-                scale = comp.visual_scale()
-                return component_aabb(
-                    comp.x,
-                    comp.y,
-                    float(device.schematic_width) * scale,
-                    float(device.schematic_height) * scale,
-                    int(comp.rotation or 0),
-                    bool(comp.mirror),
-                )
-
             # Leftmost supply phase takes the highest lane in the breaker gap
             # and the leftmost channel, so each hop clears the feeder end.
             # Travel lanes stay a grid apart beside M2; the drop is on the pin.
@@ -1659,21 +1659,8 @@ def finish_power_routes(session: Any, sheet_id: str, parts: list[_Part], kind: s
         # gap, so the run already goes above the row. Store that upper lane.
         drive = _one(parts, "drive")
         from panelcad.core.geometry import Point
-        from panelcad.core.route import component_aabb, path_hits_obstacles
+        from panelcad.core.route import path_hits_obstacles
         from panelcad.render.wiring import sheet_obstacles
-
-        def _box(ref: str) -> tuple[float, float, float, float]:
-            comp = sheet.component(ref)
-            device = catalog.get(comp.library_id)
-            scale = comp.visual_scale()
-            return component_aabb(
-                comp.x,
-                comp.y,
-                float(device.schematic_width) * scale,
-                float(device.schematic_height) * scale,
-                int(comp.rotation or 0),
-                bool(comp.mirror),
-            )
 
         def _side(ref: str, pin: str) -> str:
             comp = sheet.component(ref)
@@ -1709,7 +1696,7 @@ def finish_power_routes(session: Any, sheet_id: str, parts: list[_Part], kind: s
                 continue
             runs.append((wire, d_stub[0], dy, o_stub[0], oy, ox, oy))
         tops = [
-            _box(part.ref)[1]
+            _aabb(part.ref)[1]
             for part in parts
             if part.role in {"estop", "stop", "start", "selector"}
         ]

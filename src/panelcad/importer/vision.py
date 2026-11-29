@@ -1605,7 +1605,60 @@ def _near(x: float, y: float, other_x: Any, other_y: Any) -> bool:
 Transport = Callable[[str, str, dict[str, Any] | None, dict[str, str], float], Any]
 
 
-class OpenAICompatibleVision:
+class _VisionBudgetMixin:
+    """Shared cancellation, page clock, cost cap, and dispatch helpers for vision backends."""
+
+    def allow_cost_guard(self) -> None:
+        """Keep reading after the caller was warned and chose to continue."""
+
+        with self._lock:
+            self.cost_guard_continued = True
+
+    def begin_page(self, page_id: str = "") -> None:
+        """Start this page's clock without resetting spend or cancel."""
+
+        now = time.monotonic()
+        with self._lock:
+            self.page_started = now
+            clocks = getattr(self, "_page_clocks", None)
+            if not isinstance(clocks, dict):
+                clocks = {}
+                self._page_clocks = clocks
+            clocks[str(page_id or "")] = now
+
+    def job_stop(self) -> str:
+        """Cancel and the cost cap. The page clock is not a reason to stop other pages."""
+
+        with self._lock:
+            cancelled = self.cancelled
+            spent = self.spent_usd
+            continued = self.cost_guard_continued
+        if cancelled:
+            return "cancelled"
+        if spent > self.settings.max_usd and not continued:
+            return "page cost guard"
+        return ""
+
+    def over_budget(self, page_id: str | None = None) -> str:
+        stop = self.job_stop()
+        if stop:
+            return stop
+        with self._lock:
+            if page_id:
+                started = getattr(self, "_page_clocks", {}).get(str(page_id), 0.0)
+            else:
+                started = self.page_started
+        if started and (time.monotonic() - started) > self.settings.page_timeout_s:
+            return "page timeout"
+        return ""
+
+    def extract(self, work: dict[str, Any]) -> dict[str, Any]:
+        if str(work.get("kind") or "") == "cleanup":
+            return self._extract_cleanup(work)
+        return self._extract_tile(work)
+
+
+class OpenAICompatibleVision(_VisionBudgetMixin):
     """Chat completions with an image. The key is read from the environment on each call."""
 
     name = "chat"
@@ -1660,51 +1713,6 @@ class OpenAICompatibleVision:
             self.page_started = time.monotonic()
             self._page_clocks = {}
             self.calls = 0
-
-    def allow_cost_guard(self) -> None:
-        """Keep reading after the caller was warned and chose to continue."""
-
-        with self._lock:
-            self.cost_guard_continued = True
-
-    def begin_page(self, page_id: str = "") -> None:
-        """Start this page's clock. Spend and cancel stay as they are."""
-
-        now = time.monotonic()
-        with self._lock:
-            self.page_started = now
-            self._page_clocks[str(page_id or "")] = now
-
-    def job_stop(self) -> str:
-        """Cancel and the cost cap. The page clock is not a reason to stop other pages."""
-
-        with self._lock:
-            cancelled = self.cancelled
-            spent = self.spent_usd
-            continued = self.cost_guard_continued
-        if cancelled:
-            return "cancelled"
-        if spent > self.settings.max_usd and not continued:
-            return "page cost guard"
-        return ""
-
-    def over_budget(self, page_id: str | None = None) -> str:
-        stop = self.job_stop()
-        if stop:
-            return stop
-        with self._lock:
-            if page_id:
-                started = self._page_clocks.get(str(page_id), 0.0)
-            else:
-                started = self.page_started
-        if started and (time.monotonic() - started) > self.settings.page_timeout_s:
-            return "page timeout"
-        return ""
-
-    def extract(self, work: dict[str, Any]) -> dict[str, Any]:
-        if str(work.get("kind") or "") == "cleanup":
-            return self._extract_cleanup(work)
-        return self._extract_tile(work)
 
     def _extract_cleanup(self, work: dict[str, Any]) -> dict[str, Any]:
         """Ask for leftover facts. Tile prompts and the detection schema are not used."""
