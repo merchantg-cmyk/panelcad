@@ -3,8 +3,6 @@ from __future__ import annotations
 import errno
 from pathlib import Path
 
-import yaml
-
 from panelcad.core.models import Project
 from panelcad.io.share import atomic_write_text
 from panelcad.library.yaml_load import safe_load as _yaml_load
@@ -310,6 +308,8 @@ def dump_project(project: Project) -> str:
     else:
         data.pop("net_wire_specs", None)
     _prune_share(data)
+    import yaml
+
     return yaml.safe_dump(data, sort_keys=False, allow_unicode=True)
 
 

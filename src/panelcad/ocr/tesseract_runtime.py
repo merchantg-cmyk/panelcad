@@ -111,6 +111,27 @@ def _existing(path: str) -> str:
 def find_tesseract() -> str:
     """Tesseract binary, or empty when none of the lookup steps finds a file."""
 
+    if _can_use_find_cache():
+        key = (
+            os.environ.get("PATH", ""),
+            os.environ.get("TESSERACT_CMD", ""),
+            os.environ.get("PANELCAD_TESSERACT", ""),
+            os.environ.get("TESSDATA_PREFIX", ""),
+            str(_INSTALL_ROOT),
+        )
+        if key in _FIND_CACHE:
+            cached = _FIND_CACHE[key]
+            if not cached or Path(cached).is_file():
+                return cached
+        found = _find_tesseract_uncached()
+        if len(_FIND_CACHE) > 32:
+            _FIND_CACHE.clear()
+        _FIND_CACHE[key] = found
+        return found
+    return _find_tesseract_uncached()
+
+
+def _find_tesseract_uncached() -> str:
     for key in ("TESSERACT_CMD", "PANELCAD_TESSERACT"):
         found = _existing(_env_override(key))
         if found:
@@ -123,6 +144,34 @@ def find_tesseract() -> str:
         if found:
             return found
     return ""
+
+
+_ORIG_SHUTIL_WHICH = shutil.which
+_ORIG_PATH_IS_FILE = Path.is_file
+_ORIG_PATH_IS_DIR = Path.is_dir
+_ORIG_OS_ISFILE = os.path.isfile
+_ORIG_OS_ISDIR = os.path.isdir
+_ORIG_OS_EXISTS = os.path.exists
+_ORIG_INSTALL_ROOT = install_root
+_ORIG_BUNDLED_EXECUTABLE = bundled_executable
+_ORIG_EXISTING = _existing
+_ORIG_SYSTEM_TESSERACT_CANDIDATES = _system_tesseract_candidates
+_FIND_CACHE: dict[tuple[str, ...], str] = {}
+
+
+def _can_use_find_cache() -> bool:
+    return (
+        shutil.which is _ORIG_SHUTIL_WHICH
+        and Path.is_file is _ORIG_PATH_IS_FILE
+        and Path.is_dir is _ORIG_PATH_IS_DIR
+        and os.path.isfile is _ORIG_OS_ISFILE
+        and os.path.isdir is _ORIG_OS_ISDIR
+        and os.path.exists is _ORIG_OS_EXISTS
+        and install_root is _ORIG_INSTALL_ROOT
+        and bundled_executable is _ORIG_BUNDLED_EXECUTABLE
+        and _existing is _ORIG_EXISTING
+        and _system_tesseract_candidates is _ORIG_SYSTEM_TESSERACT_CANDIDATES
+    )
 
 
 def _same_path(left: str, right: Path) -> bool:

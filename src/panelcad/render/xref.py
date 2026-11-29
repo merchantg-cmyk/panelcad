@@ -506,25 +506,33 @@ class _BoxIndex:
         boxes = self.boxes
         if not boxes:
             return 0
+        cell = self.cell
+        ax0, ay0, ax1, ay1 = box
+        i0 = floor((ax0 - pad) / cell)
+        i1 = floor((ax1 + pad) / cell)
+        j0 = floor((ay0 - pad) / cell)
+        j1 = floor((ay1 + pad) / cell)
+        grid = self.grid
+        n = 0
+        if i0 == i1 and j0 == j1:
+            bucket = grid.get((i0, j0))
+            if not bucket:
+                return 0
+            for idx in bucket:
+                bx0, by0, bx1, by1 = boxes[idx]
+                if ax1 + pad <= bx0 or bx1 + pad <= ax0 or ay1 + pad <= by0 or by1 + pad <= ay0:
+                    continue
+                n += 1
+                if limit is not None and n > limit:
+                    return n
+            return n
         self._tick += 1
         if self._tick == 2**30:
             self._stamp = [0] * len(boxes)
             self._tick = 1
         tick = self._tick
         stamp = self._stamp
-        cell = self.cell
-        x0 = box[0] - pad
-        y0 = box[1] - pad
-        x1 = box[2] + pad
-        y1 = box[3] + pad
-        i0 = floor(x0 / cell)
-        i1 = floor(x1 / cell)
-        j0 = floor(y0 / cell)
-        j1 = floor(y1 / cell)
         # boxes_overlap is true when each gap is strictly under pad.
-        ax0, ay0, ax1, ay1 = box
-        n = 0
-        grid = self.grid
         for i in range(i0, i1 + 1):
             for j in range(j0, j1 + 1):
                 bucket = grid.get((i, j))
@@ -552,20 +560,33 @@ class _BoxIndex:
         boxes = self.boxes
         if not boxes:
             return set()
+        cell = self.cell
+        ax0, ay0, ax1, ay1 = box
+        i0 = floor((ax0 - pad) / cell)
+        i1 = floor((ax1 + pad) / cell)
+        j0 = floor((ay0 - pad) / cell)
+        j1 = floor((ay1 + pad) / cell)
+        grid = self.grid
+        found: set[int] | None = None
+        if i0 == i1 and j0 == j1:
+            bucket = grid.get((i0, j0))
+            if not bucket:
+                return set()
+            for idx in bucket:
+                bx0, by0, bx1, by1 = boxes[idx]
+                if ax1 + pad <= bx0 or bx1 + pad <= ax0 or ay1 + pad <= by0 or by1 + pad <= ay0:
+                    continue
+                if found is None:
+                    found = {idx}
+                else:
+                    found.add(idx)
+            return found if found is not None else set()
         self._tick += 1
         if self._tick == 2**30:
             self._stamp = [0] * len(boxes)
             self._tick = 1
         tick = self._tick
         stamp = self._stamp
-        cell = self.cell
-        i0 = floor((box[0] - pad) / cell)
-        i1 = floor((box[2] + pad) / cell)
-        j0 = floor((box[1] - pad) / cell)
-        j1 = floor((box[3] + pad) / cell)
-        ax0, ay0, ax1, ay1 = box
-        found: set[int] = set()
-        grid = self.grid
         for i in range(i0, i1 + 1):
             for j in range(j0, j1 + 1):
                 bucket = grid.get((i, j))
@@ -578,8 +599,11 @@ class _BoxIndex:
                     bx0, by0, bx1, by1 = boxes[idx]
                     if ax1 + pad <= bx0 or bx1 + pad <= ax0 or ay1 + pad <= by0 or by1 + pad <= ay0:
                         continue
-                    found.add(idx)
-        return found
+                    if found is None:
+                        found = {idx}
+                    else:
+                        found.add(idx)
+        return found if found is not None else set()
 
     def boxes_at(self, x: float, y: float) -> list[tuple[float, float, float, float]]:
         """Stored boxes whose cells contain the point. The caller tests geometry."""

@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 PHOTO_ROLES = (
     "backpanel",
@@ -65,12 +65,16 @@ PRINT_EXTS = {".pdf", ".dxf", ".pcad.yaml", ".yaml", ".yml"} | PHOTO_EXTS
 class PhotoCorner(BaseModel):
     """One corner of the panel face in photo pixels (tech-adjustable)."""
 
+    model_config = ConfigDict(defer_build=True)
+
     x: float
     y: float
 
 
 class PhotoRegion(BaseModel):
     """Axis-aligned crop in photo pixels (top-left origin)."""
+
+    model_config = ConfigDict(defer_build=True)
 
     x: float = 0.0
     y: float = 0.0
@@ -80,6 +84,8 @@ class PhotoRegion(BaseModel):
 
 class ScaleReference(BaseModel):
     """A known real length the tech marked on the photo. Never guessed."""
+
+    model_config = ConfigDict(defer_build=True)
 
     kind: ScaleKind
     known_mm: float
@@ -95,6 +101,8 @@ class ScaleReference(BaseModel):
 
 class Photo(BaseModel):
     """One phone photo of the physical panel, stored with the project."""
+
+    model_config = ConfigDict(defer_build=True)
 
     id: str
     path: str
@@ -120,6 +128,8 @@ class Photo(BaseModel):
 
 
 class CatalogMatch(BaseModel):
+    model_config = ConfigDict(defer_build=True)
+
     manufacturer: str
     catalog: str
     library_id: str
@@ -133,6 +143,8 @@ class CatalogMatch(BaseModel):
 
 class ObservedItem(BaseModel):
     """Something read from a panel photo. Not a layout part until confirmed."""
+
+    model_config = ConfigDict(defer_build=True)
 
     id: str
     photo_id: str
@@ -168,6 +180,8 @@ class ObservedItem(BaseModel):
 
 
 class ChecklistItem(BaseModel):
+    model_config = ConfigDict(defer_build=True)
+
     id: str
     kind: StepKind
     prompt: str
@@ -187,6 +201,8 @@ class ChecklistItem(BaseModel):
 class PrintSource(BaseModel):
     """Secondary drawing / previous print. Never the primary layout source."""
 
+    model_config = ConfigDict(defer_build=True)
+
     id: str
     path: str
     kind: PrintKind = "other"
@@ -196,6 +212,8 @@ class PrintSource(BaseModel):
 
 
 class PrintMismatch(BaseModel):
+    model_config = ConfigDict(defer_build=True)
+
     check: str
     message: str
     photo_tag: str = ""
@@ -208,6 +226,8 @@ class PrintMismatch(BaseModel):
 
 class Reconstruction(BaseModel):
     """As-built photo reconstruction stored on the project. Omitted when unused."""
+
+    model_config = ConfigDict(defer_build=True)
 
     photos: list[Photo] = Field(default_factory=list)
     items: list[ObservedItem] = Field(default_factory=list)

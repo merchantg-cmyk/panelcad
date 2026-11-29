@@ -1093,8 +1093,14 @@ def remaining_gaps(session: Session, pages: list[dict[str, Any]] | None = None) 
                     "prefer": prefer,
                 }
             )
-        gaps.extend(_suspect_gaps(session, sheet))
-        gaps.extend(_defect_gaps(session, sheet))
+        from panelcad.core.elementary_layout import elementary_layout_issues
+
+        try:
+            sheet_issues = elementary_layout_issues(session, sheet)
+        except Exception:
+            sheet_issues = []
+        gaps.extend(_suspect_gaps(session, sheet, issues=sheet_issues))
+        gaps.extend(_defect_gaps(session, sheet, issues=sheet_issues))
         gaps.extend(_ask_gaps(session, sheet))
         if len(gaps) > before:
             gaps.append(
@@ -2437,7 +2443,7 @@ def _phantom_or_untagged(session: Session, ref: str, gaps: list[dict[str, Any]])
     upper = ref.upper()
     if any(str(gap.get("kind") or "") == "untagged" and str(gap.get("tag") or "").upper() == upper for gap in gaps):
         return True
-    if not is_device_tag(ref):
+    if not is_device_tag(ref, session.catalog):
         return True
     return bool(re.fullmatch(r".+_\d+", ref))
 
@@ -4555,7 +4561,12 @@ def _printed_number_near(session: Session, sheet: Sheet, wire: Any) -> str:
     return ""
 
 
-def _suspect_gaps(session: Session, sheet: Sheet) -> list[dict[str, Any]]:
+def _suspect_gaps(
+    session: Session,
+    sheet: Sheet,
+    *,
+    issues: list[str] | None = None,
+) -> list[dict[str, Any]]:
     """Reads the checkers or the confidence rule already refuse to trust."""
 
     from panelcad.core.elementary_layout import elementary_layout_issues
@@ -4563,10 +4574,11 @@ def _suspect_gaps(session: Session, sheet: Sheet) -> list[dict[str, Any]]:
     from panelcad.importer.read import is_device_tag
     from panelcad.importer.symbols import supported_tag_family, tag_prefix
 
-    try:
-        issues = elementary_layout_issues(session, sheet)
-    except Exception:
-        issues = []
+    if issues is None:
+        try:
+            issues = elementary_layout_issues(session, sheet)
+        except Exception:
+            issues = []
     rejected = _rejected_ids(sheet, issues)
     try:
         problems = xref_problems(session.project, session.catalog)
@@ -4583,7 +4595,7 @@ def _suspect_gaps(session: Session, sheet: Sheet) -> list[dict[str, Any]]:
             continue
         tag = comp.id.strip()
         upper = tag.upper()
-        if not tag or not is_device_tag(tag) or upper in {"?", "PB"}:
+        if not tag or not is_device_tag(tag, session.catalog) or upper in {"?", "PB"}:
             gap = _suspect(sheet, comp, "untagged", "no tag")
             gap["wires"] = _wires_touching(sheet, {comp.id})
             gaps.append(gap)
@@ -4593,7 +4605,7 @@ def _suspect_gaps(session: Session, sheet: Sheet) -> list[dict[str, Any]]:
             gaps.append(_suspect(sheet, comp, "orphan_contact", f"no coil {parent}"))
             seen.add(upper)
         prefix = tag_prefix(tag)
-        family = supported_tag_family(tag)
+        family = supported_tag_family(tag, catalog=session.catalog)
         odd = bool(prefix) and prefix not in _KNOWN_PREFIXES and not family
         low = _low_confidence(comp)
         if _is_coil(comp.library_id) and not _has_contacts(session, tag) and (odd or low or upper in rejected):
@@ -4616,15 +4628,21 @@ def _suspect_gaps(session: Session, sheet: Sheet) -> list[dict[str, Any]]:
     return gaps
 
 
-def _defect_gaps(session: Session, sheet: Sheet) -> list[dict[str, Any]]:
+def _defect_gaps(
+    session: Session,
+    sheet: Sheet,
+    *,
+    issues: list[str] | None = None,
+) -> list[dict[str, Any]]:
     """Illegal wires the checkers already name. The cleanup call can see them."""
 
     from panelcad.core.elementary_layout import elementary_layout_issues
 
-    try:
-        issues = elementary_layout_issues(session, sheet)
-    except Exception:
-        issues = []
+    if issues is None:
+        try:
+            issues = elementary_layout_issues(session, sheet)
+        except Exception:
+            issues = []
     gaps: list[dict[str, Any]] = []
     for issue in issues:
         text = str(issue)

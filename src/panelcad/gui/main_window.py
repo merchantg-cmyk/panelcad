@@ -3,6 +3,7 @@ from __future__ import annotations
 import errno
 import threading
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from PySide6.QtCore import QEvent, QObject, QSize, Qt, QTimer
 from PySide6.QtGui import QAction, QActionGroup, QBrush, QKeySequence
@@ -27,19 +28,12 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from panelcad.api.session import Session
-from panelcad.cli.agent import Agent
-from panelcad.gui.ai_dock import AiDock
-from panelcad.gui.canvas import ComponentItem, SchematicView
-from panelcad.gui.bom_dock import BomDock
-from panelcad.gui.quote_dock import QuoteDock
-from panelcad.gui.docks import LibraryDock, PropertiesDock
-from panelcad.gui.power_dock import PowerDock
-from panelcad.gui.problems import LiveCheckRunner, ProblemsDock
-from panelcad.gui.sizing_panel import SizingPanel
-from panelcad.gui.sheet_bar import SheetBar
 from panelcad.version import __version__
 from shiboken6 import isValid
+
+if TYPE_CHECKING:
+    from panelcad.api.session import Session
+    from panelcad.gui.canvas import ComponentItem
 
 
 NARROW_WINDOW_PX = 1280
@@ -322,6 +316,17 @@ from panelcad.gui.main_window_lifecycle import MainWindowLifecycleMixin
 class MainWindow(MainWindowLifecycleMixin, QMainWindow):
     def __init__(self, session: Session | None = None, *, show_start: bool = False) -> None:
         super().__init__()
+        from panelcad.api.session import Session
+        from panelcad.cli.agent import Agent
+        from panelcad.gui.ai_dock import AiDock
+        from panelcad.gui.bom_dock import BomDock
+        from panelcad.gui.canvas import SchematicView
+        from panelcad.gui.docks import LibraryDock, PropertiesDock
+        from panelcad.gui.power_dock import PowerDock
+        from panelcad.gui.problems import LiveCheckRunner, ProblemsDock
+        from panelcad.gui.quote_dock import QuoteDock
+        from panelcad.gui.sheet_bar import SheetBar
+        from panelcad.gui.sizing_panel import SizingPanel
         # Free the C++ window, its docks, timers and children once it closes.
         # Nothing touches the window after closeEvent; app.py's startup timer
         # uses the window as its context so it is dropped with it.
@@ -1039,6 +1044,8 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
 
     def open_path(self, path: str) -> None:
         try:
+            from panelcad.api.session import Session
+
             opened = Session.open(path)
         except Exception as exc:  # noqa: BLE001
             from panelcad.io.yaml_format import describe_open_error
@@ -2283,6 +2290,8 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
         self.canvas.rotate_selected()
 
     def edit_selected_address(self) -> None:
+        from panelcad.gui.canvas import ComponentItem
+
         items = [i for i in self.canvas.scene.selectedItems() if isinstance(i, ComponentItem)]
         if not items:
             QMessageBox.information(self, "Set address", "Select a device first.")
@@ -2290,6 +2299,7 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
         self.edit_address(items[0].component_id)
 
     def _component_visuals(self) -> None:
+        from panelcad.gui.canvas import ComponentItem
         from panelcad.library.ports import effective_ports, network_node_caption
 
         by_id = {c.id: c for c in self.session.sheet().components}
@@ -2582,6 +2592,8 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
         self.sheet_bar.refresh()
 
     def edit_selected_object(self) -> None:
+        from panelcad.gui.canvas import ComponentItem
+
         items = [i for i in self.canvas.scene.selectedItems() if isinstance(i, ComponentItem)]
         if not items:
             QMessageBox.information(self, "Object editor", "Select a device first.")
@@ -2797,6 +2809,8 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
         self._refresh_from_session(fit=False)
 
     def _selected_ref(self) -> str | None:
+        from panelcad.gui.canvas import ComponentItem
+
         items = [i for i in self.canvas.scene.selectedItems() if isinstance(i, ComponentItem)]
         return items[0].component_id if items else None
 
@@ -3010,6 +3024,8 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
         self._status("logo cleared")
 
     def _on_selection(self) -> None:
+        from panelcad.gui.canvas import ComponentItem
+
         items = [
             i
             for i in self.canvas.scene.selectedItems()
@@ -3036,6 +3052,7 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
             self.power_wrap.raise_()
 
     def new_project(self) -> None:
+        from panelcad.api.session import Session
         from panelcad.gui.style_dialog import choose_print_style
 
         choice = choose_print_style(self)
@@ -3208,6 +3225,8 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
             if not confirm_discard(self):
                 return False
         try:
+            from panelcad.api.session import Session
+
             opened = Session.open(path)
         except Exception as exc:  # noqa: BLE001
             from panelcad.io.yaml_format import describe_open_error
@@ -4807,6 +4826,8 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
         BugReportDialog(self, self.session).exec()
 
     def open_recovery(self, path: Path, project_path: Path | str | None = None) -> None:
+        from panelcad.api.session import Session
+
         self.session = Session.open_recovery(path, project_path)
         self._reattach()
         if self.session.path is None:

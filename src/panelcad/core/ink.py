@@ -9,10 +9,27 @@ from __future__ import annotations
 
 from typing import Any
 
+from panelcad.core.block import attribute_value, has_tag_attribute
 from panelcad.core.geometry import rotate_point
+from panelcad.core.ladder import is_aux_library
 from panelcad.core.models import Component, Device
-from panelcad.core.pins import extra_captions, pin_caption
+from panelcad.core.pin_geometry import pin_side_world, pin_world
+from panelcad.core.pins import extra_captions, pin_caption, rating_caption_positions
+from panelcad.core.primitives import Primitive, arc_polyline
 from panelcad.core.route import Rect, component_aabb
+
+_is_control_coil_fn: Any = None
+_notes_box_fn: Any = None
+
+
+def _painter_helpers() -> tuple[Any, Any]:
+    global _is_control_coil_fn, _notes_box_fn
+    if _is_control_coil_fn is None:
+        from panelcad.render.painter import is_control_coil, notes_box
+
+        _is_control_coil_fn = is_control_coil
+        _notes_box_fn = notes_box
+    return _is_control_coil_fn, _notes_box_fn
 
 # contents.py pin dots; painter.py tag at (x, y - 2.5) size 3.0.
 PIN_DOT_R = 0.7
@@ -47,8 +64,7 @@ def symbol_ink_box(component: Component, device: Device) -> Rect:
     Falls back to ``component_aabb`` for primitive-less symbols, notes, and PLC cards.
     """
 
-    from panelcad.core.primitives import Primitive, arc_polyline
-    from panelcad.render.painter import is_control_coil, notes_box
+    is_control_coil, notes_box = _painter_helpers()
 
     s = component.visual_scale()
     s = s if s > 0 else 1.0
@@ -73,53 +89,191 @@ def symbol_ink_box(component: Component, device: Device) -> Rect:
         cy = component.y + pin_y
         half = min(w, h) * 0.32
         return (component.x, cy - half, component.x + w, cy + half)
-    prims = list(getattr(device, "primitives", None) or [])
+    prims = getattr(device, "primitives", None)
     if not prims:
         return component_aabb(component.x, component.y, w, h, rot, mirror)
     ox, oy = float(component.x), float(component.y)
-    xs: list[float] = []
-    ys: list[float] = []
-    for raw in prims:
-        prim = raw if isinstance(raw, Primitive) else Primitive.model_validate(raw)
-        if prim.type == "rect":
-            for lx, ly in (
-                (prim.x, prim.y),
-                (prim.x + prim.w, prim.y),
-                (prim.x + prim.w, prim.y + prim.h),
-                (prim.x, prim.y + prim.h),
-            ):
-                px, py = _xf_local(lx, ly, ox, oy, rot, s, mirror)
-                xs.append(px)
-                ys.append(py)
-        elif prim.type == "line":
-            for lx, ly in ((prim.x, prim.y), (prim.x2, prim.y2)):
-                px, py = _xf_local(lx, ly, ox, oy, rot, s, mirror)
-                xs.append(px)
-                ys.append(py)
-        elif prim.type == "circle":
-            cx, cy = _xf_local(prim.x, prim.y, ox, oy, rot, s, mirror)
-            r = float(prim.r) * s
-            xs.extend((cx - r, cx + r))
-            ys.extend((cy - r, cy + r))
-        elif prim.type == "arc":
-            for lx, ly in arc_polyline(prim.x, prim.y, prim.r, prim.start, prim.sweep):
-                px, py = _xf_local(lx, ly, ox, oy, rot, s, mirror)
-                xs.append(px)
-                ys.append(py)
-        elif prim.type == "polyline":
-            for lx, ly in prim.points:
-                px, py = _xf_local(lx, ly, ox, oy, rot, s, mirror)
-                xs.append(px)
-                ys.append(py)
-        elif prim.type == "text" and str(prim.text or "").strip():
-            px, py = _xf_local(prim.x, prim.y, ox, oy, rot, s, mirror)
-            tbox = text_box(px, py, str(prim.text), float(prim.size or 2.2) * s, "middle")
-            if tbox is not None:
-                xs.extend((tbox[0], tbox[2]))
-                ys.extend((tbox[1], tbox[3]))
-    if not xs:
+    minx = miny = float("inf")
+    maxx = maxy = float("-inf")
+    has_pt = False
+    if rot == 0 and not mirror:
+        for raw in prims:
+            prim = raw if isinstance(raw, Primitive) else Primitive.model_validate(raw)
+            ptype = prim.type
+            if ptype == "rect":
+                x0 = ox + prim.x * s
+                y0 = oy + prim.y * s
+                x1 = ox + (prim.x + prim.w) * s
+                y1 = oy + (prim.y + prim.h) * s
+                if x0 > x1:
+                    x0, x1 = x1, x0
+                if y0 > y1:
+                    y0, y1 = y1, y0
+                if x0 < minx:
+                    minx = x0
+                if x1 > maxx:
+                    maxx = x1
+                if y0 < miny:
+                    miny = y0
+                if y1 > maxy:
+                    maxy = y1
+                has_pt = True
+            elif ptype == "line":
+                x0 = ox + prim.x * s
+                y0 = oy + prim.y * s
+                x1 = ox + prim.x2 * s
+                y1 = oy + prim.y2 * s
+                if x0 > x1:
+                    x0, x1 = x1, x0
+                if y0 > y1:
+                    y0, y1 = y1, y0
+                if x0 < minx:
+                    minx = x0
+                if x1 > maxx:
+                    maxx = x1
+                if y0 < miny:
+                    miny = y0
+                if y1 > maxy:
+                    maxy = y1
+                has_pt = True
+            elif ptype == "circle":
+                cx = ox + prim.x * s
+                cy = oy + prim.y * s
+                r = float(prim.r) * s
+                if cx - r < minx:
+                    minx = cx - r
+                if cx + r > maxx:
+                    maxx = cx + r
+                if cy - r < miny:
+                    miny = cy - r
+                if cy + r > maxy:
+                    maxy = cy + r
+                has_pt = True
+            elif ptype == "arc":
+                for lx, ly in arc_polyline(prim.x, prim.y, prim.r, prim.start, prim.sweep):
+                    px = ox + lx * s
+                    py = oy + ly * s
+                    if px < minx:
+                        minx = px
+                    if px > maxx:
+                        maxx = px
+                    if py < miny:
+                        miny = py
+                    if py > maxy:
+                        maxy = py
+                    has_pt = True
+            elif ptype == "polyline":
+                for lx, ly in prim.points:
+                    px = ox + lx * s
+                    py = oy + ly * s
+                    if px < minx:
+                        minx = px
+                    if px > maxx:
+                        maxx = px
+                    if py < miny:
+                        miny = py
+                    if py > maxy:
+                        maxy = py
+                    has_pt = True
+            elif ptype == "text" and str(prim.text or "").strip():
+                px = ox + prim.x * s
+                py = oy + prim.y * s
+                tbox = text_box(px, py, str(prim.text), float(prim.size or 2.2) * s, "middle")
+                if tbox is not None:
+                    if tbox[0] < minx:
+                        minx = tbox[0]
+                    if tbox[2] > maxx:
+                        maxx = tbox[2]
+                    if tbox[1] < miny:
+                        miny = tbox[1]
+                    if tbox[3] > maxy:
+                        maxy = tbox[3]
+                    has_pt = True
+    else:
+        for raw in prims:
+            prim = raw if isinstance(raw, Primitive) else Primitive.model_validate(raw)
+            ptype = prim.type
+            if ptype == "rect":
+                for lx, ly in (
+                    (prim.x, prim.y),
+                    (prim.x + prim.w, prim.y),
+                    (prim.x + prim.w, prim.y + prim.h),
+                    (prim.x, prim.y + prim.h),
+                ):
+                    px, py = _xf_local(lx, ly, ox, oy, rot, s, mirror)
+                    if px < minx:
+                        minx = px
+                    if px > maxx:
+                        maxx = px
+                    if py < miny:
+                        miny = py
+                    if py > maxy:
+                        maxy = py
+                    has_pt = True
+            elif ptype == "line":
+                for lx, ly in ((prim.x, prim.y), (prim.x2, prim.y2)):
+                    px, py = _xf_local(lx, ly, ox, oy, rot, s, mirror)
+                    if px < minx:
+                        minx = px
+                    if px > maxx:
+                        maxx = px
+                    if py < miny:
+                        miny = py
+                    if py > maxy:
+                        maxy = py
+                    has_pt = True
+            elif ptype == "circle":
+                cx, cy = _xf_local(prim.x, prim.y, ox, oy, rot, s, mirror)
+                r = float(prim.r) * s
+                if cx - r < minx:
+                    minx = cx - r
+                if cx + r > maxx:
+                    maxx = cx + r
+                if cy - r < miny:
+                    miny = cy - r
+                if cy + r > maxy:
+                    maxy = cy + r
+                has_pt = True
+            elif ptype == "arc":
+                for lx, ly in arc_polyline(prim.x, prim.y, prim.r, prim.start, prim.sweep):
+                    px, py = _xf_local(lx, ly, ox, oy, rot, s, mirror)
+                    if px < minx:
+                        minx = px
+                    if px > maxx:
+                        maxx = px
+                    if py < miny:
+                        miny = py
+                    if py > maxy:
+                        maxy = py
+                    has_pt = True
+            elif ptype == "polyline":
+                for lx, ly in prim.points:
+                    px, py = _xf_local(lx, ly, ox, oy, rot, s, mirror)
+                    if px < minx:
+                        minx = px
+                    if px > maxx:
+                        maxx = px
+                    if py < miny:
+                        miny = py
+                    if py > maxy:
+                        maxy = py
+                    has_pt = True
+            elif ptype == "text" and str(prim.text or "").strip():
+                px, py = _xf_local(prim.x, prim.y, ox, oy, rot, s, mirror)
+                tbox = text_box(px, py, str(prim.text), float(prim.size or 2.2) * s, "middle")
+                if tbox is not None:
+                    if tbox[0] < minx:
+                        minx = tbox[0]
+                    if tbox[2] > maxx:
+                        maxx = tbox[2]
+                    if tbox[1] < miny:
+                        miny = tbox[1]
+                    if tbox[3] > maxy:
+                        maxy = tbox[3]
+                    has_pt = True
+    if not has_pt:
         return component_aabb(component.x, component.y, w, h, rot, mirror)
-    return (min(xs), min(ys), max(xs), max(ys))
+    return (minx, miny, maxx, maxy)
 
 
 def _drawn_top_world(device: Device, component: Component) -> float | None:
@@ -263,7 +417,7 @@ def schematic_ink_rect(
     if component is not None and (device.category or "").lower().startswith("connection.notes"):
         # Notes draw a fitted box and no device tag. The library 28×10 plus the tag
         # band would both miss the real text and stick into the sheet border.
-        from panelcad.render.painter import notes_box
+        _is_coil, notes_box = _painter_helpers()
 
         width, height = notes_box(component, s)
         return (x, y, x + width, y + height)
@@ -290,8 +444,6 @@ def schematic_ink_rect(
         for line in extra_captions(component):
             include(text_box(x, y_cap, line, 2.2, "start"))
             y_cap -= 3.1 * s
-        from panelcad.core.pins import rating_caption_positions
-
         for cx, cy, line in rating_caption_positions(component, height / s if s else height, s):
             include(text_box(cx, cy, line, 2.2, "end"))
     _include_pins(device, x, y, s, rotation, mirror, component, include)
@@ -307,9 +459,6 @@ def device_ref_layout(
     ref_align: str = "start",
 ) -> tuple[float, float, str, float] | None:
     """External device tag (x, y, align, size). None when the ref is in-coil or a block attribute."""
-
-    from panelcad.core.block import has_tag_attribute
-    from panelcad.core.ladder import is_aux_library
 
     if component.properties.get("hide_tag"):
         return None
@@ -328,8 +477,6 @@ def device_ref_layout(
         # Upper-left of the block, clear of the pin line and of the rung above.
         return (component.x - 1.4, component.y + 1.6 * s, "end", TAG_SIZE)
     if int(component.rotation or 0):
-        from panelcad.core.route import component_aabb
-
         w = float(device.schematic_width) * s
         h = float(device.schematic_height) * s
         box = component_aabb(component.x, component.y, w, h, int(component.rotation), bool(component.mirror))
@@ -388,9 +535,6 @@ def _include_tag(
     component: Component | None,
     include: Any,
 ) -> None:
-    from panelcad.core.block import attribute_value, has_tag_attribute
-    from panelcad.core.ladder import is_aux_library
-
     if has_tag_attribute(device):
         for attr in device.attributes:
             text = attribute_value(attr.tag, device, component)
@@ -451,8 +595,6 @@ def _include_pins(
 ) -> None:
     for pin in device.pins:
         if component is not None:
-            from panelcad.core.pin_geometry import pin_side_world, pin_world
-
             wx, wy = pin_world(component, pin)
             side = pin_side_world(component, pin)
         else:

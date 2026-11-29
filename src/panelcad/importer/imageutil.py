@@ -279,15 +279,17 @@ def despeckle_preserving_strokes(rgb: np.ndarray) -> tuple[np.ndarray, bool]:
         return rgb, False
     gray = cv2.cvtColor(work, cv2.COLOR_RGB2GRAY)
     dark = (gray < 180).astype(np.uint8)
+    # Require at least 250 speckles per megapixel (minimum 40 on tiny crops) so
+    # clean/median-filtered sheets (~10-60/MP) are never touched.
+    speckle_floor = max(40, round(gray.size * 0.00025))
+    if cv2.countNonZero(dark) < speckle_floor:
+        return work, False
     count, labels, stats, _ = cv2.connectedComponentsWithStats(dark, connectivity=8)
     if count <= 1:
         return work, False
     widths = stats[1:, cv2.CC_STAT_WIDTH]
     heights = stats[1:, cv2.CC_STAT_HEIGHT]
     tiny = np.where((widths <= 2) & (heights <= 2))[0] + 1
-    # Require at least 250 speckles per megapixel (minimum 40 on tiny crops) so
-    # clean/median-filtered sheets (~10-60/MP) are never touched.
-    speckle_floor = max(40, round(gray.size * 0.00025))
     if len(tiny) < speckle_floor:
         return work, False
 
@@ -323,12 +325,13 @@ def denoise(image: Image.Image, *, preserve_thin_strokes: bool = False) -> Image
     present.
     """
 
-    if not preserve_thin_strokes:
-        return image.convert("RGB").filter(ImageFilter.MedianFilter(size=3))
-
+    import cv2
     import numpy as np
 
-    rgb = np.asarray(image.convert("RGB"), dtype=np.uint8)
+    rgb = np.asarray(image if image.mode == "RGB" else image.convert("RGB"), dtype=np.uint8)
+    if not preserve_thin_strokes:
+        return Image.fromarray(cv2.medianBlur(rgb, 3))
+
     cleaned, _changed = despeckle_preserving_strokes(rgb)
     return Image.fromarray(cleaned)
 
@@ -566,8 +569,16 @@ def _text_scores(
             configure_tesseract()
         except ImportError:
             return []
+    probe = image if image.mode == "L" else image.convert("L")
+    long_side = max(probe.size)
+    if long_side >= 800 and abs(long_side - target_long) > 1:
+        scale = float(target_long) / float(long_side)
+        probe = probe.resize(
+            (max(1, int(round(probe.width * scale))), max(1, int(round(probe.height * scale)))),
+            Image.Resampling.LANCZOS,
+        )
     scores: list[float] = []
-    current = image
+    current = probe
     for quarter in range(4):
         if quarter:
             current = current.transpose(Image.Transpose.ROTATE_270)
@@ -692,12 +703,17 @@ def _glyph_quarter(image: Image.Image) -> int | None:
     the tag scores.
     """
 
+    scale = 900.0 / float(max(image.size))
+    gray = image if image.mode == "L" else image.convert("L")
+    probe = gray.resize(
+        (max(1, int(gray.width * scale)), max(1, int(gray.height * scale)))
+    )
     scores: list[int] = []
-    current = image
+    current = probe
     for quarter in range(4):
         if quarter:
             current = current.transpose(Image.Transpose.ROTATE_270)
-        scores.append(_glyph_balance(current))
+        scores.append(_glyph_balance(current, pre_scaled=True))
     best_q = max(range(4), key=lambda index: scores[index])
     best = scores[best_q]
     second = max(score for index, score in enumerate(scores) if index != best_q)
@@ -706,15 +722,19 @@ def _glyph_quarter(image: Image.Image) -> int | None:
     return best_q
 
 
-def _glyph_balance(image: Image.Image) -> int:
+def _glyph_balance(image: Image.Image, *, pre_scaled: bool = False) -> int:
     """Ink in the top third of each letter band, minus the bottom third."""
 
     import numpy as np
 
-    scale = 900.0 / float(max(image.size))
-    probe = image.convert("L").resize(
-        (max(1, int(image.width * scale)), max(1, int(image.height * scale)))
-    )
+    if pre_scaled:
+        probe = image if image.mode == "L" else image.convert("L")
+    else:
+        scale = 900.0 / float(max(image.size))
+        gray = image if image.mode == "L" else image.convert("L")
+        probe = gray.resize(
+            (max(1, int(gray.width * scale)), max(1, int(gray.height * scale)))
+        )
     arr = np.asarray(probe)
     ink = arr < 160
     if int(ink.sum()) < 200:
@@ -768,7 +788,7 @@ def _text_score(
     decide the rotation. The long side stays near ``target_long`` px.
     """
 
-    probe = image.convert("L")
+    probe = image if image.mode == "L" else image.convert("L")
     long_side = max(probe.size)
     # Shrink a large sheet, and enlarge a small scan, so tags stay readable.
     if long_side >= 800 and abs(long_side - target_long) > 1:
@@ -823,13 +843,14 @@ def _text_score(
 
 
 def _dark_fraction(image: Image.Image) -> float:
+    import numpy as np
+
     probe = image.convert("L")
     probe.thumbnail((180, 180), Image.Resampling.BOX)
-    pix = probe.tobytes()
-    if not pix:
+    arr = np.asarray(probe)
+    if arr.size == 0:
         return 0.0
-    dark = sum(1 for value in pix if value < 128)
-    return dark / len(pix)
+    return float(np.count_nonzero(arr < 128)) / float(arr.size)
 
 
 def deskew(image: Image.Image, *, limit: float = 5.0, step: float = 0.5) -> tuple[Image.Image, float]:
@@ -904,18 +925,19 @@ def _bottom_ink(image: Image.Image) -> float:
     The probe is binarized, so a thin rule counts. A BOX thumbnail does not.
     """
 
+    import numpy as np
+
     probe = _binary_probe(image, 420)
-    width, height = probe.size
-    pix = probe.tobytes()
+    arr = np.asarray(probe)
+    height, width = arr.shape[:2]
 
     def band(y0: int, y1: int) -> float:
-        total = 0
-        count = 0
-        for y in range(max(0, y0), min(height, y1)):
-            row = pix[y * width : (y + 1) * width]
-            total += sum(1 for value in row if value < 128)
-            count += width
-        return total / max(count, 1)
+        a = max(0, y0)
+        b = min(height, y1)
+        if b <= a or width <= 0:
+            return 0.0
+        sl = arr[a:b]
+        return float(np.count_nonzero(sl < 128)) / float(sl.size)
 
     top = band(int(height * 0.02), int(height * 0.14))
     bottom = band(int(height * 0.82), int(height * 0.98))
@@ -923,13 +945,13 @@ def _bottom_ink(image: Image.Image) -> float:
 
 
 def _row_variance(image: Image.Image) -> float:
-    width, height = image.size
-    if height < 4 or width < 4:
+    import numpy as np
+
+    arr = np.asarray(image)
+    if arr.ndim < 2 or arr.shape[0] < 4 or arr.shape[1] < 4:
         return 0.0
-    pix = image.tobytes()
-    rows = [sum(1 for value in pix[y * width : (y + 1) * width] if value < 128) for y in range(height)]
-    mean = sum(rows) / len(rows)
-    return sum((value - mean) ** 2 for value in rows) / len(rows)
+    rows = np.count_nonzero(arr < 128, axis=1).astype(np.float64)
+    return float(np.var(rows))
 
 
 def _speckle(image: Image.Image, *, amount: int) -> Image.Image:

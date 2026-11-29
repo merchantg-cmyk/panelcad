@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import os
 import re
+from collections.abc import Callable, Iterable
 from pathlib import Path
-from typing import Any, Iterable, Literal
+from typing import Any, Literal
 from urllib.parse import urlparse
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -28,7 +29,7 @@ _URL_IN_COMMENT = re.compile(r"(https?://\S+)")
 class TripCurveLimit(BaseModel):
     """One published breaker-trip result for a single curve."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", defer_build=True)
 
     curve: str
     max_amps: float | None = None
@@ -48,7 +49,7 @@ class TripCurveLimit(BaseModel):
 class OutputTrip(BaseModel):
     """Maker's published output-breaker tests for one supply."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", defer_build=True)
 
     source: str
     publication: str
@@ -77,7 +78,7 @@ class OutputTrip(BaseModel):
 class CatalogPart(BaseModel):
     """One manufacturer SKU mapped onto a generic library symbol."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", defer_build=True)
 
     manufacturer: str
     catalog: str
@@ -528,13 +529,18 @@ class PartsCatalog:
             self.load_dir(directory)
 
     def load_dir(self, directory: Path) -> None:
-        if not directory.is_dir():
+        try:
+            with os.scandir(directory) as it:
+                entries = [entry.name for entry in it]
+        except OSError:
             return
-        for path in sorted(directory.glob("*.yaml")) + sorted(directory.glob("*.yml")):
-            self.load_file(path)
+        yaml_names = sorted(n for n in entries if n.endswith(".yaml"))
+        yml_names = sorted(n for n in entries if n.endswith(".yml"))
+        for name in yaml_names + yml_names:
+            self.load_file(directory / name)
 
     def load_file(self, path: Path) -> None:
-        data = _lib_yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+        data = _lib_yaml.load_file_cached(path) or {}
         if not isinstance(data, dict):
             raise ValueError(f"{path}: manufacturer part file must be a mapping")
         if data.get("vendor_articles"):
@@ -558,7 +564,7 @@ class PartsCatalog:
 
         text = path.read_text(encoding="utf-8")
         sources = _article_sources(text)
-        data = _lib_yaml.safe_load(text) or {}
+        data = _lib_yaml.load_file_cached(path) or {}
         articles = data.get("vendor_articles") or {}
         if not isinstance(articles, dict):
             return
@@ -827,6 +833,122 @@ def _article_sources(text: str) -> dict[str, str]:
     return found
 
 
+class _LazyCloneDict(dict):
+    """Dict sharing cached entries until read or mutated, cloning lazily on demand."""
+
+    def __init__(self, source: dict[str, Any], clone_fn: Callable[[Any], Any]) -> None:
+        super().__init__(source)
+        self._shared: set[Any] = set(source.keys())
+        self._clone_fn = clone_fn
+
+    def __getitem__(self, key: Any) -> Any:
+        val = super().__getitem__(key)
+        if key in self._shared:
+            val = self._clone_fn(val)
+            super().__setitem__(key, val)
+            self._shared.discard(key)
+        return val
+
+    def get(self, key: Any, default: Any = None) -> Any:
+        if key in self._shared:
+            return self[key]
+        return super().get(key, default)
+
+    def setdefault(self, key: Any, default: Any = None) -> Any:
+        if key in self._shared:
+            return self[key]
+        return super().setdefault(key, default)
+
+    def __setitem__(self, key: Any, value: Any) -> None:
+        self._shared.discard(key)
+        super().__setitem__(key, value)
+
+    def __delitem__(self, key: Any) -> None:
+        self._shared.discard(key)
+        super().__delitem__(key)
+
+    def pop(self, key: Any, *args: Any) -> Any:
+        if key in self._shared:
+            val = self._clone_fn(super().pop(key))
+            self._shared.discard(key)
+            return val
+        return super().pop(key, *args)
+
+    def popitem(self) -> tuple[Any, Any]:
+        key, val = super().popitem()
+        if key in self._shared:
+            self._shared.discard(key)
+            val = self._clone_fn(val)
+        return key, val
+
+    def clear(self) -> None:
+        self._shared.clear()
+        super().clear()
+
+    def update(self, *args: Any, **kwargs: Any) -> None:
+        tmp = dict(*args, **kwargs)
+        self._shared.difference_update(tmp.keys())
+        super().update(tmp)
+
+    def _materialize_all(self) -> None:
+        if self._shared:
+            clone_fn = self._clone_fn
+            for k in list(self._shared):
+                super().__setitem__(k, clone_fn(super().__getitem__(k)))
+            self._shared.clear()
+
+    def values(self):
+        self._materialize_all()
+        return super().values()
+
+    def items(self):
+        self._materialize_all()
+        return super().items()
+
+    def copy(self) -> dict[Any, Any]:
+        self._materialize_all()
+        return dict(self)
+
+    def __eq__(self, other: object) -> bool:
+        self._materialize_all()
+        return super().__eq__(other)
+
+    def __ne__(self, other: object) -> bool:
+        return not self.__eq__(other)
+
+    def __or__(self, other: Any) -> dict[Any, Any]:
+        self._materialize_all()
+        return super().__or__(other)
+
+    def __ror__(self, other: Any) -> dict[Any, Any]:
+        self._materialize_all()
+        return super().__ror__(other)
+
+    def __ior__(self, other: Any):
+        self.update(other)
+        return self
+
+
+def _fast_clone_output_trip(ot: OutputTrip | None) -> OutputTrip | None:
+    if ot is None:
+        return None
+    return ot.model_copy(
+        update={
+            "supply_end": [t.model_copy() for t in ot.supply_end],
+            "load_end": [t.model_copy() for t in ot.load_end],
+        }
+    )
+
+
+def _fast_clone_part(part: CatalogPart) -> CatalogPart:
+    return part.model_copy(
+        update={
+            "accessories": list(part.accessories),
+            "output_trip": _fast_clone_output_trip(part.output_trip),
+        }
+    )
+
+
 _PARTS_CACHE: dict[tuple, PartsCatalog] = {}
 _PARTS_CACHE_MAX = 4
 
@@ -835,24 +957,34 @@ def _parts_source_key(project_dir: Path | None) -> tuple:
     """Search path plus file mtimes. An overlay, a user library, or a saved edit misses."""
 
     env = os.environ.get("PANELCAD_LIBRARY_PATH", "")
-    root = "" if project_dir is None else str(Path(project_dir).resolve())
+    root = "" if project_dir is None else os.path.realpath(project_dir)
     files: list[tuple[str, int, int]] = []
     for directory in parts_overlay_dirs(project_dir):
         try:
-            folder = directory.stat()
+            folder = os.stat(directory)
         except OSError:
             files.append((str(directory), 0, 0))
             continue
-        resolved_dir = directory.resolve()
-        files.append((str(resolved_dir), int(folder.st_mtime_ns), 0))
-        names = sorted(directory.glob("*.yaml")) + sorted(directory.glob("*.yml"))
-        for path in names:
+        resolved_dir = os.path.realpath(directory)
+        files.append((resolved_dir, int(folder.st_mtime_ns), 0))
+        yaml_entries = []
+        yml_entries = []
+        with os.scandir(resolved_dir) as it:
+            for entry in it:
+                name = entry.name
+                if name.endswith(".yaml"):
+                    yaml_entries.append((name, entry))
+                elif name.endswith(".yml"):
+                    yml_entries.append((name, entry))
+        yaml_entries.sort(key=lambda x: x[0])
+        yml_entries.sort(key=lambda x: x[0])
+        for name, entry in yaml_entries + yml_entries:
             try:
-                stat = path.stat()
+                stat = entry.stat()
             except OSError:
-                files.append((str(path), 0, 0))
+                files.append((os.path.join(str(directory), name), 0, 0))
             else:
-                files.append((str(resolved_dir / path.name), int(stat.st_mtime_ns), int(stat.st_size)))
+                files.append((os.path.join(resolved_dir, name), int(stat.st_mtime_ns), int(stat.st_size)))
     return (env, root, tuple(files))
 
 
@@ -860,8 +992,8 @@ def _detach_parts(source: PartsCatalog) -> PartsCatalog:
     """A new catalog dict. Replacing a row in one session does not change the next."""
 
     copy = PartsCatalog()
-    copy.parts = dict(source.parts)
-    copy.suffix_rules = dict(source.suffix_rules)
+    copy.parts = _LazyCloneDict(source.parts, _fast_clone_part)
+    copy.suffix_rules = {k: dict(v) for k, v in source.suffix_rules.items()}
     copy._loaded_files = list(source._loaded_files)
     return copy
 

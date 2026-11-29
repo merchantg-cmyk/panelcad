@@ -609,17 +609,27 @@ def _draw_pin_leads(
 
     from panelcad.core.pin_ink import pin_lead
 
+    scale = s if s > 0 else 1.0
+    rotation = int(component.rotation or 0)
     mirror = bool(component.mirror)
+    ox, oy = component.x, component.y
+    stroke_set = False
     for pin in device.pins:
         if hidden and pin.id in hidden:
             continue
         end = pin_lead(device, component, pin)
         if end is None:
             continue
+        if not stroke_set:
+            painter.set_stroke("#111111", 0.35)
+            stroke_set = True
         px, py = component.pin_xy(pin)
-        lead = Primitive(type="line", x=float(px), y=float(py), x2=end[0], y2=end[1])
-        painter.set_stroke("#111111", 0.35)
-        draw_primitive(painter, lead, component.x, component.y, component.rotation, scale=s, mirror=mirror)
+        rx1, ry1 = rotate_point(float(px) * scale, float(py) * scale, rotation)
+        rx2, ry2 = rotate_point(float(end[0]) * scale, float(end[1]) * scale, rotation)
+        if mirror:
+            rx1 = -rx1
+            rx2 = -rx2
+        painter.line(ox + rx1, oy + ry1, ox + rx2, oy + ry2)
 
 
 def _draw_block_attributes(painter: Painter, device: Device, component: Component, scale: float) -> None:

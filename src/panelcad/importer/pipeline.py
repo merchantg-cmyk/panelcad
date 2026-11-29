@@ -510,6 +510,7 @@ class ImportJob:
         self._fallbacks = 0
         self._fallback_reasons: list[str] = []
         self._page_started: dict[str, float] = {}
+        self._page_images: dict[str, tuple[Image.Image, Image.Image | None]] = {}
         self.diagnostics: ImportDiagnostics | None = None
         self._load_bookkeeping()
 
@@ -1025,7 +1026,7 @@ class ImportJob:
         sources = [Path(path) for path in self.manifest.get("sources") or []]
         raw_dpi = self.manifest.get("dpi")
         dpi = float(raw_dpi) if raw_dpi else None
-        pages = ingest_paths(sources, self.ws, dpi=dpi)
+        pages = ingest_paths(sources, self.ws, dpi=dpi, image_cache=self._page_images)
         self.manifest["pages"] = [page["id"] for page in pages]
 
     def _classify(self) -> dict[str, Any] | None:
@@ -1055,10 +1056,21 @@ class ImportJob:
             if existing:
                 continue
             page = self._page(page_id)
-            tiles, skipped = partition_page_tiles(page)
+            cached = self._page_images.pop(page_id, None)
+            source_image: Image.Image | None = None
+            if cached is not None:
+                raw_img = cached[0]
+                source_image = raw_img if raw_img.mode == "RGB" else raw_img.convert("RGB")
+            elif page.get("image"):
+                try:
+                    with Image.open(page["image"]) as opened:
+                        source_image = opened.convert("RGB")
+                except OSError:
+                    source_image = None
+            tiles, skipped = partition_page_tiles(page, source_image=source_image)
             for tile in tiles:
                 dest = self.ws.path("pages", page_id, "tiles", f"{tile['id']}.png")
-                crop_tile(page, tile, dest)
+                crop_tile(page, tile, dest, source_image=source_image)
                 tile["crop"] = str(dest)
             for tile in skipped:
                 self._write_tile_skip(page_id, tile)
@@ -2043,7 +2055,13 @@ class ImportJob:
 
         from panelcad.importer.raster import prepare_opencv, refine_with_model
 
-        image = Image.open(page["image"]).convert("RGB")
+        cached = self._page_images.pop(str(page.get("id") or ""), None)
+        if cached is not None:
+            raw_img, cached_sharp = cached
+            image = raw_img if raw_img.mode == "RGB" else raw_img.convert("RGB")
+        else:
+            cached_sharp = None
+            image = Image.open(page["image"]).convert("RGB")
         ink = image_ink_fraction(image)
         width_mm = float(page["width_mm"])
         height_mm = float(page["height_mm"])
@@ -2051,24 +2069,38 @@ class ImportJob:
         # degraded title band, and then electrical OCR is selected by mistake.
         pinned = _choose_raster_ocr_backend(image, width_mm, height_mm)
         prepared, angles = prepare_opencv(image)
-        prepared.save(page["image"])
+        prepared.save(page["image"], compress_level=1)
+        page_id = str(page.get("id") or "")
+        if page_id:
+            self._page_images[page_id] = (prepared, None)
         fine_angle = float(angles.get("deskew_deg") or 0.0)
         page["deskew_deg"] = fine_angle
         strip_image: Image.Image | None = None
-        sharp_path = str(page.get("sharp_image") or "")
-        if sharp_path and Path(sharp_path).is_file():
-            try:
-                sharp_img = Image.open(sharp_path).convert("RGB")
-                if abs(fine_angle) >= 0.3:
-                    sharp_img = sharp_img.rotate(
-                        -fine_angle,
-                        resample=Image.Resampling.BICUBIC,
-                        expand=False,
-                        fillcolor=(255, 255, 255),
-                    )
-                strip_image = sharp_img
-            except Exception:  # noqa: BLE001
-                strip_image = None
+        if cached_sharp is not None:
+            sharp_img = cached_sharp if cached_sharp.mode == "RGB" else cached_sharp.convert("RGB")
+            if abs(fine_angle) >= 0.3:
+                sharp_img = sharp_img.rotate(
+                    -fine_angle,
+                    resample=Image.Resampling.BICUBIC,
+                    expand=False,
+                    fillcolor=(255, 255, 255),
+                )
+            strip_image = sharp_img
+        else:
+            sharp_path = str(page.get("sharp_image") or "")
+            if sharp_path and Path(sharp_path).is_file():
+                try:
+                    sharp_img = Image.open(sharp_path).convert("RGB")
+                    if abs(fine_angle) >= 0.3:
+                        sharp_img = sharp_img.rotate(
+                            -fine_angle,
+                            resample=Image.Resampling.BICUBIC,
+                            expand=False,
+                            fillcolor=(255, 255, 255),
+                        )
+                    strip_image = sharp_img
+                except Exception:  # noqa: BLE001
+                    strip_image = None
         standard = str(self.manifest.get("standard") or (page.get("classification") or {}).get("standard") or "")
         vision_on = self._vision_client() is not None
         facts = _read_pixels_for_scan(
@@ -2137,7 +2169,7 @@ class ImportJob:
             return str(dest)
         image = Image.open(page["image"])
         image.thumbnail((1000, 1000))
-        image.save(dest)
+        image.save(dest, compress_level=1)
         return str(dest)
 
     def _add_photo_files(self, files: list[Path]) -> None:
@@ -2145,7 +2177,7 @@ class ImportJob:
             index = len(self.manifest.get("photos") or []) + 1
             photo_id = f"photo_{index:03d}"
             dest = self.ws.path("photos", f"{photo_id}.png")
-            Image.open(path).convert("RGB").save(dest)
+            Image.open(path).convert("RGB").save(dest, compress_level=1)
             doc = {"id": photo_id, "source": str(path), "image": str(dest)}
             self.ws.write_json(doc, "photos", f"{photo_id}.json")
             self.manifest.setdefault("photos", []).append(photo_id)
@@ -2642,11 +2674,12 @@ def extract_print(path: Path | str, *, catalog: Any = None) -> dict[str, Any]:
     try:
         with tempfile.TemporaryDirectory(prefix="panelcad-print-") as tmp:
             workspace = Workspace(Path(tmp))
-            pages = ingest_paths([src], workspace)
+            image_cache: dict[str, tuple[Image.Image, Image.Image | None]] = {}
+            pages = ingest_paths([src], workspace, image_cache=image_cache)
             for page in pages or []:
                 if not isinstance(page, dict):
                     continue
-                facts = _facts_from_ingested_page(page, workspace, cat)
+                facts = _facts_from_ingested_page(page, workspace, cat, image_cache=image_cache)
                 if facts.get("ocr_skipped"):
                     ocr_skipped = True
                 sheet_id = str(page.get("id") or "")
@@ -2714,7 +2747,13 @@ def _wire_end(wire: dict[str, Any], side: str) -> str:
     return f"{tag}.{pin}" if tag and pin else tag
 
 
-def _facts_from_ingested_page(page: dict[str, Any], workspace: Workspace, catalog: Any) -> dict[str, Any]:
+def _facts_from_ingested_page(
+    page: dict[str, Any],
+    workspace: Workspace,
+    catalog: Any,
+    *,
+    image_cache: dict[str, tuple[Image.Image, Image.Image | None]] | None = None,
+) -> dict[str, Any]:
     """Vector words/strokes, or a raster page with OCR optional."""
 
     page_id = str(page.get("id") or "")
@@ -2726,6 +2765,19 @@ def _facts_from_ingested_page(page: dict[str, Any], workspace: Workspace, catalo
         from panelcad.importer.vectors import read_drawing
 
         return read_drawing(list(tokens), list(strokes or []), width, height, catalog)
+    cached = image_cache.pop(page_id, None) if image_cache is not None else None
+    if cached is not None and width > 0 and height > 0:
+        img, sharp_img = cached
+        strip_image = (sharp_img if sharp_img.mode == "RGB" else sharp_img.convert("RGB")) if sharp_img is not None else None
+        return _read_pixels_for_scan(
+            img,
+            width_mm=width,
+            height_mm=height,
+            standard="",
+            allow_missing_ocr=True,
+            catalog=catalog,
+            strip_image=strip_image,
+        )
     image_path = str(page.get("image") or "")
     if image_path and Path(image_path).is_file() and width > 0 and height > 0:
         try:

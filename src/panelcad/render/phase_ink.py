@@ -181,34 +181,37 @@ def _device_pole_runs(
     if not phased:
         return []
     quiet = [pin for pin in device.pins if f"{comp.id}.{pin.id}" not in phases]
-    graphics = [prim for prim in (getattr(device, "primitives", []) or []) if _graphic_points(prim)]
+    graphics: list[list[tuple[float, float]]] = []
+    for prim in getattr(device, "primitives", []) or []:
+        pts = _graphic_points(prim)
+        if pts:
+            graphics.append(pts)
+    anchors = [_anchor_points(pts) for pts in graphics]
     xs = sorted({round(float(pin.x), 2) for pin in phased})
     pitch = min((b - a for a, b in zip(xs, xs[1:]) if b - a > 0.8), default=10.0)
     # A bar that lands on a terminal is that pole's lead. The mechanism bar
     # ties the poles together and does not end on a pin.
     mechanism = {
         i
-        for i, prim in enumerate(graphics)
-        if _is_trip_bar(_graphic_points(prim), xs, pitch)
-        and not _touches_pin(_graphic_points(prim), phased)
+        for i, pts in enumerate(graphics)
+        if _is_trip_bar(pts, xs, pitch) and not _touches_pin(pts, phased)
     }
     owned: dict[int, str] = {}
-    for index, prim in enumerate(graphics):
-        if index in mechanism or _touches_pin(_graphic_points(prim), quiet):
+    for index, points in enumerate(graphics):
+        if index in mechanism or _touches_pin(points, quiet):
             continue
-        points = _graphic_points(prim)
         for pin in phased:
             if any(_near(pt, (float(pin.x), float(pin.y)), 0.9) for pt in (points[0], points[-1])):
                 owned[index] = pin.id
                 break
     for _ in range(10):
         grew = False
-        for index, prim in enumerate(graphics):
-            if index in owned or index in mechanism or _touches_pin(_graphic_points(prim), quiet):
+        for index, points in enumerate(graphics):
+            if index in owned or index in mechanism or _touches_pin(points, quiet):
                 continue
-            points = _graphic_points(prim)
+            cand_anchors = anchors[index]
             for other, pin_id in owned.items():
-                if _graphics_touch(points, _graphic_points(graphics[other])):
+                if _anchors_touch(cand_anchors, anchors[other]):
                     owned[index] = pin_id
                     grew = True
                     break
@@ -222,7 +225,7 @@ def _device_pole_runs(
         pen = pen_for_phase(project, sheet, phase)
         if pen is None:
             continue
-        world = [_world(comp, x, y) for x, y in _graphic_points(graphics[index])]
+        world = [_world(comp, x, y) for x, y in graphics[index]]
         if len(world) >= 2:
             runs.append(SupplyRun(points=world, pen=pen, ref=f"{comp.id}.{pin_id}"))
     return runs
@@ -280,14 +283,20 @@ def _anchor_points(pts: list[tuple[float, float]]) -> tuple[tuple[float, float],
     return (pts[0], pts[-1], pts[len(pts) // 2])
 
 
-def _graphics_touch(a: list[tuple[float, float]], b: list[tuple[float, float]]) -> bool:
-    if len(a) < 2 or len(b) < 2:
-        return False
-    for left in _anchor_points(a):
-        for right in _anchor_points(b):
+def _anchors_touch(
+    a: tuple[tuple[float, float], ...], b: tuple[tuple[float, float], ...]
+) -> bool:
+    for left in a:
+        for right in b:
             if _near(left, right, 0.75):
                 return True
     return False
+
+
+def _graphics_touch(a: list[tuple[float, float]], b: list[tuple[float, float]]) -> bool:
+    if len(a) < 2 or len(b) < 2:
+        return False
+    return _anchors_touch(_anchor_points(a), _anchor_points(b))
 
 
 def _is_trip_bar(points: list[tuple[float, float]], columns: list[float], pitch: float) -> bool:
@@ -338,10 +347,17 @@ def _lead_polyline(comp: Component, device: Device, pin: PinDef, wy: float) -> l
     return points
 
 
-def line_side_callouts(project: Project, sheet: Sheet, catalog: Catalog) -> list[SupplyCallout]:
+def line_side_callouts(
+    project: Project,
+    sheet: Sheet,
+    catalog: Catalog,
+    *,
+    runs: list[SupplyRun] | None = None,
+) -> list[SupplyCallout]:
     """Supply callout labels (``L1``, ``L2``, ``L3``) and terminal caps for unwired line-side leads."""
 
-    runs = line_side_runs(project, sheet, catalog)
+    if runs is None:
+        runs = line_side_runs(project, sheet, catalog)
     if not runs:
         return []
     try:

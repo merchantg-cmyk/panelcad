@@ -8,6 +8,7 @@ and the one below it are read separately. A value that is not readable stays
 
 from __future__ import annotations
 
+import math
 import re
 from typing import Any
 
@@ -33,18 +34,32 @@ def read_terminal_strip(
     down, which swaps ``wire_top`` / ``wire_bottom``.
     """
 
+    levels = _ink_levels(gray)
+    ink_mask = (gray < levels[2]).astype(np.uint8) if gray.size else np.empty_like(gray, dtype=np.uint8)
     candidates: list[list[dict[str, Any]]] = [
-        _devices_from_blocks(gray, rgb, ppm, find_block_row(gray, rgb, ppm))
+        _devices_from_blocks(
+            gray,
+            rgb,
+            ppm,
+            find_block_row(gray, rgb, ppm, ink_levels=levels, ink_mask=ink_mask),
+        )
     ]
     height, width = gray.shape[:2]
     for flag in (cv2.ROTATE_90_CLOCKWISE, cv2.ROTATE_90_COUNTERCLOCKWISE):
         rotated_gray = cv2.rotate(gray, flag)
         rotated_rgb = cv2.rotate(rgb, flag)
+        rotated_ink = cv2.rotate(ink_mask, flag)
         found = _devices_from_blocks(
             rotated_gray,
             rotated_rgb,
             ppm,
-            find_block_row(rotated_gray, rotated_rgb, ppm),
+            find_block_row(
+                rotated_gray,
+                rotated_rgb,
+                ppm,
+                ink_levels=levels,
+                ink_mask=rotated_ink,
+            ),
         )
         if len(found) < 3:
             continue
@@ -161,11 +176,39 @@ def _ink_levels(gray: np.ndarray) -> tuple[float, float, int]:
 
     if gray.size == 0:
         return 255.0, 0.0, 90
-    paper = float(np.percentile(gray, 90))
-    dark_px = gray[gray < paper - 25.0]
-    if dark_px.size == 0:
+    if gray.dtype != np.uint8:
+        paper = float(np.percentile(gray, 90))
+        dark_px = gray[gray < paper - 25.0]
+        if dark_px.size == 0:
+            return paper, paper, max(0, int(paper - 25))
+        dark = float(np.percentile(dark_px, 5))
+        thr = int(round(dark + 0.38 * (paper - dark)))
+        return paper, dark, min(int(paper - 15), max(40, thr))
+    total = int(gray.size)
+    hist = cv2.calcHist([gray], [0], None, [256], [0, 256]).ravel()
+    cdf = np.cumsum(hist, dtype=np.int64)
+
+    def _q(sub_cdf: np.ndarray, n: int, pct: float) -> float:
+        if n <= 1:
+            return float(np.searchsorted(sub_cdf, 0, side="right"))
+        pos = (n - 1) * (pct / 100.0)
+        lo = int(pos)
+        hi = min(n - 1, lo + 1)
+        frac = pos - lo
+        v_lo = int(np.searchsorted(sub_cdf, lo, side="right"))
+        if hi == lo or frac == 0.0:
+            return float(v_lo)
+        v_hi = int(np.searchsorted(sub_cdf, hi, side="right"))
+        return v_lo + frac * (v_hi - v_lo)
+
+    paper = _q(cdf, total, 90.0)
+    limit = int(math.ceil(paper - 25.0))
+    if limit <= 0:
         return paper, paper, max(0, int(paper - 25))
-    dark = float(np.percentile(dark_px, 5))
+    dark_total = int(cdf[min(255, limit - 1)])
+    if dark_total == 0:
+        return paper, paper, max(0, int(paper - 25))
+    dark = _q(cdf[: min(256, limit)], dark_total, 5.0)
     thr = int(round(dark + 0.38 * (paper - dark)))
     return paper, dark, min(int(paper - 15), max(40, thr))
 
@@ -220,26 +263,39 @@ def _despec_single_dots(patch: np.ndarray) -> np.ndarray:
     return out
 
 
-def find_block_row(gray: np.ndarray, rgb: np.ndarray, ppm: float) -> list[dict[str, Any]]:
+def find_block_row(
+    gray: np.ndarray,
+    rgb: np.ndarray,
+    ppm: float,
+    *,
+    ink_levels: tuple[float, float, int] | None = None,
+    ink_mask: np.ndarray | None = None,
+) -> list[dict[str, Any]]:
     """One row of similar narrow blocks. Coordinates are millimetres, top-left."""
 
     if ppm <= 0 or gray.size == 0:
         return []
-    paper, dark, thr = _ink_levels(gray)
-    ink = (gray < thr).astype(np.uint8)
+    paper, dark, thr = _ink_levels(gray) if ink_levels is None else ink_levels
+    ink = (gray < thr).astype(np.uint8) if ink_mask is None else ink_mask
     min_h = max(8, int(round(16.0 * ppm)))
     max_h = int(round(48.0 * ppm))
     kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (1, max(3, min_h // 2)))
     vertical = cv2.morphologyEx(ink, cv2.MORPH_OPEN, kernel)
     count, _labels, stats, _centroids = cv2.connectedComponentsWithStats(vertical, 8)
-    strokes: list[tuple[int, int, int, int]] = []
-    for index in range(1, count):
-        x, y, w, h, _area = (int(value) for value in stats[index])
-        if w > max(6, int(2.5 * ppm)) or h < min_h or h > max_h:
-            continue
-        strokes.append((x, y, w, h))
-    if len(strokes) < 4:
+    if count <= 1:
         return []
+    body = stats[1:]
+    max_w = max(6, int(2.5 * ppm))
+    ws = body[:, cv2.CC_STAT_WIDTH]
+    hs = body[:, cv2.CC_STAT_HEIGHT]
+    keep = (ws <= max_w) & (hs >= min_h) & (hs <= max_h)
+    filtered = body[keep, :4]
+    if len(filtered) < 4:
+        return []
+    strokes: list[tuple[int, int, int, int]] = [
+        (int(row[0]), int(row[1]), int(row[2]), int(row[3]))
+        for row in filtered.tolist()
+    ]
     strokes.sort(key=lambda item: (item[1], item[0]))
     rows = _cluster_rows(strokes, ppm)
     best: list[dict[str, Any]] = []

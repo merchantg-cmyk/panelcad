@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import math
+from functools import lru_cache
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 # A quarter-circle keeps at least this many chords. Fewer reads as a stair.
 MIN_ARC_STEPS_PER_QUARTER = 8
@@ -14,6 +15,8 @@ MAX_ARC_CHORD_MM = 0.15
 
 
 class Primitive(BaseModel):
+    model_config = ConfigDict(defer_build=True)
+
     type: Literal["rect", "line", "circle", "polyline", "arc", "text"]
     x: float = 0.0
     y: float = 0.0
@@ -31,15 +34,10 @@ class Primitive(BaseModel):
     fill: bool = False
 
 
-def arc_steps(radius: float, sweep_deg: float) -> int:
-    """How many chords a curve needs so it does not stair-step.
-
-    The count is at least eight per quarter-turn, and more when a chord would
-    leave the true arc by more than ``MAX_ARC_CHORD_MM``.
-    """
-
-    sweep = abs(float(sweep_deg))
-    radius = abs(float(radius))
+@lru_cache(maxsize=512)
+def _arc_steps_cached(radius: float, sweep_deg: float) -> int:
+    sweep = abs(sweep_deg)
+    radius = abs(radius)
     if sweep < 1e-6 or radius <= 1e-6:
         return 1
     minimum = max(2, int(math.ceil((sweep / 90.0) * MIN_ARC_STEPS_PER_QUARTER)))
@@ -53,6 +51,16 @@ def arc_steps(radius: float, sweep_deg: float) -> int:
     return max(minimum, needed)
 
 
+def arc_steps(radius: float, sweep_deg: float) -> int:
+    """How many chords a curve needs so it does not stair-step.
+
+    The count is at least eight per quarter-turn, and more when a chord would
+    leave the true arc by more than ``MAX_ARC_CHORD_MM``.
+    """
+
+    return _arc_steps_cached(float(radius), float(sweep_deg))
+
+
 def arc_point(cx: float, cy: float, radius: float, deg: float) -> tuple[float, float]:
     """Point on an arc. 0° is +X. Positive degrees move toward the top of the page."""
 
@@ -63,19 +71,30 @@ def arc_point(cx: float, cy: float, radius: float, deg: float) -> tuple[float, f
     )
 
 
+@lru_cache(maxsize=2048)
+def _arc_polyline_cached(
+    cx: float, cy: float, radius: float, start_deg: float, sweep_deg: float
+) -> tuple[tuple[float, float], ...]:
+    count = _arc_steps_cached(radius, sweep_deg)
+    if abs(sweep_deg) < 1e-9 or abs(radius) <= 1e-9:
+        return (arc_point(cx, cy, radius, start_deg),)
+    points = []
+    for step in range(count + 1):
+        deg = start_deg + sweep_deg * step / count
+        points.append(arc_point(cx, cy, radius, deg))
+    return tuple(points)
+
+
 def arc_polyline(
     cx: float, cy: float, radius: float, start_deg: float, sweep_deg: float
 ) -> list[tuple[float, float]]:
     """Smooth stand-in for an arc. Endpoints are exact. Chords stay inside the error budget."""
 
-    count = arc_steps(radius, sweep_deg)
-    if abs(float(sweep_deg)) < 1e-9 or abs(float(radius)) <= 1e-9:
-        return [arc_point(cx, cy, radius, start_deg)]
-    points = []
-    for step in range(count + 1):
-        deg = float(start_deg) + float(sweep_deg) * step / count
-        points.append(arc_point(cx, cy, radius, deg))
-    return points
+    return list(
+        _arc_polyline_cached(
+            float(cx), float(cy), float(radius), float(start_deg), float(sweep_deg)
+        )
+    )
 
 
 def arc_through(

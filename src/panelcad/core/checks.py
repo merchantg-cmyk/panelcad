@@ -8,6 +8,7 @@ same walk. Do not invent a second validator.
 
 from __future__ import annotations
 
+import os
 import re
 from dataclasses import dataclass, field
 from typing import Any, Iterable, Literal
@@ -248,36 +249,65 @@ def set_suppressed_ids(project: Project, ids: Iterable[str]) -> None:
     project.properties[SUPPRESSED_KEY] = [str(item).strip() for item in ids if str(item).strip()]
 
 
-def assert_pin_ref(project: Project, catalog: Catalog, sheet: Sheet, pin_ref: str) -> None:
+def assert_pin_ref(
+    project: Project,
+    catalog: Catalog,
+    sheet: Sheet,
+    pin_ref: str,
+    *,
+    hot_ret: tuple[str, str] | None = None,
+    comp_map: dict[str, Component] | None = None,
+    pin_map_cache: dict[str, dict[str, Any]] | None = None,
+) -> None:
     """Same rules as ``Session._assert_pin`` — rail name, pin, or comms port."""
 
-    hot, ret = rail_names(sheet, project)
+    hot, ret = hot_ret if hot_ret is not None else rail_names(sheet, project)
     # A bare rail word is a legal end. A device pin such as L1.X2 is not.
     if is_rail_ref(pin_ref, hot, ret):
         return
     comp_id, pin_id = parse_pin_ref(pin_ref)
-    comp = sheet.component(comp_id)
+    if comp_map is not None:
+        comp = comp_map.get(comp_id)
+        if comp is None:
+            raise KeyError(f"no component '{comp_id}' on sheet '{sheet.id}'")
+    else:
+        comp = sheet.component(comp_id)
     device = catalog.get(comp.library_id)
-    try:
-        device.pin(pin_id)
+    if pin_map_cache is not None:
+        pmap = pin_map_cache.get(device.library_id)
+        if pmap is None:
+            pmap = {p.id: p for p in device.pins}
+            pin_map_cache[device.library_id] = pmap
+        if pin_id in pmap:
+            return
+    else:
+        try:
+            device.pin(pin_id)
+            return
+        except KeyError:
+            pass
+    if any(p.id == pin_id for p in effective_ports(device, comp)):
         return
-    except KeyError:
-        if any(p.id == pin_id for p in effective_ports(device, comp)):
-            return
-        # A print-import needs-info anchor keeps the pins the wire named.
-        # A reconstruct trace can name a pin the symbol does not list. That is
-        # still the existing device, not a new terminal.
-        props = getattr(comp, "properties", None) or {}
-        raw = str(props.get("print_import_pins") or "")
-        named = str(props.get("reconstruct_named_pins") or "")
-        allowed = {part.strip() for part in f"{raw},{named}".split(",") if part.strip()}
-        if pin_id in allowed:
-            return
+    # A print-import needs-info anchor keeps the pins the wire named.
+    # A reconstruct trace can name a pin the symbol does not list. That is
+    # still the existing device, not a new terminal.
+    props = getattr(comp, "properties", None) or {}
+    raw = str(props.get("print_import_pins") or "")
+    named = str(props.get("reconstruct_named_pins") or "")
+    allowed = {part.strip() for part in f"{raw},{named}".split(",") if part.strip()}
+    if pin_id in allowed:
+        return
     pins = ",".join(p.id for p in device.pins)
     raise KeyError(f"{device.library_id} has no pin or port '{pin_id}'. pins={pins}")
 
 
-def structural_findings(project: Project, catalog: Catalog) -> list[Finding]:
+def structural_findings(
+    project: Project,
+    catalog: Catalog,
+    *,
+    comp_by_id: dict[int, dict[str, Component]] | None = None,
+    pin_map_cache: dict[str, dict[str, Any]] | None = None,
+) -> list[Finding]:
     """The checks ``Session.validate()`` already ran — same messages, with locations."""
 
     findings: list[Finding] = []
@@ -367,9 +397,11 @@ def structural_findings(project: Project, catalog: Catalog) -> list[Finding]:
                         )
                 boxes.append((comp.id, comp.x, comp.y, w, h))
             continue
+        hot_ret = rail_names(sheet, project)
+        cmap = comp_by_id.get(id(sheet)) if comp_by_id is not None else None
         for wire in sheet.wires:
             if str(wire.frm).strip().upper() == str(wire.to).strip().upper():
-                x, y = _wire_xy(sheet, catalog, wire)
+                x, y = _wire_xy(sheet, catalog, wire, comp_map=cmap)
                 findings.append(
                     Finding(
                         "wire_same_pin",
@@ -384,9 +416,19 @@ def structural_findings(project: Project, catalog: Catalog) -> list[Finding]:
                 )
             for end in (wire.frm, wire.to):
                 try:
-                    assert_pin_ref(project, catalog, sheet, end)
+                    assert_pin_ref(
+                        project,
+                        catalog,
+                        sheet,
+                        end,
+                        hot_ret=hot_ret,
+                        comp_map=cmap,
+                        pin_map_cache=pin_map_cache,
+                    )
                 except Exception as exc:  # noqa: BLE001 — collect, same as Session.validate
-                    x, y = _end_xy(sheet, catalog, end) or _wire_xy(sheet, catalog, wire)
+                    x, y = _end_xy(sheet, catalog, end, comp_map=cmap) or _wire_xy(
+                        sheet, catalog, wire, comp_map=cmap
+                    )
                     findings.append(
                         Finding(
                             "dangling_wire",
@@ -426,44 +468,95 @@ def run_checks(
     a quick check on a large project stays quick.
     """
 
-    findings = list(structural_findings(project, catalog))
+    from panelcad.core.enclosure import collect_parts
+    from panelcad.library.parts import default_parts_catalog
+
+    comp_by_id: dict[int, dict[str, Component]] = {}
+    loc: dict[str, tuple[str, float, float]] = {}
+    on_layout: set[str] = set()
+    kinds: dict[str, set[str]] = {}
+    coil_only_tags: dict[str, list[Component]] = {}
+    for sheet in project.sheets:
+        cmap: dict[str, Component] = {}
+        is_lay = sheet.kind in LAYOUT_KINDS
+        is_schem_or_io = sheet.kind in {"schematic", "io"}
+        for comp in sheet.components:
+            cmap.setdefault(comp.id, comp)
+            loc.setdefault(comp.id, (sheet.id, comp.x, comp.y))
+            kinds.setdefault(comp.id, set()).add(sheet.kind)
+            if is_lay:
+                on_layout.add(comp.id)
+            if is_schem_or_io and is_coil_only_device(_device(catalog, comp)):
+                coil_only_tags.setdefault(comp.id, []).append(comp)
+        comp_by_id[id(sheet)] = cmap
+
+    pin_map_cache: dict[str, dict[str, Any]] = {}
+    wires_by_ref: dict[int, dict[str, list[Wire]]] = {}
+    adj_by_sheet: dict[int, dict[str, list[tuple[str, Wire]]]] = {}
+
+    shared_parts = parts if parts is not None else default_parts_catalog()
+    collected_parts = collect_parts(project, catalog)
+
+    findings = list(
+        structural_findings(
+            project, catalog, comp_by_id=comp_by_id, pin_map_cache=pin_map_cache
+        )
+    )
     findings.extend(_duplicate_device_tags(project, catalog))
     findings.extend(_duplicate_io_addresses(project, catalog))
     findings.extend(_placeholder_footprints(project, catalog))
-    findings.extend(_layout_not_ready(project, catalog))
-    findings.extend(_unconnected_devices(project, catalog))
-    findings.extend(_audit_findings(project, catalog))
-    findings.extend(_terminal_findings(project, catalog))
+    findings.extend(
+        _layout_not_ready(project, catalog, loc=loc, on_layout=on_layout, kinds=kinds)
+    )
+    findings.extend(_unconnected_devices(project, catalog, wires_by_ref=wires_by_ref))
+    findings.extend(_audit_findings(project, catalog, loc=loc))
+    findings.extend(_terminal_findings(project, catalog, comp_by_id=comp_by_id))
     findings.extend(_missing_part_numbers(project, catalog))
     findings.extend(_unverified_parts(project, catalog))
     findings.extend(_catalog_missing_dimensions(project, catalog))
-    findings.extend(_catalog_match_findings(project, catalog, parts))
-    findings.extend(_protection_over_downstream(project, catalog))
-    findings.extend(_overload_outside_fla(project, catalog))
-    findings.extend(_coil_voltage_mismatch(project, catalog))
-    findings.extend(_unwired_coils(project, catalog))
+    findings.extend(_catalog_match_findings(project, catalog, shared_parts))
+    findings.extend(
+        _protection_over_downstream(
+            project, catalog, comp_by_id=comp_by_id, adj_by_sheet=adj_by_sheet
+        )
+    )
+    findings.extend(
+        _overload_outside_fla(
+            project, catalog, comp_by_id=comp_by_id, adj_by_sheet=adj_by_sheet
+        )
+    )
+    findings.extend(_coil_voltage_mismatch(project, catalog, wires_by_ref=wires_by_ref))
+    findings.extend(_unwired_coils(project, catalog, coil_only_tags=coil_only_tags))
     findings.extend(_outside_enclosure(project, catalog))
     findings.extend(_panel_mounting_findings(project, catalog))
     findings.extend(_panel_enclosure_findings(project, catalog))
     findings.extend(_on_title_block(project, catalog))
-    findings.extend(_heat_rise_over_limit(project, catalog))
-    findings.extend(_thermal_limit_findings(project, catalog))
-    findings.extend(_missing_footprint(project, catalog))
+    findings.extend(_heat_rise_over_limit(project, catalog, collected_parts=collected_parts))
+    findings.extend(
+        _thermal_limit_findings(project, catalog, parts=shared_parts if parts is None else None)
+    )
+    findings.extend(_missing_footprint(project, catalog, collected_parts=collected_parts, loc=loc))
     findings.extend(_soft_starter_without_overload(project))
     findings.extend(_xref_findings(project, catalog))
-    findings.extend(_control_power_findings(project, catalog, parts))
-    findings.extend(_transformer_control_findings(project, catalog))
+    findings.extend(_control_power_findings(project, catalog, shared_parts))
+    findings.extend(_transformer_control_findings(project, catalog, comp_by_id=comp_by_id))
     findings.extend(_sccr_findings(project, catalog))
     findings.extend(_cable_shield_findings(project))
-    findings.extend(_sizing_findings(project, catalog, parts))
+    findings.extend(_sizing_findings(project, catalog, shared_parts))
     findings.extend(_cutout_findings(project, catalog))
     findings.extend(_reconstruct_findings(project, project_path=project_path))
-    findings.extend(_layout_not_ready_findings(project, catalog))
+    findings.extend(
+        _layout_not_ready_findings(project, catalog, loc=loc, on_layout=on_layout, kinds=kinds)
+    )
     findings.extend(_nameplate_findings(project, catalog))
     findings.extend(_print_import_findings(project))
     findings.extend(_power_column_overflow(project))
     findings.extend(_page_density(project, catalog))
-    findings.extend(_wire_end_off_pin(project, catalog))
+    findings.extend(
+        _wire_end_off_pin(
+            project, catalog, comp_by_id=comp_by_id, pin_map_cache=pin_map_cache
+        )
+    )
     findings.extend(_label_covered(project, catalog, compute=label_cover))
     from panelcad.core.transformer_jumpers import jumper_findings
 
@@ -513,7 +606,13 @@ def _drawn_from_primitives(device: Device, comp: Component) -> bool:
     return True
 
 
-def _wire_end_off_pin(project: Project, catalog: Catalog) -> list[Finding]:
+def _wire_end_off_pin(
+    project: Project,
+    catalog: Catalog,
+    *,
+    comp_by_id: dict[int, dict[str, Component]] | None = None,
+    pin_map_cache: dict[str, dict[str, Any]] | None = None,
+) -> list[Finding]:
     """A wire whose end lands in white space beside the symbol it names."""
 
     from panelcad.core.pin_ink import pin_gap
@@ -523,25 +622,38 @@ def _wire_end_off_pin(project: Project, catalog: Catalog) -> list[Finding]:
     for sheet in project.sheets:
         if sheet.kind not in ("schematic", "io"):
             continue
+        cmap = comp_by_id.get(id(sheet)) if comp_by_id is not None else None
         for wire in sheet.wires:
             for end in (wire.frm, wire.to):
                 if "." not in str(end):
                     continue
                 try:
                     cid, pid = parse_pin_ref(end)
-                    comp = sheet.component(cid)
+                    if cmap is not None:
+                        comp = cmap.get(cid)
+                        if comp is None:
+                            continue
+                    else:
+                        comp = sheet.component(cid)
                 except (KeyError, ValueError):
                     continue
                 device = _device(catalog, comp)
                 if device is None or not _drawn_from_primitives(device, comp):
                     continue
-                pin = next((p for p in device.pins if p.id == pid), None)
+                if pin_map_cache is not None:
+                    pmap = pin_map_cache.get(device.library_id)
+                    if pmap is None:
+                        pmap = {p.id: p for p in device.pins}
+                        pin_map_cache[device.library_id] = pmap
+                    pin = pmap.get(pid)
+                else:
+                    pin = next((p for p in device.pins if p.id == pid), None)
                 if pin is None:
                     continue
                 gap = pin_gap(device, comp, pin) * comp.visual_scale()
                 if gap <= OFF_PIN_TOL:
                     continue
-                x, y = _end_xy(sheet, catalog, end) or (None, None)
+                x, y = _end_xy(sheet, catalog, end, comp_map=cmap) or (None, None)
                 out.append(
                     Finding(
                         "wire_end_off_pin",
@@ -699,7 +811,14 @@ def _has_layout_sheet(project: Project) -> bool:
     return any(sheet.kind in LAYOUT_KINDS for sheet in project.sheets)
 
 
-def _layout_not_ready_findings(project: Project, catalog: Catalog) -> list[Finding]:
+def _layout_not_ready_findings(
+    project: Project,
+    catalog: Catalog,
+    *,
+    loc: dict[str, tuple[str, float, float]] | None = None,
+    on_layout: set[str] | None = None,
+    kinds: dict[str, set[str]] | None = None,
+) -> list[Finding]:
     """Error when a panel/door occupant has neither catalog dims nor a confirmed envelope.
 
     Schematic-only projects stay quiet. Once a layout sheet exists, generic
@@ -720,15 +839,16 @@ def _layout_not_ready_findings(project: Project, catalog: Catalog) -> list[Findi
         return []
     findings: list[Finding] = []
     seen: set[str] = set()
-    loc: dict[str, tuple[str, float, float]] = {}
-    on_layout: set[str] = set()
-    kinds: dict[str, set[str]] = {}
-    for sheet in project.sheets:
-        for comp in sheet.components:
-            loc.setdefault(comp.id, (sheet.id, comp.x, comp.y))
-            kinds.setdefault(comp.id, set()).add(sheet.kind)
-            if sheet.kind in LAYOUT_KINDS:
-                on_layout.add(comp.id)
+    if loc is None or on_layout is None or kinds is None:
+        loc = {}
+        on_layout = set()
+        kinds = {}
+        for sheet in project.sheets:
+            for comp in sheet.components:
+                loc.setdefault(comp.id, (sheet.id, comp.x, comp.y))
+                kinds.setdefault(comp.id, set()).add(sheet.kind)
+                if sheet.kind in LAYOUT_KINDS:
+                    on_layout.add(comp.id)
     for sheet in project.sheets:
         for comp in sheet.components:
             if comp.id in seen:
@@ -874,10 +994,21 @@ def _merged_props(device: Device | None, comp: Component) -> dict[str, Any]:
     return props
 
 
-def _end_xy(sheet: Sheet, catalog: Catalog, pin_ref: str) -> tuple[float, float] | None:
+def _end_xy(
+    sheet: Sheet,
+    catalog: Catalog,
+    pin_ref: str,
+    *,
+    comp_map: dict[str, Component] | None = None,
+) -> tuple[float, float] | None:
     try:
         cid, pid = parse_pin_ref(pin_ref)
-        comp = sheet.component(cid)
+        if comp_map is not None:
+            comp = comp_map.get(cid)
+            if comp is None:
+                return None
+        else:
+            comp = sheet.component(cid)
         device = catalog.devices.get(comp.library_id)
         if device is None:
             return (comp.x, comp.y)
@@ -887,15 +1018,26 @@ def _end_xy(sheet: Sheet, catalog: Catalog, pin_ref: str) -> tuple[float, float]
     except Exception:  # noqa: BLE001 — location is best-effort
         try:
             cid, _pid = parse_pin_ref(pin_ref)
-            comp = sheet.component(cid)
+            if comp_map is not None:
+                comp = comp_map.get(cid)
+                if comp is None:
+                    return None
+            else:
+                comp = sheet.component(cid)
             return (comp.x, comp.y)
         except Exception:
             return None
 
 
-def _wire_xy(sheet: Sheet, catalog: Catalog, wire: Wire) -> tuple[float | None, float | None]:
-    a = _end_xy(sheet, catalog, wire.frm)
-    b = _end_xy(sheet, catalog, wire.to)
+def _wire_xy(
+    sheet: Sheet,
+    catalog: Catalog,
+    wire: Wire,
+    *,
+    comp_map: dict[str, Component] | None = None,
+) -> tuple[float | None, float | None]:
+    a = _end_xy(sheet, catalog, wire.frm, comp_map=comp_map)
+    b = _end_xy(sheet, catalog, wire.to, comp_map=comp_map)
     if a and b:
         return ((a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0)
     if a:
@@ -908,8 +1050,33 @@ def _wire_xy(sheet: Sheet, catalog: Catalog, wire: Wire) -> tuple[float | None, 
     return (None, None)
 
 
-def _lands_on(sheet: Sheet, ref: str) -> list[Wire]:
+def _sheet_wires_by_ref(
+    sheet: Sheet, wires_by_ref: dict[int, dict[str, list[Wire]]]
+) -> dict[str, list[Wire]]:
+    idx = wires_by_ref.get(id(sheet))
+    if idx is not None:
+        return idx
+    idx = {}
+    for wire in sheet.wires:
+        seen_toks: set[str] = set()
+        for end in (wire.frm, wire.to):
+            tok = str(end).upper().split(".", 1)[0]
+            if tok and tok not in seen_toks:
+                seen_toks.add(tok)
+                idx.setdefault(tok, []).append(wire)
+    wires_by_ref[id(sheet)] = idx
+    return idx
+
+
+def _lands_on(
+    sheet: Sheet,
+    ref: str,
+    *,
+    wires_by_ref: dict[int, dict[str, list[Wire]]] | None = None,
+) -> list[Wire]:
     token = str(ref).upper()
+    if wires_by_ref is not None and "." not in token:
+        return _sheet_wires_by_ref(sheet, wires_by_ref).get(token, [])
     prefix = token + "."
     found: list[Wire] = []
     for wire in sheet.wires:
@@ -1053,7 +1220,14 @@ def _has_layout_sheet(project: Project) -> bool:
     return any(sheet.kind in LAYOUT_KINDS for sheet in project.sheets)
 
 
-def _layout_not_ready(project: Project, catalog: Catalog) -> list[Finding]:
+def _layout_not_ready(
+    project: Project,
+    catalog: Catalog,
+    *,
+    loc: dict[str, tuple[str, float, float]] | None = None,
+    on_layout: set[str] | None = None,
+    kinds: dict[str, set[str]] | None = None,
+) -> list[Finding]:
     """Error when a panel/door occupant has neither catalog dims nor a confirmed envelope.
 
     Schematic-only projects stay quiet. Once a layout sheet exists (or a part
@@ -1071,15 +1245,16 @@ def _layout_not_ready(project: Project, catalog: Catalog) -> list[Finding]:
         return []
     findings: list[Finding] = []
     seen: set[str] = set()
-    loc: dict[str, tuple[str, float, float]] = {}
-    on_layout: set[str] = set()
-    kinds: dict[str, set[str]] = {}
-    for sheet in project.sheets:
-        for comp in sheet.components:
-            loc.setdefault(comp.id, (sheet.id, comp.x, comp.y))
-            kinds.setdefault(comp.id, set()).add(sheet.kind)
-            if sheet.kind in LAYOUT_KINDS:
-                on_layout.add(comp.id)
+    if loc is None or on_layout is None or kinds is None:
+        loc = {}
+        on_layout = set()
+        kinds = {}
+        for sheet in project.sheets:
+            for comp in sheet.components:
+                loc.setdefault(comp.id, (sheet.id, comp.x, comp.y))
+                kinds.setdefault(comp.id, set()).add(sheet.kind)
+                if sheet.kind in LAYOUT_KINDS:
+                    on_layout.add(comp.id)
     for sheet in project.sheets:
         for comp in sheet.components:
             if comp.id in seen:
@@ -1226,7 +1401,12 @@ def _placeholder_footprints(project: Project, catalog: Catalog) -> list[Finding]
     return findings
 
 
-def _unconnected_devices(project: Project, catalog: Catalog) -> list[Finding]:
+def _unconnected_devices(
+    project: Project,
+    catalog: Catalog,
+    *,
+    wires_by_ref: dict[int, dict[str, list[Wire]]] | None = None,
+) -> list[Finding]:
     findings: list[Finding] = []
     for sheet in project.sheets:
         if sheet.kind in LAYOUT_KINDS or sheet.kind == "terminal":
@@ -1242,7 +1422,7 @@ def _unconnected_devices(project: Project, catalog: Catalog) -> list[Finding]:
                 continue
             if not device.pins:
                 continue
-            if _lands_on(sheet, comp.id):
+            if _lands_on(sheet, comp.id, wires_by_ref=wires_by_ref):
                 continue
             findings.append(
                 Finding(
@@ -1284,11 +1464,17 @@ def _layout_fit_reason(project: Project, ref: str) -> str:
     return str(stored.get(ref) or "")
 
 
-def _audit_findings(project: Project, catalog: Catalog) -> list[Finding]:
-    loc: dict[str, tuple[str, float, float]] = {}
-    for sheet in project.sheets:
-        for comp in sheet.components:
-            loc.setdefault(comp.id, (sheet.id, comp.x, comp.y))
+def _audit_findings(
+    project: Project,
+    catalog: Catalog,
+    *,
+    loc: dict[str, tuple[str, float, float]] | None = None,
+) -> list[Finding]:
+    if loc is None:
+        loc = {}
+        for sheet in project.sheets:
+            for comp in sheet.components:
+                loc.setdefault(comp.id, (sheet.id, comp.x, comp.y))
     findings: list[Finding] = []
     for row in audit_schematic_panel(project, catalog):
         issue = str(row.get("issue") or "")
@@ -1342,14 +1528,18 @@ def _terminal_ref_prefixes(catalog: Catalog) -> set[str]:
     return prefixes or {"X"}
 
 
-def _is_terminal_block_tag(cid: str, catalog: Catalog) -> bool:
+def _is_terminal_block_tag(
+    cid: str, catalog: Catalog, *, prefixes: set[str] | None = None
+) -> bool:
     """True when ``cid`` is a strip terminal (X1-4), not a device contact (M1-2, CR1-13)."""
 
     match = _TERM_RE.match(cid)
     if not match:
         return False
     strip = match.group(1).upper()
-    for prefix in _terminal_ref_prefixes(catalog):
+    if prefixes is None:
+        prefixes = _terminal_ref_prefixes(catalog)
+    for prefix in prefixes:
         if strip == prefix:
             return True
         if strip.startswith(prefix) and strip[len(prefix) :].isdigit():
@@ -1357,7 +1547,12 @@ def _is_terminal_block_tag(cid: str, catalog: Catalog) -> bool:
     return False
 
 
-def _terminal_findings(project: Project, catalog: Catalog) -> list[Finding]:
+def _terminal_findings(
+    project: Project,
+    catalog: Catalog,
+    *,
+    comp_by_id: dict[int, dict[str, Component]] | None = None,
+) -> list[Finding]:
     terminals: dict[str, tuple[Sheet, Component]] = {}
     devices: set[str] = set()
     for sheet in project.sheets:
@@ -1385,9 +1580,11 @@ def _terminal_findings(project: Project, catalog: Catalog) -> list[Finding]:
             )
         )
     seen: set[str] = set()
+    prefixes: set[str] | None = None
     for sheet in project.sheets:
         if sheet.kind in LAYOUT_KINDS or sheet.kind == "terminal":
             continue
+        cmap = comp_by_id.get(id(sheet)) if comp_by_id is not None else None
         for wire in sheet.wires:
             for end in (wire.frm, wire.to):
                 try:
@@ -1396,13 +1593,17 @@ def _terminal_findings(project: Project, catalog: Catalog) -> list[Finding]:
                     continue
                 if cid in terminals or cid in devices:
                     continue
-                if not _is_terminal_block_tag(cid, catalog):
+                if prefixes is None:
+                    prefixes = _terminal_ref_prefixes(catalog)
+                if not _is_terminal_block_tag(cid, catalog, prefixes=prefixes):
                     continue
                 key = f"{sheet.id}:{wire.id}:{cid}"
                 if key in seen:
                     continue
                 seen.add(key)
-                x, y = _end_xy(sheet, catalog, end) or _wire_xy(sheet, catalog, wire)
+                x, y = _end_xy(sheet, catalog, end, comp_map=cmap) or _wire_xy(
+                    sheet, catalog, wire, comp_map=cmap
+                )
                 findings.append(
                     Finding(
                         "terminal_missing",
@@ -1658,12 +1859,31 @@ def _adjacency(sheet: Sheet) -> dict[str, list[tuple[str, Wire]]]:
     return graph
 
 
-def _protection_over_downstream(project: Project, catalog: Catalog) -> list[Finding]:
+def _adjacency_for_sheet(
+    sheet: Sheet, adj_by_sheet: dict[int, dict[str, list[tuple[str, Wire]]]] | None
+) -> dict[str, list[tuple[str, Wire]]]:
+    if adj_by_sheet is None:
+        return _adjacency(sheet)
+    graph = adj_by_sheet.get(id(sheet))
+    if graph is None:
+        graph = _adjacency(sheet)
+        adj_by_sheet[id(sheet)] = graph
+    return graph
+
+
+def _protection_over_downstream(
+    project: Project,
+    catalog: Catalog,
+    *,
+    comp_by_id: dict[int, dict[str, Component]] | None = None,
+    adj_by_sheet: dict[int, dict[str, list[tuple[str, Wire]]]] | None = None,
+) -> list[Finding]:
     findings: list[Finding] = []
     for sheet in project.sheets:
         if sheet.kind in LAYOUT_KINDS or sheet.kind == "terminal":
             continue
-        graph = _adjacency(sheet)
+        graph = _adjacency_for_sheet(sheet, adj_by_sheet)
+        cmap = comp_by_id.get(id(sheet)) if comp_by_id is not None else None
         for comp in sheet.components:
             device = _device(catalog, comp)
             if not _is_protection(device) or device is None:
@@ -1683,7 +1903,7 @@ def _protection_over_downstream(project: Project, catalog: Catalog) -> list[Find
                         wires_seen.add(wire.id)
                         cap = gauge_ampacity(wire.gauge)
                         if cap is not None and rating > cap + 0.05 and not sized:
-                            x, y = _wire_xy(sheet, catalog, wire)
+                            x, y = _wire_xy(sheet, catalog, wire, comp_map=cmap)
                             findings.append(
                                 Finding(
                                     "protection_over_downstream",
@@ -1706,11 +1926,16 @@ def _protection_over_downstream(project: Project, catalog: Catalog) -> list[Find
                     if nref == comp.id:
                         continue
                     other = None
-                    try:
-                        other_comp = sheet.component(nref)
-                        other = _device(catalog, other_comp)
-                    except KeyError:
-                        other_comp = None
+                    if cmap is not None:
+                        other_comp = cmap.get(nref)
+                        if other_comp is not None:
+                            other = _device(catalog, other_comp)
+                    else:
+                        try:
+                            other_comp = sheet.component(nref)
+                            other = _device(catalog, other_comp)
+                        except KeyError:
+                            other_comp = None
                     other_amps = _device_amps(other, other_comp) if other_comp is not None else None
                     if (
                         other_amps is not None
@@ -1795,8 +2020,13 @@ def _motor_fla(device: Device | None, comp: Component) -> float | None:
     return None
 
 
-def _connected_refs(sheet: Sheet, start: str) -> set[str]:
-    graph = _adjacency(sheet)
+def _connected_refs(
+    sheet: Sheet,
+    start: str,
+    *,
+    adj_by_sheet: dict[int, dict[str, list[tuple[str, Wire]]]] | None = None,
+) -> set[str]:
+    graph = _adjacency_for_sheet(sheet, adj_by_sheet)
     seen: set[str] = set()
     refs: set[str] = {start}
     queue = [key for key in graph if key.startswith(start + ".")]
@@ -1815,11 +2045,18 @@ def _connected_refs(sheet: Sheet, start: str) -> set[str]:
     return refs
 
 
-def _overload_outside_fla(project: Project, catalog: Catalog) -> list[Finding]:
+def _overload_outside_fla(
+    project: Project,
+    catalog: Catalog,
+    *,
+    comp_by_id: dict[int, dict[str, Component]] | None = None,
+    adj_by_sheet: dict[int, dict[str, list[tuple[str, Wire]]]] | None = None,
+) -> list[Finding]:
     findings: list[Finding] = []
     for sheet in project.sheets:
         if sheet.kind in LAYOUT_KINDS or sheet.kind == "terminal":
             continue
+        cmap = comp_by_id.get(id(sheet)) if comp_by_id is not None else None
         overloads: list[tuple[Component, Device]] = []
         motors: list[tuple[Component, Device]] = []
         for comp in sheet.components:
@@ -1837,15 +2074,22 @@ def _overload_outside_fla(project: Project, catalog: Catalog) -> list[Finding]:
             named = str(ol.properties.get("motor") or "").strip()
             partners: list[tuple[Component, Device]] = []
             if named:
-                try:
-                    motor = sheet.component(named)
-                    mdev = _device(catalog, motor)
-                    if mdev is not None:
-                        partners.append((motor, mdev))
-                except KeyError:
-                    partners = []
+                if cmap is not None:
+                    motor = cmap.get(named)
+                    if motor is not None:
+                        mdev = _device(catalog, motor)
+                        if mdev is not None:
+                            partners.append((motor, mdev))
+                else:
+                    try:
+                        motor = sheet.component(named)
+                        mdev = _device(catalog, motor)
+                        if mdev is not None:
+                            partners.append((motor, mdev))
+                    except KeyError:
+                        partners = []
             if not partners:
-                connected = _connected_refs(sheet, ol.id)
+                connected = _connected_refs(sheet, ol.id, adj_by_sheet=adj_by_sheet)
                 partners = [(m, d) for m, d in motors if m.id in connected]
             if not partners and len(motors) == 1:
                 partners = list(motors)
@@ -1934,7 +2178,12 @@ def _voltages_conflict(coil: tuple[float, str], circuit: tuple[float, str]) -> b
     return False
 
 
-def _coil_voltage_mismatch(project: Project, catalog: Catalog) -> list[Finding]:
+def _coil_voltage_mismatch(
+    project: Project,
+    catalog: Catalog,
+    *,
+    wires_by_ref: dict[int, dict[str, list[Wire]]] | None = None,
+) -> list[Finding]:
     findings: list[Finding] = []
     for sheet in project.sheets:
         if sheet.kind in LAYOUT_KINDS or sheet.kind == "terminal":
@@ -1950,7 +2199,7 @@ def _coil_voltage_mismatch(project: Project, catalog: Catalog) -> list[Finding]:
             coil = parse_volts(props.get("coil") or props.get("voltage") or props.get("Un"))
             if coil is None:
                 continue
-            landed = _lands_on(sheet, comp.id)
+            landed = _lands_on(sheet, comp.id, wires_by_ref=wires_by_ref)
             if not landed:
                 continue
             circuit: tuple[float, str] | None = None
@@ -1988,7 +2237,12 @@ def _coil_voltage_mismatch(project: Project, catalog: Catalog) -> list[Finding]:
     return findings
 
 
-def _unwired_coils(project: Project, catalog: Catalog) -> list[Finding]:
+def _unwired_coils(
+    project: Project,
+    catalog: Catalog,
+    *,
+    coil_only_tags: dict[str, list[Component]] | None = None,
+) -> list[Finding]:
     """A contactor coil with no wire on A1 or A2 is not a control circuit."""
 
     findings: list[Finding] = []
@@ -2009,7 +2263,9 @@ def _unwired_coils(project: Project, catalog: Catalog) -> list[Finding]:
             if not is_coil_control_pin(comp.library_id, "A1"):
                 continue
             # The power-pole symbol still has A1/A2. The coil is the one on the ladder.
-            if is_power_pole_device(device) and _coil_drawn_separately(project, catalog, comp):
+            if is_power_pole_device(device) and _coil_drawn_separately(
+                project, catalog, comp, coil_only_tags=coil_only_tags
+            ):
                 continue
             open_pins = [pin for pin in ("A1", "A2") if f"{comp.id}.{pin}" not in landed]
             if not open_pins:
@@ -2029,9 +2285,20 @@ def _unwired_coils(project: Project, catalog: Catalog) -> list[Finding]:
     return findings
 
 
-def _coil_drawn_separately(project: Project, catalog: Catalog, comp: Component) -> bool:
+def _coil_drawn_separately(
+    project: Project,
+    catalog: Catalog,
+    comp: Component,
+    *,
+    coil_only_tags: dict[str, list[Component]] | None = None,
+) -> bool:
     """True when this tag also has a coil-only symbol on a schematic sheet."""
 
+    if coil_only_tags is not None:
+        matches = coil_only_tags.get(comp.id)
+        if not matches:
+            return False
+        return len(matches) > 1 or matches[0] is not comp
     for sheet in project.sheets:
         if sheet.kind not in {"schematic", "io"}:
             continue
@@ -2234,7 +2501,12 @@ def _outside_enclosure(project: Project, catalog: Catalog) -> list[Finding]:
     return findings
 
 
-def _transformer_control_findings(project: Project, catalog: Catalog) -> list[Finding]:
+def _transformer_control_findings(
+    project: Project,
+    catalog: Catalog,
+    *,
+    comp_by_id: dict[int, dict[str, Component]] | None = None,
+) -> list[Finding]:
     """Error when a control transformer breaks primary/secondary rail wiring rules."""
 
     from panelcad.core.ladder import is_ladder_sheet, rail_names
@@ -2254,9 +2526,13 @@ def _transformer_control_findings(project: Project, catalog: Catalog) -> list[Fi
         )
         if not has_rails:
             continue
-        by_id = {comp.id: comp for comp in sheet.components}
+        by_id = (
+            comp_by_id.get(id(sheet))
+            if comp_by_id is not None
+            else {comp.id: comp for comp in sheet.components}
+        )
         for viol in validate_transformer_control_rules(sheet, hot_rail=hot, return_rail=ret):
-            comp = by_id.get(viol.device)
+            comp = by_id.get(viol.device) if by_id is not None else None
             findings.append(
                 Finding(
                     viol.code,
@@ -2346,16 +2622,43 @@ def _xref_findings(project: Project, catalog: Catalog) -> list[Finding]:
     return findings
 
 
+_ENCLOSURE_DEFAULTS_CACHE_KEY: tuple[Any, ...] | None = None
+_ENCLOSURE_DEFAULTS_CACHE_VAL: dict[str, Any] | None = None
+
+
+def _cached_enclosure_defaults() -> dict[str, Any]:
+    global _ENCLOSURE_DEFAULTS_CACHE_KEY, _ENCLOSURE_DEFAULTS_CACHE_VAL
+    from panelcad.library.enclosures import enclosure_search_paths, load_enclosures
+
+    paths = enclosure_search_paths()
+    mtimes: list[tuple[str, int]] = []
+    for p in paths:
+        if p.is_file():
+            try:
+                mtimes.append((str(p), p.stat().st_mtime_ns))
+            except OSError:
+                pass
+    key = (
+        os.environ.get("PANELCAD_ENCLOSURE_PATH", ""),
+        os.environ.get("PANELCAD_USER_LIB", ""),
+        tuple(mtimes),
+    )
+    if _ENCLOSURE_DEFAULTS_CACHE_KEY == key and _ENCLOSURE_DEFAULTS_CACHE_VAL is not None:
+        return dict(_ENCLOSURE_DEFAULTS_CACHE_VAL)
+    defaults = dict(load_enclosures().defaults)
+    _ENCLOSURE_DEFAULTS_CACHE_KEY = key
+    _ENCLOSURE_DEFAULTS_CACHE_VAL = defaults
+    return dict(defaults)
+
+
 def _sizing_options(project: Project):
     from panelcad.core.enclosure import options_from_defaults
-    from panelcad.library.enclosures import load_enclosures
 
     stored = project.properties.get("enclosure_sizing") or {}
-    defaults = load_enclosures().defaults
+    defaults = _cached_enclosure_defaults()
     if isinstance(stored, dict):
-        merged = dict(defaults)
-        merged.update(stored)
-        return options_from_defaults(merged)
+        defaults.update(stored)
+        return options_from_defaults(defaults)
     return options_from_defaults(defaults)
 
 
@@ -2369,12 +2672,14 @@ def _builtin_parts():
     return cached
 
 
-def _thermal_limit_findings(project: Project, catalog: Catalog) -> list[Finding]:
+def _thermal_limit_findings(
+    project: Project, catalog: Catalog, *, parts: Any = None
+) -> list[Finding]:
     """Component max-ambient and sealed-enclosure closed-loop checks from the thermal report."""
 
     from panelcad.core.thermal import compute_heat_load
 
-    report = compute_heat_load(project, catalog, _builtin_parts())
+    report = compute_heat_load(project, catalog, parts if parts is not None else _builtin_parts())
     findings: list[Finding] = []
     for item in report.get("findings") or []:
         findings.append(
@@ -2391,7 +2696,9 @@ def _thermal_limit_findings(project: Project, catalog: Catalog) -> list[Finding]
     return findings
 
 
-def _heat_rise_over_limit(project: Project, catalog: Catalog) -> list[Finding]:
+def _heat_rise_over_limit(
+    project: Project, catalog: Catalog, *, collected_parts: Any = None
+) -> list[Finding]:
     from panelcad.core.enclosure import collect_parts, heat_report
 
     sheet, enc = None, None
@@ -2402,7 +2709,7 @@ def _heat_rise_over_limit(project: Project, catalog: Catalog) -> list[Finding]:
     if enc is None:
         return []
     options = _sizing_options(project)
-    cabinet, _door = collect_parts(project, catalog)
+    cabinet, _door = collected_parts if collected_parts is not None else collect_parts(project, catalog)
     if not cabinet:
         return []
     heat = heat_report(cabinet, None, options, enclosure=enc)
@@ -2469,15 +2776,22 @@ def _soft_starter_without_overload(project: Project) -> list[Finding]:
     return findings
 
 
-def _missing_footprint(project: Project, catalog: Catalog) -> list[Finding]:
+def _missing_footprint(
+    project: Project,
+    catalog: Catalog,
+    *,
+    collected_parts: Any = None,
+    loc: dict[str, tuple[str, float, float]] | None = None,
+) -> list[Finding]:
     from panelcad.core.enclosure import collect_parts
 
     findings: list[Finding] = []
-    loc: dict[str, tuple[str, float, float]] = {}
-    for sheet in project.sheets:
-        for comp in sheet.components:
-            loc.setdefault(comp.id, (sheet.id, comp.x, comp.y))
-    cabinet, door = collect_parts(project, catalog)
+    if loc is None:
+        loc = {}
+        for sheet in project.sheets:
+            for comp in sheet.components:
+                loc.setdefault(comp.id, (sheet.id, comp.x, comp.y))
+    cabinet, door = collected_parts if collected_parts is not None else collect_parts(project, catalog)
     seen: set[str] = set()
     for part in (*cabinet, *door):
         if not part.missing_size or part.ref in seen:

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 import re
+import weakref
 from pathlib import Path
 from typing import Any, NamedTuple
 
@@ -670,6 +671,27 @@ _CONTACT_CATEGORIES = (
 )
 
 
+_PREFIX_CONTACTS_CACHE: dict[int, tuple[weakref.ref[Any], int, dict[str, bool]]] = {}
+
+
+def _build_prefix_contacts_map(catalog: Any) -> dict[str, bool]:
+    prefix_map: dict[str, bool] = {}
+    for device in catalog.devices.values():
+        dev_prefix = str(getattr(device, "ref_prefix", "") or "").upper()
+        if not dev_prefix:
+            continue
+        if prefix_map.get(dev_prefix):
+            continue
+        category = str(getattr(device, "category", "") or "").lower()
+        library = str(getattr(device, "library_id", "") or "").lower()
+        owns = category.startswith(_CONTACT_CATEGORIES) or "aux" in library or "ol_contact" in library
+        if owns:
+            prefix_map[dev_prefix] = True
+        else:
+            prefix_map.setdefault(dev_prefix, False)
+    return prefix_map
+
+
 def _prefix_owns_contacts(prefix: str, catalog: Any) -> bool | None:
     """Whether this tag family has aux or overload contacts in the catalog.
 
@@ -678,18 +700,25 @@ def _prefix_owns_contacts(prefix: str, catalog: Any) -> bool | None:
     when the catalog has no device with that prefix.
     """
 
-    seen = False
-    for device in catalog.devices.values():
-        if str(getattr(device, "ref_prefix", "") or "").upper() != prefix:
-            continue
-        seen = True
-        category = str(getattr(device, "category", "") or "").lower()
-        library = str(getattr(device, "library_id", "") or "").lower()
-        if category.startswith(_CONTACT_CATEGORIES) or "aux" in library or "ol_contact" in library:
-            return True
-    if not seen:
-        return None
-    return False
+    cat_id = id(catalog)
+    devices = getattr(catalog, "devices", None)
+    dev_count = len(devices) if devices is not None else -1
+    entry = _PREFIX_CONTACTS_CACHE.get(cat_id)
+    if entry is not None:
+        ref, cached_count, prefix_map = entry
+        if ref() is catalog and cached_count == dev_count:
+            return prefix_map.get(prefix)
+    prefix_map = _build_prefix_contacts_map(catalog)
+    try:
+        ref = weakref.ref(catalog)
+    except TypeError:
+        return prefix_map.get(prefix)
+    if len(_PREFIX_CONTACTS_CACHE) > 64:
+        dead = [key for key, (old_ref, _, _) in _PREFIX_CONTACTS_CACHE.items() if old_ref() is None]
+        for key in dead:
+            _PREFIX_CONTACTS_CACHE.pop(key, None)
+    _PREFIX_CONTACTS_CACHE[cat_id] = (ref, dev_count, prefix_map)
+    return prefix_map.get(prefix)
 
 
 def sheet_tag_names(tokens: list[dict[str, Any]] | None) -> set[str]:
@@ -1049,7 +1078,7 @@ def label_tokens(
     working = []
     for tok in tokens:
         if _in_working(tok, width_mm, height_mm, insets) or _margin_device_token(
-            tok, width_mm, height_mm, insets
+            tok, width_mm, height_mm, insets, catalog=catalog
         ):
             working.append(dict(tok))
             continue
@@ -3145,11 +3174,13 @@ def _margin_device_token(
     width_mm: float,
     height_mm: float,
     insets: tuple[float, float, float, float] | None = None,
+    *,
+    catalog: Any = None,
 ) -> bool:
     """A real device tag in the zone band. Not a column letter and not the title strip."""
 
     text = str(tok.get("text") or "")
-    if not is_device_tag(text) or _grid_junk_tag(tok, width_mm, height_mm, insets):
+    if not is_device_tag(text, catalog) or _grid_junk_tag(tok, width_mm, height_mm, insets):
         return False
     try:
         x = float(tok["x"])
