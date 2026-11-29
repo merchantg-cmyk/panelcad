@@ -177,6 +177,21 @@ def _body_height(comp: Component, device: Device) -> float:
 def _body_box(comp: Component, device: Device, x: float | None = None, y: float | None = None) -> tuple[float, float, float, float]:
     origin_x = float(comp.x if x is None else x)
     origin_y = float(comp.y if y is None else y)
+    fitted = _notes_size(comp, device)
+    if fitted is not None:
+        return (origin_x, origin_y, origin_x + fitted[0], origin_y + fitted[1])
+    if bool(comp.mirror) or int(comp.rotation or 0):
+        from panelcad.core.route import component_aabb
+
+        scale = comp.visual_scale()
+        return component_aabb(
+            origin_x,
+            origin_y,
+            float(device.schematic_width) * scale,
+            float(device.schematic_height) * scale,
+            int(comp.rotation or 0),
+            bool(comp.mirror),
+        )
     return (
         origin_x,
         origin_y,

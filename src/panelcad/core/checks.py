@@ -2219,7 +2219,21 @@ def _on_title_block(project: Project, catalog: Catalog) -> list[Finding]:
             if device is None:
                 continue
             width, height = symbol_body_size(sheet, device, comp)
-            hit = body_hits_title_block(sheet, comp.x, comp.y, width, height)
+            if bool(comp.mirror) or int(comp.rotation or 0):
+                from panelcad.core.route import component_aabb
+
+                s = comp.visual_scale()
+                bx0, by0, bx1, by1 = component_aabb(
+                    comp.x,
+                    comp.y,
+                    float(device.schematic_width) * s,
+                    float(device.schematic_height) * s,
+                    int(comp.rotation or 0),
+                    bool(comp.mirror),
+                )
+                hit = body_hits_title_block(sheet, bx0, by0, bx1 - bx0, by1 - by0)
+            else:
+                hit = body_hits_title_block(sheet, comp.x, comp.y, width, height)
             if not hit and str(comp.properties.get("role") or "") not in {"to", "from"}:
                 ink = schematic_ink_rect(device, comp.x, comp.y, comp.id, component=comp)
                 hit = ink[3] > ty + 1.0 and ink[2] > tx + 0.2 and ink[0] < tx + tw - 0.2

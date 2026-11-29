@@ -132,7 +132,10 @@ def io_pin_layout(device: Device) -> dict[str, tuple[float, float]]:
     for i, p in enumerate(outs):
         laid[p.id] = (w, HDR + i * RUNG)
     for i, p in enumerate(power):
-        laid[p.id] = (w * (i + 1) / (len(power) + 1), 0.0)
+        raw_x = w * (i + 1) / (len(power) + 1)
+        snapped_x = round(raw_x / 2.5) * 2.5
+        snapped_x = max(2.5, min(w - 2.5, snapped_x))
+        laid[p.id] = (snapped_x, 0.0)
     for p in device.pins:
         if p.id not in laid:
             laid[p.id] = (w / 2.0, h)
@@ -280,11 +283,38 @@ def draw_io_sheet(
             routes = {}
     marks = dict(resolved.marks) if resolved is not None else place_wire_marks(sheet, catalog, routes, ladder=False)
     specs = bundle_spec_plan(sheet, routes, ladder=False)
+    from panelcad.render.crossings import hop_routes
+    from panelcad.render.junctions import junction_points
+    from panelcad.render.overlap import ink_polylines
+
+    hopped = hop_routes(routes)
+    visible = ink_polylines(hopped)
     for wire in sheet.wires:
         pts = routes.get(wire.id) or []
+        strokes = visible.get(wire.id) or []
         if not pts:
             continue
-        painter.polyline([(p.x, p.y) for p in pts])
+        painter.set_stroke("#0b4ea2", 0.45)
+        painter.set_fill(None)
+        for drawn in strokes:
+            painter.polyline(drawn)
         draw_wire_caption(
             painter, wire, pts, ladder=False, at=marks.get(wire.id), spec=specs.get(wire.id, "")
         )
+    pin_pts: list[tuple[float, float, str]] = []
+    for c in modules:
+        device = catalog.get(c.library_id)
+        laid = io_pin_layout(device)
+        s = c.visual_scale()
+        for pid, (lx, ly) in laid.items():
+            pin_pts.append((c.x + lx * s, c.y + ly * s, c.id))
+    for c in others:
+        device = catalog.get(c.library_id)
+        for pin in device.pins:
+            px, py = pin_world(c, pin)
+            pin_pts.append((px, py, c.id))
+    painter.set_stroke("#111111", 0.2)
+    painter.set_fill("#111111")
+    for jx, jy in junction_points(routes, pin_pts):
+        painter.circle(jx, jy, 0.8)
+    painter.set_fill(None)
