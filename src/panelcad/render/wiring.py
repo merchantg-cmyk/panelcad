@@ -24,6 +24,7 @@ from panelcad.library.catalog import Catalog
 from panelcad.memory import CountLRU, sheet_cache_limit
 from panelcad.render.sheet import parse_pin_ref, pin_side_world, pin_world, resolve_pin
 from panelcad.render.titleblock import title_block_rect, working_rect
+from panelcad.render.wire_labels import boxes_overlap
 
 
 def _symbol_size(sheet: Sheet, catalog: Catalog, comp: Component, device: Device) -> tuple[float, float]:
@@ -1466,16 +1467,6 @@ def _conductor_key(wire: Wire) -> str:
     return net or str(wire.id)
 
 
-def _rects_overlap(
-    a: tuple[float, float, float, float],
-    b: tuple[float, float, float, float],
-    pad: float = 0.0,
-) -> bool:
-    return not (
-        a[2] + pad <= b[0] or b[2] + pad <= a[0] or a[3] + pad <= b[1] or b[3] + pad <= a[1]
-    )
-
-
 def _collapse_points(points: list[Point]) -> list[Point]:
     if not points:
         return points
@@ -1524,7 +1515,7 @@ def _detour_clear(
         (side - 0.15, min(y_out, y_back), side + 0.15, max(y_out, y_back)),
         (min(x, side) - 0.15, y_back - 0.15, max(x, side) + 0.15, y_back + 0.15),
     )
-    return not any(_rects_overlap(span, obs, 0.2) for span in spans for obs in obstacles)
+    return not any(boxes_overlap(span, obs, pad=0.2) for span in spans for obs in obstacles)
 
 
 def _fit_table_detour(

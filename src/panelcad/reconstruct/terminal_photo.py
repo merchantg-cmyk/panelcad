@@ -52,7 +52,6 @@ _MAX_ASPECT = 16.0
 _MAX_PITCH_CV = 0.2
 _MAX_WIDTH_CV = 0.18
 _FASTENER_SHARE = 0.75
-_HIGH_CONFIDENCE = 0.85
 _SUGGESTION_CONFIDENCE = 0.62
 # A strip tag or a wire number, not a word or a relay part number.
 # Letter tags are X / XT / TB and the same family. RM85 is a part number, not a strip.
@@ -163,20 +162,6 @@ def strips_in_box(path: Path | str, region: PhotoRegion) -> list[StripHit]:
     for hit in found:
         _shift(hit, x0, y0)
     return found
-
-
-def uncertain_strip(region: PhotoRegion, *, name: str = UNKNOWN) -> StripHit:
-    """A box the scan could not break into blocks. The count stays unknown."""
-
-    return StripHit(
-        x=int(round(region.x)),
-        y=int(round(region.y)),
-        w=max(1, int(round(region.w))),
-        h=max(1, int(round(region.h))),
-        name=name or UNKNOWN,
-        blocks=[],
-        count_uncertain=True,
-    )
 
 
 def merge_extract_text(hits: list[StripHit], extract: dict[str, Any] | None, photo: Photo) -> None:

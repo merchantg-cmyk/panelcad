@@ -295,13 +295,6 @@ def release_mupdf_store() -> None:
         return
 
 
-def tokens_from_dxf(path: Path | str) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    """Text from the first layout that has anything on it."""
-
-    page = dxf_pages(path)[0]
-    return list(page["tokens"]), dict(page["meta"])
-
-
 def dxf_pages(path: Path | str) -> list[dict[str, Any]]:
     """One page per DXF layout that has text or geometry.
 
@@ -939,33 +932,6 @@ def in_sheet_border(
     if y < margin_top or y > height_mm - margin_bottom:
         return True
     return False
-
-
-def _median_height(tokens: list[dict[str, Any]]) -> float:
-    heights = sorted(float(tok.get("h") or 0) for tok in tokens)
-    if not heights:
-        return 0.0
-    return heights[len(heights) // 2]
-
-
-def _height_clusters(tokens: list[dict[str, Any]], ratio: float = 1.10) -> list[list[dict[str, Any]]]:
-    """Group tag text whose heights are the same point size.
-
-    ``ratio`` is how much taller the next token can be and still share the
-    cluster. 10% keeps 7 pt and 9 pt apart and keeps a contact drawn a hair
-    smaller than its coil with the coil.
-    """
-
-    ordered = sorted(tokens, key=lambda tok: float(tok.get("h") or 0))
-    clusters: list[list[dict[str, Any]]] = [[ordered[0]]]
-    for tok in ordered[1:]:
-        floor = float(clusters[-1][0].get("h") or 0)
-        height = float(tok.get("h") or 0)
-        if floor > 0 and height <= floor * ratio:
-            clusters[-1].append(tok)
-        else:
-            clusters.append([tok])
-    return clusters
 
 
 def _best_drawing(text: str) -> str:
@@ -1705,14 +1671,6 @@ def _score_meets(score: float | None, floor: float) -> bool:
     if score is None:
         return True
     return score >= floor
-
-
-def _baseline_pitch(words: list[SheetGlyph]) -> float:
-    heights = [word.height for word in words if word.height > 0]
-    line = (sum(heights) / len(heights)) * 0.6 if heights else 1.0
-    if line < 0.4:
-        line = 0.4
-    return line
 
 
 def _glyph_lines(words: list[SheetGlyph]) -> list[list[SheetGlyph]]:

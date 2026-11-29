@@ -32,9 +32,7 @@ from panelcad.core.models import Component, Device, Project, Sheet, Wire
 from panelcad.core.motor_sizing import (
     UL_UNVERIFIED,
     ampacity_of,
-    branch_device_max,
     fmt_amps,
-    motor_flc,
     size_motor_circuit,
 )
 from panelcad.library.catalog import Catalog
@@ -840,16 +838,3 @@ def _issue(
         "x": x,
         "y": y,
     }
-
-
-def recompute_branch_max(flc: float, device: str, motor_type: str) -> float | None:
-    """Helper for tests that want the permitted maximum without the full report."""
-
-    return branch_device_max(flc, device=device, motor_type=motor_type)["permitted_max_a"]
-
-
-def table_flc_or_none(hp: float, voltage: float, phases: int = 3) -> float | None:
-    looked = motor_flc(hp=hp, voltage=voltage, phases=phases)
-    if looked is None:
-        return None
-    return looked[2]

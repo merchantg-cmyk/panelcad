@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import csv
-import os
 from pathlib import Path
 from typing import Any
 
@@ -524,46 +523,3 @@ def write_compare_pdf(path: Path | str, report: dict[str, Any], project: Project
                 page_count=len(pages),
             )
     return dest
-
-
-def render_compare_image(report: dict[str, Any], project: Project, dpi: float = 160.0):
-    """Rasterize every compare page, stacked, for a screenshot."""
-
-    from PySide6.QtCore import Qt
-    from PySide6.QtGui import QImage, QPainter
-
-    from panelcad.render.qt_painter import QtPainter
-
-    _ensure_qt()
-    header_h, prepared = prepare_compare(project, report)
-    pages = paginate_compare(prepared, PAGE_H, header_h)
-    scale = float(dpi) / 25.4
-    gap = int(8 * scale)
-    page_w = max(1, int(PAGE_W * scale))
-    page_h = max(1, int(PAGE_H * scale))
-    image = QImage(
-        page_w,
-        page_h * len(pages) + gap * (len(pages) - 1),
-        QImage.Format.Format_ARGB32,
-    )
-    image.fill(Qt.GlobalColor.white)
-    painter = QPainter(image)
-    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-    try:
-        for index, page in enumerate(pages):
-            painter.save()
-            painter.translate(0, index * (page_h + gap))
-            painter.scale(scale, scale)
-            paint_compare_page(
-                QtPainter(painter, print_paper=True),
-                project,
-                report,
-                page,
-                page_index=index,
-                page_count=len(pages),
-            )
-            painter.restore()
-    finally:
-        if painter.isActive():
-            painter.end()
-    return image

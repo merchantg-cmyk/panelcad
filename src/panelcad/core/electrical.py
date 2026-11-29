@@ -30,7 +30,6 @@ _TERM_RE = re.compile(r"^([A-Za-z]+[A-Za-z0-9]*?)[-.](\d+)$")
 FAMILY_ROLES = frozenset(
     {"coil", "contact", "parent", "breaker", "disconnect", "drive", "operator", "plc"}
 )
-ANCHOR_ROLES = frozenset({"coil", "parent", "breaker", "disconnect", "drive", "operator", "plc"})
 
 
 def _device(catalog: Catalog, comp: Component) -> Device | None:
@@ -417,22 +416,6 @@ def _apply_rename_plan(project: Project, plan: list[tuple[Sheet, str, str]]) -> 
         rename_component(project, sheet, tmp, new)
         renamed.append({"sheet": sheet.id, "from": old, "to": new})
     return renamed
-
-
-def cross_reference_rows(project: Project, catalog: Catalog) -> list[dict[str, str]]:
-    """One row per coil or contact. Derived — does not write the project."""
-
-    from panelcad.core.xref import cross_reference_rows as _rows
-
-    return _rows(project, catalog)
-
-
-def update_cross_references(project: Project, catalog: Catalog) -> list[dict[str, str]]:
-    """Write ``properties.xref`` so a save keeps the last computed references."""
-
-    from panelcad.core.xref import update_cross_references as _update
-
-    return _update(project, catalog)
 
 
 def number_wires(

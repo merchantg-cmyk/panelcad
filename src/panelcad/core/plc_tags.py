@@ -210,13 +210,6 @@ STUDIO5000_DOC = (
     "https://www.rockwellautomation.com/en-us/docs/studio-5000-logix-designer/37-00/"
     "contents-ditamap/studio-5000-logix-designer/import-and-export/csv-record-format.html"
 )
-STUDIO5000_FILE_DOC = (
-    "https://www.rockwellautomation.com/en-us/docs/studio-5000-logix-designer/37-00/"
-    "contents-ditamap/studio-5000-logix-designer/import-and-export/csv-file-format.html"
-)
-STUDIO5000_RM = (
-    "https://literature.rockwellautomation.com/idc/groups/literature/documents/rm/1756-rm014_-en-p.pdf"
-)
 TIA_DOC = (
     "https://docs.tia.siemens.cloud/r/en-us/v21/declaring-plc-tags/"
     "editing-plc-tag-tables/exporting-and-importing-plc-tags/"
@@ -231,14 +224,11 @@ TIA_CAX_DOC = (
     "export/import/importing/exporting-hardware-data/export/import-of-plc-tags"
 )
 DOMORE_DOC = "https://hosteng.com/dmdhelp/content/Import_Export/Import_Element_Documentation.htm"
-DOMORE_BLOCKS_DOC = "https://hosteng.com/DmDHelp/Content/Data_Types/Builtin_Data_Blocks.htm"
-DOMORE_MAP_DOC = "https://hosteng.com/dmdhelp/content/Module_Mapping/Discrete_I_O_Modules.htm"
 KEYENCE_MANUALS = "https://www.keyence.com/support/user/controls/plc/manual/"
 KEYENCE_SPECS = "https://www.keyence.com/products/controls/plc-building-block-type/kv-8000/specs/"
 CXPROGRAMMER_DOC = (
     "https://files.omron.eu/downloads/latest/manual/en/w446_cx-programmer_operation_manual_en.pdf"
 )
-OMRON_ANALOG_DOC = "https://edata.omron.com.au/eData/PLCs/CJ1/W345-E1-12.pdf"
 SYSMAC_DOC = "https://edata.omron.com.au/eData/NJ/W504-E1-35.pdf"
 SYSMAC_NAMES_DOC = (
     "https://assets.omron.eu/downloads/latest/manual/en/"
@@ -863,35 +853,6 @@ _TIA_BIT = re.compile(r"^%([IQ])(\d+)\.(\d+)$", re.IGNORECASE)
 _TIA_BYTE = re.compile(r"^%([IQ])B(\d+)$", re.IGNORECASE)
 _TIA_WORD = re.compile(r"^%([IQ])W(\d+)$", re.IGNORECASE)
 _TIA_DWORD = re.compile(r"^%([IQ])D(\d+)$", re.IGNORECASE)
-
-
-def tia_occupied_bytes(address: str) -> set[tuple[str, int]]:
-    """Bytes one TIA logical address touches. I and Q are separate images.
-
-    %I0.0 touches byte 0. %IW0 is IB0+IB1. %IW2 is bytes 2 and 3. The number
-    in %IWn is the byte the word starts on. Bits in one byte touch that byte
-    without taking it away from each other; use ``tia_byte_collisions`` for
-    a word covering a bit, or two claims on the same bit.
-    """
-
-    text = str(address or "").strip()
-    bit = _TIA_BIT.fullmatch(text)
-    if bit:
-        return {(bit.group(1).upper(), int(bit.group(2)))}
-    byte = _TIA_BYTE.fullmatch(text)
-    if byte:
-        return {(byte.group(1).upper(), int(byte.group(2)))}
-    word = _TIA_WORD.fullmatch(text)
-    if word:
-        start = int(word.group(2))
-        image = word.group(1).upper()
-        return {(image, start), (image, start + 1)}
-    dword = _TIA_DWORD.fullmatch(text)
-    if dword:
-        start = int(dword.group(2))
-        image = dword.group(1).upper()
-        return {(image, start + offset) for offset in range(4)}
-    return set()
 
 
 def _tia_claim(address: str) -> tuple[str, set[int], set[tuple[int, int]]] | None:

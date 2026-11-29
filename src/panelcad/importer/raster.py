@@ -58,7 +58,6 @@ INFERRED_CONFIDENCE = 0.55
 # A 1–2 digit terminal label lives inside the symbol, next to the pin.
 TERMINAL_MARGIN_MM = 6.0
 TERMINAL_PIN_MM = 8.0
-ENDPOINT_LIBRARY = "iec.connection.node"
 from panelcad.ocr.tesseract_runtime import (
     TESSDATA_MESSAGE,
     TESSERACT_MESSAGE,
@@ -3145,13 +3144,6 @@ def collapse_wire_numbers(wires: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return [wire for wire in kept if wire is not None]
 
 
-def _pinned_with_number(kept: list[dict[str, Any] | None], number: str) -> dict[str, Any]:
-    for item in kept:
-        if item and str(item.get("number") or "") == number and item.get("from_pin") and item.get("to_pin") and not item.get("ambiguous"):
-            return item
-    return {}
-
-
 def _same_number_elsewhere(loose: dict[str, Any] | None, pinned: dict[str, Any]) -> bool:
     """A second printing of the same digits, far from the pinned wire, stays.
 
@@ -3732,74 +3724,6 @@ def _assign_traced(
     wire["inferred"] = inferred
     if inferred:
         wire["confidence"] = round(min(float(wire.get("confidence") or INFERRED_CONFIDENCE), INFERRED_CONFIDENCE), 2)
-
-
-def _nearest_segment(
-    point: tuple[float, float],
-    segments: list[tuple[tuple[float, float], tuple[float, float]]],
-    limit: float,
-) -> list[list[float]] | None:
-    best = None
-    best_d = limit
-    for start, end in segments:
-        distance = _segment_distance(point[0], point[1], start, end)
-        if distance <= best_d:
-            best_d = distance
-            best = (start, end)
-    if best is None:
-        return None
-    return [[best[0][0], best[0][1]], [best[1][0], best[1][1]]]
-
-
-def _nearest_free_pin(
-    point: tuple[float, float],
-    pins: list[tuple[str, str, float, float]],
-    used: set[tuple[str, str]],
-    limit: float,
-) -> tuple[str, str, float, float] | None:
-    best = None
-    best_d = limit
-    for pin in pins:
-        key = (pin[0], pin[1])
-        if key in used:
-            continue
-        distance = math.hypot(pin[2] - point[0], pin[3] - point[1])
-        if distance <= best_d:
-            best_d = distance
-            best = pin
-    return best
-
-
-def _endpoint_tag(number: str, used: set[str]) -> str:
-    body = "".join(ch for ch in number.upper() if ch.isalnum()) or "X"
-    tag = "WN" + body[:10]
-    candidate = tag
-    suffix = 2
-    while candidate in used:
-        candidate = f"{tag}{suffix}"
-        suffix += 1
-    used.add(candidate)
-    return candidate
-
-
-def _endpoint_device(tag: str, point: tuple[float, float], wire: dict[str, Any]) -> dict[str, Any]:
-    # Pin A sits at (0, 5) inside the node, so the node origin puts A on the free end.
-    return {
-        "tag": tag,
-        "library_id": ENDPOINT_LIBRARY,
-        "guess": False,
-        "x": round(point[0], 2),
-        "y": round(point[1] - 5.0, 2),
-        "confidence": INFERRED_CONFIDENCE,
-        "needs_review": True,
-        "endpoint": True,
-        "unreadable": False,
-        "type": "node",
-        "symbol": "node",
-        "source": "model",
-        "model_assisted": True,
-        "label": str(wire.get("number") or ""),
-    }
 
 
 def stitch_wire_seams(wires: list[dict[str, Any]]) -> list[dict[str, Any]]:

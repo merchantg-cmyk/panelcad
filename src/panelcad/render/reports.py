@@ -4,12 +4,6 @@ import csv
 from pathlib import Path
 
 from panelcad.core.models import Project
-from panelcad.io.bom import instance_rows
-from panelcad.library.catalog import Catalog
-
-
-def bom_rows(project: Project, catalog: Catalog) -> list[dict[str, str]]:
-    return instance_rows(project, catalog)
 
 
 def wire_rows(project: Project) -> list[dict[str, str]]:

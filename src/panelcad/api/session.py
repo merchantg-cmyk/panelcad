@@ -39,7 +39,6 @@ from panelcad.core.layout import (
     tray_aabb,
     place_on_rail,
     rail_height,
-    separate_vertically,
 )
 from panelcad.library.panel import (
     ENVELOPE_AT_KEY,
@@ -69,7 +68,6 @@ from panelcad.library.panel import (
     strip_placeholder_guesses,
 )
 from panelcad.core.models import (
-    CommPort,
     Component,
     Device,
     Enclosure,
@@ -86,12 +84,8 @@ from panelcad.core.models import (
     infer_pin_side,
 )
 from panelcad.library.ports import (
-    default_kind_side,
     effective_ports,
     network_address,
-    parse_port,
-    port_matches_medium,
-    retain_known_ip,
 )
 from panelcad.library.catalog import Catalog, default_catalog
 from panelcad.library.parts import PartsCatalog, default_parts_catalog
@@ -4817,11 +4811,6 @@ class Session(SessionTroubleshootMixin, SessionReconstructMixin, SessionPortsMix
             lambda: clear_jumpers(self.project, self.catalog, refs=refs, group=group),
         )
 
-    def jumper_rows(self, strip: str | None = None) -> list[dict[str, str]]:
-        from panelcad.core.jumper import jumper_bom_rows
-
-        return jumper_bom_rows(self.project, self.catalog, strip=strip)
-
     def list_terminal_strips(self) -> list[dict[str, Any]]:
         from panelcad.core.terminal_strip import list_terminal_strips
 
@@ -6029,13 +6018,6 @@ class Session(SessionTroubleshootMixin, SessionReconstructMixin, SessionPortsMix
         s = cls.create("Imported")
         import_any(s, p, replace=False)
         return s
-
-    def list_library(self, query: str = "") -> list[str]:
-        return [
-            d.library_id
-            for d in self.catalog.search(query)
-            if d.library_id not in {"reconstruct.needs_info", "reconstruct.measured_envelope"}
-        ]
 
     def list_sheets(self) -> list[dict[str, Any]]:
         total = len(self.project.sheets)
@@ -8182,18 +8164,9 @@ def _install_activity_notes() -> None:
 _install_activity_notes()
 
 
-def _headless_qt() -> bool:
-    import os
-
-    if os.environ.get("QT_QPA_PLATFORM") == "offscreen":
-        return True
-    return not os.environ.get("DISPLAY") and not os.environ.get("WAYLAND_DISPLAY")
-
-
 from panelcad.qt_app import (
     ensure_qt_app as _ensure_qt_app,
     install_headless_qt_filter,
-    prepare_qt_fonts,
 )
 
 

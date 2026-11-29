@@ -18,7 +18,6 @@ from panelcad.core.models import Component, Project, Sheet, Wire, WireNumbering
 from panelcad.library.catalog import Catalog
 
 SCHEMES = ("sheet_line", "sequential", "iec")
-WireScheme = Literal["sheet_line", "sequential", "iec"]
 
 # Pass-through: the same wire network continues through these symbols.
 _PASSTHROUGH_CATS = frozenset({"connection.node", "connection.offpage"})
@@ -163,10 +162,6 @@ def conventional_name(text: str | None, extras: Iterable[str] = ()) -> str:
     if upper in _CONVENTIONAL or upper in extra or _CONVENTIONAL_RE.match(compact):
         return raw
     return ""
-
-
-def is_conventional(text: str | None, extras: Iterable[str] = ()) -> bool:
-    return bool(conventional_name(text, extras))
 
 
 def is_locked(wire: Wire) -> bool:

@@ -8,20 +8,6 @@ from typing import Any
 from panelcad.core.checks import Finding
 from panelcad.reconstruct.models import Reconstruction, item_is_layout_ready
 
-RECONSTRUCT_CHECKS = (
-    "reconstruct_unconfirmed",
-    "reconstruct_unscaled",
-    "reconstruct_unreadable",
-    "reconstruct_needs_info",
-    "reconstruct_inferred_wire",
-    "reconstruct_generic_layout",
-    "reconstruct_print_mismatch",
-    "reconstruct_print_unextracted",
-    "reconstruct_photo_missing",
-    "reconstruct_scale_perspective",
-    "layout_not_ready",
-)
-
 
 def reconstruct_findings(project: Any, project_path: Path | str | None = None) -> list[Finding]:
     store: Reconstruction | None = getattr(project, "reconstruct", None)

@@ -31,17 +31,11 @@ PhotoRole = Literal[
     "wire_numbers",
     "other",
 ]
-PRINT_KINDS = ("project", "pdf", "scan", "index", "other")
 PrintKind = Literal["project", "pdf", "scan", "index", "other"]
-SCALE_KINDS = ("din_rail", "catalog_part", "wire_duct", "measured")
 ScaleKind = Literal["din_rail", "catalog_part", "wire_duct", "measured"]
-ITEM_ROLES = ("part", "terminal", "wire_number", "device_tag", "rail", "duct")
 ItemRole = Literal["part", "terminal", "wire_number", "device_tag", "rail", "duct"]
-ITEM_STATUS = ("unconfirmed", "catalog", "envelope", "needs_info")
 ItemStatus = Literal["unconfirmed", "catalog", "envelope", "needs_info"]
-STEP_KINDS = ("identify_part", "trace_wire", "confirm_connection", "confirm_scale", "compare", "needs_info")
 StepKind = Literal["identify_part", "trace_wire", "confirm_connection", "confirm_scale", "compare", "needs_info"]
-STEP_STATUS = ("open", "answered", "confirmed", "skipped")
 StepStatus = Literal["open", "answered", "confirmed", "skipped"]
 
 # TS35 / EN 60715 hat height. Used only when the tech says the mark is a DIN rail.
@@ -56,7 +50,6 @@ PERSPECTIVE_SCALE_FRACTION = 0.12
 # Part envelopes live on a panel face; 2 m is already past any real device.
 ENVELOPE_MIN_MM = 0.5
 ENVELOPE_MAX_MM = 2000.0
-ENVELOPE_MOUNTS = ("din_rail", "backplate", "door", "field")
 PHOTO_EXTS = {".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp", ".webp"}
 PHONE_EXPORT_EXTS = {".heic", ".heif"}
 PRINT_EXTS = {".pdf", ".dxf", ".pcad.yaml", ".yaml", ".yml"} | PHOTO_EXTS
@@ -255,12 +248,6 @@ class Reconstruction(BaseModel):
             if item.id == step_id:
                 return item
         raise KeyError(f"no reconstruct step '{step_id}'")
-
-    def print_source(self, print_id: str) -> PrintSource:
-        for item in self.prints:
-            if item.id == print_id:
-                return item
-        raise KeyError(f"no reconstruct print '{print_id}'")
 
     def is_empty(self) -> bool:
         return not (self.photos or self.items or self.checklist or self.prints or self.mismatches)

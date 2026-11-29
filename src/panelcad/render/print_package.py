@@ -201,18 +201,6 @@ class PackagePlan:
         default_factory=dict, repr=False, compare=False
     )
 
-    def first_page(self, section: str) -> int | None:
-        for i, page in enumerate(self.pages):
-            if page.section == section:
-                return i
-        return None
-
-    def sheet_page(self, sheet_id: str) -> int | None:
-        for i, page in enumerate(self.pages):
-            if page.section == "drawings" and page.sheet_id == sheet_id:
-                return i
-        return None
-
     def as_dict(self) -> dict[str, Any]:
         return {
             "pages": len(self.pages),
@@ -285,12 +273,6 @@ def drawing_page_size(sheet: Sheet, paper: str) -> tuple[float, float]:
     if (not landscape) and bw > bh:
         return bh, bw
     return bw, bh
-
-
-def rows_per_report_page(height_mm: float, *, extra_lines: int = 0) -> int:
-    usable = height_mm - 2 * MARGIN_Y - TITLE_H - SUB_H - ROW_H - FOOTER_H
-    usable -= extra_lines * ROW_H
-    return max(1, int(usable / ROW_H))
 
 
 def current_revision(tb: TitleBlock) -> Revision | None:

@@ -55,6 +55,3 @@ class Workspace:
         dest = self.root / "pages" / _safe(page_id)
         dest.mkdir(parents=True, exist_ok=True)
         return dest
-
-    def work_path(self, work_id: str) -> Path:
-        return self.path("work", _safe(work_id) + ".json")

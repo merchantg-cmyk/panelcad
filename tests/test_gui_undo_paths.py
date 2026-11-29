@@ -6,11 +6,9 @@ from pathlib import Path
 
 from PySide6.QtCore import QEvent, QPointF, Qt
 from PySide6.QtGui import QKeyEvent, QMouseEvent
-from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
 from panelcad import Session
-from panelcad.gui.canvas import ComponentItem
 from panelcad.gui.main_window import MainWindow
 
 from tests.test_offgrid_click import _drag, _item

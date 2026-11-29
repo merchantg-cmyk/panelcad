@@ -791,32 +791,6 @@ def _loose_number_crop(
     return band
 
 
-def _without_rules(image: np.ndarray) -> np.ndarray:
-    """Paint out a ruled line that cuts through the digits."""
-
-    if image.size == 0:
-        return image
-    ink = (image < 160).astype(np.uint8) * 255
-    # A real border rule spans most of the cell width; 1/3 width erased rotated "1" glyphs.
-    kernel = max(5, int(round(image.shape[1] * 0.6)))
-    lines = cv2.morphologyEx(ink, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (kernel, 1)))
-    out = image.copy()
-    out[lines > 0] = 255
-    return out
-
-
-def _crop(gray: np.ndarray, block: dict[str, Any], y0_frac: float, y1_frac: float) -> np.ndarray | None:
-    x0 = int(block["x"]) + 2
-    x1 = int(block["x"] + block["w"]) - 2
-    top = int(block["y"] + block["h"] * y0_frac)
-    bot = int(block["y"] + block["h"] * y1_frac)
-    x0, top = max(0, x0), max(0, top)
-    x1, bot = min(gray.shape[1], x1), min(gray.shape[0], bot)
-    if x1 - x0 < 4 or bot - top < 4:
-        return None
-    return gray[top:bot, x0:x1]
-
-
 def _ocr_crop(image: np.ndarray, *, digits: bool = False) -> str:
     """Read one tight strip crop with the active OCR engine.
 

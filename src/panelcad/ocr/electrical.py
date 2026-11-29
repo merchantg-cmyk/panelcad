@@ -29,6 +29,7 @@ import cv2
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
+from panelcad.ocr.tesseract_engine import _unmap_point
 from panelcad.ocr.types import OcrSpan
 
 _CHARSET = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ-:/."
@@ -188,21 +189,6 @@ def _rotate_cw(image: np.ndarray, degrees: int) -> np.ndarray:
     if degrees == 270:
         return cv2.rotate(image, cv2.ROTATE_90_COUNTERCLOCKWISE)
     return image
-
-
-def _unmap_point(x: int, y: int, applied_cw: int, width: int, height: int) -> tuple[int, int]:
-    """Inverse of ``_rotate_cw`` for one pixel. ``applied_cw`` is the view rotation."""
-
-    if applied_cw == 90:
-        # CW 90: new_x = height - 1 - old_y, new_y = old_x.
-        return y, height - 1 - x
-    if applied_cw == 180:
-        return width - 1 - x, height - 1 - y
-    if applied_cw == 270:
-        # CW 270: new_x = old_y, new_y = width - 1 - old_x.
-        # old_x = width - 1 - new_y, old_y = new_x.
-        return width - 1 - y, x
-    return x, y
 
 
 def _unmap_spans(spans: list[OcrSpan], applied_cw: int, width: int, height: int) -> list[OcrSpan]:
@@ -869,10 +855,3 @@ def _font_files() -> list[Path]:
             found.append(path)
             seen.add(key)
     return found
-
-
-def clear_prototype_bank() -> None:
-    """Drop the cached prototypes. Tests use this when they need a fresh bank."""
-
-    global _BANK
-    _BANK = None

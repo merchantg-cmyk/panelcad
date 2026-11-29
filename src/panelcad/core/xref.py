@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
-from typing import Any, Literal
+from typing import Any
 
 from panelcad.core.electrical import (
     SCHEMATIC_KINDS,
@@ -34,9 +34,6 @@ from panelcad.library.catalog import Catalog, normalize_standard
 
 NC_MARKS = ("underline", "bar", "parentheses")
 RUNG_NUMBER_MODES = ("used", "all")
-NcMark = Literal["underline", "bar", "parentheses"]
-XrefStyle = Literal["nema", "iec"]
-RungNumbers = Literal["used", "all"]
 
 _CHILD_RE = re.compile(r"^([A-Za-z]+\d+)[-.](\d+)$")
 _COUNT_RE = re.compile(r"(\d+)\s*(?:NO|NC|CO|C/?O|CHANGEOVER)?", re.I)

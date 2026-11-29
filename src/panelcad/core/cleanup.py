@@ -165,12 +165,6 @@ def arrange_io(sheet: Sheet, catalog: Catalog) -> dict[str, Any]:
     return {"modules": len(modules), "field": len(others), "scaled": scaled}
 
 
-def fit_io_fields(sheet: Sheet, catalog: Catalog) -> dict[str, Any]:
-    """Back-compat wrapper — full I/O pack lives in arrange_io."""
-    return arrange_io(sheet, catalog)
-
-
-
 def unstack(sheet: Sheet, catalog: Catalog, *, skip_modules: bool = False) -> int:
     from panelcad.render.io_ladder import is_io_module
 
@@ -199,9 +193,7 @@ def unstack(sheet: Sheet, catalog: Catalog, *, skip_modules: bool = False) -> in
     return moved
 
 _POWER_POLES = {"L1", "L2", "L3", "T1", "T2", "T3"}
-_OL_POWER = {"1", "2", "3", "4", "5", "6"}
 _OL_CTRL = {"95", "96", "97", "98"}
-_RUNG_PITCH = 56.0
 
 
 def _used_pins(sheet: Sheet, ref: str) -> set[str]:

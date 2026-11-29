@@ -454,20 +454,6 @@ def effective_area_m2(width_mm: float, height_mm: float, depth_mm: float, mount:
     return areas[kind], kind, _AREA_FORMULAS[kind]
 
 
-def thermal_page_spans(n_devices: int, *, first: int = 12, rest: int = 18) -> list[tuple[int, int]]:
-    if n_devices <= 0:
-        return [(0, 0)]
-    spans: list[tuple[int, int]] = []
-    start = 0
-    cap = first
-    while start < n_devices:
-        count = min(cap, n_devices - start)
-        spans.append((start, count))
-        start += count
-        cap = rest
-    return spans
-
-
 def _num(value: Any) -> float | None:
     if isinstance(value, bool) or value is None:
         return None
@@ -621,7 +607,6 @@ def _published_watts(
     part_url = "" if part is None else (part.watt_loss_source or part.source)
     device_loss = _num(device.properties.get("watt_loss"))
     device_url = str(device.properties.get("watt_loss_source") or device.properties.get("source") or "")
-    comp_loss = _num(props.get("watt_loss")) if "watt_loss" in props and "watt_loss" not in device.properties else None
     # Component watt_loss counts as maker data only with a URL. Otherwise it is
     # handled as a user estimate by the caller via watt_estimate.
     comp_url = str(props.get("watt_loss_source") or "")

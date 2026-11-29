@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from pathlib import Path
-
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -278,10 +276,3 @@ class CompareRevisionsDialog(QDialog):
 
         dest = write_compare_pdf(path, self.report, self.session.project)
         self.summary.setText(f"PDF  {dest}")
-
-
-def suggested_compare_path(session: Session, suffix: str) -> str:
-    stem = "revision-compare"
-    if session.path is not None:
-        stem = f"{Path(session.path).stem}-compare"
-    return f"{stem}.{suffix.lstrip('.')}"

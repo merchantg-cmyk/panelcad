@@ -692,28 +692,11 @@ def task_button_label(action: str) -> str:
     return "Do this"
 
 
-def task_ids() -> tuple[str, ...]:
-    return TASK_ORDER
-
-
-def task_def(task_id: str) -> dict[str, object] | None:
-    found = TASKS.get(task_id)
-    if found is None:
-        return None
-    return found
-
-
 def task_step_ids(task_id: str) -> set[str]:
     found = TASKS.get(task_id)
     if found is None:
         return set()
     return {str(step["id"]) for step in found["steps"]}  # type: ignore[index]
-
-
-def tour_step(index: int) -> dict[str, str] | None:
-    if index < 0 or index >= len(TOUR_STEPS):
-        return None
-    return TOUR_STEPS[index]
 
 
 def whats_this(key: str) -> dict[str, str] | None:

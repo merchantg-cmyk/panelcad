@@ -12,7 +12,7 @@ from PIL import Image
 from panelcad.api.session import Session
 from panelcad.importer.build import build_session
 from panelcad.importer.extract import normalize_classification, normalize_submission, slice_facts
-from panelcad.importer.ingest import ingest_paths, is_print_path
+from panelcad.importer.ingest import ingest_paths
 from panelcad.importer.parts import match_rows
 from panelcad.importer.photos import layout_targets, proposals_from_photo
 from panelcad.importer.read import page_kind_from_title, read_title_block
@@ -138,17 +138,13 @@ EMPTY_IMPORT_MESSAGE = (
 )
 
 from panelcad.importer.preserve_mode import (
-    PRESERVE_SCAN_KINDS as _PRESERVE_SCAN_KINDS,  # noqa: F401
     PRESERVE_SCAN_PAGE_KINDS as _PRESERVE_SCAN_PAGE_KINDS,
     default_scan_layout_mode as _scan_default_layout,  # noqa: F401
     resolve_effective_layout_mode,
 )
 from panelcad.importer.scan_dispatch import (
-    block_row_in_any_turn as _block_row_in_any_turn,  # noqa: F401
     dispatch_scan_read,
-    is_narrow_strip_row as _is_narrow_strip_row,  # noqa: F401
     looks_like_strip_device as _looks_like_strip_device,
-    peek_layout_page_kind as _peek_layout_page_kind,  # noqa: F401
     raw_has_terminal_strip as _raw_has_terminal_strip,
     route_scan_page,
 )
@@ -496,7 +492,6 @@ class ImportJob:
             self.ws = Workspace(root)
         self.manifest: dict[str, Any] = self.ws.manifest()
         self.backend_name = str(self.manifest.get("backend") or "auto")
-        self._recordings: dict[str, dict[str, Any]] | None = None
         self._backend: Any = None
         self._on_tick: Any = None
         self._on_cost_guard: Any = None
@@ -584,7 +579,6 @@ class ImportJob:
             # preset none must not probe a live model. The page is still read from pixels.
             backend = "raster"
         job.backend_name = backend
-        job._recordings = recordings
         job._on_tick = on_tick
         job._on_cost_guard = on_cost_guard
         job._backend = backend_for(backend, recordings, model, vision=settings, transport=transport)
@@ -646,7 +640,6 @@ class ImportJob:
             job.backend_name = settings.preset
         elif str(job.backend_name).strip().lower() == "auto":
             job.backend_name = "raster"
-        job._recordings = recordings
         job._on_tick = on_tick
         job._on_cost_guard = on_cost_guard
         job._backend = backend_for(job.backend_name, recordings, model, vision=settings, transport=transport)
@@ -864,11 +857,6 @@ class ImportJob:
 
         return extract_import_from_to(self)
 
-    def apply_from_to_edits(self, **kwargs: Any) -> Any:
-        from panelcad.importer.ladder_synth import apply_import_from_to_edits
-
-        return apply_import_from_to_edits(self, **kwargs)
-
     def build(
         self,
         *,
@@ -982,23 +970,6 @@ class ImportJob:
         self._save()
         self._stamp_rebuilt(session)
         return session
-
-    def set_cleanup_vision(self, preset: str, model: str = "") -> None:
-        """Point the gap cleanup at a vision backend. The page read is already finished.
-
-        Raster import stays the source of the facts. This only affects
-        ``wrap_up_scan`` inside ``build`` when the layout is a ladder.
-        """
-
-        from panelcad.importer.vision import backend_for
-        from panelcad.importer.vision_config import VisionSettings
-
-        settings = VisionSettings(preset=preset, model=model).resolved()
-        self._backend = backend_for(settings.preset, vision=settings)
-        vision = dict(self.manifest.get("vision") or {})
-        vision["preset"] = settings.preset
-        vision["model"] = settings.model
-        self.manifest["vision"] = vision
 
     def _drain(self) -> None:
         backend = self._backend
@@ -2886,7 +2857,3 @@ def _tags_by_kind(stitched: dict[str, Any]) -> dict[str, set[str]]:
             if device.get("tag"):
                 found[kind].add(str(device["tag"]))
     return found
-
-
-def looks_like_print(paths: list[Path]) -> bool:
-    return any(is_print_path(path) for path in paths)

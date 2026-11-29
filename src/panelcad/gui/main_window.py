@@ -342,7 +342,6 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
         self._hide_dock_tabs_again = False
         self._closing = False
         self._switching_sheet = False
-        self._suspend_guidance_persist = True
         # One timer for every show/resize. A new singleShot per event can run
         # while a dock tab bar is still being destroyed.
         self._dock_tab_timer = QTimer(self)
@@ -372,7 +371,6 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
         self._editor = central
         self._start = None
         self._stack = None
-        self._show_start_on_open = show_start
         if show_start:
             from PySide6.QtWidgets import QStackedWidget
 
@@ -422,7 +420,6 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
         prop_scroll.setFrameShape(QScrollArea.Shape.NoFrame)
         prop_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         prop_scroll.setWidget(self.props)
-        self._prop_scroll = prop_scroll
         self._inspector_fit = _InspectorWidth(prop_scroll, self.props)
         prop_scroll.viewport().installEventFilter(self._inspector_fit)
         self.prop_wrap.setWidget(prop_scroll)
@@ -560,8 +557,6 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
         from panelcad.gui.wiring_walkthrough import WiringWalkthroughPanel
 
         self.wiring_walkthrough_panel = WiringWalkthroughPanel(self.session)
-        self.wiring_walkthrough = self.wiring_walkthrough_panel
-        self.wire_by_wire_table = self.wiring_walkthrough_panel.wire_by_wire_table
         self._wiring_walkthrough_dialog = None
         self.wiring_walkthrough_panel.changed.connect(self.canvas.reload)
         self.wiring_walkthrough_panel.slice_tool_requested.connect(self.canvas.set_zip_tie_mode)
@@ -712,7 +707,6 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
         else:
             self._apply_next_steps_pref()
         self._install_learning()
-        self._suspend_guidance_persist = False
         self._sync_empty_states()
 
     def _place_initial_window(self) -> None:
@@ -4223,18 +4217,10 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
 
         if next_steps_open():
             return
-        self._suspend_guidance_persist = True
-        try:
-            self.next_steps_wrap.hide()
-        finally:
-            self._suspend_guidance_persist = False
+        self.next_steps_wrap.hide()
 
     def _hide_next_steps(self) -> None:
-        self._suspend_guidance_persist = True
-        try:
-            self.next_steps_wrap.hide()
-        finally:
-            self._suspend_guidance_persist = False
+        self.next_steps_wrap.hide()
 
     def _do_next_step(self, step_id: str) -> None:
         if step_id == "enclosure":

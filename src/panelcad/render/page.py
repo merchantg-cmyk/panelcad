@@ -237,28 +237,6 @@ def paint_sheet(
     draw_revision_clouds(qp, project, sheet, catalog)
 
 
-def paint_sheet_on_device(
-    device: QPagedPaintDevice,
-    project: Project,
-    sheet: Sheet,
-    catalog: Catalog,
-    *,
-    sheet_index: int = 0,
-    sheet_count: int = 1,
-    base_dir: Path | None = None,
-) -> None:
-    paint_project_on_device(
-        device,
-        project,
-        catalog,
-        sheets=[sheet],
-        base_dir=base_dir,
-        number_from_project=False,
-        sheet_index_override=sheet_index,
-        sheet_count_override=sheet_count,
-    )
-
-
 def paint_project_on_device(
     device: QPagedPaintDevice,
     project: Project,

@@ -24,7 +24,6 @@ _STACK_GAP = 14.0
 _MIN_GAP = 8.0
 _COLUMN_GAP = 26.0
 _SIDE_GAP = 16.0
-_TERMINAL_GAP = 7.0
 _TOP_PAD = 14.0
 _BOTTOM_PAD = 6.0
 _RATING_GUTTER = 22.0
@@ -72,17 +71,6 @@ def has_rotated_phase_stacks(sheet: Sheet, catalog: Catalog) -> bool:
         if len(tops) >= 2 and (len(bots) >= 2 or "motor" in blob):
             return True
     return False
-
-
-def tidy_schematic_sheet(sheet: Sheet, catalog: Catalog) -> dict[str, int]:
-    """Apply power-column rules, then separate any bodies that still intersect."""
-
-    from panelcad.core.ladder import is_ladder_sheet
-
-    powered = layout_power_sheet(sheet, catalog)
-    separated = separate_symbol_overlaps(sheet, catalog, rung=not powered and is_ladder_sheet(sheet))
-    _drop_routes(sheet)
-    return {"power": powered, "separated": separated}
 
 
 def layout_power_sheet(sheet: Sheet, catalog: Catalog) -> int:

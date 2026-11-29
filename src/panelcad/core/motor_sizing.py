@@ -356,30 +356,6 @@ def normalize_motor_type(value: Any, *, phases: int) -> str | None:
     return _MOTOR_ALIASES.get(key)
 
 
-def normalize_wire_table(value: Any, temp_c: int | None = None) -> tuple[str, int] | None:
-    """Return ``(table id, 60 or 75)``. ``nec-60`` / ``ul-75`` set the column."""
-
-    text = str(value or "nec_310_16").strip().lower().replace(" ", "_")
-    temp = 75 if temp_c is None else int(temp_c)
-    if text in {"nec-60", "nec_60", "nec_310_16_60"}:
-        return "nec_310_16", 60
-    if text in {"nec-75", "nec_75", "nec_310_16_75", "nec", "nec_310_16"}:
-        if text in {"nec", "nec_310_16"} and temp_c is not None:
-            return "nec_310_16", temp
-        if text in {"nec-75", "nec_75", "nec_310_16_75"}:
-            return "nec_310_16", 75
-        return "nec_310_16", temp
-    if text in {"ul-60", "ul_60", "ul_508a_60"}:
-        return "ul_508a_28_1", 60
-    if text in {"ul-75", "ul_75", "ul_508a_75", "ul", "ul_508a", "ul_508a_28_1"}:
-        if text in {"ul", "ul_508a", "ul_508a_28_1"} and temp_c is not None:
-            return "ul_508a_28_1", temp
-        if text in {"ul-75", "ul_75", "ul_508a_75"}:
-            return "ul_508a_28_1", 75
-        return "ul_508a_28_1", temp
-    return None
-
-
 def _wire_rows(table: str) -> tuple[tuple[str, int | None, int | None], ...]:
     if table == "ul_508a_28_1":
         return _UL_508A_28_1

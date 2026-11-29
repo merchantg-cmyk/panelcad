@@ -533,18 +533,6 @@ def install(app: QApplication | None = None, *, reapply: bool = False) -> None:
     _installed = True
 
 
-def system_is_dark(app: QApplication | None = None) -> bool | None:
-    target = app or QApplication.instance()
-    if target is None:
-        return None
-    scheme = target.styleHints().colorScheme()
-    if scheme == Qt.ColorScheme.Dark:
-        return True
-    if scheme == Qt.ColorScheme.Light:
-        return False
-    return None
-
-
 def clamp_rect(x: int, y: int, w: int, h: int, ax: int, ay: int, aw: int, ah: int) -> tuple[int, int, int, int]:
     """Fit a window rectangle inside the available screen rectangle."""
 
@@ -774,12 +762,6 @@ def render_svg_icon(name: str, px: int, dpr: float = 1.0) -> QPixmap:
     renderer.render(painter, QRectF(0, 0, px, px))
     painter.end()
     return pm
-
-
-def icon_names() -> list[str]:
-    if not _ICONS.is_dir():
-        return []
-    return sorted(path.stem for path in _ICONS.glob("*.svg"))
 
 
 def _svg_bytes(name: str, color: str) -> bytes | None:
