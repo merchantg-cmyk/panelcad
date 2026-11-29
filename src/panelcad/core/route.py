@@ -1413,11 +1413,11 @@ def _astar(
         return cand_a
 
     pts = [Point(x=ax, y=ay), Point(x=sx, y=sy)]
-    start_elbow = _elbow(sx, sy, gx0, gy0, a_side in ("left", "right"))
+    start_elbow = _elbow(sx, sy, gx0, gy0, a_side in ("top", "bottom"))
     if start_elbow is not None:
         pts.append(start_elbow)
     pts.extend(Point(x=x, y=y) for x, y in (_xy(i, j) for i, j in cells))
-    end_elbow = _elbow(gx1, gy1, ex, ey, b_side in ("top", "bottom"))
+    end_elbow = _elbow(gx1, gy1, ex, ey, b_side in ("left", "right"))
     if end_elbow is not None:
         pts.append(end_elbow)
     pts.extend((Point(x=ex, y=ey), Point(x=bx, y=by)))

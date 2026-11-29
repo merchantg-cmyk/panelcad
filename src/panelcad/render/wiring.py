@@ -7,7 +7,9 @@ from panelcad.core.layout import is_generated_io_sheet, is_io_sheet, is_layout_s
 from panelcad.core.models import Component, Device, Project, Sheet, Wire
 from panelcad.core.route import (
     LANE_GAP,
+    STUB,
     Rect,
+    _open_stub,
     component_aabb,
     present_route,
     expand_rect,
@@ -1036,8 +1038,23 @@ def route_wire(
 
         naive = manhattan_route(ax, ay, a_side, bx, by, b_side, stub=2.0)
         io_walls = sheet_obstacles(sheet, catalog, skip=set())
+        if extra_obstacles:
+            io_walls = [*io_walls, *extra_obstacles]
         if not (io_walls and path_hits_obstacles(naive, io_walls, skip_ends=True)):
             return naive
+        wx, wy, ww, wh = working_rect(sheet)
+        bounds = (wx, wy + 4.0, wx + ww, wy + wh - 2.0)
+        clear_a = _open_stub(ax, ay, a_side, io_walls, 2.0 * STUB)
+        clear_b = _open_stub(bx, by, b_side, io_walls, 2.0 * STUB)
+        io_stub = 2.0 if min(clear_a, clear_b) < 10.0 else STUB
+        plain = route_orthogonal(
+            ax, ay, a_side, bx, by, b_side, io_walls, bounds=bounds, stub=io_stub
+        )
+        if lanes and runs_along_lanes(plain, lanes):
+            return route_orthogonal(
+                ax, ay, a_side, bx, by, b_side, io_walls, bounds=bounds, stub=io_stub, lanes=lanes
+            )
+        return plain
     from panelcad.core.ladder import is_iec_column_sheet, is_ladder_sheet, ladder_route
 
     if is_ladder_sheet(sheet, project) or is_generated_io_sheet(sheet) or is_iec_column_sheet(sheet, project):
@@ -1171,12 +1188,15 @@ def _straight_routes(
     out: dict[str, list[Point]] = {}
     from panelcad.core.ladder import is_iec_column_sheet, is_ladder_sheet
 
+    hand_io = is_io_sheet(sheet) and not is_generated_io_sheet(sheet)
     skip_pull = (
-        is_io_sheet(sheet)
+        hand_io
         or is_layout_sheet(sheet)
         or is_ladder_sheet(sheet)
         or is_iec_column_sheet(sheet)
     )
+    io_symbols = sheet_obstacles(sheet, catalog, skip=set()) if hand_io else []
+    io_walls = [*io_symbols, *pin_keepouts(sheet, catalog)] if hand_io else []
     symbols = [] if skip_pull else sheet_obstacles(sheet, catalog, skip=set())
     walls = [] if skip_pull else [*symbols, *pin_keepouts(sheet, catalog)]
     terminal_planned = (
@@ -1198,14 +1218,30 @@ def _straight_routes(
         manual = False
         if wire.points and len(pts) >= 2 and _orthogonal(pts):
             manual = True
-        if (
-            is_io_sheet(sheet)
-            and not is_generated_io_sheet(sheet)
-            and not manual
-            and foreign
-            and _io_route_clashes(pts, foreign)
-        ):
+        if hand_io and not manual and foreign and _io_route_clashes(pts, foreign):
             pts = _io_shift_mid(pts, foreign)
+        if hand_io and not manual and prior and (
+            (bool(foreign) and _io_route_clashes(pts, foreign))
+            or (len(pts) > 6 and needs_separation(pts, prior))
+        ):
+            pulled = pull_path(pts, prior, io_walls, keys=prior_keys, own=key)
+            if _cuts_symbol(pulled, io_symbols) and not _cuts_symbol(pts, io_symbols):
+                pulled = pts
+            if (bool(foreign) and _io_route_clashes(pulled, foreign)) or (
+                len(pulled) > 6 and needs_separation(pulled, prior)
+            ):
+                corridors = _lane_corridors(prior)
+                repaired = route_wire(sheet, catalog, wire, project=project, lanes=corridors)
+                if (
+                    not _cuts_symbol(repaired, io_symbols)
+                    and not (bool(foreign) and _io_route_clashes(repaired, foreign))
+                    and not needs_separation(repaired, prior)
+                ):
+                    pts = repaired
+                else:
+                    pts = pulled
+            else:
+                pts = pulled
         if not skip_pull and prior and not manual and needs_separation(pts, foreign):
             pulled = pull_path(pts, prior, walls, keys=prior_keys, own=key)
             # Moving off a shared lane through a symbol is worse than the share.
