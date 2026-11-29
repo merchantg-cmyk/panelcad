@@ -2781,6 +2781,7 @@ def _trace_wires(
         labeled.append(_wire_item(_zone_digit(number), pin_a, pin_b, False))
         seated.append((len(labeled) - 1, point_a, point_b))
     _seat_unread_numbers(labeled, seated, numbers, used_numbers)
+    seen_pairs = set(direct_pairs)
     for chain in chains:
         ends = _snap_ends(chain, pins, dots)
         if ends is None:
@@ -2788,7 +2789,7 @@ def _trace_wires(
         a, b, ambiguous = ends
         if a[0] == b[0]:
             continue
-        if not ambiguous and tuple(sorted((a, b))) in direct_pairs:
+        if not ambiguous and tuple(sorted((a, b))) in seen_pairs:
             continue
         number, nindex = _nearest_number(chain, numbers, used_numbers)
         if number is None:
@@ -2799,6 +2800,8 @@ def _trace_wires(
         number = _zone_digit(number)
         if number["text"] == "?" and ambiguous:
             continue
+        if not ambiguous:
+            seen_pairs.add(tuple(sorted((a, b))))
         labeled.append(_wire_item(number, a, b, ambiguous))
     for index, number in enumerate(numbers):
         if index in used_numbers:
@@ -5333,10 +5336,14 @@ def _chains(segments: list[tuple[tuple[float, float], tuple[float, float]]]) -> 
             if math.hypot(a[0] - b[0], a[1] - b[1]) <= 2.2:
                 union(i, j)
     groups: dict[int, list[tuple[float, float]]] = {}
+    group_segs: dict[int, list[tuple[tuple[float, float], tuple[float, float]]]] = {}
     for i, point in enumerate(points):
-        groups.setdefault(find(i), []).append(point)
-    chains = []
-    for pts in groups.values():
+        root = find(i)
+        groups.setdefault(root, []).append(point)
+    for index, seg in enumerate(segments):
+        group_segs.setdefault(find(index * 2), []).append(seg)
+    chains: list[list[tuple[float, float]]] = []
+    for root, pts in groups.items():
         if len(pts) < 2:
             continue
         cx = sum(p[0] for p in pts) / len(pts)
@@ -5346,7 +5353,51 @@ def _chains(segments: list[tuple[tuple[float, float], tuple[float, float]]]) -> 
         other = max(pts, key=lambda p: math.hypot(p[0] - near[0], p[1] - near[1]))
         if math.hypot(near[0] - other[0], near[1] - other[1]) < 2.5:
             continue
+        emitted: list[tuple[tuple[float, float], tuple[float, float]]] = [(near, other)]
         chains.append([near, other])
+        # Preserve straight horizontal/vertical trunks in T-junction clusters where
+        # a perpendicular branch steals one end of the 2-point diameter.
+        gsegs = group_segs.get(root) or []
+        for axis in (0, 1):
+            other_axis = 1 - axis
+            aligned = [
+                seg
+                for seg in gsegs
+                if abs(seg[0][other_axis] - seg[1][other_axis]) <= 1.5
+                and abs(seg[0][axis] - seg[1][axis]) >= 8.0
+            ]
+            if not aligned:
+                continue
+            aligned.sort(key=lambda s: 0.5 * (s[0][other_axis] + s[1][other_axis]))
+            bands: list[list[tuple[float, float]]] = []
+            band_coord: list[float] = []
+            for seg in aligned:
+                coord = 0.5 * (seg[0][other_axis] + seg[1][other_axis])
+                if bands and abs(coord - band_coord[-1]) <= 2.0:
+                    bands[-1].extend(seg)
+                    band_coord[-1] = sum(p[other_axis] for p in bands[-1]) / len(bands[-1])
+                else:
+                    bands.append([seg[0], seg[1]])
+                    band_coord.append(coord)
+            for bpts in bands:
+                lo = min(bpts, key=lambda p: p[axis])
+                hi = max(bpts, key=lambda p: p[axis])
+                if math.hypot(hi[0] - lo[0], hi[1] - lo[1]) < 8.0:
+                    continue
+                covered = any(
+                    (
+                        math.hypot(lo[0] - ea[0], lo[1] - ea[1]) <= 3.0
+                        and math.hypot(hi[0] - eb[0], hi[1] - eb[1]) <= 3.0
+                    )
+                    or (
+                        math.hypot(lo[0] - eb[0], lo[1] - eb[1]) <= 3.0
+                        and math.hypot(hi[0] - ea[0], hi[1] - ea[1]) <= 3.0
+                    )
+                    for ea, eb in emitted
+                )
+                if not covered:
+                    emitted.append((lo, hi))
+                    chains.append([lo, hi])
     return chains
 
 

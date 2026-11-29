@@ -197,3 +197,25 @@ def test_drop_ocr_ghosts_handles_ocr_t1_width_and_preserves_iec_pilots_and_timer
     ]
     _drop_ocr_ghosts_on_transformers(iec_devices, standard="IEC")
     assert [d["tag"] for d in iec_devices] == ["T1", "H1"]
+
+
+def test_chains_preserves_horizontal_trunk_at_t_junction():
+    """A perpendicular T-branch must not cause _chains to drop the main trunk's near pin end."""
+
+    from panelcad.importer.raster import _chains
+
+    # Mirrors skew wire 107 (PB1.4 -> M1.A1) split near the M1-13 vertical seal-in tee.
+    segs = [
+        ((114.8, 69.0), (119.7, 69.0)),
+        ((118.9, 69.0), (154.7, 69.0)),
+        ((115.0, 68.5), (303.7, 68.5)),
+        ((119.0, 67.8), (119.0, 96.5)),
+        ((119.0, 96.5), (107.7, 96.5)),
+    ]
+    chains = _chains(segs)
+    has_trunk = any(
+        (abs(a[0] - 114.8) <= 1.0 and abs(b[0] - 303.7) <= 1.0)
+        or (abs(b[0] - 114.8) <= 1.0 and abs(a[0] - 303.7) <= 1.0)
+        for a, b in chains
+    )
+    assert has_trunk, chains
