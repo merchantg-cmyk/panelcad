@@ -234,6 +234,7 @@ _LARGEST_BOX_CACHE_MAX = 4
 def clear_enclosure_cache() -> None:
     _ENCLOSURE_CACHE.clear()
     _LARGEST_BOX_CACHE.clear()
+    _lib_yaml.clear_file_cache()
 
 
 def _enclosure_source_key(project_dir: Path | None) -> tuple:
