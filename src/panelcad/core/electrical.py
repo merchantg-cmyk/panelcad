@@ -240,7 +240,10 @@ def _swap_end(end: str, old: str, new: str) -> str:
 
 
 def rename_component(project: Project, sheet: Sheet, old: str, new: str) -> None:
-    """Rename one device and the wires on its sheet that land on it."""
+    """Rename one device and propagate references across wires, children, off-page, reference copies, and cables."""
+    new = str(new).strip()
+    if not new:
+        raise ValueError("new component ref must not be blank")
     if old == new:
         return
     comp = sheet.component(old)
@@ -249,13 +252,49 @@ def rename_component(project: Project, sheet: Sheet, old: str, new: str) -> None
     for wire in sheet.wires:
         wire.frm = _swap_end(wire.frm, old, new)
         wire.to = _swap_end(wire.to, old, new)
+    still_elsewhere = any(
+        c.id == old
+        for p in project.sheets
+        if p is not sheet and p.kind not in LAYOUT_KINDS
+        for c in p.components
+        if str(c.properties.get("reference_of") or "").strip() != sheet.id
+    )
+    ref_copies: list[tuple[Sheet, Component]] = []
     for page in project.sheets:
         for other in page.components:
-            if str(other.properties.get("dest_sheet") or "") == sheet.id and str(other.properties.get("dest_ref") or "") == old:
-                other.properties["dest_ref"] = new
-    if str(comp.properties.get("parent") or "") == old:
-        comp.properties["parent"] = new
+            if page is not sheet and other.id == old and str(other.properties.get("reference_of") or "").strip() == sheet.id:
+                ref_copies.append((page, other))
+            if str(other.properties.get("dest_sheet") or "") == sheet.id:
+                if str(other.properties.get("dest_ref") or "") == old:
+                    other.properties["dest_ref"] = new
+                if str(other.properties.get("dest_pin") or "").startswith(old + "."):
+                    other.properties["dest_pin"] = _swap_end(str(other.properties["dest_pin"]), old, new)
+                link = str(other.properties.get("link") or "")
+                old_tok = f"{sheet.id}:{old}."
+                if old_tok in link:
+                    other.properties["link"] = link.replace(old_tok, f"{sheet.id}:{new}.")
+            if page is sheet or (sheet.kind not in LAYOUT_KINDS and not still_elsewhere):
+                if str(other.properties.get("parent") or "") == old:
+                    other.properties["parent"] = new
+                if str(other.properties.get("after") or "") == old:
+                    other.properties["after"] = new
     comp.id = new
+    for page, copy_comp in ref_copies:
+        if not any(o.id == new for o in page.components):
+            rename_component(project, page, old, new)
+        else:
+            copy_comp.properties.pop("reference_of", None)
+    if sheet.kind not in LAYOUT_KINDS and not still_elsewhere:
+        for cable in project.cables:
+            if cable.to_device == old:
+                cable.to_device = new
+            if cable.from_device == old:
+                cable.from_device = new
+            cable.from_terminals = [_swap_end(t, old, new) for t in cable.from_terminals]
+            cable.to_terminals = [_swap_end(t, old, new) for t in cable.to_terminals]
+            for land in cable.assignments:
+                land.panel_terminal = _swap_end(land.panel_terminal, old, new)
+                land.field_terminal = _swap_end(land.field_terminal, old, new)
 
 
 def _next_tag(prefix: str, used: set[str]) -> str:

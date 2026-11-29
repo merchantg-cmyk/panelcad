@@ -30,7 +30,7 @@ from panelcad.core.models import Component, Device, Project, Sheet, Wire
 from panelcad.library.catalog import Catalog
 from panelcad.library.panel import effective_footprint, is_incabinet
 from panelcad.library.ports import effective_ports
-from panelcad.core.pin_geometry import parse_pin_ref, pin_world
+from panelcad.core.pin_geometry import named_pin_ids, parse_pin_ref, pin_world
 
 Severity = Literal["error", "warning", "info"]
 
@@ -46,7 +46,13 @@ STRUCTURAL_CHECKS = frozenset(
         "duplicate_rail",
         "rail_length",
         "duplicate_tag",
+        "duplicate_tray",
+        "duplicate_panel",
+        "duplicate_cable",
+        "duplicate_wire",
         "unknown_library",
+        "unknown_panel",
+        "dangling_pin_override",
         "footprint_overlap",
         "wire_same_pin",
         "dangling_wire",
@@ -60,9 +66,15 @@ CHECK_IDS: tuple[str, ...] = (
     "duplicate_rail",
     "rail_length",
     "duplicate_tag",
+    "duplicate_tray",
+    "duplicate_panel",
+    "duplicate_cable",
+    "duplicate_wire",
     "duplicate_device_tag",
     "reference_target_missing",
     "unknown_library",
+    "unknown_panel",
+    "dangling_pin_override",
     "footprint_overlap",
     "wire_same_pin",
     "dangling_wire",
@@ -283,15 +295,80 @@ def structural_findings(project: Project, catalog: Catalog) -> list[Finding]:
     findings: list[Finding] = []
     if project.format != "panelcad":
         findings.append(Finding("format", "error", "format must be panelcad"))
+    seen_panels: set[str] = set()
+    valid_panels: set[str] = set()
+    for panel in project.panels:
+        if panel.id in seen_panels:
+            findings.append(
+                Finding("duplicate_panel", "error", f"duplicate panel id {panel.id}", ref=panel.id)
+            )
+        seen_panels.add(panel.id)
+        valid_panels.add(panel.id)
+    if project.active_panel and project.active_panel not in valid_panels:
+        findings.append(
+            Finding(
+                "unknown_panel",
+                "error",
+                f"active_panel references unknown panel {project.active_panel}",
+                ref="active_panel",
+                target=project.active_panel,
+            )
+        )
+    seen_cables: set[str] = set()
+    for cable in project.cables:
+        if cable.tag in seen_cables:
+            findings.append(
+                Finding("duplicate_cable", "error", f"duplicate cable tag {cable.tag}", ref=cable.tag)
+            )
+        seen_cables.add(cable.tag)
+        for attr in ("from_panel", "to_panel"):
+            p_id = str(getattr(cable, attr, "") or "")
+            if p_id and p_id not in valid_panels:
+                findings.append(
+                    Finding(
+                        "unknown_panel",
+                        "error",
+                        f"cable {cable.tag} {attr} references unknown panel {p_id}",
+                        ref=cable.tag,
+                        target=p_id,
+                    )
+                )
     seen_sheets: set[str] = set()
+    seen_wires_project: dict[str, str] = {}
     for sheet in project.sheets:
         if sheet.id in seen_sheets:
             findings.append(
                 Finding("duplicate_sheet", "error", f"duplicate sheet id {sheet.id}", sheet=sheet.id, ref=sheet.id)
             )
         seen_sheets.add(sheet.id)
+        if sheet.panel and sheet.panel not in valid_panels:
+            findings.append(
+                Finding(
+                    "unknown_panel",
+                    "error",
+                    f"{sheet.id}: unknown panel {sheet.panel}",
+                    sheet=sheet.id,
+                    ref=sheet.id,
+                    target=sheet.panel,
+                )
+            )
         seen_refs: set[str] = set()
         seen_rails: set[str] = set()
+        seen_trays: set[str] = set()
+        for tray in sheet.trays:
+            if tray.id in seen_trays:
+                findings.append(
+                    Finding(
+                        "duplicate_tray",
+                        "error",
+                        f"{sheet.id}: duplicate tray {tray.id}",
+                        sheet=sheet.id,
+                        ref=tray.id,
+                        x=tray.x,
+                        y=tray.y,
+                    )
+                )
+            seen_trays.add(tray.id)
         for rail in sheet.rails:
             if rail.id in seen_rails:
                 findings.append(
@@ -332,7 +409,21 @@ def structural_findings(project: Project, catalog: Catalog) -> list[Finding]:
                     )
                 )
             seen_refs.add(comp.id)
-            if comp.library_id not in catalog.devices:
+            if comp.panel and comp.panel not in valid_panels:
+                findings.append(
+                    Finding(
+                        "unknown_panel",
+                        "error",
+                        f"{sheet.id}:{comp.id} unknown panel {comp.panel}",
+                        sheet=sheet.id,
+                        ref=comp.id,
+                        target=comp.panel,
+                        x=comp.x,
+                        y=comp.y,
+                    )
+                )
+            device = catalog.devices.get(comp.library_id)
+            if device is None:
                 findings.append(
                     Finding(
                         "unknown_library",
@@ -344,6 +435,26 @@ def structural_findings(project: Project, catalog: Catalog) -> list[Finding]:
                         y=comp.y,
                     )
                 )
+            elif comp.pin_overrides:
+                valid_pins = (
+                    {p.id for p in device.pins}
+                    | {pt.id for pt in effective_ports(device, comp)}
+                    | set(named_pin_ids(comp))
+                )
+                for pin_id in comp.pin_overrides:
+                    if pin_id not in valid_pins:
+                        findings.append(
+                            Finding(
+                                "dangling_pin_override",
+                                "error",
+                                f"{sheet.id}:{comp.id} pin_override references unknown pin '{pin_id}'",
+                                sheet=sheet.id,
+                                ref=comp.id,
+                                target=pin_id,
+                                x=comp.x,
+                                y=comp.y,
+                            )
+                        )
         if is_layout_sheet(sheet):
             boxes: list[tuple[str, float, float, float, float]] = []
             for comp in sheet.components:
@@ -366,8 +477,38 @@ def structural_findings(project: Project, catalog: Catalog) -> list[Finding]:
                             )
                         )
                 boxes.append((comp.id, comp.x, comp.y, w, h))
-            continue
+        seen_wires_sheet: set[str] = set()
         for wire in sheet.wires:
+            if wire.id in seen_wires_sheet:
+                x, y = _wire_xy(sheet, catalog, wire)
+                findings.append(
+                    Finding(
+                        "duplicate_wire",
+                        "error",
+                        f"{sheet.id}: duplicate wire id {wire.id}",
+                        sheet=sheet.id,
+                        ref=wire.id,
+                        x=x,
+                        y=y,
+                    )
+                )
+            elif wire.id in seen_wires_project:
+                x, y = _wire_xy(sheet, catalog, wire)
+                first_sheet = seen_wires_project[wire.id]
+                findings.append(
+                    Finding(
+                        "duplicate_wire",
+                        "error",
+                        f"{sheet.id}: duplicate wire id {wire.id} (already on {first_sheet})",
+                        sheet=sheet.id,
+                        ref=wire.id,
+                        target=first_sheet,
+                        x=x,
+                        y=y,
+                    )
+                )
+            seen_wires_sheet.add(wire.id)
+            seen_wires_project.setdefault(wire.id, sheet.id)
             if str(wire.frm).strip().upper() == str(wire.to).strip().upper():
                 x, y = _wire_xy(sheet, catalog, wire)
                 findings.append(

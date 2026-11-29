@@ -1497,11 +1497,60 @@ class Session(SessionTroubleshootMixin, SessionReconstructMixin, SessionPortsMix
             )
         if len(self.project.sheets) <= 1:
             raise ValueError("cannot delete the last sheet")
+        deleted_comp_ids = {c.id for c in sheet.components}
+        deleted_wire_ids = {w.id for w in sheet.wires}
         self.project.sheets = [s for s in self.project.sheets if s.id != sid]
         if self.active_sheet_id == sid:
             visible = [s.id for s in self.project.sheets if not s.closed]
             self.active_sheet_id = visible[0] if visible else self.project.sheets[0].id
             self.project.sheet(self.active_sheet_id).closed = False
+
+        from panelcad.core.cables import sync_wire_markers
+        from panelcad.core.electrical import LAYOUT_KINDS
+
+        remaining_nonlayout = {
+            c.id for p in self.project.sheets if p.kind not in LAYOUT_KINDS for c in p.components
+        }
+        gone_comp_ids = deleted_comp_ids - remaining_nonlayout
+        for page in self.project.sheets:
+            for comp in page.components:
+                if str(comp.properties.get("reference_of") or "").strip() == sid:
+                    comp.properties.pop("reference_of", None)
+                if "offpage" in (comp.library_id or "").lower():
+                    dest_sh = str(comp.properties.get("dest_sheet") or "").strip()
+                    link = str(comp.properties.get("link") or "").strip()
+                    if dest_sh == sid or link.startswith(f"{sid}:"):
+                        for key in ("dest_sheet", "dest_title", "dest_ref", "dest_pin", "link"):
+                            comp.properties.pop(key, None)
+                if gone_comp_ids:
+                    if str(comp.properties.get("parent") or "").strip() in gone_comp_ids:
+                        comp.properties.pop("parent", None)
+                    if str(comp.properties.get("after") or "").strip() in gone_comp_ids:
+                        comp.properties.pop("after", None)
+        if self.project.cables:
+            for cable in self.project.cables:
+                if cable.to_device in gone_comp_ids:
+                    cable.to_device = ""
+                if cable.from_device in gone_comp_ids:
+                    cable.from_device = ""
+                cable.from_terminals = [
+                    t for t in cable.from_terminals
+                    if t not in gone_comp_ids and t.split(".", 1)[0] not in gone_comp_ids
+                ]
+                cable.to_terminals = [
+                    t for t in cable.to_terminals
+                    if t not in gone_comp_ids and t.split(".", 1)[0] not in gone_comp_ids
+                ]
+                for land in cable.assignments:
+                    if land.sheet == sid or land.wire_id in deleted_wire_ids:
+                        land.wire_id = ""
+                        land.wire_number = ""
+                        land.sheet = ""
+                    if land.panel_terminal.split(".", 1)[0] in gone_comp_ids:
+                        land.panel_terminal = ""
+                    if land.field_terminal.split(".", 1)[0] in gone_comp_ids:
+                        land.field_terminal = ""
+            sync_wire_markers(self.project)
 
     def move_sheet(
         self,
@@ -1619,7 +1668,12 @@ class Session(SessionTroubleshootMixin, SessionReconstructMixin, SessionPortsMix
     ) -> Component:
         device = self.catalog.get(library_id)
         sheet = self.sheet(sheet_id)
-        cid = ref or self.next_ref(library_id, sheet.id)
+        if ref is not None:
+            cid = str(ref).strip()
+            if not cid:
+                raise ValueError("component ref must not be blank")
+        else:
+            cid = self.next_ref(library_id, sheet.id)
         if any(c.id == cid for c in sheet.components):
             raise ValueError(f"component '{cid}' already exists on {sheet.id}")
         from panelcad.library.panel import (
@@ -2531,12 +2585,65 @@ class Session(SessionTroubleshootMixin, SessionReconstructMixin, SessionPortsMix
                     comp.properties["callout"] = text
 
     def delete_component(self, ref: str, sheet_id: str | None = None) -> None:
+        from panelcad.core.cables import sync_wire_markers
+        from panelcad.core.electrical import LAYOUT_KINDS
+
         sheet = self.sheet(sheet_id)
         self._release_io_field(sheet, ref)
+        removed_wire_ids = {
+            w.id for w in sheet.wires if w.frm.startswith(ref + ".") or w.to.startswith(ref + ".")
+        }
         sheet.components = [c for c in sheet.components if c.id != ref]
         sheet.wires = [
             w for w in sheet.wires if not (w.frm.startswith(ref + ".") or w.to.startswith(ref + "."))
         ]
+        still_elsewhere = any(
+            c.id == ref
+            for p in self.project.sheets
+            if p.kind not in LAYOUT_KINDS
+            for c in p.components
+        )
+        for page in self.project.sheets:
+            for other in page.components:
+                if other.id == ref and str(other.properties.get("reference_of") or "").strip() == sheet.id:
+                    other.properties.pop("reference_of", None)
+                if "offpage" in (other.library_id or "").lower():
+                    dest_sh = str(other.properties.get("dest_sheet") or "").strip()
+                    dest_ref = str(other.properties.get("dest_ref") or "").strip()
+                    dest_pin = str(other.properties.get("dest_pin") or "").strip()
+                    if dest_sh == sheet.id and (dest_ref == ref or dest_pin.split(".", 1)[0] == ref):
+                        # Keep dest_sheet so broken_offpage still reports the severed target.
+                        for key in ("dest_ref", "dest_pin", "link"):
+                            other.properties.pop(key, None)
+                if page is sheet or (sheet.kind not in LAYOUT_KINDS and not still_elsewhere):
+                    if str(other.properties.get("parent") or "").strip() == ref:
+                        other.properties.pop("parent", None)
+                    if str(other.properties.get("after") or "").strip() == ref:
+                        other.properties.pop("after", None)
+        if self.project.cables:
+            for cable in self.project.cables:
+                for land in cable.assignments:
+                    if land.wire_id in removed_wire_ids and (not land.sheet or land.sheet == sheet.id):
+                        land.wire_id = ""
+                        land.wire_number = ""
+                        land.sheet = ""
+                if sheet.kind not in LAYOUT_KINDS and not still_elsewhere:
+                    if cable.to_device == ref:
+                        cable.to_device = ""
+                    if cable.from_device == ref:
+                        cable.from_device = ""
+                    cable.from_terminals = [
+                        t for t in cable.from_terminals if t != ref and not t.startswith(ref + ".")
+                    ]
+                    cable.to_terminals = [
+                        t for t in cable.to_terminals if t != ref and not t.startswith(ref + ".")
+                    ]
+                    for land in cable.assignments:
+                        if land.panel_terminal == ref or land.panel_terminal.startswith(ref + "."):
+                            land.panel_terminal = ""
+                        if land.field_terminal == ref or land.field_terminal.startswith(ref + "."):
+                            land.field_terminal = ""
+            sync_wire_markers(self.project)
         self._auto_number_wires()
 
     def _release_io_field(self, sheet: Any, ref: str) -> None:
@@ -2642,11 +2749,23 @@ class Session(SessionTroubleshootMixin, SessionReconstructMixin, SessionPortsMix
         return comp
 
     def delete_wire(self, wire_id: str, sheet_id: str | None = None) -> None:
+        from panelcad.core.cables import sync_wire_markers
+
         sheet = self.sheet(sheet_id)
         before = len(sheet.wires)
         sheet.wires = [w for w in sheet.wires if w.id != wire_id]
         if len(sheet.wires) == before:
             raise KeyError(f"no wire '{wire_id}' on sheet '{sheet.id}'")
+        touched_cables = False
+        for cable in self.project.cables:
+            for land in cable.assignments:
+                if land.wire_id == wire_id and (not land.sheet or land.sheet == sheet.id):
+                    land.wire_id = ""
+                    land.wire_number = ""
+                    land.sheet = ""
+                    touched_cables = True
+        if touched_cables:
+            sync_wire_markers(self.project)
         self._auto_number_wires()
 
     def find_wire(

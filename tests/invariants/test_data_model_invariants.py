@@ -253,7 +253,7 @@ def test_bounded_parse_pin_ref_roundtrip() -> None:
     @hypothesis.given(ref=st.text())
     @hypothesis.settings(max_examples=200, deadline=None)
     def _prop(ref: str) -> None:
-        if "." not in ref:
+        if "." not in ref or not ref.split(".", 1)[0].strip() or not ref.split(".", 1)[1].strip():
             with pytest.raises(ValueError):
                 parse_pin_ref(ref)
         else:
@@ -424,14 +424,30 @@ def test_bounded_session_core_crud_stateful() -> None:
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.xfail(strict=True, reason="COUNTEREXAMPLE on 8ee58c0: structural_findings() does not check project-wide Wire.id uniqueness (also violated by dol_starter.pcad.yaml)")
 def test_counterexample_unique_wire_id_project_wide() -> None:
-    proj = load_project(REPO_ROOT / "examples" / "dol_starter.pcad.yaml")
+    s1 = Sheet(
+        id="s1",
+        kind="schematic",
+        components=[
+            Component(id="K1", library_id="iec.relays.cr", x=10, y=10),
+            Component(id="K2", library_id="iec.relays.cr", x=50, y=10),
+        ],
+        wires=[Wire(id="w1", frm="K1.A1", to="K2.A1")],
+    )
+    s2 = Sheet(
+        id="s2",
+        kind="schematic",
+        components=[
+            Component(id="K3", library_id="iec.relays.cr", x=10, y=10),
+            Component(id="K4", library_id="iec.relays.cr", x=50, y=10),
+        ],
+        wires=[Wire(id="w1", frm="K3.A1", to="K4.A1")],
+    )
+    proj = Project(name="p", sheets=[s1, s2])
     findings = structural_findings(proj, _CATALOG)
-    assert any(f.severity == "error" for f in findings)
+    assert any(f.severity == "error" and f.check == "duplicate_wire" for f in findings)
 
 
-@pytest.mark.xfail(strict=True, reason="COUNTEREXAMPLE on 8ee58c0: structural_findings() does not check per-sheet Wire.id uniqueness")
 def test_counterexample_unique_wire_id_per_sheet() -> None:
     s1 = Sheet(
         id="s1",
@@ -449,7 +465,6 @@ def test_counterexample_unique_wire_id_per_sheet() -> None:
     assert any(f.severity == "error" for f in structural_findings(proj, _CATALOG))
 
 
-@pytest.mark.xfail(strict=True, reason="COUNTEREXAMPLE on 8ee58c0: structural_findings() does not check per-sheet WireTray.id uniqueness")
 def test_counterexample_unique_tray_id_per_sheet() -> None:
     proj = Project(
         name="p",
@@ -458,19 +473,16 @@ def test_counterexample_unique_tray_id_per_sheet() -> None:
     assert any(f.severity == "error" for f in structural_findings(proj, _CATALOG))
 
 
-@pytest.mark.xfail(strict=True, reason="COUNTEREXAMPLE on 8ee58c0: structural_findings() does not check Panel.id uniqueness")
 def test_counterexample_unique_panel_id() -> None:
     proj = Project(name="p", panels=[Panel(id="P1", tag="P1"), Panel(id="P1", tag="P1")], sheets=[Sheet(id="s1")])
     assert any(f.severity == "error" for f in structural_findings(proj, _CATALOG))
 
 
-@pytest.mark.xfail(strict=True, reason="COUNTEREXAMPLE on 8ee58c0: structural_findings() does not check Cable.tag uniqueness")
 def test_counterexample_unique_cable_tag() -> None:
     proj = Project(name="p", cables=[Cable(tag="W1"), Cable(tag="W1")], sheets=[Sheet(id="s1")])
     assert any(f.severity == "error" for f in structural_findings(proj, _CATALOG))
 
 
-@pytest.mark.xfail(strict=True, reason="COUNTEREXAMPLE on 8ee58c0: structural_findings() skips wire checks on layout sheets (checks.py:347-369)")
 def test_counterexample_wire_checks_on_layout_sheets() -> None:
     proj = Project(
         name="p",
@@ -479,7 +491,6 @@ def test_counterexample_wire_checks_on_layout_sheets() -> None:
     assert any(f.check in ("wire_same_pin", "dangling_wire") for f in structural_findings(proj, _CATALOG))
 
 
-@pytest.mark.xfail(strict=True, reason="COUNTEREXAMPLE on 8ee58c0: structural_findings() does not verify panel referential integrity")
 def test_counterexample_panel_referential_integrity() -> None:
     proj = Project(
         name="p",
@@ -491,17 +502,15 @@ def test_counterexample_panel_referential_integrity() -> None:
     assert any(f.severity == "error" for f in structural_findings(proj, _CATALOG))
 
 
-@pytest.mark.xfail(strict=True, reason="COUNTEREXAMPLE on 8ee58c0: Session.delete_component() leaves dangling Cable.to_device")
 def test_counterexample_delete_component_cleans_cables() -> None:
     s = _new_session()
     s.place("iec.loads.motor_3ph", ref="M1", x=50, y=50)
     s.add_cable(tag="W1", to_device="M1")
     s.delete_component("M1")
     all_ids = {c.id for sh in s.project.sheets for c in sh.components}
-    assert s.project.cables[0].to_device in all_ids
+    assert not s.project.cables or not s.project.cables[0].to_device or s.project.cables[0].to_device in all_ids
 
 
-@pytest.mark.xfail(strict=True, reason="COUNTEREXAMPLE on 8ee58c0: Session.delete_component() leaves dangling properties['reference_of']")
 def test_counterexample_delete_component_cleans_reference_of() -> None:
     s = _new_session()
     s.add_sheet("s2")
@@ -513,7 +522,6 @@ def test_counterexample_delete_component_cleans_reference_of() -> None:
     assert not ref_of or any(c.id == "K1" for c in s.sheet(ref_of).components)
 
 
-@pytest.mark.xfail(strict=True, reason="COUNTEREXAMPLE on 8ee58c0: Session.delete_component() leaves dangling off-page dest_ref")
 def test_counterexample_delete_component_cleans_offpage() -> None:
     s = _new_session()
     s.add_sheet("s2")
@@ -523,10 +531,9 @@ def test_counterexample_delete_component_cleans_offpage() -> None:
     s.delete_component("K2", sheet_id="s2")
     op = next(c for c in s.sheet("s1").components if "offpage" in c.library_id)
     dest_ref = op.properties.get("dest_ref")
-    assert any(c.id == dest_ref for c in s.sheet("s2").components)
+    assert not dest_ref or any(c.id == dest_ref for c in s.sheet("s2").components)
 
 
-@pytest.mark.xfail(strict=True, reason="COUNTEREXAMPLE on 8ee58c0: Session.delete_component() leaves dangling properties['parent'] on child contacts")
 def test_counterexample_delete_component_cleans_parent() -> None:
     s = _new_session()
     s.place("iec.relays.cr", ref="K1")
@@ -536,7 +543,6 @@ def test_counterexample_delete_component_cleans_parent() -> None:
     assert not parent or any(c.id == parent for c in s.sheet("s1").components)
 
 
-@pytest.mark.xfail(strict=True, reason="COUNTEREXAMPLE on 8ee58c0: Session.delete_sheet() leaves dangling dest_sheet/reference_of/CableConductor.sheet")
 def test_counterexample_delete_sheet_cleans_cross_sheet_refs() -> None:
     s = _new_session()
     s.add_sheet("s2")
@@ -545,10 +551,10 @@ def test_counterexample_delete_sheet_cleans_cross_sheet_refs() -> None:
     s.wire_offpage("K1.A1", "K2.A1", from_sheet="s1", to_sheet="s2")
     s.delete_sheet("s2")
     op = next(c for c in s.sheet("s1").components if "offpage" in c.library_id)
-    assert op.properties.get("dest_sheet") in {sh.id for sh in s.project.sheets}
+    dest = op.properties.get("dest_sheet")
+    assert not dest or dest in {sh.id for sh in s.project.sheets}
 
 
-@pytest.mark.xfail(strict=True, reason="COUNTEREXAMPLE on 8ee58c0: rename_component() does not propagate to child parent, cables, or reference_of")
 def test_counterexample_rename_component_propagates_all_refs() -> None:
     s = _new_session()
     s.add_sheet("s2")
@@ -562,7 +568,6 @@ def test_counterexample_rename_component_propagates_all_refs() -> None:
     assert s.project.cables[0].to_device == "K2"
 
 
-@pytest.mark.xfail(strict=True, reason="COUNTEREXAMPLE on 8ee58c0: Session.delete_wire() leaves dangling CableConductor.wire_id")
 def test_counterexample_delete_wire_cleans_cable_conductors() -> None:
     s = _new_session()
     s.place("iec.contactors.ac3_32a", ref="K1")
@@ -575,24 +580,22 @@ def test_counterexample_delete_wire_cleans_cable_conductors() -> None:
     )
     s.delete_wire(w.id)
     wire_ids = {wire.id for wire in s.sheet("s1").wires}
-    assert s.project.cables[0].assignments[0].wire_id in wire_ids
+    assert all(not a.wire_id or a.wire_id in wire_ids for a in s.project.cables[0].assignments)
 
 
-@pytest.mark.xfail(strict=True, reason="COUNTEREXAMPLE on 8ee58c0: parse_pin_ref() accepts empty component or pin ('.', '.A', 'K1.')")
 def test_counterexample_parse_pin_ref_rejects_empty_parts() -> None:
     for bad in (".", ".A", "K1."):
         with pytest.raises(ValueError):
             parse_pin_ref(bad)
 
 
-@pytest.mark.xfail(strict=True, reason="COUNTEREXAMPLE on 8ee58c0: split_end('.') returns ('', ''), violating dot/pin consistency")
 def test_counterexample_split_end_dot_consistency() -> None:
-    comp, pin = split_end(".")
-    assert (pin == "") == ("." not in ".".strip())
-    assert comp != ""
+    for bad in (".", ".A", "K1."):
+        comp, pin = split_end(bad)
+        assert comp == bad.strip() and pin == ""
+    assert split_end("K1.A1") == ("K1", "A1")
 
 
-@pytest.mark.xfail(strict=True, reason="COUNTEREXAMPLE on 8ee58c0: structural_findings() does not validate PinOverride pin IDs")
 def test_counterexample_dangling_pin_override_detected() -> None:
     proj = Project(
         name="p",
@@ -614,7 +617,6 @@ def test_counterexample_dangling_pin_override_detected() -> None:
     assert any(f.severity == "error" for f in structural_findings(proj, _CATALOG))
 
 
-@pytest.mark.xfail(strict=True, reason="COUNTEREXAMPLE on 8ee58c0: Session.place() accepts whitespace-only component ref='   '")
 def test_counterexample_place_rejects_whitespace_ref() -> None:
     s = _new_session()
     with pytest.raises(ValueError):

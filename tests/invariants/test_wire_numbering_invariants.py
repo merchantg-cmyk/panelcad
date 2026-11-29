@@ -307,11 +307,12 @@ def test_pure_helpers_hypothesis():
     @hypothesis.given(end=st.text(max_size=24))
     def prop_split_end(end):
         ref, pin = split_end(end)
-        assert "." not in ref
-        if "." not in end.strip():
-            assert ref == end.strip() and pin == ""
+        stripped = end.strip()
+        if "." not in stripped or not stripped.split(".", 1)[0].strip() or not stripped.split(".", 1)[1].strip():
+            assert ref == stripped and pin == ""
         else:
-            assert f"{ref}.{pin}" == end.strip()
+            assert "." not in ref
+            assert f"{ref}.{pin}" == stripped
 
     @hypothesis.settings(max_examples=200, deadline=None)
     @hypothesis.given(text=st.one_of(st.none(), st.text(max_size=12), st.integers(min_value=0, max_value=12000).map(str)))

@@ -267,37 +267,37 @@ sheets:
     to: A2.M
     net: 0V
     points: []
-  - id: w3
+  - id: w25
     from: A2.Y1
     to: K2.A1
     net: RUN_COIL
     points: []
-  - id: w4
+  - id: w26
     from: K2.A2
     to: A2.M
     net: 0V
     points: []
-  - id: w5
+  - id: w27
     from: K2.14
     to: U1.DI1
     net: RUN
     points: []
-  - id: w1
+  - id: w28
     from: A2.Lplus
     to: S4.11
     net: 24V
     points: []
-  - id: w2
+  - id: w29
     from: S4.12
     to: A2.X1
     net: ESTOP
     points: []
-  - id: w6
+  - id: w30
     from: A2.Y2
     to: H3.X1
     net: RUN_LT
     points: []
-  - id: w7
+  - id: w31
     from: H3.X2
     to: A2.M
     net: 0V

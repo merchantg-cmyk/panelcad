@@ -197,12 +197,14 @@ def _is_rail(sheet: Sheet, project: Project, end: str) -> bool:
 
 
 def split_end(end: str) -> tuple[str, str]:
-    """Device id and terminal id. A rail name has an empty terminal."""
+    """Device id and terminal id. A rail name or malformed dotted token has an empty terminal."""
 
     raw = _norm(end)
     if "." not in raw:
         return raw, ""
     ref, pin = raw.split(".", 1)
+    if not ref.strip() or not pin.strip():
+        return raw, ""
     return ref, pin
 
 
