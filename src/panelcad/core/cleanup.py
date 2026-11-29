@@ -78,6 +78,11 @@ def _clear_routes(sheet: Sheet) -> None:
 
 def arrange_io(sheet: Sheet, catalog: Catalog) -> dict[str, Any]:
     """Put I/O cards in ANSI columns and park field devices on their rungs, not on the card."""
+    from panelcad.core.signal_layout import arrange_io_signal_flow, is_compact_io_signal_sheet
+
+    if is_compact_io_signal_sheet(sheet, catalog):
+        return arrange_io_signal_flow(sheet, catalog)
+
     from panelcad.render.io_ladder import (
         LEFT_X,
         RIGHT_X,
@@ -970,6 +975,7 @@ def cleanup_sheet(session: Session, sheet: Sheet) -> dict[str, Any]:
     catalog = session.catalog
     scaled = aligned = unstacked = 0
     powered = 0
+    signal_flow_used = False
     if sheet.kind == "terminal":
         return {"sheet": sheet.id, "scaled": 0, "aligned": 0, "unstacked": 0, "clamped": 0}
     if is_generated_io_sheet(sheet):
@@ -1041,10 +1047,15 @@ def cleanup_sheet(session: Session, sheet: Sheet) -> dict[str, Any]:
                 unstacked = separate_symbol_overlaps(sheet, catalog, rung=True)
                 complete_ladder_rungs(session, sheet)
         else:
+            from panelcad.core.signal_layout import arrange_signal_flow, is_signal_flow_sheet
+
             if powered:
                 unstacked = powered + separate_symbol_overlaps(sheet, catalog, rung=False)
             elif layout_left_alone(sheet.id):
                 unstacked = 0
+            elif is_signal_flow_sheet(sheet, catalog):
+                unstacked = arrange_signal_flow(sheet, catalog)
+                signal_flow_used = True
             elif _keeps_rungs(session, sheet) and (reflowed := _reflow_rungs(sheet, catalog)) is not None:
                 # The circuit builder already drew rungs. arrange_schematic
                 # would string the longest path across one row and pile the
@@ -1061,12 +1072,14 @@ def cleanup_sheet(session: Session, sheet: Sheet) -> dict[str, Any]:
     from panelcad.core.power_layout import has_rotated_phase_stacks
 
     # Power columns already share phase pins. Spreading that row pulls a
-    # breaker off its contactor. Ladder and plain schematic rungs still open up.
+    # breaker off its contactor. Signal-flow and packed I/O sheets place their
+    # own columns; only ladder and plain schematic rungs still open up here.
     if (
         not layout_left_alone(sheet.id)
         and not powered
+        and not signal_flow_used
         and not has_rotated_phase_stacks(sheet, catalog)
-        and sheet.kind in {"schematic", "io"}
+        and sheet.kind == "schematic"
         and not is_generated_io_sheet(sheet)
     ):
         from panelcad.core.spacing import apply_spacing_grid
@@ -1509,14 +1522,21 @@ def _cleanup_unless_worse(session: Session, sheet: Sheet) -> dict[str, Any]:
     do not rise, and do not add elbows on a page that was already clear.
     """
 
+    from panelcad.core.sheet_quality import no_worse
+    from panelcad.core.signal_layout import is_signal_flow_sheet
     from panelcad.core.spacing import page_fullness
 
     idle = _idle_cleanup(sheet.id)
     saved = session.project.model_copy(deep=True)
     before = _quality(session, sheet)
+    sig_sheet = is_signal_flow_sheet(sheet, session.catalog)
     result = cleanup_sheet(session, sheet)
     after = _quality(session, session.sheet(sheet.id))
     worse = after["overlaps"] > before["overlaps"] or after["through"] > before["through"]
+    if not worse and (sheet.kind == "io" or sig_sheet):
+        # I/O and signal-flow layouts must not add crossings when overlaps/through didn't drop.
+        if not no_worse(after, before):
+            worse = True
     # A first-time power arrange may still move a PRIMARY-clean stack that sits
     # past the rails. Only roll back when overlaps or wires-through-symbols rose.
     if worse:
@@ -1570,13 +1590,21 @@ def _guarded_cleanup(session: Session, sheet_id: str) -> dict[str, Any]:
         before,
     )
     overflow: dict[str, Any] | None = None
-    for name in ("cleanup", "rung_gaps", "column_gaps", "both_gaps", "nudge"):
+    from panelcad.core.signal_layout import arrange_signal_flow, is_signal_flow_sheet
+
+    candidates = ["cleanup", "rung_gaps", "column_gaps", "both_gaps", "nudge"]
+    if is_signal_flow_sheet(sheet, session.catalog):
+        candidates.insert(1, "signal_flow")
+    for name in candidates:
         _restore_project(session, saved.model_copy(deep=True))
         page = session.sheet(sheet_id)
         try:
             if name == "cleanup":
                 result = cleanup_sheet(session, page)
                 overflow = dict(session.project.properties.get("power_column_overflow") or {})
+            elif name == "signal_flow":
+                moved = arrange_signal_flow(page, session.catalog)
+                result = {**idle, "unstacked": moved}
             else:
                 moved = 0
                 if name in ("rung_gaps", "both_gaps"):

@@ -19,6 +19,7 @@ from panelcad.core.route import (
     _pin_exit_ok,
     _seg_kind,
     _snap_clear_z_midpoint,
+    _strip_interior_collinear,
     component_aabb,
     present_route,
     expand_rect,
@@ -1031,6 +1032,7 @@ def route_wire(
     project: Project | None = None,
     lanes: list[Rect] | None = None,
     foreign_paths: list[list[Point]] | None = None,
+    same_paths: list[list[Point]] | None = None,
 ) -> list[Point]:
     ax, ay, a_side, bx, by, b_side = wire_ends(sheet, catalog, wire, project)
     # A stored diagonal (the old midpoint fallback) is not a route.
@@ -1068,9 +1070,10 @@ def route_wire(
             naive = manhattan_route(ax, ay, a_side, bx, by, b_side, stub=cand_stub)
             if not (io_walls and path_hits_obstacles(naive, io_walls, skip_ends=True)):
                 if not (lanes and runs_along_lanes(naive, lanes)):
-                    return _snap_clear_z_midpoint(
+                    snapped = _snap_clear_z_midpoint(
                         naive, a_side, b_side, io_walls, list(lanes or []), foreign_paths, bounds
                     )
+                    return _strip_interior_collinear(snapped, a_side, b_side, io_walls)
         io_stub = 2.0 if min_clear < 4.5 else (5.0 if min_clear < 10.0 else STUB)
         plain = route_orthogonal(
             ax,
@@ -1083,6 +1086,7 @@ def route_wire(
             bounds=bounds,
             stub=io_stub,
             foreign_paths=foreign_paths,
+            same_paths=same_paths,
         )
         if lanes and runs_along_lanes(plain, lanes):
             return route_orthogonal(
@@ -1097,6 +1101,7 @@ def route_wire(
                 stub=io_stub,
                 lanes=lanes,
                 foreign_paths=foreign_paths,
+                same_paths=same_paths,
             )
         return plain
     from panelcad.core.ladder import is_iec_column_sheet, is_ladder_sheet, ladder_route
@@ -1273,10 +1278,17 @@ def _straight_routes(
             for path, prior_key in zip(prior, prior_keys)
             if prior_key != key
         ]
+        same_net = (
+            [path for path, prior_key in zip(prior, prior_keys) if prior_key == key]
+            if hand_io
+            else None
+        )
         if wire.id in terminal_planned:
             pts = terminal_planned[wire.id]
         else:
-            pts = route_wire(sheet, catalog, wire, project=project, foreign_paths=foreign)
+            pts = route_wire(
+                sheet, catalog, wire, project=project, foreign_paths=foreign, same_paths=same_net
+            )
         manual = False
         if wire.points and len(pts) >= 2 and _orthogonal(pts):
             manual = True
@@ -1288,24 +1300,18 @@ def _straight_routes(
             pass
         if hand_io and not manual and foreign and _io_route_clashes(pts, foreign):
             pts = _io_shift_mid(pts, foreign)
-        if hand_io and not manual and prior and (
-            (bool(foreign) and _io_route_clashes(pts, foreign))
-            or (len(pts) > 6 and needs_separation(pts, prior))
-        ):
-            pulled = pull_path(pts, prior, io_walls, keys=prior_keys, own=key)
+        if hand_io and not manual and foreign and _io_route_clashes(pts, foreign):
+            pulled = pull_path(pts, foreign, io_walls, keys=[""] * len(foreign), own=key)
             if _cuts_symbol(pulled, io_symbols) and not _cuts_symbol(pts, io_symbols):
                 pulled = pts
-            if (bool(foreign) and _io_route_clashes(pulled, foreign)) or (
-                len(pulled) > 6 and needs_separation(pulled, prior)
-            ):
-                corridors = _lane_corridors(prior)
+            if _io_route_clashes(pulled, foreign):
+                corridors = _lane_corridors(foreign)
                 repaired = route_wire(
                     sheet, catalog, wire, project=project, lanes=corridors, foreign_paths=foreign
                 )
                 if (
                     not _cuts_symbol(repaired, io_symbols)
-                    and not (bool(foreign) and _io_route_clashes(repaired, foreign))
-                    and not needs_separation(repaired, prior)
+                    and not _io_route_clashes(repaired, foreign)
                 ):
                     pts = repaired
                 else:
@@ -1621,14 +1627,15 @@ def _io_shift_mid(points: list[Point], others: list[list[Point]]) -> list[Point]
     ends and stubs stay on their pins. No clear slot keeps the route as it was.
     """
 
-    if len(points) != 6:
+    clean = _clean_ortho_points(points)
+    if len(clean) != 4:
         return points
-    a, sa, m1, m2, eb, b = points
-    vertical = abs(m1.x - m2.x) <= 0.01 and abs(sa.y - m1.y) <= 0.01
-    horizontal = abs(m1.y - m2.y) <= 0.01 and abs(sa.x - m1.x) <= 0.01
+    a, m1, m2, b = clean
+    vertical = abs(m1.x - m2.x) <= 0.01 and abs(a.y - m1.y) <= 0.01 and abs(m2.y - b.y) <= 0.01
+    horizontal = abs(m1.y - m2.y) <= 0.01 and abs(a.x - m1.x) <= 0.01 and abs(m2.x - b.x) <= 0.01
     if not (vertical or horizontal):
         return points
-    lo, hi = (min(sa.x, eb.x), max(sa.x, eb.x)) if vertical else (min(sa.y, eb.y), max(sa.y, eb.y))
+    lo, hi = (min(a.x, b.x) + 2.0, max(a.x, b.x) - 2.0) if vertical else (min(a.y, b.y) + 2.0, max(a.y, b.y) - 2.0)
     mid = m1.x if vertical else m1.y
     base = round(mid / GRID) * GRID
     for step in (2.0 * GRID, GRID):
@@ -1641,9 +1648,9 @@ def _io_shift_mid(points: list[Point], others: list[list[Point]]) -> list[Point]
                     continue
                 moved = True
                 if vertical:
-                    cand = [a, sa, Point(x=c, y=sa.y), Point(x=c, y=eb.y), eb, b]
+                    cand = [a, Point(x=c, y=a.y), Point(x=c, y=b.y), b]
                 else:
-                    cand = [a, sa, Point(x=sa.x, y=c), Point(x=eb.x, y=c), eb, b]
+                    cand = [a, Point(x=a.x, y=c), Point(x=b.x, y=c), b]
                 if not _io_route_clashes(cand, others):
                     return cand
             if not moved:

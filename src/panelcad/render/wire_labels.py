@@ -256,6 +256,8 @@ def _ref_obstacles(
 
 def _body_obstacles(sheet: Sheet, catalog: Catalog) -> list[tuple[float, float, float, float]]:
     """Symbol rectangles. Labels in a 4 mm inter-device gap have to step outside these."""
+    from panelcad.core.route import component_aabb
+    from panelcad.render.wiring import _symbol_size
 
     boxes: list[tuple[float, float, float, float]] = []
     for comp in sheet.components:
@@ -267,12 +269,15 @@ def _body_obstacles(sheet: Sheet, catalog: Catalog) -> list[tuple[float, float, 
         if cat.startswith("connection."):
             continue
         scale = comp.visual_scale()
+        w, h = _symbol_size(sheet, catalog, comp, device)
         boxes.append(
-            (
+            component_aabb(
                 comp.x,
                 comp.y,
-                comp.x + float(device.schematic_width) * scale,
-                comp.y + float(device.schematic_height) * scale,
+                float(w) * scale,
+                float(h) * scale,
+                int(comp.rotation or 0),
+                bool(comp.mirror),
             )
         )
     return boxes
@@ -2470,12 +2475,19 @@ def device_outline_boxes(
     """World boxes of the drawn symbol outlines (rect primitives), not the lead span."""
 
     from panelcad.core.geometry import rotate_point
+    from panelcad.core.layout import is_generated_io_sheet, is_io_sheet
+    from panelcad.render.io_ladder import io_card_size, is_io_module
 
+    hand_io = is_io_sheet(sheet) and not is_generated_io_sheet(sheet)
     boxes: list[tuple[float, float, float, float]] = []
     for comp in sheet.components:
         try:
             device = catalog.get(comp.library_id)
         except KeyError:
+            continue
+        if hand_io and is_io_module(device):
+            cw, ch = io_card_size(device, comp)
+            boxes.append((comp.x, comp.y, comp.x + cw, comp.y + ch))
             continue
         scale = float(comp.visual_scale() or 1.0)
         rotation = int(comp.rotation or 0)
@@ -2506,6 +2518,7 @@ def _schematic_bodies(sheet: Sheet, catalog: Catalog) -> list[tuple[float, float
     """Placement rectangles. The center of a number must not sit inside one."""
 
     from panelcad.core.route import component_aabb
+    from panelcad.render.wiring import _symbol_size
 
     boxes: list[tuple[float, float, float, float]] = []
     for comp in sheet.components:
@@ -2516,12 +2529,13 @@ def _schematic_bodies(sheet: Sheet, catalog: Catalog) -> list[tuple[float, float
         if (device.category or "").lower().startswith("connection."):
             continue
         scale = float(comp.visual_scale() or 1.0)
+        w, h = _symbol_size(sheet, catalog, comp, device)
         boxes.append(
             component_aabb(
                 comp.x,
                 comp.y,
-                float(device.schematic_width) * scale,
-                float(device.schematic_height) * scale,
+                float(w) * scale,
+                float(h) * scale,
                 int(comp.rotation or 0),
                 bool(comp.mirror),
             )
