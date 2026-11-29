@@ -1599,15 +1599,6 @@ def _tag_floor(comp: Component, device: Any) -> float:
     return max(body, float(box[3]) + _GAP)
 
 
-def _pin_y(comp: Component, device: Any) -> float:
-    from panelcad.core.pin_geometry import pin_world
-
-    pin = _pin_named(device, "", "left")
-    if pin is None:
-        return float(comp.y) + float(device.schematic_height) / 2.0
-    return pin_world(comp, pin)[1]
-
-
 def _prev_bottom(by_id, devices, refs: set[str]) -> float:
     if not refs:
         return 36.0

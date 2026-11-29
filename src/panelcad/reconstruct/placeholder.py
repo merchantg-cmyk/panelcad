@@ -11,8 +11,7 @@ from panelcad.library.panel import (
     register_layout_ready_extra,
     require_explicit_envelope,
 )
-from panelcad.reconstruct.geometry import mm_per_px, photo_to_mm
-from panelcad.reconstruct.models import ObservedItem, SCALE_ERROR_TOLERANCE_MM
+from panelcad.reconstruct.models import ObservedItem
 
 NEEDS_INFO_LIBRARY_ID = "reconstruct.needs_info"
 # Drawing-only mark. Never stored as a tech-entered millimetre.

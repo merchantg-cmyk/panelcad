@@ -19,13 +19,13 @@ from PIL import Image, ImageDraw
 
 from panelcad.examples.dol import build_dol
 from panelcad.importer.accuracy import score_projects, score_sheet_pair
-from panelcad.importer.extract import normalize_submission, slice_facts
+from panelcad.importer.extract import normalize_submission
 from panelcad.importer.imageutil import _bottom_ink, auto_rotate, degrade_scan, deskew
 from panelcad.importer.ingest import rasterize_pdf
 from panelcad.importer.parts import match_rows
 from panelcad.importer.pipeline import ImportJob
 from panelcad.importer.stitch import stitch_pages
-from panelcad.importer.tile import draw_tile_overlay, merge_extractions, tile_page
+from panelcad.importer.tile import draw_tile_overlay, merge_extractions
 from panelcad.importer.vision import probe_model
 from panelcad.library.parts import default_parts_catalog
 

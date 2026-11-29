@@ -11,9 +11,8 @@ from panelcad.library.panel import (
     ENVELOPE_CONFIRMED_KEY,
     MEASURED_ENVELOPE_LIBRARY_ID,
     _finite_num,
-    is_layout_ready,
 )
-from panelcad.reconstruct.geometry import metric_scale, mm_per_px, photo_to_mm, rectified_size, region_top_left_mm
+from panelcad.reconstruct.geometry import metric_scale, mm_per_px, photo_to_mm, region_top_left_mm
 from panelcad.reconstruct.models import ObservedItem, Reconstruction, item_is_layout_ready
 
 _MEASURED_DESC = re.compile(

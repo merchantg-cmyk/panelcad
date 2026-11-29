@@ -8,7 +8,7 @@ from typing import Any
 
 import yaml
 
-from panelcad.reconstruct.models import PHOTO_EXTS, Photo, PrintSource, Reconstruction
+from panelcad.reconstruct.models import PHOTO_EXTS, Reconstruction
 
 PHOTO_DIR = "photos"
 PRINT_DIR = "prints"

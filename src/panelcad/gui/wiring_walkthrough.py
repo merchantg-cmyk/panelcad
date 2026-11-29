@@ -23,7 +23,6 @@ from PySide6.QtWidgets import (
 
 from panelcad.api.session import Session
 from panelcad.core.panel_wiring import (
-    WireByWireSchedule,
     add_wire_by_wire_sheet,
     build_wire_by_wire_schedule,
     export_wire_by_wire_csv,

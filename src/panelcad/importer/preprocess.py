@@ -500,62 +500,6 @@ def normalize_camera_dpi(
     return (eff_x, eff_y), source_dpi, True
 
 
-def prepare_scan(
-    image: Image.Image,
-    *,
-    rectify: bool = True,
-    normalize_lighting: bool = False,
-) -> PreparedScan:
-    from .imageutil import auto_rotate, deskew
-
-    raw_dpi = image.info.get("dpi")
-    dpi_tuple: tuple[float, float] | None = None
-    if isinstance(raw_dpi, tuple) and len(raw_dpi) == 2:
-        try:
-            dpi_tuple = (float(raw_dpi[0]), float(raw_dpi[1]))
-        except (TypeError, ValueError):
-            dpi_tuple = None
-
-    turned, quarter_turns = auto_rotate(image)
-    work_img = turned
-    quad_list: list[tuple[float, float]] | None = None
-    homography: list[list[float]] | None = None
-    rectified = False
-
-    if rectify:
-        rect_img, quad_list, homography, rectified = rectify_perspective(turned)
-        if rectified:
-            work_img = rect_img
-
-    # Always run fine Hough/row-variance deskew: either as the primary fallback when
-    # no 4-corner perspective quad was present, or to remove any tiny residual tilt.
-    fixed_img, skew_deg = deskew(work_img)
-
-    illum_applied = False
-    if normalize_lighting:
-        rgb = np.asarray(fixed_img.convert("RGB"), dtype=np.uint8)
-        gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
-        norm_gray, illum_applied = normalize_illumination(gray)
-        if illum_applied:
-            fixed_img = Image.fromarray(cv2.cvtColor(norm_gray, cv2.COLOR_GRAY2RGB))
-
-    eff_dpi, src_dpi, _ = normalize_camera_dpi(fixed_img.width, fixed_img.height, dpi_tuple)
-    if eff_dpi is not None:
-        fixed_img.info["dpi"] = eff_dpi
-
-    return PreparedScan(
-        image=fixed_img,
-        quarter_turns=quarter_turns,
-        deskew_deg=round(float(skew_deg), 2),
-        rectified=rectified,
-        perspective_quad=quad_list,
-        homography=homography,
-        illumination_normalized=illum_applied,
-        effective_dpi=eff_dpi,
-        source_dpi=src_dpi,
-    )
-
-
 @lru_cache(maxsize=16)
 def _probe_char_templates(font_px: int, bold: bool = False) -> dict[str, np.ndarray]:
     if bold:

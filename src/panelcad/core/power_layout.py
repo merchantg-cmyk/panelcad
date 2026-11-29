@@ -73,17 +73,6 @@ def has_rotated_phase_stacks(sheet: Sheet, catalog: Catalog) -> bool:
     return False
 
 
-def tidy_schematic_sheet(sheet: Sheet, catalog: Catalog) -> dict[str, int]:
-    """Apply power-column rules, then separate any bodies that still intersect."""
-
-    from panelcad.core.ladder import is_ladder_sheet
-
-    powered = layout_power_sheet(sheet, catalog)
-    separated = separate_symbol_overlaps(sheet, catalog, rung=not powered and is_ladder_sheet(sheet))
-    _drop_routes(sheet)
-    return {"power": powered, "separated": separated}
-
-
 def layout_power_sheet(sheet: Sheet, catalog: Catalog) -> int:
     """Place phase chains, terminal strips, and transformer fuses. 0 if this is not a power sheet."""
 
