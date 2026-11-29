@@ -604,6 +604,24 @@ class ComponentItem(QGraphicsItem):
             rect = rect.united(QRectF(x - span, y - span, span * 2.0, span * 2.0))
         return rect
 
+    def shape(self) -> QPainterPath:
+        """Hit-test the symbol body and tag without the 28 mm paint-margin halo."""
+        path = QPainterPath()
+        path.setFillRule(Qt.FillRule.WindingFill)
+        path.addRect(QRectF(-2.0, -14.0, self._w + 4.0, self._h + 18.0))
+        if self._tag_layout is not None:
+            x, y, align, size = self._tag_layout
+            tag_w = max(8.0, size * 4.5)
+            tag_h = max(4.0, size * 2.0)
+            if align == "end":
+                tx = x - tag_w
+            elif align == "middle":
+                tx = x - tag_w * 0.5
+            else:
+                tx = x
+            path.addRect(QRectF(tx - 1.0, y - tag_h, tag_w + 2.0, tag_h + 2.0))
+        return path
+
     def apply_scale(self, scale: float) -> None:
         """Update the on-screen symbol only. Routes stay until ``commit_scale``.
 

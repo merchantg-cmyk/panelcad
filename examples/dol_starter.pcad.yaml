@@ -43,7 +43,7 @@ sheets:
     properties: {}
   - id: K1
     library_id: iec.contactors.ac3_9a
-    x: 37.5
+    x: 38.0
     y: 79.5
     rotation: 0
     mirror: false
@@ -57,7 +57,7 @@ sheets:
     properties: {}
   - id: M1
     library_id: iec.loads.motor_3ph
-    x: 42.5
+    x: 40.0
     y: 207.0
     rotation: 0
     mirror: false
@@ -118,43 +118,43 @@ sheets:
   components:
   - id: G1
     library_id: iec.power.psu_24v_5a
-    x: 40.0
-    y: 25.0
+    x: 27.5
+    y: 81.0
     rotation: 0
     mirror: false
     properties: {}
   - id: S0
     library_id: iec.operators.estop
-    x: 120.0
-    y: 30.0
+    x: 92.5
+    y: 71.0
     rotation: 0
     mirror: false
     properties: {}
   - id: S2
     library_id: iec.operators.pb_nc
-    x: 160.0
-    y: 30.0
+    x: 135.0
+    y: 73.0
     rotation: 0
     mirror: false
     properties: {}
   - id: S1
     library_id: iec.operators.pb_no
-    x: 200.0
-    y: 30.0
+    x: 135.0
+    y: 120.0
     rotation: 0
     mirror: false
     properties: {}
   - id: H1
     library_id: iec.operators.pilot_light
-    x: 250.0
-    y: 30.0
+    x: 280.0
+    y: 93.0
     rotation: 0
     mirror: false
     properties: {}
   - id: A1
     library_id: iec.plc.compact_16dio
-    x: 120.0
-    y: 100.0
+    x: 175.0
+    y: 65.0
     rotation: 0
     mirror: false
     properties:
@@ -162,7 +162,7 @@ sheets:
       address: 192.168.1.10
   - id: P1
     library_id: iec.hmi.panel_7in
-    x: 250.0
+    x: 320.0
     y: 110.0
     rotation: 0
     mirror: false
@@ -171,8 +171,8 @@ sheets:
       address: 192.168.1.11
   - id: H2
     library_id: iec.operators.pilot_light
-    x: 295.0
-    y: 30.0
+    x: 320.0
+    y: 65.0
     rotation: 0
     mirror: false
     properties: {}
@@ -222,8 +222,8 @@ sheets:
   components:
   - id: A2
     library_id: adc.click.c2_03cpu
-    x: 150.0
-    y: 36.0
+    x: 102.5
+    y: 45.0
     rotation: 0
     mirror: false
     properties:
@@ -233,31 +233,31 @@ sheets:
       station: '1'
   - id: U1
     library_id: adc.durapulse.gs21_20p5
-    x: 296.0
-    y: 76.0
+    x: 340.5
+    y: 57.0
     rotation: 0
-    mirror: false
+    mirror: true
     properties:
       node: '2'
       station: '2'
   - id: K2
     library_id: iec.relays.k_4co_24vdc
-    x: 236.0
-    y: 36.0
+    x: 202.5
+    y: 57.0
     rotation: 0
     mirror: false
     properties: {}
   - id: S4
     library_id: iec.operators.estop
-    x: 36.0
-    y: 56.0
+    x: 42.5
+    y: 49.0
     rotation: 0
     mirror: false
     properties: {}
   - id: H3
     library_id: iec.operators.pilot_light
-    x: 36.0
-    y: 28.0
+    x: 202.5
+    y: 127.5
     rotation: 0
     mirror: false
     properties: {}

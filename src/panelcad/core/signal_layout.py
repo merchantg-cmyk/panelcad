@@ -721,6 +721,53 @@ def _arrange_layered_sheet(
     return moved
 
 
+def align_phase_pins_x(sheet: Sheet, catalog: Catalog) -> int:
+    """Align X positions of vertically stacked multi-pole phase devices without rescaling.
+
+    Preserves each symbol's Y and scale=1.0 while eliminating horizontal phase-pin
+    doglegs (e.g. 0.5 mm or 2.5 mm offsets between breaker, contactor, overload, motor).
+    """
+    from panelcad.core.power_layout import _chains, _is_phase_stack, _order_chain
+
+    if sheet.kind != "schematic":
+        return 0
+    devices: dict[str, Device] = {}
+    for comp in sheet.components:
+        try:
+            devices[comp.id] = catalog.get(comp.library_id)
+        except KeyError:
+            continue
+    stacks = [c for c in sheet.components if c.id in devices and _is_phase_stack(devices[c.id], c)]
+    if len(stacks) < 2:
+        return 0
+    chains = _chains(sheet, stacks, devices)
+    moved = 0
+    for group in chains:
+        ordered = _order_chain(group, sheet, devices)
+        if len(ordered) < 2:
+            continue
+        top_comp = ordered[0]
+        top_dev = devices[top_comp.id]
+        top_bots = sorted((p for p in top_dev.pins if p.side == "bottom"), key=lambda p: p.x)
+        if not top_bots:
+            continue
+        ref_x = top_comp.x + float(top_bots[0].x) * top_comp.visual_scale()
+        for comp in ordered[1:]:
+            dev = devices[comp.id]
+            tops = sorted((p for p in dev.pins if p.side == "top"), key=lambda p: p.x)
+            if not tops:
+                continue
+            cur_x = comp.x + float(tops[0].x) * comp.visual_scale()
+            dx = ref_x - cur_x
+            if abs(dx) > 0.05:
+                comp.x = round(comp.x + dx, 3)
+                moved += 1
+    if moved:
+        for w in sheet.wires:
+            w.points = []
+    return moved
+
+
 def arrange_signal_flow(sheet: Sheet, catalog: Catalog) -> int:
     """Arrange a PLC/controller schematic sheet in left-to-right pin-aligned signal flow."""
     if not is_signal_flow_sheet(sheet, catalog):
