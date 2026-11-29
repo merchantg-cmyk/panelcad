@@ -972,6 +972,26 @@ def _ocr_word(
     return str(image_to_string(bigger, config=config) or "").strip()
 
 
+def _is_digit_confused_wire(token: str) -> bool:
+    """True when an alphanumeric OCR token looks like a digit-confused wire number.
+
+    A single leading O/I before digits (O06, O12, I05), a trailing O after
+    digits (11O -> 110), or a single digit-confusable letter before a
+    leading-zero tail (S02, B01, G05, Z04) is a misread wire number, while real
+    device tags (OL1, S1, S2, S10, G1, B1, L1, M1) stay tags.
+    """
+
+    if not token or "-" in token or not (2 <= len(token) <= 4):
+        return False
+    if re.fullmatch(r"[OI]\d{1,3}", token):
+        return True
+    if re.fullmatch(r"\d{1,3}O", token):
+        return True
+    if re.fullmatch(r"[OISBZG]0\d{1,2}", token):
+        return True
+    return False
+
+
 def _fix_token(raw: str, *, catalog: Any = None) -> str:
     """Turn an OCR token into a tag or wire number. A letter read as a digit stays a letter.
 
@@ -983,7 +1003,7 @@ def _fix_token(raw: str, *, catalog: Any = None) -> str:
         return ""
     hyphenated = re.sub(r"[^A-Za-z0-9\-]", "", raw or "").upper()
     if (
-        is_device_tag(hyphenated, catalog)
+        (is_device_tag(hyphenated, catalog) and not _is_digit_confused_wire(hyphenated))
         or LEAD_WIRE_RE.match(hyphenated)
         or BUS_WIRE_RE.match(hyphenated)
         or HYPHEN_WIRE_RE.match(hyphenated)
@@ -992,7 +1012,12 @@ def _fix_token(raw: str, *, catalog: Any = None) -> str:
     text = re.sub(r"[^A-Za-z0-9]", "", raw or "").upper()
     if not text:
         return ""
-    if is_device_tag(text, catalog) or LEAD_WIRE_RE.match(text) or BUS_WIRE_RE.match(text) or text in CONVENTIONAL_WIRES:
+    if (
+        (is_device_tag(text, catalog) and not _is_digit_confused_wire(text))
+        or LEAD_WIRE_RE.match(text)
+        or BUS_WIRE_RE.match(text)
+        or text in CONVENTIONAL_WIRES
+    ):
         return text
     options: list[str] = []
     if all(char.isdigit() or char in "OILSBZG" for char in text):

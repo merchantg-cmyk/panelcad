@@ -562,13 +562,16 @@ def draw_device(
             rx, ry, align, size = layout
             painter.text(rx, ry, shown, size, align=align)
     elif is_aux_library(component.library_id) or component.properties.get("tag_below"):
-        tag_layout = (
-            component.x + device.schematic_width * s * 0.5,
-            component.y + device.schematic_height * s + 3.2 * s,
-            "middle",
-            2.6,
-        )
-        painter.text(tag_layout[0], tag_layout[1], shown, tag_layout[3], align="middle")
+        if tag_at is not None and tag_at[1] < component.y + device.schematic_height * s * 0.5:
+            tag_layout = tag_at
+        else:
+            tag_layout = (
+                component.x + device.schematic_width * s * 0.5,
+                component.y + device.schematic_height * s + 3.2 * s,
+                "middle",
+                2.6,
+            )
+        painter.text(tag_layout[0], tag_layout[1], shown, tag_layout[3], align=tag_layout[2])
     else:
         tag_layout = tag_at if tag_at is not None else device_ref_layout(device, component, ref_align=ref_align)
         if tag_layout is not None:
