@@ -1427,7 +1427,7 @@ def _path_cost_bounded(
 ) -> float:
     cost = _path_cost(points)
     if foreign_paths:
-        cost += _count_crossings(points, foreign_paths, same_paths) * 65.0
+        cost += _count_crossings(points, foreign_paths, same_paths) * 120.0
         if needs_separation(points, foreign_paths):
             cost += 500.0
     if obstacles:
@@ -1997,7 +1997,7 @@ def _astar(
     end_off_perp = (
         abs(egy - ey) > 1e-6 if b_side in ("left", "right") else abs(egx - ex) > 1e-6
     )
-    cross_cost = 16.0
+    cross_cost = 24.0
     parallel_cost = 10.0
     has_foreign = bool(foreign_paths)
     heap: list[tuple[float, float, int, int, int | None]] = [

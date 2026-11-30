@@ -126,7 +126,7 @@ def _pin_local_offset(
 ) -> tuple[float, float, str] | None:
     """Return (dx_from_box_left, dy_from_box_top, world_side) for a pin."""
     from panelcad.render.io_ladder import CARD_W, io_pin_layout, is_io_module
-    from panelcad.render.sheet import resolve_pin
+    from panelcad.core.pin_geometry import resolve_pin
 
     dev = catalog.get(comp.library_id)
     s = comp.visual_scale() if scale_override is None else scale_override
@@ -164,7 +164,7 @@ def _pin_local_offset(
 
 
 def _pin_def(device: Device, comp: Component, pin_id: str) -> PinDef | None:
-    from panelcad.render.sheet import resolve_pin
+    from panelcad.core.pin_geometry import resolve_pin
 
     try:
         return resolve_pin(device, comp, pin_id)
@@ -732,6 +732,11 @@ def _arrange_layered_sheet(
     # Measure column widths for wired rung columns.
     col_w = {L: max(sizes[cid][0] for cid in cols[L]) for L in col_order}
 
+    # Partition ancillary devices on top-band PSU sheets into narrow spares that can sit
+    # right of the 0V return rail vs wide spares (e.g. HMIs) parked in a lower spare row.
+    narrow_anc = [cid for cid in ancillary if sizes[cid][0] <= 36.0] if top_band_psu else []
+    wide_anc = [cid for cid in ancillary if sizes[cid][0] > 36.0] if top_band_psu else []
+
     if is_io:
         from panelcad.render.io_ladder import LEFT_X, TOP_Y, io_bus_xs
 
@@ -743,9 +748,16 @@ def _arrange_layered_sheet(
         psu_left = _snap_grid(wx + 12.5)
         psu_w_max = max(sizes[cid][0] for cid in psu_ids)
         # Reserve clean left vertical supply-rail gutter right of PSU.
-        rail_gutter = 32.5 if anchor_stacked_pwr else 20.0
+        rail_gutter = 32.5 if anchor_stacked_pwr else (17.5 if narrow_anc else 20.0)
         x_lo = _snap_up(psu_left + psu_w_max + rail_gutter)
         x_hi = wx + ww - 22.5  # Reserve room on right for vertical 0V return rail.
+        if narrow_anc:
+            narrow_w = max(sizes[cid][0] for cid in narrow_anc)
+            # Reserve right-of-rail spare column when wired columns still fit comfortably.
+            reserved_x_hi = math.floor((wx + ww - 6.0 - narrow_w - 15.0) / GRID) * GRID
+            wired_min_w = sum(col_w[L] for L in col_order) + 15.0 * max(0, len(col_order) - 1)
+            if reserved_x_hi - x_lo >= wired_min_w:
+                x_hi = min(x_hi, reserved_x_hi)
         y_top_min = wy + 60.0
     else:
         x_lo = wx + 10.0
@@ -771,12 +783,17 @@ def _arrange_layered_sheet(
     if len(col_order) > 1:
         if top_band_psu:
             base_cap = 20.0
-            extra_pre = max(0.0, anchor_pre_gutter - base_cap)
-            if total_body_w + base_cap * n_gaps + extra_pre > avail_w:
-                anchor_pre_gutter = min(anchor_pre_gutter, 20.0)
-                extra_pre = max(0.0, anchor_pre_gutter - 15.0)
-            raw_gutter = (avail_w - total_body_w - extra_pre) / float(n_gaps)
+            extra_pre = max(0.0, anchor_pre_gutter - 15.0)
+            raw_gutter = (avail_w - total_body_w - max(0.0, anchor_pre_gutter - base_cap)) / float(n_gaps)
             gutter = max(12.5, min(base_cap, math.floor(raw_gutter / GRID) * GRID))
+            # Re-solve gutter cleanly when anchor_pre_gutter > gutter.
+            if total_body_w + gutter * n_gaps + max(0.0, anchor_pre_gutter - gutter) > avail_w:
+                rem = avail_w - total_body_w - anchor_pre_gutter
+                if n_gaps > 1 and rem >= 15.0 * (n_gaps - 1):
+                    gutter = max(15.0, min(base_cap, math.floor((rem / float(n_gaps - 1)) / GRID) * GRID))
+                else:
+                    anchor_pre_gutter = min(anchor_pre_gutter, 20.0)
+                    gutter = max(12.5, math.floor(((avail_w - total_body_w - max(0.0, anchor_pre_gutter - 15.0)) / float(n_gaps)) / GRID) * GRID)
         else:
             extra_pre = max(0.0, anchor_pre_gutter - 15.0)
             raw_gutter = (avail_w - total_body_w - extra_pre) / float(n_gaps)
@@ -1014,9 +1031,9 @@ def _arrange_layered_sheet(
             )
             ret_x_est = _snap_up(wired_right + 5.0)
             max_anc_w = max(sizes[cid][0] for cid in anc_ordered)
-            right_col_x = _snap_up(ret_x_est + 12.5)
+            right_col_x = _snap_up(ret_x_est + 10.0)
             # If all ancillary devices fit right of the 0V return rail, park them in a neat right column.
-            if right_col_x + max_anc_w <= wx + ww - 8.0:
+            if right_col_x + max_anc_w <= wx + ww - 6.0:
                 anchor_top = min((comp_by_id[cid].y for cid in anchor_col), default=y_top_min)
                 cur_y = _snap_grid(anchor_top)
                 for cid in anc_ordered:
@@ -1025,22 +1042,34 @@ def _arrange_layered_sheet(
                     comp.y = cur_y
                     cur_y = _snap_grid(comp.y + sizes[cid][1] + 18.0)
             else:
-                # Otherwise park them in a clean horizontal spare row below the active rungs,
-                # inside the working width and clear of both rails and the title block.
+                # Park wide ancillary devices in a clean spare row below active rungs
+                # (clear of both rails and the title block), and narrow spares right of
+                # the 0V return rail when they fit inside the working width.
                 row_y = _snap_up(wired_bot + 17.5)
                 row_h = max(sizes[cid][1] for cid in anc_ordered)
                 if row_y + row_h > y_bot_max:
                     row_y = max(_snap_up(wired_bot + 12.5), _snap_grid(y_bot_max - row_h))
-                # Order widest left, narrowest right, aligned cleanly up to ret_x_est - 5.0.
-                row_items = sorted(anc_ordered, key=lambda cid: (-sizes[cid][0], cid))
+                narrow_fit = [
+                    cid for cid in anc_ordered if cid in narrow_anc and right_col_x + sizes[cid][0] <= wx + ww - 4.0
+                ]
+                row_items = [cid for cid in anc_ordered if cid not in narrow_fit]
+                row_items.sort(key=lambda cid: (-sizes[cid][0], cid))
                 row_gap = 15.0
-                row_total_w = sum(sizes[cid][0] for cid in row_items) + row_gap * max(0, len(row_items) - 1)
-                rx = _snap_grid(max(x_lo, ret_x_est - 5.0 - row_total_w))
-                for cid in row_items:
+                if row_items:
+                    anchor_left = min((col_left[L] for L in col_order if L == 0), default=x_lo)
+                    row_total_w = sum(sizes[cid][0] for cid in row_items) + row_gap * max(0, len(row_items) - 1)
+                    rx = _snap_grid(min(anchor_left, max(x_lo, ret_x_est - 5.0 - row_total_w)))
+                    for cid in row_items:
+                        comp = comp_by_id[cid]
+                        _set_box_left(comp, rx, sizes[cid][0])
+                        comp.y = row_y
+                        rx = _snap_grid(rx + sizes[cid][0] + row_gap)
+                cur_ry = row_y
+                for cid in narrow_fit:
                     comp = comp_by_id[cid]
-                    _set_box_left(comp, rx, sizes[cid][0])
-                    comp.y = row_y
-                    rx = _snap_grid(rx + sizes[cid][0] + row_gap)
+                    _set_box_left(comp, right_col_x, sizes[cid][0])
+                    comp.y = cur_ry
+                    cur_ry = _snap_grid(comp.y + sizes[cid][1] + 15.0)
 
     # Whole-diagram vertical shift so tags & top/bottom bus corridors fit inside [wy, ty].
     all_placed = [comp_by_id[cid] for cid in comp_by_id if cid in layers or cid in ancillary]
