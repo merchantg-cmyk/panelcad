@@ -41,6 +41,38 @@ def _snap_grid(val: float, step: float = GRID) -> float:
     return round(val / step) * step
 
 
+def _snap_up(val: float, step: float = GRID) -> float:
+    return math.ceil((val - 1e-9) / step) * step
+
+
+def _is_inline_contact(device: Device) -> bool:
+    """Narrow horizontal operator/contact switch suitable for inline rung alignment."""
+    if _is_power_source(device) or _is_controller_anchor(device):
+        return False
+    cat = (device.category or "").lower()
+    lib = (device.library_id or "").lower()
+    if not (
+        cat.startswith(
+            (
+                "operator.pushbutton",
+                "operator.switch",
+                "operator.estop",
+                "operator.selector",
+                "operator.limit",
+                "operator.button",
+            )
+        )
+        or "contact" in cat
+        or any(tok in lib for tok in ("pb_nc", "pb_no", "estop", "selector", "limit", "aux_no", "aux_nc"))
+    ):
+        return False
+    if float(device.schematic_width) > 36.0:
+        return False
+    has_l = any(p.side == "left" for p in device.pins)
+    has_r = any(p.side == "right" for p in device.pins)
+    return has_l and has_r
+
+
 def _is_power_source(device: Device) -> bool:
     cat = (device.category or "").lower()
     return cat.startswith("power.supply") or cat.startswith("power.transformer")
@@ -534,24 +566,171 @@ def _arrange_layered_sheet(
     all_sig = [*directed, *undirected, *psu_feeds]
     _orient_signal_mirrors(sheet, catalog, comp_by_id, dev_by_id, anchor_ids, layers, all_sig)
 
-    # Group wired components by layer column.
-    col_order = sorted(set(layers.values()))
-    cols: dict[int, list[str]] = {L: [] for L in col_order}
-    for cid, L in layers.items():
-        cols[L].append(cid)
-    anc_layer = (max(col_order) + 1) if col_order else 1
-    if ancillary:
-        col_order.append(anc_layer)
-        cols[anc_layer] = list(ancillary)
-
-    # Measure column widths and heights.
+    # Measure sizes after orientation/scale.
     sizes: dict[str, tuple[float, float]] = {
         cid: _comp_size(sheet, catalog, comp) for cid, comp in comp_by_id.items()
     }
-    col_w = {L: max(sizes[cid][0] for cid in cols[L]) for L in col_order}
 
     wx, wy, ww, wh = working_rect(sheet)
     _tx, ty, _tw, _th = title_block_rect(sheet)
+
+    # ------------------------------------------------------------------
+    # General inline rung alignment for closely-spaced input contacts:
+    # When multiple horizontal operator contacts (e.g. STOP + START) feed
+    # closely-spaced PLC inputs on the same anchor (pin pitch < symbol height),
+    # stacking them vertically in layer -1 shoves the second switch way down
+    # into a separate lower row off its rung. Instead, expand them inline on
+    # the SAME horizontal rung in standard ladder order (E-Stop -> STOP -> START).
+    # ------------------------------------------------------------------
+    inline_group: set[str] = set()
+    inline_anchor_target: tuple[str, str] | None = None
+    if not is_io:
+        from panelcad.core.cleanup import _rung_rank
+
+        in_adj_sig: dict[str, list[str]] = {}
+        anchor_pin_for: dict[str, tuple[str, str, float]] = {}
+        for src, _sp, dst, dp, _net in directed:
+            in_adj_sig.setdefault(dst, []).append(src)
+            if dst in anchor_ids and src not in anchor_ids:
+                off = _pin_local_offset(sheet, catalog, comp_by_id[dst], dp)
+                if off is not None:
+                    anchor_pin_for[src] = (dst, dp, off[1])
+
+        layer_m1 = [cid for cid, lv in layers.items() if lv == -1]
+        contacts_m1 = [
+            cid
+            for cid in layer_m1
+            if _is_inline_contact(dev_by_id[cid]) and cid in anchor_pin_for
+        ]
+        # Group by the anchor they feed.
+        by_anchor: dict[str, list[str]] = {}
+        for cid in contacts_m1:
+            by_anchor.setdefault(anchor_pin_for[cid][0], []).append(cid)
+        for aid, c_list in sorted(by_anchor.items()):
+            if len(c_list) < 2:
+                continue
+            pin_ys = [anchor_pin_for[c][2] for c in c_list]
+            min_h = min(sizes[c][1] for c in c_list)
+            if max(pin_ys) - min(pin_ys) >= min_h + 4.0:
+                continue
+            # Check horizontal width budget before expanding inline.
+            extra_w = sum(sizes[c][0] for c in c_list[1:]) + 15.0 * (len(c_list) - 1)
+            cur_cols_w = sum(
+                max(sizes[cid][0] for cid, lv in layers.items() if lv == L)
+                for L in set(layers.values())
+            )
+            if cur_cols_w + extra_w + 15.0 * len(set(layers.values())) > (ww - 24.0):
+                continue
+
+            # Order left-to-right: standard contact rank (E-Stop/STOP NC < START NO),
+            # chained contacts left of leaf contacts, then top-to-bottom anchor pin.
+            def _has_non_psu_upstream(cid: str) -> bool:
+                return any(
+                    not _is_power_source(dev_by_id[u]) for u in in_adj_sig.get(cid, ()) if u in dev_by_id
+                )
+
+            ordered_c = sorted(
+                c_list,
+                key=lambda cid: (
+                    _rung_rank(dev_by_id[cid].library_id),
+                    0 if _has_non_psu_upstream(cid) else 1,
+                    anchor_pin_for[cid][2],
+                    cid,
+                ),
+            )
+            # Assign rightmost contact layer -1, next -2, etc., shifting each contact's
+            # upstream non-PSU chain by the same delta so series pairs stay adjacent.
+            n_c = len(ordered_c)
+            for idx_c, cid in enumerate(ordered_c):
+                new_layer = -(n_c - idx_c)
+                delta = new_layer - layers[cid]
+                # Collect cid and its upstream non-PSU chain.
+                chain = [cid]
+                q_up: deque[str] = deque([cid])
+                seen_up = {cid}
+                while q_up:
+                    cur = q_up.popleft()
+                    for prev in in_adj_sig.get(cur, ()):
+                        if prev in seen_up or prev in anchor_ids or prev not in layers:
+                            continue
+                        if _is_power_source(dev_by_id[prev]):
+                            continue
+                        seen_up.add(prev)
+                        chain.append(prev)
+                        q_up.append(prev)
+                for member in chain:
+                    layers[member] = layers[member] + delta
+                    inline_group.add(member)
+            # Align the inline rung onto the rightmost contact's anchor pin so it runs
+            # 0-bend straight into the PLC while earlier contacts step cleanly over it.
+            rightmost = ordered_c[-1]
+            inline_anchor_target = (anchor_pin_for[rightmost][0], anchor_pin_for[rightmost][1])
+            # Keep power supplies strictly left of the shifted input columns.
+            min_non_psu = min(
+                (lv for cid, lv in layers.items() if not _is_power_source(dev_by_id[cid])),
+                default=0,
+            )
+            for cid in list(layers):
+                if _is_power_source(dev_by_id[cid]) and layers[cid] >= min_non_psu:
+                    layers[cid] = min_non_psu - 1
+            break
+
+    # ------------------------------------------------------------------
+    # Top-band power supply detection (general):
+    # On schematic signal-flow pages with a PSU feeding a common return net
+    # (0V/COM/GND) to at least one downstream load right of the controller,
+    # seat the PSU in a top-left supply band above the control rungs so its
+    # + feeds the left vertical 24V rail and its - feeds the top 0V trunk to
+    # the right vertical 0V rail without wrapping back across the bottom.
+    # ------------------------------------------------------------------
+    psu_ids = [cid for cid in sorted(layers) if _is_power_source(dev_by_id[cid])]
+    has_right_return_load = False
+    anchor_stacked_pwr = False
+    if not is_io and psu_ids:
+        psu_set = set(psu_ids)
+        anchor_sup_ys: dict[str, list[float]] = {}
+        anchor_ret_ys: dict[str, list[float]] = {}
+        for wire in sheet.wires:
+            try:
+                a_id, a_pid = parse_pin_ref(wire.frm)
+                b_id, b_pid = parse_pin_ref(wire.to)
+            except ValueError:
+                continue
+            if a_id not in dev_by_id or b_id not in dev_by_id:
+                continue
+            net_u = str(wire.net or wire.number or "").strip().upper()
+            if net_u in _RETURN_NETS:
+                if (a_id in psu_set and layers.get(b_id, 0) > 0) or (
+                    b_id in psu_set and layers.get(a_id, 0) > 0
+                ):
+                    has_right_return_load = True
+                for aid_c, apid_c in ((a_id, a_pid), (b_id, b_pid)):
+                    if aid_c in anchor_ids:
+                        off = _pin_local_offset(sheet, catalog, comp_by_id[aid_c], apid_c)
+                        if off is not None and off[2] == "left":
+                            anchor_ret_ys.setdefault(aid_c, []).append(off[1])
+            elif net_u in _SUPPLY_NETS:
+                for aid_c, apid_c in ((a_id, a_pid), (b_id, b_pid)):
+                    if aid_c in anchor_ids:
+                        off = _pin_local_offset(sheet, catalog, comp_by_id[aid_c], apid_c)
+                        if off is not None and off[2] == "left":
+                            anchor_sup_ys.setdefault(aid_c, []).append(off[1])
+        for aid_c, s_ys in anchor_sup_ys.items():
+            r_ys = anchor_ret_ys.get(aid_c) or []
+            if any(sy < ry - 1.0 for sy in s_ys for ry in r_ys):
+                anchor_stacked_pwr = True
+
+    top_band_psu = (not is_io) and bool(psu_ids) and has_right_return_load
+
+    # Group wired components by layer column (excluding top-band PSUs from rung columns).
+    rung_layers = {cid: lv for cid, lv in layers.items() if not (top_band_psu and cid in psu_ids)}
+    col_order = sorted(set(rung_layers.values()))
+    cols: dict[int, list[str]] = {L: [] for L in col_order}
+    for cid, L in rung_layers.items():
+        cols[L].append(cid)
+
+    # Measure column widths for wired rung columns.
+    col_w = {L: max(sizes[cid][0] for cid in cols[L]) for L in col_order}
 
     if is_io:
         from panelcad.render.io_ladder import LEFT_X, TOP_Y, io_bus_xs
@@ -560,32 +739,71 @@ def _arrange_layered_sheet(
         x_lo = max(LEFT_X + 2.0, supply_x + 14.5)
         x_hi = zero_x - 16.0
         y_top_min = TOP_Y + 13.0
+    elif top_band_psu:
+        psu_left = _snap_grid(wx + 12.5)
+        psu_w_max = max(sizes[cid][0] for cid in psu_ids)
+        # Reserve clean left vertical supply-rail gutter right of PSU.
+        rail_gutter = 32.5 if anchor_stacked_pwr else 20.0
+        x_lo = _snap_up(psu_left + psu_w_max + rail_gutter)
+        x_hi = wx + ww - 22.5  # Reserve room on right for vertical 0V return rail.
+        y_top_min = wy + 60.0
     else:
         x_lo = wx + 10.0
         x_hi = wx + ww - 10.0
         y_top_min = wy + 35.0
     y_bot_max = min(wy + wh - 12.0, ty - 14.0)
 
+    # When not top_band_psu and ancillary exists, keep ancillary as a rightmost column.
+    anc_layer = (max(col_order) + 1) if col_order else 1
+    anc_inline_col = bool(ancillary) and not top_band_psu
+    if anc_inline_col:
+        col_order.append(anc_layer)
+        cols[anc_layer] = list(ancillary)
+        col_w[anc_layer] = max(sizes[cid][0] for cid in ancillary)
+
     total_body_w = sum(col_w[L] for L in col_order)
     n_gaps = max(1, len(col_order) - 1)
     avail_w = x_hi - x_lo
+    # When inline contacts precede the anchor, give the gutter before layer 0 >= 27.5 mm
+    # (when sheet width permits) so the bypassed contact wire, PLC 0V drop, and input
+    # wire labels keep generous breathing room even under layout perturbations.
+    anchor_pre_gutter = 27.5 if (inline_group and -1 in cols and 0 in cols) else 0.0
     if len(col_order) > 1:
-        raw_gutter = (avail_w - total_body_w) / float(n_gaps)
-        gutter = max(15.0, min(32.5, math.floor(raw_gutter / GRID) * GRID))
-        if total_body_w + gutter * n_gaps > avail_w:
+        if top_band_psu:
+            base_cap = 20.0
+            extra_pre = max(0.0, anchor_pre_gutter - base_cap)
+            if total_body_w + base_cap * n_gaps + extra_pre > avail_w:
+                anchor_pre_gutter = min(anchor_pre_gutter, 20.0)
+                extra_pre = max(0.0, anchor_pre_gutter - 15.0)
+            raw_gutter = (avail_w - total_body_w - extra_pre) / float(n_gaps)
+            gutter = max(12.5, min(base_cap, math.floor(raw_gutter / GRID) * GRID))
+        else:
+            extra_pre = max(0.0, anchor_pre_gutter - 15.0)
+            raw_gutter = (avail_w - total_body_w - extra_pre) / float(n_gaps)
+            gutter = max(15.0, min(32.5, math.floor(raw_gutter / GRID) * GRID))
+        if total_body_w + gutter * n_gaps + max(0.0, anchor_pre_gutter - gutter) > avail_w:
             gutter = max(12.5, math.floor(((avail_w - total_body_w) / float(n_gaps)) / GRID) * GRID)
+            anchor_pre_gutter = min(anchor_pre_gutter, max(gutter, avail_w - total_body_w - gutter * (n_gaps - 1)))
     else:
         gutter = 0.0
 
-    used_w = total_body_w + gutter * max(0, len(col_order) - 1)
+    def _gap_after(layer_idx: int) -> float:
+        if layer_idx == -1 and anchor_pre_gutter > gutter:
+            return anchor_pre_gutter
+        return gutter
+
+    used_w = total_body_w + sum(_gap_after(L) for L in col_order[:-1])
     slack_x = max(0.0, avail_w - used_w)
-    start_x = _snap_grid(x_lo + min(20.0, slack_x * 0.35))
+    if top_band_psu:
+        start_x = _snap_grid(x_lo)
+    else:
+        start_x = _snap_grid(x_lo + min(20.0, slack_x * 0.35))
 
     col_left: dict[int, float] = {}
     cursor_x = start_x
     for L in col_order:
         col_left[L] = _snap_grid(cursor_x)
-        cursor_x = col_left[L] + col_w[L] + gutter
+        cursor_x = col_left[L] + col_w[L] + _gap_after(L)
 
     # Assign X positions (respecting comp.mirror so box left == col_left[L]).
     for L in col_order:
@@ -594,6 +812,35 @@ def _arrange_layered_sheet(
             w, _h = sizes[cid]
             _set_box_left(comp, col_left[L], w)
 
+    # Place top-band PSUs cleanly at top-left, snapping minus pin onto 2.5 mm grid.
+    placed_y: set[str] = set()
+    psu_bottom_max = wy + 22.0
+    if top_band_psu:
+        psu_left = _snap_grid(wx + 12.5)
+        target_minus_y = _snap_grid(wy + 37.5)
+        for idx_p, cid in enumerate(psu_ids):
+            comp = comp_by_id[cid]
+            w, h = sizes[cid]
+            _set_box_left(comp, psu_left, w)
+            dev = dev_by_id[cid]
+            minus_pin = next(
+                (
+                    p
+                    for p in dev.pins
+                    if p.side == "right" and p.id.lower() in ("minus", "m", "com", "0v")
+                ),
+                None,
+            ) or next(
+                (p for p in dev.pins if p.id.lower() in ("minus", "m", "com", "0v")),
+                None,
+            )
+            if idx_p == 0 and minus_pin is not None:
+                comp.y = target_minus_y - float(minus_pin.y) * comp.visual_scale()
+            else:
+                comp.y = _snap_up(psu_bottom_max + 10.0)
+            psu_bottom_max = max(psu_bottom_max, comp.y + h)
+            placed_y.add(cid)
+
     # Build adjacency map for exact pin-Y rung alignment.
     edge_pairs: list[tuple[str, str, str, str, bool]] = []
     for a_id, a_pid, b_id, b_pid, _net in directed + undirected:
@@ -601,17 +848,26 @@ def _arrange_layered_sheet(
     for a_id, a_pid, b_id, b_pid, _net in psu_feeds:
         edge_pairs.append((a_id, a_pid, b_id, b_pid, False))
 
-    placed_y: set[str] = set()
     v_gap = 16.0
 
     # Place anchor column (layer 0) first.
     anchor_col = sorted(cols.get(0, []), key=lambda cid: (before_state[cid][1], cid))
-    ay = _snap_grid(y_top_min + (0.0 if is_io else 15.0))
+    if top_band_psu:
+        ay = _snap_up(psu_bottom_max + 7.5)
+    else:
+        ay = _snap_grid(y_top_min + (0.0 if is_io else 15.0))
     for cid in anchor_col:
         comp = comp_by_id[cid]
         comp.y = ay
         placed_y.add(cid)
         ay = _snap_grid(comp.y + sizes[cid][1] + v_gap)
+
+    inline_rung_y: float | None = None
+    if inline_anchor_target is not None:
+        t_aid, t_apid = inline_anchor_target
+        t_off = _pin_local_offset(sheet, catalog, comp_by_id[t_aid], t_apid)
+        if t_off is not None:
+            inline_rung_y = comp_by_id[t_aid].y + t_off[1]
 
     def _place_column_y(layer_idx: int) -> None:
         cids = cols.get(layer_idx, [])
@@ -620,6 +876,14 @@ def _arrange_layered_sheet(
         targets: dict[str, tuple[float, float]] = {}
         for cid in cids:
             comp = comp_by_id[cid]
+            # Inline-rung contacts share one horizontal pin line with no separate lower device.
+            if cid in inline_group and inline_rung_y is not None:
+                dev = dev_by_id[cid]
+                hpins = [p for p in dev.pins if p.side in ("left", "right")]
+                if hpins:
+                    pin_off = float(hpins[0].y) * comp.visual_scale()
+                    targets[cid] = (inline_rung_y, inline_rung_y - pin_off)
+                    continue
             best_sig: list[tuple[int, float, float]] = []
             for a_id, a_pid, b_id, b_pid, is_sig in edge_pairs:
                 if a_id == cid and b_id in placed_y:
@@ -675,32 +939,123 @@ def _arrange_layered_sheet(
     # Propagate outward from anchor layer 0: left first (-1, -2, ...), then right (+1, +2, ...).
     for L in sorted((lv for lv in col_order if lv < 0), reverse=True):
         _place_column_y(L)
-    for L in sorted(lv for lv in col_order if lv > 0 and lv != anc_layer):
+    for L in sorted(lv for lv in col_order if lv > 0 and (not anc_inline_col or lv != anc_layer)):
         _place_column_y(L)
 
-    # Place unwired ancillary column cleanly on the right, smaller items above larger ones.
+    # Clear downstream return corridors for stacked output loads (general):
+    # If a stacked load in column L > 0 has a right-facing return pin (0V/COM) that sits
+    # in the vertical shadow of a further-right column L' > L (e.g. H3 below K2 beside U1),
+    # nudge it down so its return wire clears column L' by >= 10 mm straight to the 0V rail.
+    pos_cols = [L for L in col_order if L > 0 and (not anc_inline_col or L != anc_layer)]
+    if len(pos_cols) >= 2:
+        right_ret_pin: dict[str, str] = {}
+        for wire in sheet.wires:
+            net_u = str(wire.net or wire.number or "").strip().upper()
+            if net_u not in _RETURN_NETS:
+                continue
+            for end in (wire.frm, wire.to):
+                try:
+                    ecid, epid = parse_pin_ref(end)
+                except ValueError:
+                    continue
+                if ecid in comp_by_id:
+                    off = _pin_local_offset(sheet, catalog, comp_by_id[ecid], epid)
+                    if off is not None and off[2] == "right":
+                        right_ret_pin[ecid] = epid
+        for L in pos_cols[:-1]:
+            cids_l = sorted(cols[L], key=lambda c: comp_by_id[c].y)
+            if len(cids_l) < 2:
+                continue
+            further_bots = [
+                (comp_by_id[oc].y, comp_by_id[oc].y + sizes[oc][1])
+                for L2 in pos_cols
+                if L2 > L
+                for oc in cols[L2]
+            ]
+            if not further_bots:
+                continue
+            for cid in cids_l[1:]:
+                if cid not in right_ret_pin:
+                    continue
+                comp = comp_by_id[cid]
+                off = _pin_local_offset(sheet, catalog, comp, right_ret_pin[cid])
+                if off is None:
+                    continue
+                pin_y = comp.y + off[1]
+                block_bot = max(
+                    (b for t, b in further_bots if t - 5.0 <= pin_y <= b + 9.5),
+                    default=None,
+                )
+                if block_bot is not None:
+                    want_pin_y = _snap_up(block_bot + 10.0)
+                    new_y = want_pin_y - off[1]
+                    if new_y > comp.y and new_y + sizes[cid][1] <= y_bot_max:
+                        comp.y = new_y
+
+    # Place unwired ancillary devices cleanly out of all wire & rail corridors.
     if ancillary:
         anc_ordered = sorted(ancillary, key=lambda cid: (sizes[cid][1], cid))
-        anchor_top = min((comp_by_id[cid].y for cid in anchor_col), default=y_top_min)
-        cur_y = _snap_grid(anchor_top)
-        for cid in anc_ordered:
-            comp = comp_by_id[cid]
-            comp.y = cur_y
-            cur_y = _snap_grid(comp.y + sizes[cid][1] + 18.0)
+        if anc_inline_col:
+            anchor_top = min((comp_by_id[cid].y for cid in anchor_col), default=y_top_min)
+            cur_y = _snap_grid(anchor_top)
+            for cid in anc_ordered:
+                comp = comp_by_id[cid]
+                comp.y = cur_y
+                cur_y = _snap_grid(comp.y + sizes[cid][1] + 18.0)
+        else:
+            wired_cids = [cid for L in col_order for cid in cols[L]] + (psu_ids if top_band_psu else [])
+            wired_right = max(
+                (_box_left(comp_by_id[cid], sizes[cid][0]) + sizes[cid][0] for cid in wired_cids),
+                default=start_x,
+            )
+            wired_bot = max(
+                (comp_by_id[cid].y + sizes[cid][1] for cid in wired_cids),
+                default=y_top_min + 60.0,
+            )
+            ret_x_est = _snap_up(wired_right + 5.0)
+            max_anc_w = max(sizes[cid][0] for cid in anc_ordered)
+            right_col_x = _snap_up(ret_x_est + 12.5)
+            # If all ancillary devices fit right of the 0V return rail, park them in a neat right column.
+            if right_col_x + max_anc_w <= wx + ww - 8.0:
+                anchor_top = min((comp_by_id[cid].y for cid in anchor_col), default=y_top_min)
+                cur_y = _snap_grid(anchor_top)
+                for cid in anc_ordered:
+                    comp = comp_by_id[cid]
+                    _set_box_left(comp, right_col_x, sizes[cid][0])
+                    comp.y = cur_y
+                    cur_y = _snap_grid(comp.y + sizes[cid][1] + 18.0)
+            else:
+                # Otherwise park them in a clean horizontal spare row below the active rungs,
+                # inside the working width and clear of both rails and the title block.
+                row_y = _snap_up(wired_bot + 17.5)
+                row_h = max(sizes[cid][1] for cid in anc_ordered)
+                if row_y + row_h > y_bot_max:
+                    row_y = max(_snap_up(wired_bot + 12.5), _snap_grid(y_bot_max - row_h))
+                # Order widest left, narrowest right, aligned cleanly up to ret_x_est - 5.0.
+                row_items = sorted(anc_ordered, key=lambda cid: (-sizes[cid][0], cid))
+                row_gap = 15.0
+                row_total_w = sum(sizes[cid][0] for cid in row_items) + row_gap * max(0, len(row_items) - 1)
+                rx = _snap_grid(max(x_lo, ret_x_est - 5.0 - row_total_w))
+                for cid in row_items:
+                    comp = comp_by_id[cid]
+                    _set_box_left(comp, rx, sizes[cid][0])
+                    comp.y = row_y
+                    rx = _snap_grid(rx + sizes[cid][0] + row_gap)
 
     # Whole-diagram vertical shift so tags & top/bottom bus corridors fit inside [wy, ty].
-    all_placed = [comp_by_id[cid] for L in col_order for cid in cols[L]]
+    all_placed = [comp_by_id[cid] for cid in comp_by_id if cid in layers or cid in ancillary]
     if all_placed:
         min_y = min(c.y for c in all_placed)
         max_y = max(c.y + sizes[c.id][1] for c in all_placed)
-        # Keep >= 18 mm above topmost component for top tags + top bus corridor.
-        min_allowed = wy + (18.0 if is_io else 22.0)
+        # Keep >= 18 mm above topmost component for top tags + top bus corridor
+        # (top-band PSUs sit cleanly at wy + 7.0 with tags above).
+        min_allowed = wy + (7.0 if top_band_psu else (18.0 if is_io else 22.0))
         dy = 0.0
         if min_y < min_allowed:
             dy = _snap_grid(min_allowed - min_y)
         if max_y + dy > y_bot_max:
             pull_up = _snap_grid((max_y + dy) - y_bot_max)
-            dy -= min(pull_up, max(0.0, (min_y + dy) - (wy + 12.0)))
+            dy -= min(pull_up, max(0.0, (min_y + dy) - (wy + 7.0)))
         if abs(dy) > 0.05:
             for c in all_placed:
                 c.y += dy
