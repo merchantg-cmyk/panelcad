@@ -263,6 +263,11 @@ class SessionReconstructMixin:
             note=note,
         )
 
+    def reconstruct_synthesize_schematic(self, sheet_id: str | None = None) -> dict[str, Any]:
+        from panelcad.reconstruct.service import synthesize_reconstruct_schematic
+
+        return synthesize_reconstruct_schematic(self, sheet_id=sheet_id)
+
     def reconstruct_apply_to_print(self, sheet_id: str | None = None) -> dict[str, Any]:
         from panelcad.reconstruct.service import apply_to_print
 

@@ -26,6 +26,10 @@ def symbol_body_box(comp, device) -> tuple[float, float, float, float]:
 
 
 def sheet_symbol_bodies(sheet: Sheet, catalog: Catalog) -> list[tuple[str, tuple[float, float, float, float]]]:
+    from panelcad.core.layout import is_generated_io_sheet, is_io_sheet
+    from panelcad.render.io_ladder import io_card_size, is_io_module
+
+    hand_io = is_io_sheet(sheet) and not is_generated_io_sheet(sheet)
     out: list[tuple[str, tuple[float, float, float, float]]] = []
     for comp in sheet.components:
         device = catalog.devices.get(comp.library_id)
@@ -34,7 +38,11 @@ def sheet_symbol_bodies(sheet: Sheet, catalog: Catalog) -> list[tuple[str, tuple
         cat = (device.category or "").lower()
         if cat.startswith("connection.") and "terminal" not in cat:
             continue
-        out.append((f"body:{comp.id}", symbol_body_box(comp, device)))
+        if hand_io and is_io_module(device):
+            cw, ch = io_card_size(device, comp)
+            out.append((f"body:{comp.id}", (comp.x, comp.y, comp.x + cw, comp.y + ch)))
+        else:
+            out.append((f"body:{comp.id}", symbol_body_box(comp, device)))
     return out
 
 

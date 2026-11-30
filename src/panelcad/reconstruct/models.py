@@ -250,7 +250,16 @@ class Reconstruction(BaseModel):
         raise KeyError(f"no reconstruct step '{step_id}'")
 
     def is_empty(self) -> bool:
-        return not (self.photos or self.items or self.checklist or self.prints or self.mismatches)
+        return not (
+            self.photos
+            or self.items
+            or self.checklist
+            or self.prints
+            or self.mismatches
+            or self.panel_sheet
+            or self.door_sheet
+            or self.schematic_sheet
+        )
 
 
 def ensure_reconstruction(project: Any) -> Reconstruction:

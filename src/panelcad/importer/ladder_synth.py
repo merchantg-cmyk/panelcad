@@ -2627,10 +2627,32 @@ def _build_clean_block_control_sheet(
 
     comp_by_tag: dict[str, Component] = {}
 
-    has_top_left_block = bool(blocks and blocks[0].x < 80.0 and blocks[0].y < 60.0)
+    def _dev_width(entry: ImportDeviceEntry) -> float:
+        try:
+            return float(catalog.get(entry.library_id).schematic_width)
+        except KeyError:
+            return 28.0
+
+    def _is_psu_block(entry: ImportDeviceEntry) -> bool:
+        try:
+            cat = (catalog.get(entry.library_id).category or "").lower()
+        except KeyError:
+            cat = ""
+        return cat.startswith(("power.supply", "power.transformer"))
+
+    top_left_block: ImportDeviceEntry | None = None
+    if blocks:
+        for b in blocks:
+            if _is_psu_block(b):
+                top_left_block = b
+                break
+        if top_left_block is None and blocks[0].x < 80.0 and blocks[0].y < 60.0:
+            top_left_block = blocks[0]
+    has_top_left_block = top_left_block is not None
     if inline_devs:
+        cursor_x = 120.0
         for idx, d in enumerate(inline_devs):
-            cx = 120.0 + idx * 42.0
+            cx = cursor_x
             if not has_top_left_block and idx == 0 and d.role == "control_output":
                 cy = 22.0
             else:
@@ -2638,14 +2660,23 @@ def _build_clean_block_control_sheet(
             comp = _make_synth_component(d, cx, cy, catalog)
             sheet.components.append(comp)
             comp_by_tag[d.tag] = comp
+            cursor_x += max(42.0, _dev_width(d) + 14.0)
 
-        for idx, b in enumerate(blocks):
-            if idx == 0 and b.x < 80.0 and b.y < 60.0:
+        from panelcad.render.titleblock import working_rect
+
+        wx, _wy, ww, _wh = working_rect(sheet)
+        x_max = wx + ww - 6.0
+        row_x = 120.0
+        slot = 0
+        for b in blocks:
+            bw = _dev_width(b)
+            if b is top_left_block:
                 cx, cy = 40.0, 24.0
             else:
-                slot = idx - 1 if (blocks[0].x < 80.0 and blocks[0].y < 60.0) else idx
-                cx = 120.0 + slot * 130.0
+                cx = min(row_x, max(wx + 8.0, x_max - bw))
                 cy = 100.0 + slot * 10.0
+                row_x = cx + max(130.0, bw + 24.0)
+                slot += 1
             comp = _make_synth_component(b, cx, cy, catalog)
             sheet.components.append(comp)
             comp_by_tag[b.tag] = comp

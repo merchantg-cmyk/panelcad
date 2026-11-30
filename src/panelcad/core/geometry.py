@@ -112,8 +112,8 @@ def manhattan_route(
 
     # Stubs that pass each other reverse the stroke: down past the next pin, then back.
     # A motor a few millimetres under an overload was that hook. Stop at mid-gap.
-    if (a_side == "bottom" and b_side == "top" and by > ay) or (
-        a_side == "top" and b_side == "bottom" and ay > by
+    if (a_side == "bottom" and b_side == "top" and by >= ay) or (
+        a_side == "top" and b_side == "bottom" and ay >= by
     ):
         gap = abs(by - ay)
         if stub > gap / 2.0:
@@ -131,10 +131,10 @@ def manhattan_route(
     else:
         pts.append(Point(x=ex, y=sy))
     pts.extend([Point(x=ex, y=ey), Point(x=bx, y=by)])
-    # Drop zero-length segments.
+    # Drop exact consecutive duplicates without dropping the endpoint or stub vertices.
     cleaned: list[Point] = []
     for p in pts:
-        if cleaned and abs(cleaned[-1].x - p.x) < 1e-6 and abs(cleaned[-1].y - p.y) < 1e-6:
+        if cleaned and cleaned[-1].x == p.x and cleaned[-1].y == p.y:
             continue
         cleaned.append(p)
     return cleaned

@@ -192,12 +192,14 @@ def _is_rail(sheet: Sheet, project: Project, end: str) -> bool:
 
 
 def split_end(end: str) -> tuple[str, str]:
-    """Device id and terminal id. A rail name has an empty terminal."""
+    """Device id and terminal id. A rail name or malformed dotted token has an empty terminal."""
 
     raw = _norm(end)
     if "." not in raw:
         return raw, ""
     ref, pin = raw.split(".", 1)
+    if not ref.strip() or not pin.strip():
+        return raw, ""
     return ref, pin
 
 
@@ -265,13 +267,23 @@ def release_feedthrough_numbers(project: Project, catalog: Catalog | None = None
     return cleared
 
 
+def _find_component(sheet: Sheet, ref: str) -> Component | None:
+    try:
+        return sheet.component(ref)
+    except KeyError:
+        upper = ref.upper()
+        for comp in sheet.components:
+            if comp.id.upper() == upper:
+                return comp
+        return None
+
+
 def _end_is_feedthrough(sheet: Sheet, end: str, catalog: Catalog | None) -> bool:
     ref, pin = split_end(end)
     if not ref or not pin:
         return False
-    try:
-        comp = sheet.component(ref)
-    except KeyError:
+    comp = _find_component(sheet, ref)
+    if comp is None:
         return False
     return is_feedthrough_terminal(comp, catalog)
 
@@ -314,9 +326,8 @@ def end_is_comms(sheet: Sheet, end: str, catalog: Catalog | None = None) -> bool
         return True
     if catalog is None:
         return False
-    try:
-        comp = sheet.component(ref)
-    except KeyError:
+    comp = _find_component(sheet, ref)
+    if comp is None:
         return False
     device = _device_of(catalog, comp)
     if device is None:
@@ -371,9 +382,8 @@ def _wire_pin_x(sheet: Sheet, catalog: Catalog | None, wire: Wire) -> float:
         ref, pin = split_end(end)
         if not ref:
             continue
-        try:
-            comp = sheet.component(ref)
-        except KeyError:
+        comp = _find_component(sheet, ref)
+        if comp is None:
             continue
         if catalog is None or not pin:
             return float(comp.x)
@@ -393,11 +403,9 @@ def _wire_anchor(sheet: Sheet, project: Project, wire: Wire) -> tuple[float, flo
         if _is_rail(sheet, project, end):
             continue
         ref, _pin = split_end(end)
-        try:
-            comp = sheet.component(ref)
+        comp = _find_component(sheet, ref)
+        if comp is not None:
             return (float(comp.y), float(comp.x))
-        except KeyError:
-            continue
     return (0.0, 0.0)
 
 
@@ -600,10 +608,11 @@ def _sync_shared_pin(
     items: list[tuple[Sheet, Wire]],
     project: Project,
     chosen: str,
+    extras: Iterable[str] = (),
 ) -> int:
     """A jumper already numbered on this pin takes the landing's number.
 
-    The two-number checker joins wires that share a pin. A locked print stays.
+    The two-number checker joins wires that share a pin. A locked or conventional print stays.
     """
 
     pins = set(_device_pins(sheet, project, wire))
@@ -611,11 +620,13 @@ def _sync_shared_pin(
         return 0
     changed = 0
     for other_sheet, other in items:
-        if other is wire or is_locked(other):
+        if other is wire or is_locked(other) or is_protected(other, extras):
             continue
         if not pins.intersection(_device_pins(other_sheet, project, other)):
             continue
         current = _norm(other.number)
+        if _sheet_line_number(current) and _rail_label(chosen, other_sheet, project):
+            continue
         if _sheet_line_number(current) and current != chosen:
             other.number = chosen
             changed += 1
@@ -659,7 +670,12 @@ def assign_wire_numbers(
             number = _norm(wire.number)
             if not number:
                 continue
-            if mode == "full" and overwrite and not is_protected(wire, extras):
+            if (
+                mode == "full"
+                and overwrite
+                and not is_protected(wire, extras)
+                and not _touches_rail(_sheet, project, wire)
+            ):
                 continue
             used.add(number)
 
@@ -673,6 +689,14 @@ def assign_wire_numbers(
             continue
         sheet = min(items, key=lambda row: (_sheet_no(project, row[0].id), row[1].id))[0]
         chosen = _pick_existing(wires, extras, overwrite=(mode == "full" and overwrite))
+        if not chosen and mode == "full" and overwrite:
+            # Printed rail-landing numbers are preserved even when overwrite=True;
+            # keep other wires in the same net aligned with that preserved number.
+            for item_sheet, wire in items:
+                num = _norm(wire.number)
+                if num and _touches_rail(item_sheet, project, wire):
+                    chosen = num
+                    break
         if not chosen:
             for wire in wires:
                 conv = conventional_name(wire.net, extras)
@@ -704,8 +728,11 @@ def assign_wire_numbers(
             if not current:
                 wire.number = chosen
                 assigned += 1
-                assigned += _sync_shared_pin(sheet, wire, items, project, chosen)
+                assigned += _sync_shared_pin(sheet, wire, items, project, chosen, extras)
                 continue
+            if not is_protected(wire, extras):
+                wire.number = chosen
+                assigned += 1
     return {
         "assigned": assigned,
         "nets": len(networks),

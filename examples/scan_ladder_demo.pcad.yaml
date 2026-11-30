@@ -37,7 +37,7 @@ sheets:
   - id: FU1
     library_id: nema.protection.fuse_10a
     x: 59.0
-    y: 24.0
+    y: 27.700000000000003
     rotation: 0
     mirror: false
     properties:
@@ -62,49 +62,49 @@ sheets:
   - id: T1
     library_id: nema.power.control_transformer
     x: 101.0
-    y: 19.0
+    y: 22.700000000000003
     rotation: 0
     mirror: false
     properties: {}
   - id: FU2
     library_id: nema.protection.fuse_10a
     x: 59.0
-    y: 62.0
+    y: 65.7
     rotation: 0
     mirror: false
     properties: {}
   - id: FU3
     library_id: nema.protection.fuse_10a
     x: 155.0
-    y: 24.0
+    y: 27.700000000000003
     rotation: 0
     mirror: false
     properties: {}
   - id: ES1
     library_id: nema.operators.estop
     x: 41.0
-    y: 104.0
+    y: 112.9
     rotation: 0
     mirror: false
     properties: {}
   - id: PB2
     library_id: nema.operators.pb_nc
     x: 81.0
-    y: 106.0
+    y: 114.9
     rotation: 0
     mirror: false
     properties: {}
   - id: PB1
     library_id: nema.operators.pb_no
     x: 117.0
-    y: 106.0
+    y: 114.9
     rotation: 0
     mirror: false
     properties: {}
   - id: M1
     library_id: nema.contactors.coil
     x: 328.8
-    y: 116.0
+    y: 124.9
     rotation: 0
     mirror: false
     properties:
@@ -135,28 +135,28 @@ sheets:
   - id: OL1
     library_id: nema.protection.ol_contact
     x: 366.8
-    y: 114.0
+    y: 122.9
     rotation: 0
     mirror: false
     properties: {}
   - id: M1-13
     library_id: nema.contactors.aux_no
     x: 117.0
-    y: 142.0
+    y: 150.9
     rotation: 0
     mirror: false
     properties: {}
   - id: M1-23
     library_id: nema.contactors.aux_no
     x: 41.0
-    y: 166.0
+    y: 168.7
     rotation: 0
     mirror: false
     properties: {}
   - id: CR1
     library_id: nema.contactors.coil
     x: 366.8
-    y: 162.0
+    y: 164.7
     rotation: 0
     mirror: false
     properties:
@@ -187,28 +187,28 @@ sheets:
   - id: CR1-13
     library_id: nema.contactors.aux_no
     x: 41.0
-    y: 196.0
+    y: 201.39999999999998
     rotation: 0
     mirror: false
     properties: {}
   - id: PL1
     library_id: nema.operators.pilot_light
     x: 370.8
-    y: 194.0
+    y: 199.39999999999998
     rotation: 0
     mirror: false
     properties: {}
   - id: M1-33
     library_id: nema.contactors.aux_no
     x: 41.0
-    y: 84.0
+    y: 87.7
     rotation: 0
     mirror: false
     properties: {}
   - id: X1-1
     library_id: iec.terminals.phoenix_ut_2p5
     x: 294.8
-    y: 82.0
+    y: 85.7
     rotation: 0
     mirror: false
     properties:
@@ -216,7 +216,7 @@ sheets:
   - id: X1-2
     library_id: iec.terminals.phoenix_ut_2p5
     x: 324.8
-    y: 82.0
+    y: 85.7
     rotation: 0
     mirror: false
     properties:
@@ -224,7 +224,7 @@ sheets:
   - id: X1-3
     library_id: iec.terminals.phoenix_ut_2p5
     x: 354.8
-    y: 82.0
+    y: 85.7
     rotation: 0
     mirror: false
     properties:
@@ -232,7 +232,7 @@ sheets:
   - id: X1-4
     library_id: iec.terminals.phoenix_ut_2p5
     x: 384.8
-    y: 82.0
+    y: 85.7
     rotation: 0
     mirror: false
     properties:
@@ -241,7 +241,7 @@ sheets:
   - id: OFF1
     library_id: iec.connection.offpage_ref
     x: 47.8
-    y: 28.5
+    y: 32.2
     rotation: 0
     mirror: false
     properties:
@@ -252,7 +252,7 @@ sheets:
   - id: OFF2
     library_id: iec.connection.offpage_ref
     x: 47.8
-    y: 66.5
+    y: 70.2
     rotation: 0
     mirror: false
     properties:
@@ -295,10 +295,12 @@ sheets:
     number: '102'
     number_locked: true
     points:
-    - x: 183.0
-      y: 14.2
+    - x: 189.0
+      y: 34.7
+    - x: 189.0
+      y: 80.7
     - x: 23.0
-      y: 14.2
+      y: 80.7
   - id: w7
     from: T1.X2
     to: L2
@@ -678,13 +680,3 @@ sheets:
     orientation: landscape
   components: []
   strip: X1
-last_saved:
-  user: ubuntu
-  host: cursor
-  time: '2026-11-11T20:33:19'
-  summary: saved
-activity:
-- user: ubuntu
-  host: cursor
-  time: '2026-11-11T20:33:19'
-  summary: saved

@@ -51,7 +51,7 @@ def store_control_voltage(session: Any, sheet: Any, extra: dict[str, Any] | None
         return
     try:
         value = float(raw)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return
     if not math.isfinite(value) or value <= 0:
         return
@@ -78,17 +78,33 @@ def supply_above_rails(session: Any, sheet_id: str, parts: list[_Part]) -> None:
     if supply is None:
         return
     wx, wy, ww, _wh = working_rect(session.sheet(sheet_id))
-    width, _h = _size(_device(session, supply.library_id))
+    supply_dev = _device(session, supply.library_id)
+    width, _h = _size(supply_dev)
+    sec_fuse = next((p for p in parts if p.role == "secondary_fuse"), None)
+    gap = 10.0
+    total_w = width
+    fu_dev = None
+    if sec_fuse is not None:
+        fu_dev = _device(session, sec_fuse.library_id)
+        fu_w, _fh = _size(fu_dev)
+        total_w = width + gap + fu_w
     left, right = rail_xs(session.sheet(sheet_id))
     # Sit on the rail header, centered, so rungs start below it and do not
     # share its X with the left-side contacts.
     supply.rotation = 0
     supply.scale = 1.0
-    supply.x = wx + (ww - width) / 2.0
+    supply.x = wx + (ww - total_w) / 2.0
     # Room above the body so +24V can hop over the symbol to the left rail.
     supply.y = wy + 16.0
     # Keep it between the rails so plus/minus drops are short.
-    supply.x = min(max(supply.x, left + 8.0), right - width - 8.0)
+    supply.x = min(max(supply.x, left + 8.0), right - total_w - 8.0)
+    if sec_fuse is not None and fu_dev is not None:
+        sec_fuse.rotation = 0
+        sec_fuse.scale = 1.0
+        x1_pin = next((p for p in supply_dev.pins if p.id == "X1"), supply_dev.pins[0])
+        fu_in = next((p for p in fu_dev.pins if p.id == (sec_fuse.align_pin or "1")), fu_dev.pins[0])
+        sec_fuse.x = supply.x + width + gap
+        sec_fuse.y = supply.y + float(x1_pin.y) - float(fu_in.y)
 
 
 def _body(session: Any, part: _Part) -> tuple[float, float]:
@@ -166,23 +182,33 @@ def layout_rungs(
     for comp in sheet.components:
         if comp.id in moving or "offpage" in (comp.library_id or ""):
             continue
-        if any(p.ref == comp.id and p.role in {"psu", "transformer"} for p in (parts or [])):
+        if any(p.ref == comp.id and p.role in {"psu", "transformer", "secondary_fuse"} for p in (parts or [])):
             continue
         try:
             _width, height = _size(_device(session, comp.library_id))
         except (KeyError, AttributeError):
             height = 16.0
         pin_y = max(pin_y, float(comp.y) + height + 10.0)
+    sec_fuse = next((p for p in (parts or []) if p.role == "secondary_fuse"), None)
     for part in parts or []:
         if part.role in {"psu", "transformer"}:
             _w, height = _body(session, part)
             if dense:
+                old_y = part.y
                 part.y = wy + (7.5 if very_dense else 10.0)
+                dy = part.y - old_y
                 if getattr(part, "ref", ""):
                     try:
                         sheet.component(part.ref).y = part.y
                     except KeyError:
                         pass
+                if part.role == "transformer" and sec_fuse is not None:
+                    sec_fuse.y += dy
+                    if getattr(sec_fuse, "ref", ""):
+                        try:
+                            sheet.component(sec_fuse.ref).y = sec_fuse.y
+                        except KeyError:
+                            pass
             # First rung must clear the PSU body — later contacts sit under it.
             pin_y = max(pin_y, part.y + height + (22.5 if very_dense else 24.0))
 
@@ -190,7 +216,7 @@ def layout_rungs(
         return [
             p
             for p in rung.get("contacts", [])
-            if p.role not in {"psu", "transformer"} and id(p) not in seen
+            if p.role not in {"psu", "transformer", "secondary_fuse"} and id(p) not in seen
         ]
 
     def _is_pilot(part: _Part) -> bool:
@@ -214,7 +240,9 @@ def layout_rungs(
     placed: set[int] = set()
     placed_parts: list[_Part] = []
     for idx, rung in enumerate(rungs):
-        contacts: list[_Part] = [p for p in rung.get("contacts", []) if p.role not in {"psu", "transformer"}]
+        contacts: list[_Part] = [
+            p for p in rung.get("contacts", []) if p.role not in {"psu", "transformer", "secondary_fuse"}
+        ]
         output: _Part | None = rung.get("output")
         out_pin = str(rung.get("output_pin") or "A1")
         reused = [p for p in contacts if id(p) in placed]
@@ -414,7 +442,7 @@ def wire_rung(
 ) -> None:
     """Series path: rail (or feed) → contacts → output, output return → rail."""
 
-    series = [p for p in contacts if p.role not in {"psu", "transformer"}]
+    series = [p for p in contacts if p.role not in {"psu", "transformer", "secondary_fuse"}]
     if tap is not None and tap_out:
         feed = end(tap, tap_out)
         series = [p for p in series if p is not tap]
@@ -564,7 +592,9 @@ def _route_join_tee(
 ) -> None:
     """Rise to the join pin on one vertical so Auto does not redraw the coil feed."""
 
+    from panelcad.core.geometry import Point
     from panelcad.core.pin_geometry import pin_world
+    from panelcad.core.route import component_aabb, expand_rect, path_hits_obstacles
 
     page = session.sheet(sheet_id)
     try:
@@ -574,13 +604,49 @@ def _route_join_tee(
         return
     sdev = session.catalog.get(src_comp.library_id)
     jdev = session.catalog.get(join_comp.library_id)
-    _sx, sy = pin_world(src_comp, sdev.pin(src_pin))
-    jx, _jy = pin_world(join_comp, jdev.pin(join_pin))
+    sx, sy = pin_world(src_comp, sdev.pin(src_pin))
+    jx, jy = pin_world(join_comp, jdev.pin(join_pin))
     want = {f"{src.ref}.{src_pin}", f"{join.ref}.{join_pin}"}
     for wire in page.wires:
-        if {wire.frm, wire.to} == want:
+        if {wire.frm, wire.to} != want:
+            continue
+        walls: list[tuple[float, float, float, float]] = []
+        for comp in page.components:
+            if comp.id == src_comp.id:
+                continue
+            try:
+                dev = session.catalog.get(comp.library_id)
+            except KeyError:
+                continue
+            box = component_aabb(
+                comp.x,
+                comp.y,
+                float(dev.schematic_width) * comp.visual_scale(),
+                float(dev.schematic_height) * comp.visual_scale(),
+                comp.rotation,
+                comp.mirror,
+            )
+            walls.append(expand_rect(box, 0.8))
+        cand = [Point(x=sx, y=sy), Point(x=jx, y=sy), Point(x=jx, y=jy)]
+        if not path_hits_obstacles(cand, walls, skip_ends=True):
             session.set_wire_route(wire.id, [(jx, sy)], sheet_id=sheet_id)
             return
+        # Offset the riser around any blocking body between the two rungs.
+        y_lo, y_hi = min(sy, jy), max(sy, jy)
+        blockers = [
+            box for box in walls
+            if box[0] <= jx <= box[2] and not (box[3] < y_lo or box[1] > y_hi)
+        ]
+        cands: list[float] = []
+        if blockers:
+            cands.append(max(b[2] for b in blockers) + 3.2)
+            cands.append(min(b[0] for b in blockers) - 3.2)
+        for rx in cands:
+            test = [Point(x=sx, y=sy), Point(x=rx, y=sy), Point(x=rx, y=jy), Point(x=jx, y=jy)]
+            if not path_hits_obstacles(test, walls, skip_ends=True):
+                session.set_wire_route(wire.id, [(rx, sy), (rx, jy)], sheet_id=sheet_id)
+                return
+        return
 
 
 def _already_wired(session: Any, sheet_id: str, frm: str, to: str) -> bool:
@@ -608,7 +674,15 @@ def _return_to_rail(
     connect(frm, ret, ret, sheet_id=sheet)
 
 
-def _route_supply_clear_of_body(session: Any, sheet_id: str, supply: _Part, plus_pin: str, hot: str) -> None:
+def _route_supply_clear_of_body(
+    session: Any,
+    sheet_id: str,
+    supply: _Part,
+    plus_pin: str,
+    hot: str,
+    *,
+    clear_parts: list[_Part] | None = None,
+) -> None:
     """+24V leaves the right-hand output and hops *over* the PSU to the left rail."""
 
     from panelcad.core.ladder import rail_xs
@@ -624,8 +698,14 @@ def _route_supply_clear_of_body(session: Any, sheet_id: str, supply: _Part, plus
     px, py = pin_world(comp, device.pin(plus_pin))
     left, _right = rail_xs(page)
     wx, wy, _ww, _wh = working_rect(page)
-    # Corridor between the rail header and the top of the PSU body.
-    over_y = max(wy + 1.0, min(comp.y - 6.8, py - 8.0))
+    top_y = float(comp.y)
+    for other in clear_parts or ():
+        try:
+            top_y = min(top_y, float(page.component(other.ref).y))
+        except KeyError:
+            pass
+    # Corridor between the rail header and the top of the supply/fuse bodies.
+    over_y = max(wy + 1.0, min(top_y - 6.8, py - 8.0))
     stub_x = px + 6.0
     rail_clear_x = left + 12.0
     plus = f"{supply.ref}.{plus_pin}"
@@ -658,6 +738,9 @@ def _route_iec_supply(
     minus_pin: str,
     hot: str,
     ret: str,
+    *,
+    hot_part: _Part | None = None,
+    hot_part_pin: str | None = None,
 ) -> None:
     """Plus rises to L+ on one X. Minus drops to 0V on another. Never the same line."""
 
@@ -671,21 +754,38 @@ def _route_iec_supply(
     except KeyError:
         return
     device = session.catalog.get(comp.library_id)
-    plus = pin_world(comp, device.pin(plus_pin))
     minus = pin_world(comp, device.pin(minus_pin))
     right = comp.x + float(device.schematic_width) * comp.visual_scale()
-    plus_x = right + 8.0
-    minus_x = right + 18.0
+    hot_src = supply
+    hot_pin_id = plus_pin
+    if hot_part is not None and hot_part_pin is not None:
+        try:
+            hcomp = page.component(hot_part.ref)
+            hdev = session.catalog.get(hcomp.library_id)
+            plus = pin_world(hcomp, hdev.pin(hot_part_pin))
+            hright = hcomp.x + float(hdev.schematic_width) * hcomp.visual_scale()
+            plus_x = hright + 8.0
+            minus_x = right + 8.0
+            hot_src = hot_part
+            hot_pin_id = hot_part_pin
+        except KeyError:
+            plus = pin_world(comp, device.pin(plus_pin))
+            plus_x = right + 8.0
+            minus_x = right + 18.0
+    else:
+        plus = pin_world(comp, device.pin(plus_pin))
+        plus_x = right + 8.0
+        minus_x = right + 18.0
 
-    def _land(pin: str, rail: str, riser: float, pin_y: float) -> None:
-        token = f"{supply.ref}.{pin}"
+    def _land(src_part: _Part, pin: str, rail: str, riser: float, pin_y: float) -> None:
+        token = f"{src_part.ref}.{pin}"
         for wire in page.wires:
             if token in {wire.frm, wire.to} and rail in {wire.frm, wire.to}:
                 wire.points = [Point(x=riser, y=pin_y)]
                 return
 
-    _land(plus_pin, hot, plus_x, plus[1])
-    _land(minus_pin, ret, minus_x, minus[1])
+    _land(hot_src, hot_pin_id, hot, plus_x, plus[1])
+    _land(supply, minus_pin, ret, minus_x, minus[1])
     clear_route_cache()
 
 
@@ -706,6 +806,29 @@ def wire_supply_to_rails(
         return
     if _by_role(parts, "transformer"):
         supply = _one(parts, "transformer")
+        sec_fuses = _by_role(parts, "secondary_fuse")
+        if sec_fuses:
+            sec_fuse = sec_fuses[0]
+            connect(end(supply, pins.cpt_hot), end(sec_fuse, "1"), f"{hot}_UNFUSED", sheet_id=sheet)
+            connect(end(sec_fuse, "2"), hot, hot, sheet_id=sheet)
+            connect(end(supply, pins.cpt_ret), ret, ret, sheet_id=sheet)
+            if session is not None and _iec_columns(session, sheet):
+                _route_iec_supply(
+                    session,
+                    sheet,
+                    supply,
+                    pins.cpt_hot,
+                    pins.cpt_ret,
+                    hot,
+                    ret,
+                    hot_part=sec_fuse,
+                    hot_part_pin="2",
+                )
+            elif session is not None:
+                _route_supply_clear_of_body(
+                    session, sheet, sec_fuse, "2", hot, clear_parts=[supply]
+                )
+            return
         connect(end(supply, pins.cpt_hot), hot, hot, sheet_id=sheet)
         connect(end(supply, pins.cpt_ret), ret, ret, sheet_id=sheet)
         if session is not None and _iec_columns(session, sheet):

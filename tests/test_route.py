@@ -345,3 +345,277 @@ def test_routing_time_stays_near_the_plain_router():
     )
     # A full extra grid search was about 0.69 s on this sheet.
     assert reversing_s < 0.45, reversing_s
+
+
+def test_manhattan_route_zero_gap_facing_pins_no_backtrack():
+    """Touching top/bottom facing pins must not overshoot into backtracking spikes."""
+
+    from panelcad.core.geometry import manhattan_route
+
+    pts = manhattan_route(48.0, 205.0, "bottom", 50.5, 205.0, "top", stub=6.0)
+    assert [(p.x, p.y) for p in pts] == [(48.0, 205.0), (50.5, 205.0)]
+    pts_rev = manhattan_route(50.5, 205.0, "top", 48.0, 205.0, "bottom", stub=6.0)
+    assert [(p.x, p.y) for p in pts_rev] == [(50.5, 205.0), (48.0, 205.0)]
+
+
+def _apply_legacy_dol_control_coords(control) -> None:
+    """Restore pre-signal-flow f4088b1 coordinates to exercise awkward-placement routing."""
+    legacy = {
+        "G1": (40.0, 25.0),
+        "S0": (120.0, 30.0),
+        "S2": (160.0, 30.0),
+        "S1": (200.0, 30.0),
+        "H1": (250.0, 30.0),
+        "A1": (120.0, 100.0),
+        "P1": (250.0, 110.0),
+        "H2": (295.0, 30.0),
+    }
+    for cid, (x, y) in legacy.items():
+        comp = control.component(cid)
+        comp.x = x
+        comp.y = y
+        comp.mirror = False
+    for wire in control.wires:
+        wire.points = []
+
+
+def test_dol_starter_power_and_control_routes_have_no_hairpins_or_backtracks():
+    """dol_starter power drops are straight and control w16 exits without a stub hairpin."""
+
+    from pathlib import Path
+
+    from panelcad.render.wiring import clear_route_cache, route_sheet_wires
+
+    session = Session.open(Path(__file__).resolve().parents[1] / "examples" / "dol_starter.pcad.yaml")
+
+    power = session.project.sheet("power")
+    clear_route_cache()
+    p_routes = route_sheet_wires(power, session.catalog, project=session.project)
+    for wid in ("w7", "w8", "w9"):
+        pts = p_routes[wid]
+        ys = [p.y for p in pts]
+        assert ys == sorted(ys), (wid, pts)
+        assert ys[-1] - ys[0] >= 3.0, (wid, pts)
+        assert max(p.x for p in pts) - min(p.x for p in pts) <= 1e-3, (wid, pts)
+
+    control = session.project.sheet("control")
+    clear_route_cache()
+    c_routes = route_sheet_wires(control, session.catalog, project=session.project)
+    w16 = c_routes["w16"]
+    assert len(w16) <= 8, w16
+    for a, b in zip(w16, w16[1:]):
+        assert abs(a.x - b.x) <= 1e-3 or abs(a.y - b.y) <= 1e-3, w16
+    # First bend leaves H1.X2 vertically without folding back left parallel to the stub.
+    assert w16[1].x > w16[0].x and abs(w16[2].x - w16[1].x) <= 1e-3, w16
+    # Verify no wire on control has a 180-degree hairpin reversal.
+    for wid, pts in c_routes.items():
+        for a, b, c in zip(pts, pts[1:], pts[2:]):
+            dx1, dy1 = b.x - a.x, b.y - a.y
+            dx2, dy2 = c.x - b.x, c.y - b.y
+            if abs(dx1) + abs(dy1) > 1e-3 and abs(dx2) + abs(dy2) > 1e-3:
+                dot = dx1 * dx2 + dy1 * dy2
+                assert dot >= -1e-3 or (abs(dx1 * dy2 - dy1 * dx2) > 1e-3), (wid, pts)
+
+
+def test_control_return_exit_above_target_has_no_stub_hairpin():
+    """When H1 sits above A1/G1 (legacy f4088b1 layout), w16 still exits up without a hairpin."""
+
+    from pathlib import Path
+
+    from panelcad.render.wiring import clear_route_cache, route_sheet_wires
+
+    session = Session.open(Path(__file__).resolve().parents[1] / "examples" / "dol_starter.pcad.yaml")
+    control = session.project.sheet("control")
+    _apply_legacy_dol_control_coords(control)
+    clear_route_cache()
+    c_routes = route_sheet_wires(control, session.catalog, project=session.project)
+    w16 = c_routes["w16"]
+    assert len(w16) <= 8, w16
+    for a, b in zip(w16, w16[1:]):
+        assert abs(a.x - b.x) <= 1e-3 or abs(a.y - b.y) <= 1e-3, w16
+    assert w16[1].x > w16[0].x and abs(w16[2].x - w16[1].x) <= 1e-3 and w16[2].y < w16[1].y, w16
+
+
+def test_pull_path_separates_wide_overlap_without_collinear_share():
+    """pull_path must nudge segments in the (ALIGN, LANE_GAP) wide-overlap band,
+    not reject every candidate because collinear shared_lane_length is already 0,
+    and still refuse landing on another foreign wire."""
+
+    from panelcad.core.route import LANE_GAP, needs_separation, pull_path, shared_lane_length
+
+    prior_a = [Point(x=10.0, y=10.0), Point(x=10.0, y=60.0)]
+    prior_b = [Point(x=13.5, y=10.0), Point(x=13.5, y=60.0)]
+    # Candidate vertical at x=11.0 is 1.0 mm from prior_a (ALIGN < 1.0 < LANE_GAP):
+    # collinear share is 0.0, yet needs_separation is True. Stepping +2.5 lands on prior_b
+    # (x=13.5) and must be rejected; stepping -2.5 (x=8.5) is still 1.5 mm from prior_a;
+    # a clean lane clear of both must be chosen.
+    cand = [
+        Point(x=30.0, y=10.0),
+        Point(x=11.0, y=10.0),
+        Point(x=11.0, y=60.0),
+        Point(x=30.0, y=60.0),
+    ]
+    assert shared_lane_length(cand, [prior_a, prior_b], min_len=0.5) == 0.0
+    assert needs_separation(cand, [prior_a, prior_b])
+
+    pulled = pull_path(cand, [prior_a, prior_b], keys=["A", "B"], own="C")
+    assert not needs_separation(pulled, [prior_a, prior_b]), pulled
+    assert shared_lane_length(pulled, [prior_a, prior_b], min_len=0.5) <= 0.05, pulled
+    vert_xs = [a.x for a, b in zip(pulled, pulled[1:]) if abs(a.x - b.x) < 1e-3 and abs(a.y - b.y) > 10.0]
+    assert vert_xs and all(abs(x - 10.0) >= LANE_GAP and abs(x - 13.5) >= LANE_GAP for x in vert_xs), pulled
+
+
+def test_dol_starter_control_w13_routes_above_plc_without_bottom_wrap():
+    """With legacy awkward placement (S1 above A1), START wire w13 routes cleanly above A1."""
+
+    from pathlib import Path
+
+    from panelcad.core.checks import _label_covered, _on_title_block
+    from panelcad.core.route import needs_separation
+    from panelcad.render.wiring import clear_route_cache, route_sheet_wires, wire_ends
+
+    session = Session.open(Path(__file__).resolve().parents[1] / "examples" / "dol_starter.pcad.yaml")
+    control = session.project.sheet("control")
+    _apply_legacy_dol_control_coords(control)
+    clear_route_cache()
+    routes = route_sheet_wires(control, session.catalog, project=session.project)
+
+    w13 = next(w for w in control.wires if w.id == "w13")
+    ax, ay, _as, bx, by, _bs = wire_ends(control, session.catalog, w13, session.project)
+    pts = routes["w13"]
+
+    # Exact pin landing
+    assert abs(pts[0].x - ax) <= 1e-6 and abs(pts[0].y - ay) <= 1e-6, pts
+    assert abs(pts[-1].x - bx) <= 1e-6 and abs(pts[-1].y - by) <= 1e-6, pts
+    # Orthogonal and minimal bends (<= 4 bends -> <= 6 vertices)
+    assert len(pts) <= 6, pts
+    for a, b in zip(pts, pts[1:]):
+        assert abs(a.x - b.x) <= 1e-3 or abs(a.y - b.y) <= 1e-3, pts
+    # Passes above A1 (y < A1.y = 100) and never wraps below A1.I0_1 (y = 140)
+    a1 = control.component("A1")
+    assert max(p.y for p in pts) <= by + 1e-3, pts
+    assert any(
+        abs(a.y - b.y) <= 1e-3 and abs(a.x - b.x) > 50.0 and a.y < a1.y
+        for a, b in zip(pts, pts[1:])
+    ), pts
+    # Obstacle, lane-separation, label, and title-block cleanliness
+    obstacles = sheet_obstacles(control, session.catalog, skip=set())
+    assert not path_hits_obstacles(pts, obstacles, skip_ends=True), pts
+    foreign = [routes[w.id] for w in control.wires if w.id != "w13"]
+    assert not needs_separation(pts, foreign), pts
+    assert _label_covered(session.project, session.catalog) == []
+    assert _on_title_block(session.project, session.catalog) == []
+
+
+def test_dol_starter_cleaned_sheets_have_direct_grid_routes():
+    """Cleaned dol_starter power, control, and io sheets land exact, stay clear, and minimize crossings."""
+
+    from pathlib import Path
+
+    from panelcad.core.checks import _label_covered, _on_title_block
+    from panelcad.core.route import needs_separation
+    from panelcad.core.sheet_quality import sheet_quality
+    from panelcad.render.wiring import clear_route_cache, route_sheet_wires, wire_ends
+
+    session = Session.open(Path(__file__).resolve().parents[1] / "examples" / "dol_starter.pcad.yaml")
+    clear_route_cache()
+
+    # Power sheet: all 9 phase drops run straight vertically (0 bends, 0 crossings).
+    power = session.project.sheet("power")
+    p_routes = route_sheet_wires(power, session.catalog, project=session.project)
+    for wire in power.wires:
+        pts = p_routes[wire.id]
+        ax, ay, _as, bx, by, _bs = wire_ends(power, session.catalog, wire, session.project)
+        assert abs(pts[0].x - ax) <= 1e-6 and abs(pts[0].y - ay) <= 1e-6
+        assert abs(pts[-1].x - bx) <= 1e-6 and abs(pts[-1].y - by) <= 1e-6
+        assert max(p.x for p in pts) - min(p.x for p in pts) <= 1e-3, (wire.id, pts)
+
+    # Control sheet: S1 is upstream left of A1 so w13 runs directly into A1.I0_1, <= 1 crossing overall.
+    control = session.project.sheet("control")
+    c_routes = route_sheet_wires(control, session.catalog, project=session.project)
+    assert control.component("S1").x < control.component("A1").x
+    w13_pts = c_routes["w13"]
+    w13_len = sum(abs(b.x - a.x) + abs(b.y - a.y) for a, b in zip(w13_pts, w13_pts[1:]))
+    assert w13_len < 60.0, (w13_len, w13_pts)
+    c_obs = sheet_obstacles(control, session.catalog, skip=set())
+    for wire in control.wires:
+        pts = c_routes[wire.id]
+        ax, ay, _as, bx, by, _bs = wire_ends(control, session.catalog, wire, session.project)
+        assert abs(pts[0].x - ax) <= 1e-6 and abs(pts[0].y - ay) <= 1e-6
+        assert abs(pts[-1].x - bx) <= 1e-6 and abs(pts[-1].y - by) <= 1e-6
+        assert not path_hits_obstacles(pts, c_obs, skip_ends=True), (wire.id, pts)
+        foreign = [c_routes[w.id] for w in control.wires if w.id != wire.id and (w.net or "") != (wire.net or "")]
+        assert not needs_separation(pts, foreign), (wire.id, pts)
+    c_q = sheet_quality(control, session.catalog, session.project)
+    assert c_q["crossings"] <= 1, c_q
+    assert c_q["overlaps"] == 0 and c_q["through"] == 0, c_q
+
+    # I/O sheet: U1 mirrored to face A2, exact pin landing, <= 2 crossings, w28/w31 well separated.
+    io_sheet = session.project.sheet("io")
+    assert io_sheet.component("U1").mirror is True
+    io_routes = route_sheet_wires(io_sheet, session.catalog, project=session.project)
+    io_obs = sheet_obstacles(io_sheet, session.catalog, skip=set())
+    for wire in io_sheet.wires:
+        pts = io_routes[wire.id]
+        ax, ay, _as, bx, by, _bs = wire_ends(io_sheet, session.catalog, wire, session.project)
+        assert abs(pts[0].x - ax) <= 1e-6 and abs(pts[0].y - ay) <= 1e-6
+        assert abs(pts[-1].x - bx) <= 1e-6 and abs(pts[-1].y - by) <= 1e-6
+        assert not path_hits_obstacles(pts, io_obs, skip_ends=True), (wire.id, pts)
+    assert not needs_separation(io_routes["w31"], [io_routes["w28"]])
+    io_q = sheet_quality(io_sheet, session.catalog, session.project)
+    assert io_q["crossings"] <= 2, io_q
+    assert io_q["overlaps"] == 0 and io_q["through"] == 0, io_q
+
+    # Global label & title-block cleanliness across entire project.
+    assert _label_covered(session.project, session.catalog) == []
+    assert _on_title_block(session.project, session.catalog) == []
+
+
+def test_net_rails_no_bottom_wrap_and_clamped_supply_on_sample_catalog():
+    """Cleaned sample_catalog control routes H1 return to right 0V rail and clamps 24V rail above 0V."""
+
+    from pathlib import Path
+
+    from panelcad.core.checks import _label_covered, _on_title_block
+    from panelcad.core.net_rails import plan_net_rails
+    from panelcad.core.sheet_quality import sheet_quality
+    from panelcad.render.wiring import clear_route_cache, route_sheet_wires
+
+    session = Session.open(Path(__file__).resolve().parents[1] / "examples" / "sample_catalog.pcad.yaml")
+    session.cleanup(sheet_id="control")
+    control = session.project.sheet("control")
+
+    clear_route_cache()
+    plan = plan_net_rails(control, session.catalog, session.project)
+    assert plan.draw_rails is True
+    assert plan.supply is not None and plan.ret is not None
+
+    routes = route_sheet_wires(control, session.catalog, project=session.project)
+    # Supply vertical rail stops cleanly above horizontal 0V entry w8 (no visual rail tail crossing w8).
+    w8 = routes["w8"]
+    w8_h_ys = [a.y for a, b in zip(w8, w8[1:]) if abs(a.y - b.y) <= 0.1 and min(a.x, b.x) < plan.supply.x < max(a.x, b.x)]
+    assert w8_h_ys and plan.supply.y_bot < min(w8_h_ys) - 1.0, (plan.supply, w8)
+
+    # H1 return exits right onto right 0V rail and climbs up (no bottom wrap).
+    w10 = routes["w10"]
+    assert w10[1].x > w10[0].x and abs(w10[1].x - plan.ret.x) <= 0.1, w10
+    assert max(p.y for p in w10) <= w10[0].y + 0.1, w10
+
+    q = sheet_quality(control, session.catalog, session.project)
+    assert q["crossings"] <= 1 and q["overlaps"] == 0 and q["through"] == 0, q
+    assert _label_covered(session.project, session.catalog) == []
+    assert _on_title_block(session.project, session.catalog) == []
+
+
+def test_net_rail_rendering_emits_headers_in_svg():
+    """SVG rendering emits painted 24V/0V net rail headers on cleaned signal-flow sheets."""
+
+    from pathlib import Path
+
+    from panelcad.render.svg import sheet_to_svg
+
+    session = Session.open(Path(__file__).resolve().parents[1] / "examples" / "dol_starter.pcad.yaml")
+    control = session.project.sheet("control")
+    svg = sheet_to_svg(control, session.catalog, project=session.project, sheet_index=1)
+    assert ">24V<" in svg and ">0V<" in svg
+    assert "#c0392b" in svg and "#2c3e50" in svg

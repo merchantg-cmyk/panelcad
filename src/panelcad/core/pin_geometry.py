@@ -14,6 +14,8 @@ def parse_pin_ref(ref: str) -> tuple[str, str]:
     if "." not in ref:
         raise ValueError(f"pin ref must be Component.Pin, got '{ref}'")
     comp, pin = ref.split(".", 1)
+    if not comp.strip() or not pin.strip():
+        raise ValueError(f"pin ref must be Component.Pin, got '{ref}'")
     return comp, pin
 
 

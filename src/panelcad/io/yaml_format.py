@@ -1,11 +1,30 @@
 from __future__ import annotations
 
 import errno
+from functools import lru_cache
 from pathlib import Path
 
 from panelcad.core.models import Project
 from panelcad.io.share import atomic_write_text
 from panelcad.library.yaml_load import safe_load as _yaml_load
+
+
+@lru_cache(maxsize=1)
+def _project_dumper():
+    import yaml
+
+    class _ProjectDumper(yaml.SafeDumper):
+        pass
+
+    def _represent_str(dumper: yaml.SafeDumper, data: str) -> yaml.ScalarNode:
+        # PyYAML implements YAML 1.1, where raw U+0085 (NEL) inside single-quoted
+        # scalars is line-folded to a space on reload; double-quoting emits \N.
+        if "\x85" in data:
+            return dumper.represent_scalar("tag:yaml.org,2002:str", data, style='"')
+        return dumper.represent_str(data)
+
+    _ProjectDumper.add_representer(str, _represent_str)
+    return _ProjectDumper
 
 
 def describe_open_error(exc: BaseException, path: Path | str) -> str:
@@ -56,10 +75,11 @@ def load_project(path: Path | str) -> Project:
 def _default_wire_numbering(raw: dict | None) -> bool:
     if not raw:
         return True
+    start = raw.get("start")
     return (
         raw.get("scheme", "sheet_line") == "sheet_line"
         and raw.get("enabled", True) is True
-        and int(raw.get("start") or 1) == 1
+        and (1 if start is None else int(start)) == 1
         and raw.get("split_feedthrough", False) in {False, None}
     )
 
@@ -86,7 +106,7 @@ def _default_cross_reference(raw: dict | None) -> bool:
     return (
         raw.get("enabled", True) is True
         and raw.get("nc_mark", "underline") == "underline"
-        and abs(pitch - 12.7) < 0.05
+        and pitch == 12.7
         and raw.get("rung_numbers", "used") == "used"
     )
 
@@ -122,7 +142,19 @@ def _prune_reconstruct(data: dict) -> None:
     if not isinstance(store, dict):
         data.pop("reconstruct", None)
         return
-    if not store.get("photos") and not store.get("items") and not store.get("prints") and not store.get("checklist") and not store.get("mismatches"):
+    if not any(
+        store.get(key)
+        for key in (
+            "photos",
+            "items",
+            "prints",
+            "checklist",
+            "mismatches",
+            "panel_sheet",
+            "door_sheet",
+            "schematic_sheet",
+        )
+    ):
         data.pop("reconstruct", None)
         return
     for key in ("panel_sheet", "door_sheet", "schematic_sheet"):
@@ -257,7 +289,8 @@ def dump_project(project: Project) -> str:
             sheet.pop("rail_return", None)
         if not sheet.get("strip"):
             sheet.pop("strip", None)
-        if int(sheet.get("strip_part") or 1) == 1:
+        strip_part = sheet.get("strip_part")
+        if strip_part is None or int(strip_part) == 1:
             sheet.pop("strip_part", None)
         if not sheet.get("io_cont"):
             sheet.pop("io_cont", None)
@@ -310,7 +343,7 @@ def dump_project(project: Project) -> str:
     _prune_share(data)
     import yaml
 
-    return yaml.safe_dump(data, sort_keys=False, allow_unicode=True)
+    return yaml.dump(data, Dumper=_project_dumper(), sort_keys=False, allow_unicode=True)
 
 
 def omit_default_panel_fields(data: dict) -> None:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import re
 from collections.abc import Callable
 from typing import Any
@@ -257,7 +258,11 @@ def rects_overlap(
     bh: float,
     tol: float = OVERLAP_TOL_MM,
 ) -> bool:
-    return ax + tol < bx + bw and ax + aw > bx + tol and ay + tol < by + bh and ay + ah > by + tol
+    if aw <= 0.0 or ah <= 0.0 or bw <= 0.0 or bh <= 0.0:
+        return False
+    tx = min(tol, min(aw, bw) * 0.5) if tol > 0.0 else tol
+    ty = min(tol, min(ah, bh) * 0.5) if tol > 0.0 else tol
+    return ax + tx < bx + bw and ax + aw > bx + tx and ay + ty < by + bh and ay + ah > by + ty
 
 
 def rail_height(rail: Rail) -> float:
@@ -443,27 +448,19 @@ def pack_din(
         if w <= 0 or h <= 0:
             continue
         rail = live[cursor_rail]
-        if w > rail.length_mm or (cursor_x > rail.x and w > rail.x + rail.length_mm - cursor_x + 1e-6):
+        if w > rail.length_mm + 1e-6:
+            # Skip devices wider than the rail length instead of overhanging.
+            continue
+        place_x = float(math.ceil(cursor_x - 1e-6)) if cursor_x > rail.x + 1e-6 else rail.x
+        if place_x > rail.x and place_x + w > rail.x + rail.length_mm + 1e-6:
             cursor_rail += 1
             if cursor_rail >= len(live):
                 rail = _new_rail()
             else:
                 rail = live[cursor_rail]
             cursor_x = rail.x
-        if w > rail.length_mm:
-            x, y = place_on_rail(device, rail, rail.x, component=component)
-            x, y = _clear_of_ducts(x, y, w, h)
-            if x + w > rail.x + rail.length_mm + 1e-6:
-                x = max(rail.x, min(x, rail.x + rail.length_mm - w))
-            # A module that still hangs into a duct, including the bottom duct, is not a row.
-            if any(rects_overlap(x, y, w, h, *box) for box in tray_boxes):
-                continue
-            out.append((ref, x, y))
-            bottoms[cursor_rail] = max(bottoms[cursor_rail], y + h)
-            cursor_rail += 1
-            cursor_x = _new_rail().x if cursor_rail >= len(live) else live[cursor_rail].x
-            continue
-        x, y = place_on_rail(device, rail, cursor_x, component=component)
+            place_x = rail.x
+        x, y = place_on_rail(device, rail, place_x, component=component)
         x, y = _clear_of_ducts(x, y, w, h)
         if x + w > rail.x + rail.length_mm + 1e-6:
             # Sliding clear of a duct must not leave the module hanging off the rail.
@@ -476,7 +473,7 @@ def pack_din(
             x, y = place_on_rail(device, rail, cursor_x, component=component)
             x, y = _clear_of_ducts(x, y, w, h)
             if x + w > rail.x + rail.length_mm + 1e-6:
-                x = max(rail.x, min(x, rail.x + rail.length_mm - w))
+                continue
         if any(rects_overlap(x, y, w, h, *box) for box in tray_boxes):
             continue
         out.append((ref, x, y))

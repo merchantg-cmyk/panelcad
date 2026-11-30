@@ -416,6 +416,8 @@ def _drop_nonfinite_voltage(value: Any) -> Any:
         return value
     try:
         number = float(value)
+    except OverflowError:
+        return None
     except (TypeError, ValueError):
         return value
     if not math.isfinite(number):

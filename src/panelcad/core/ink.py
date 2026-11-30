@@ -495,18 +495,34 @@ def device_ref_layout(
         # the next column's return. The rung enters on the right of a 90° contact.
         return (box[0] - 1.2 + dx, (box[1] + box[3]) * 0.5 + dy, "end", 2.2)
     if is_aux_library(component.library_id):
+        box = component_aabb(
+            component.x,
+            component.y,
+            float(device.schematic_width) * s,
+            float(device.schematic_height) * s,
+            0,
+            bool(component.mirror),
+        )
         return (
-            component.x + float(device.schematic_width) * s * 0.5,
-            component.y + float(device.schematic_height) * s + 3.2 * s,
+            (box[0] + box[2]) * 0.5,
+            box[3] + 3.2 * s,
             "middle",
             2.6,
         )
-    rx = component.x
+    box = component_aabb(
+        component.x,
+        component.y,
+        float(device.schematic_width) * s,
+        float(device.schematic_height) * s,
+        0,
+        bool(component.mirror),
+    )
+    rx = box[0]
     align = ref_align if ref_align in {"start", "middle", "end"} else "start"
     if align == "middle":
-        rx = component.x + float(device.schematic_width) * s * 0.5
+        rx = (box[0] + box[2]) * 0.5
     elif align == "end":
-        rx = component.x + float(device.schematic_width) * s
+        rx = box[2]
     dx = dy = 0.0
     raw_dx = component.properties.get("ref_dx")
     raw_dy = component.properties.get("ref_dy")
