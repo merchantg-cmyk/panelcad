@@ -1085,6 +1085,13 @@ def _hug_penalty(points: list[Point], obstacles: list[Rect] | None) -> float:
                     continue
                 if (0.0 <= ry0 - y < near) or (0.0 <= y - ry1 < near):
                     pen += 8.0 + ov * 0.8
+                elif (
+                    0.0 <= ry0 - y < 9.0
+                    and (rx1 - rx0) < 200.0
+                    and (ry1 - ry0) < 150.0
+                ):
+                    # Leave clear room for the device tag seated above symbol tops.
+                    pen += 6.0 + ov * 0.5
         elif abs(a.x - b.x) <= 0.05 and abs(a.y - b.y) > 2.0:
             x = a.x
             lo, hi = (a.y, b.y) if a.y <= b.y else (b.y, a.y)
@@ -1420,7 +1427,7 @@ def _path_cost_bounded(
 ) -> float:
     cost = _path_cost(points)
     if foreign_paths:
-        cost += _count_crossings(points, foreign_paths, same_paths) * 35.0
+        cost += _count_crossings(points, foreign_paths, same_paths) * 65.0
         if needs_separation(points, foreign_paths):
             cost += 500.0
     if obstacles:
@@ -1897,13 +1904,18 @@ def _astar(
             for ci in range(ci0, ci1 + 1):
                 for cj in range(cj0, cj1 + 1):
                     obs_cells.add((ci, cj))
-            # Soft 1-cell clearance ring around each symbol (ignores full-sheet title block).
+            # Soft 1-cell clearance ring around each symbol (ignores full-sheet title block),
+            # plus a 9 mm top tag band so horizontal detours leave room for device tags.
             if (x1 - x0) < 200.0 and (y1 - y0) < 120.0:
                 n_i0, n_i1 = max(i0, ci0 - 1), min(i1, ci1 + 1)
                 n_j0, n_j1 = max(j0, cj0 - 1), min(j1, cj1 + 1)
+                tag_j0 = max(j0, int(math.ceil((y0 - 9.0) / GRID)))
                 for ci in range(n_i0, n_i1 + 1):
                     near_obs_cells.add((ci, n_j0))
                     near_obs_cells.add((ci, n_j1))
+                for ci in range(ci0, ci1 + 1):
+                    for cj in range(tag_j0, cj0):
+                        near_obs_cells.add((ci, cj))
                 for cj in range(n_j0, n_j1 + 1):
                     near_obs_cells.add((n_i0, cj))
                     near_obs_cells.add((n_i1, cj))
@@ -1985,7 +1997,7 @@ def _astar(
     end_off_perp = (
         abs(egy - ey) > 1e-6 if b_side in ("left", "right") else abs(egx - ex) > 1e-6
     )
-    cross_cost = 8.0
+    cross_cost = 16.0
     parallel_cost = 10.0
     has_foreign = bool(foreign_paths)
     heap: list[tuple[float, float, int, int, int | None]] = [

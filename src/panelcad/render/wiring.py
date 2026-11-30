@@ -1267,10 +1267,60 @@ def _straight_routes(
         if is_ladder_sheet(sheet, project)
         else {}
     )
-    manual_ids: set[str] = set()
+    rail_planned: dict[str, list[Point]] = {}
+    if hand_io or not skip_pull:
+        from panelcad.core.net_rails import plan_net_rails
+
+        rail_planned = dict(plan_net_rails(sheet, catalog, project).routes)
+    manual_ids: set[str] = set(rail_planned)
     wire_keys: dict[str, str] = {}
     wire_sides: dict[str, tuple[Side, Side]] = {}
+    # Pre-seed common-potential rail routes so subsequent signal wires route around
+    # rail trunks and drops without crossing or crowding them.
     for wire in sheet.wires:
+        if wire.id not in rail_planned:
+            continue
+        key = _conductor_key(wire)
+        pts = rail_planned[wire.id]
+        wire_keys[wire.id] = key
+        out[wire.id] = pts
+        prior.append(pts)
+        prior_keys.append(key)
+        try:
+            _ax, _ay, a_side, _bx, _by, b_side = wire_ends(sheet, catalog, wire, project)
+            wire_sides[wire.id] = (a_side, b_side)
+        except (KeyError, ValueError):
+            pass
+    # Route unblocked direct 0-bend rung/column wires before detoured wires so
+    # detours (e.g. a bypassed contact wire hopping over an inline sibling) see
+    # direct straight runs as foreign conductors and avoid crossing them.
+    active_obs = io_symbols if hand_io else symbols
+
+    def _is_direct_straight(w: Wire) -> bool:
+        if w.points or w.id in terminal_planned:
+            return False
+        try:
+            ax, ay, a_side, bx, by, b_side = wire_ends(sheet, catalog, w, project)
+        except (KeyError, ValueError):
+            return False
+        horiz = abs(ay - by) <= 0.1 and (
+            (a_side == "right" and b_side == "left" and bx > ax + 1.0)
+            or (a_side == "left" and b_side == "right" and ax > bx + 1.0)
+        )
+        vert = abs(ax - bx) <= 0.1 and (
+            (a_side == "bottom" and b_side == "top" and by > ay + 1.0)
+            or (a_side == "top" and b_side == "bottom" and ay > by + 1.0)
+        )
+        if not (horiz or vert):
+            return False
+        cand = _ensure_stub_vertices([Point(x=ax, y=ay), Point(x=bx, y=by)], a_side, b_side, active_obs)
+        return not path_hits_obstacles(cand, active_obs, skip_ends=True)
+
+    remaining_wires = [w for w in sheet.wires if w.id not in rail_planned]
+    if (hand_io or not skip_pull) and len(remaining_wires) >= 2:
+        remaining_wires.sort(key=lambda w: 0 if _is_direct_straight(w) else 1)
+
+    for wire in remaining_wires:
         key = _conductor_key(wire)
         wire_keys[wire.id] = key
         foreign = [
