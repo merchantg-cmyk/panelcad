@@ -549,6 +549,39 @@ def test_terminals_pe_fan_and_offpage_geometry():
         assert 0.0 <= txt.y - txt.size and txt.y <= 5.5, (lib_id, txt)
 
 
+def test_multi_contact_operators_connect_every_contact_row_with_actuator_stem():
+    """Every multi-row operator/E-stop contact (even when unused) must be linked by the actuator stem."""
+
+    catalog = default_catalog()
+    checked = 0
+    for dev in catalog.search(""):
+        cat = (dev.category or "").lower()
+        if not any(k in cat for k in ("operator.estop", "operator.pushbutton", "operator.button")):
+            continue
+        left_ys = sorted({round(p.y, 2) for p in dev.pins if p.side == "left"})
+        right_ys = sorted({round(p.y, 2) for p in dev.pins if p.side == "right"})
+        contact_rows = sorted(set(left_ys) & set(right_ys))
+        if len(contact_rows) < 2:
+            continue
+        checked += 1
+        lowest_row = max(contact_rows)
+        mid_x = float(dev.schematic_width) * 0.5
+        vertical_stems = [
+            p
+            for p in dev.primitives
+            if p.type == "line"
+            and abs(p.x - p.x2) <= 0.2
+            and abs(p.x - mid_x) <= 2.5
+            and abs(p.y2 - p.y) >= 4.0
+        ]
+        assert vertical_stems, f"{dev.library_id}: missing vertical actuator stem"
+        stem_bot = max(max(p.y, p.y2) for p in vertical_stems)
+        assert stem_bot >= lowest_row - 2.5, (
+            f"{dev.library_id}: actuator stem stops at y={stem_bot}, leaving contact row y={lowest_row} without a stem"
+        )
+    assert checked >= 3, checked
+
+
 
 
 

@@ -199,6 +199,59 @@ def draw_io_card(
             painter.text(inner, py - 0.5, "spare", 1.8, align="start" if p in ins else "end")
 
 
+def io_bus_spans(
+    sheet: Sheet,
+    catalog: Catalog,
+    *,
+    project=None,
+    routes: dict | None = None,
+    net_rail_plan=None,
+) -> tuple[tuple[float, float], tuple[float, float]]:
+    """Vertical ``(y_top, y_bot)`` spans for the left 24V and right 0V I/O bus rails.
+
+    Trims each rail strictly to its own taps when wires land on that bus so no
+    dead rail tail hangs past the last tap; falls back to card height only on
+    unwired template sheets.
+    """
+
+    from panelcad.core.net_rails import plan_net_rails
+    from panelcad.render.wiring import route_sheet_wires
+
+    plan = net_rail_plan if net_rail_plan is not None else plan_net_rails(sheet, catalog, project)
+    supply_x, zero_x = io_bus_xs()
+    top = min((c.y for c in sheet.components), default=TOP_Y) - 8.0
+    bottom = TOP_Y + 80.0
+    for c in sheet.components:
+        device = catalog.get(c.library_id)
+        if is_io_module(device):
+            _w, h = io_card_size(device, c)
+            bottom = max(bottom, c.y + h + 8.0)
+        else:
+            bottom = max(bottom, c.y + device.schematic_height * c.visual_scale() + 8.0)
+    if routes is None:
+        try:
+            routes = route_sheet_wires(sheet, catalog, project=project)
+        except (KeyError, ValueError):
+            routes = {}
+
+    def _span(bx: float, trunk) -> tuple[float, float]:
+        ys: list[float] = []
+        if trunk is not None and abs(trunk.x - bx) <= 0.45:
+            ys.extend(y for _x, y in trunk.landings)
+        for pts in (routes or {}).values():
+            for p in pts:
+                if abs(p.x - bx) <= 0.45:
+                    ys.append(float(p.y))
+        if not ys:
+            return (top, bottom)
+        lo, hi = min(ys), max(ys)
+        if hi - lo < 0.5:
+            return (lo - 6.0, hi)
+        return (lo, hi)
+
+    return (_span(supply_x, plan.supply), _span(zero_x, plan.ret))
+
+
 def draw_io_sheet(
     painter: Painter,
     sheet: Sheet,
@@ -212,27 +265,7 @@ def draw_io_sheet(
     from panelcad.core.net_rails import plan_net_rails
 
     net_rail_plan = plan_net_rails(sheet, catalog, project)
-    top = min((c.y for c in sheet.components), default=TOP_Y) - 8
-    bottom = TOP_Y + 80
-    for c in sheet.components:
-        device = catalog.get(c.library_id)
-        if is_io_module(device):
-            _w, h = io_card_size(device, c)
-            bottom = max(bottom, c.y + h + 8)
-        else:
-            bottom = max(bottom, c.y + device.schematic_height * c.visual_scale() + 8)
-    for trunk in (net_rail_plan.supply, net_rail_plan.ret):
-        if trunk is None:
-            continue
-        top = min(top, trunk.y_top)
-        bottom = max(bottom, trunk.y_bot)
-    painter.set_stroke("#c0392b", 0.7)
     supply_x, zero_x = io_bus_xs()
-    painter.line(supply_x, top, supply_x, bottom)
-    painter.text(supply_x, top - 4, "24V", 2.4, align="middle")
-    painter.set_stroke("#2c3e50", 0.7)
-    painter.line(zero_x, top, zero_x, bottom)
-    painter.text(zero_x, top - 4, "0V", 2.4, align="middle")
 
     wired: dict[str, set[str]] = {c.id: set() for c in modules}
     for wire in sheet.wires:
@@ -309,12 +342,17 @@ def draw_io_sheet(
         draw_wire_caption(
             painter, wire, pts, ladder=False, at=marks.get(wire.id), spec=specs.get(wire.id, "")
         )
-    # Keep the painted 24V / 0V vertical bus rails crisp above any coincident wire strokes.
+    # Paint each 24V / 0V vertical bus rail strictly across its own taps (no hanging tails).
+    (sup_top, sup_bot), (ret_top, ret_bot) = io_bus_spans(
+        sheet, catalog, project=project, routes=routes, net_rail_plan=net_rail_plan
+    )
     painter.set_fill(None)
     painter.set_stroke("#c0392b", 0.75)
-    painter.line(supply_x, top, supply_x, bottom)
+    painter.line(supply_x, sup_top, supply_x, sup_bot)
+    painter.text(supply_x, sup_top - 4.0, "24V", 2.4, align="middle")
     painter.set_stroke("#2c3e50", 0.75)
-    painter.line(zero_x, top, zero_x, bottom)
+    painter.line(zero_x, ret_top, zero_x, ret_bot)
+    painter.text(zero_x, ret_top - 4.0, "0V", 2.4, align="middle")
     pin_pts: list[tuple[float, float, str]] = []
     for c in modules:
         device = catalog.get(c.library_id)
@@ -336,6 +374,8 @@ def draw_io_sheet(
         if trunk is None:
             continue
         for jx, jy in trunk.landings:
+            if not (trunk.y_top + 0.45 < jy < trunk.y_bot - 0.45):
+                continue
             if any(abs(jx - x) <= 0.45 and abs(jy - y) <= 0.45 for x, y in dots):
                 continue
             dots.append((jx, jy))

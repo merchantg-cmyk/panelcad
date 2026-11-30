@@ -2114,10 +2114,40 @@ def place_wire_marks(
             wires_by_mark.setdefault(m_tok, []).append(w)
     all_routes = [(w.id, routes.get(w.id) or []) for w in sheet.wires]
     suppressed: set[str] = set()
+    # When painted common-potential rails (schematic net rails or hand-drawn I/O
+    # 24V/0V buses) already carry bold rail headers, do not repeat the same rail
+    # label on wires routed directly onto those rails.
+    if not ladder:
+        from panelcad.core.layout import is_generated_io_sheet, is_io_sheet
+        from panelcad.core.net_rails import plan_net_rails
+
+        hand_io = is_io_sheet(sheet) and not is_generated_io_sheet(sheet)
+        net_plan = plan_net_rails(sheet, catalog, project)
+        painted_rail_labels: set[str] = set()
+        if net_plan.draw_rails:
+            for trunk in (net_plan.supply, net_plan.ret):
+                if trunk is not None and trunk.net_label:
+                    painted_rail_labels.add(trunk.net_label.strip().upper())
+        elif hand_io:
+            painted_rail_labels.update({"24V", "0V"})
+        if painted_rail_labels and net_plan.routes:
+            for wire in wires:
+                if wire.id not in net_plan.routes:
+                    continue
+                tok = drawn_marks[wire.id].strip().upper()
+                if tok in painted_rail_labels:
+                    suppressed.add(wire.id)
     grouped: dict[str, list] = {}
+    rail_grouped: dict[str, list] = {}
     for wire in wires:
+        if wire.id in suppressed:
+            continue
         token = drawn_marks[wire.id]
-        if not token or token in rail_marks:
+        if not token:
+            continue
+        if token in rail_marks:
+            if not ladder:
+                rail_grouped.setdefault(token, []).append(wire)
             continue
         grouped.setdefault(token, []).append(wire)
     for group in grouped.values():
@@ -2141,6 +2171,36 @@ def place_wire_marks(
         clusters: dict[int, list] = {}
         for idx, wire in enumerate(group):
             clusters.setdefault(_find(idx), []).append(wire)
+        for cluster in clusters.values():
+            if len(cluster) < 2:
+                continue
+            keeper = max(cluster, key=_span)
+            for wire in cluster:
+                if wire.id != keeper.id:
+                    suppressed.add(wire.id)
+    # Also collapse collinear-overlapping runs of the same rail net (e.g. two 0V
+    # returns sharing a vertical collector trunk) so identical rail labels never stack.
+    for group in rail_grouped.values():
+        if len(group) < 2:
+            continue
+        parent = list(range(len(group)))
+
+        def _rfind(idx: int, parent: list[int] = parent) -> int:
+            while parent[idx] != idx:
+                parent[idx] = parent[parent[idx]]
+                idx = parent[idx]
+            return idx
+
+        for left_i, left in enumerate(group):
+            left_pts = routes.get(left.id) or []
+            for right_i in range(left_i + 1, len(group)):
+                right = group[right_i]
+                right_pts = routes.get(right.id) or []
+                if routes_share_collinear_run(left_pts, right_pts):
+                    parent[_rfind(right_i)] = _rfind(left_i)
+        clusters = {}
+        for idx, wire in enumerate(group):
+            clusters.setdefault(_rfind(idx), []).append(wire)
         for cluster in clusters.values():
             if len(cluster) < 2:
                 continue

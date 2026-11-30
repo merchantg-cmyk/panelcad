@@ -314,3 +314,45 @@ def test_dol_starter_control_inline_rung_and_return_rails():
         for pa, pb in zip(pts, pts[1:]):
             if abs(pa.y - pb.y) <= 0.1 and pb.x < pa.x - 10.0:
                 assert pa.y < a2.y, (wid, pa, pb, a2.y)
+
+
+def test_net_rails_have_no_hanging_tails_or_duplicate_rail_labels():
+    """Issued net rails and I/O buses stop at their last tap and never stack duplicate rail labels."""
+
+    from dataclasses import replace
+
+    from panelcad.core.net_rails import net_rail_issues, plan_net_rails
+
+    dol_path = Path(__file__).resolve().parents[1] / "examples" / "dol_starter.pcad.yaml"
+    session = Session.open(dol_path)
+    control = session.project.sheet("control")
+    io_sheet = session.project.sheet("io")
+
+    clear_route_cache()
+    assert net_rail_issues(control, session.catalog, session.project) == []
+    assert net_rail_issues(io_sheet, session.catalog, session.project) == []
+
+    # Cleaned sample_catalog control also has zero rail-tail or duplicate-label issues.
+    sample_path = Path(__file__).resolve().parents[1] / "examples" / "sample_catalog.pcad.yaml"
+    sample = Session.open(sample_path)
+    sample.cleanup(sheet_id="control")
+    clear_route_cache()
+    assert net_rail_issues(sample.project.sheet("control"), sample.catalog, sample.project) == []
+
+    # Tightened checker must reject a hanging rail tail past the last tap.
+    plan = plan_net_rails(control, session.catalog, session.project)
+    assert plan.ret is not None and plan.supply is not None
+    bad_tail = replace(plan, ret=replace(plan.ret, y_bot=plan.ret.y_bot + 15.0))
+    tail_issues = net_rail_issues(control, session.catalog, session.project, plan=bad_tail)
+    assert any("rail tail hangs" in msg for msg in tail_issues), tail_issues
+
+    # Tightened checker must reject a rail extending above its top tap.
+    bad_horn = replace(plan, supply=replace(plan.supply, y_top=plan.supply.y_top - 6.0))
+    horn_issues = net_rail_issues(control, session.catalog, session.project, plan=bad_horn)
+    assert any("extends" in msg and "above top tap" in msg for msg in horn_issues), horn_issues
+
+    # Tightened checker must reject duplicate rail label on a rail-routed wire or stacked labels.
+    bad_marks = {"w10": (87.8, 79.0, "start"), "w14": (152.4, 49.7, "middle"), "w16": (152.4, 55.0, "middle")}
+    label_issues = net_rail_issues(control, session.catalog, session.project, plan=plan, marks=bad_marks)
+    assert any("repeats painted rail label" in msg for msg in label_issues), label_issues
+    assert any("stacked duplicate rail label" in msg for msg in label_issues), label_issues
