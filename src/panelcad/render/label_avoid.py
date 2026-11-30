@@ -376,6 +376,10 @@ def _avoid(
             fixed.append(cbox)
     fixed.append((tx, ty, tx + tw, ty + th))
     fixed.extend(_rating_boxes(sheet, catalog))
+    if not ladder:
+        from panelcad.core.net_rails import plan_net_rails, rail_trunk_obstacles
+
+        fixed.extend(rail_trunk_obstacles(plan_net_rails(sheet, catalog, project)))
     by_id = {wire.id: wire for wire in sheet.wires}
 
     def tag_boxes(cid: str, layout: tuple[float, float, str, float]) -> list[tuple[float, float, float, float]]:

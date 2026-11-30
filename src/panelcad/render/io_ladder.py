@@ -209,6 +209,9 @@ def draw_io_sheet(
 ) -> None:
     modules = [c for c in sheet.components if is_io_module(catalog.get(c.library_id))]
     others = [c for c in sheet.components if c not in modules]
+    from panelcad.core.net_rails import plan_net_rails
+
+    net_rail_plan = plan_net_rails(sheet, catalog, project)
     top = min((c.y for c in sheet.components), default=TOP_Y) - 8
     bottom = TOP_Y + 80
     for c in sheet.components:
@@ -218,6 +221,11 @@ def draw_io_sheet(
             bottom = max(bottom, c.y + h + 8)
         else:
             bottom = max(bottom, c.y + device.schematic_height * c.visual_scale() + 8)
+    for trunk in (net_rail_plan.supply, net_rail_plan.ret):
+        if trunk is None:
+            continue
+        top = min(top, trunk.y_top)
+        bottom = max(bottom, trunk.y_bot)
     painter.set_stroke("#c0392b", 0.7)
     supply_x, zero_x = io_bus_xs()
     painter.line(supply_x, top, supply_x, bottom)
@@ -301,6 +309,12 @@ def draw_io_sheet(
         draw_wire_caption(
             painter, wire, pts, ladder=False, at=marks.get(wire.id), spec=specs.get(wire.id, "")
         )
+    # Keep the painted 24V / 0V vertical bus rails crisp above any coincident wire strokes.
+    painter.set_fill(None)
+    painter.set_stroke("#c0392b", 0.75)
+    painter.line(supply_x, top, supply_x, bottom)
+    painter.set_stroke("#2c3e50", 0.75)
+    painter.line(zero_x, top, zero_x, bottom)
     pin_pts: list[tuple[float, float, str]] = []
     for c in modules:
         device = catalog.get(c.library_id)
@@ -315,6 +329,15 @@ def draw_io_sheet(
             pin_pts.append((px, py, c.id))
     painter.set_stroke("#111111", 0.2)
     painter.set_fill("#111111")
-    for jx, jy in junction_points(routes, pin_pts):
+    dots = list(junction_points(routes, pin_pts))
+    for jx, jy in dots:
         painter.circle(jx, jy, 0.8)
+    for trunk in (net_rail_plan.supply, net_rail_plan.ret):
+        if trunk is None:
+            continue
+        for jx, jy in trunk.landings:
+            if any(abs(jx - x) <= 0.45 and abs(jy - y) <= 0.45 for x, y in dots):
+                continue
+            dots.append((jx, jy))
+            painter.circle(jx, jy, 0.8)
     painter.set_fill(None)

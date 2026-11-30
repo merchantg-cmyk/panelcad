@@ -935,8 +935,44 @@ class SchematicView(QGraphicsView):
             self._add(item)
         from panelcad.core.ladder import rail_landing_points
 
+        drawn_dots: list[tuple[float, float]] = []
         for jx, jy in rail_landing_points(sheet, routes, self.session.project):
+            drawn_dots.append((jx, jy))
             self._add(RailJunctionItem(jx, jy))
+        if not elementary:
+            from panelcad.core.net_rails import (
+                RAIL_LABEL_SIZE,
+                RAIL_STROKE_WIDTH,
+                plan_net_rails,
+            )
+
+            net_rail_plan = plan_net_rails(sheet, self.session.catalog, self.session.project)
+            for trunk in (net_rail_plan.supply, net_rail_plan.ret):
+                if trunk is None:
+                    continue
+                if net_rail_plan.draw_rails:
+                    self._add(
+                        PhaseLeadItem(
+                            [(trunk.x, trunk.y_top), (trunk.x, trunk.y_bot)],
+                            trunk.color,
+                            RAIL_STROKE_WIDTH,
+                        )
+                    )
+                    self._add(
+                        PhaseCalloutItem(
+                            trunk.net_label,
+                            trunk.x,
+                            trunk.y_top - 3.0,
+                            RAIL_LABEL_SIZE,
+                            "middle",
+                            trunk.color,
+                        )
+                    )
+                for jx, jy in trunk.landings:
+                    if any(abs(jx - x) <= 0.45 and abs(jy - y) <= 0.45 for x, y in drawn_dots):
+                        continue
+                    drawn_dots.append((jx, jy))
+                    self._add(RailJunctionItem(jx, jy))
         self._redraw_xref(ladder=elementary)
         self._wire_hit_scale = _pixels_per_scene(self)
         self._sync_wire_handles(routes=routes)

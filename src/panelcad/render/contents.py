@@ -262,6 +262,26 @@ def draw_sheet_body(
                 at=marks.get(wire.id),
                 spec=specs.get(wire.id, ""),
             )
+    from panelcad.core.net_rails import (
+        RAIL_LABEL_SIZE,
+        RAIL_STROKE_WIDTH,
+        plan_net_rails,
+    )
+
+    net_rail_plan = None if (elementary or generated_io) else plan_net_rails(sheet, catalog, project)
+    if net_rail_plan is not None and net_rail_plan.draw_rails:
+        for trunk in (net_rail_plan.supply, net_rail_plan.ret):
+            if trunk is None:
+                continue
+            painter.set_layer("WIRES")
+            painter.set_stroke(trunk.color, RAIL_STROKE_WIDTH)
+            painter.set_fill(None)
+            painter.line(trunk.x, trunk.y_top, trunk.x, trunk.y_bot)
+            painter.set_layer("TEXT")
+            painter.set_stroke(trunk.color, 0.25)
+            painter.set_fill(trunk.color)
+            painter.text(trunk.x, trunk.y_top - 3.0, trunk.net_label, RAIL_LABEL_SIZE, align="middle")
+            painter.set_fill(None)
     from panelcad.render.junctions import junction_points
 
     pin_pts: list[tuple[float, float, str]] = []
@@ -279,7 +299,7 @@ def draw_sheet_body(
     painter.set_layer("WIRES")
     painter.set_stroke("#111111", 0.2)
     painter.set_fill("#111111")
-    dots = junction_points(routes, pin_pts)
+    dots = list(junction_points(routes, pin_pts))
     for jx, jy in dots:
         painter.circle(jx, jy, 0.8)
     from panelcad.core.ladder import rail_landing_points
@@ -287,7 +307,17 @@ def draw_sheet_body(
     for jx, jy in rail_landing_points(sheet, routes, project):
         if any(abs(jx - x) <= 0.45 and abs(jy - y) <= 0.45 for x, y in dots):
             continue
+        dots.append((jx, jy))
         painter.circle(jx, jy, 0.8)
+    if net_rail_plan is not None and net_rail_plan.draw_rails:
+        for trunk in (net_rail_plan.supply, net_rail_plan.ret):
+            if trunk is None:
+                continue
+            for jx, jy in trunk.landings:
+                if any(abs(jx - x) <= 0.45 and abs(jy - y) <= 0.45 for x, y in dots):
+                    continue
+                dots.append((jx, jy))
+                painter.circle(jx, jy, 0.8)
     painter.set_fill(None)
     if resolved is not None:
         from panelcad.render.xref import draw_annotation
