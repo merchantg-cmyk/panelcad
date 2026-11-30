@@ -6,7 +6,7 @@ import heapq
 import math
 from typing import Iterable
 
-from panelcad.core.geometry import Point, Side, manhattan_route, rotate_point
+from panelcad.core.geometry import Point, Side, manhattan_route, stub_end
 
 GRID = 2.5
 PAD = 2.5
@@ -19,15 +19,37 @@ Rect = tuple[float, float, float, float]
 
 def component_aabb(x: float, y: float, width: float, height: float, rotation: int = 0, mirror: bool = False) -> Rect:
     """World AABB of a symbol rectangle [0,width]×[0,height] at (x,y)."""
-    xs: list[float] = []
-    ys: list[float] = []
-    for px, py in ((0.0, 0.0), (width, 0.0), (width, height), (0.0, height)):
-        rx, ry = rotate_point(px, py, rotation)
-        if mirror:
-            rx = -rx
-        xs.append(x + rx)
-        ys.append(y + ry)
-    return (min(xs), min(ys), max(xs), max(ys))
+    if rotation == 0 and not mirror:
+        x0 = x + 0.0
+        x1 = x + width
+        y0 = y + 0.0
+        y1 = y + height
+        if x1 < x0:
+            x0, x1 = x1, x0
+        if y1 < y0:
+            y0, y1 = y1, y0
+        return (x0, y0, x1, y1)
+    r = rotation % 360
+    mx = -1.0 if mirror else 1.0
+    if r == 0:
+        x0, x1 = x + 0.0, x + mx * width
+        y0, y1 = y + 0.0, y + height
+    elif r == 90:
+        x0, x1 = x + 0.0, x - mx * height
+        y0, y1 = y + 0.0, y + width
+    elif r == 180:
+        x0, x1 = x + 0.0, x - mx * width
+        y0, y1 = y + 0.0, y - height
+    elif r == 270:
+        x0, x1 = x + 0.0, x + mx * height
+        y0, y1 = y + 0.0, y - width
+    else:
+        raise ValueError(f"rotation must be 0/90/180/270, got {rotation}")
+    if x1 < x0:
+        x0, x1 = x1, x0
+    if y1 < y0:
+        y0, y1 = y1, y0
+    return (x0, y0, x1, y1)
 
 
 def expand_rect(rect: Rect, pad: float) -> Rect:
@@ -132,16 +154,23 @@ def _runs(
     return out
 
 
-def coincident_run_length(p1: list[Point], p2: list[Point]) -> float:
-    """How many millimetres two paths share a collinear stacked run. Crossings do not count."""
+_Run = tuple[str, float, float, float, int]
 
+
+def _coincident_run_length_runs(r1: list[_Run], r2: list[_Run]) -> float:
     total = 0.0
-    for kind, ch, lo, hi, _i in _runs(p1):
-        for okind, och, olo, ohi, _j in _runs(p2):
+    for kind, ch, lo, hi, _i in r1:
+        for okind, och, olo, ohi, _j in r2:
             if kind != okind or abs(ch - och) > ALIGN:
                 continue
             total += max(0.0, min(hi, ohi) - max(lo, olo))
     return total
+
+
+def coincident_run_length(p1: list[Point], p2: list[Point]) -> float:
+    """How many millimetres two paths share a collinear stacked run. Crossings do not count."""
+
+    return _coincident_run_length_runs(_runs(p1), _runs(p2))
 
 
 def needs_separation(points: list[Point], others: list[list[Point]]) -> bool:
@@ -149,24 +178,37 @@ def needs_separation(points: list[Point], others: list[list[Point]]) -> bool:
 
     if not others:
         return False
-    if shared_lane_length(points, others, min_len=0.5) > 0.5:
+    pts_05 = _runs(points, skip_stubs=False, min_run=0.5)
+    others_05 = [_runs(other, skip_stubs=False, min_run=0.5) for other in others]
+    if _shared_lane_length_runs(pts_05, others_05, min_len=0.5) > 0.5:
         return True
-    return any(_wide_overlap(points, other) > 0.0 for other in others)
+    pts_2 = _runs(points, min_run=2.0)
+    return any(_wide_overlap_runs(pts_2, _runs(other, min_run=2.0)) > 0.0 for other in others)
 
 
-def shared_lane_length(points: list[Point], others: list[list[Point]], *, min_len: float = 0.5) -> float:
-    """Collinear overlap with *others* on the same channel. Any run longer than *min_len* counts."""
-
+def _shared_lane_length_runs(
+    pts_runs: list[_Run], others_runs: list[list[_Run]], *, min_len: float = 0.5
+) -> float:
     total = 0.0
-    for kind, ch, lo, hi, _i in _runs(points, skip_stubs=False, min_run=min_len):
-        for other in others:
-            for okind, och, olo, ohi, _j in _runs(other, skip_stubs=False, min_run=min_len):
+    for kind, ch, lo, hi, _i in pts_runs:
+        for oruns in others_runs:
+            for okind, och, olo, ohi, _j in oruns:
                 if kind != okind or abs(ch - och) > ALIGN:
                     continue
                 span = min(hi, ohi) - max(lo, olo)
                 if span > min_len:
                     total += span
     return total
+
+
+def shared_lane_length(points: list[Point], others: list[list[Point]], *, min_len: float = 0.5) -> float:
+    """Collinear overlap with *others* on the same channel. Any run longer than *min_len* counts."""
+
+    return _shared_lane_length_runs(
+        _runs(points, skip_stubs=False, min_run=min_len),
+        [_runs(other, skip_stubs=False, min_run=min_len) for other in others],
+        min_len=min_len,
+    )
 
 
 def _copy_pts(points: list[Point]) -> list[Point]:
@@ -693,12 +735,10 @@ def present_route(points: list[Point]) -> list[Point]:
     return cleaned
 
 
-def _wide_overlap(p1: list[Point], p2: list[Point]) -> float:
-    """Shared length of different conductors that are closer than one lane."""
-
+def _wide_overlap_runs(r1: list[_Run], r2: list[_Run]) -> float:
     total = 0.0
-    for kind, ch, lo, hi, _i in _runs(p1, min_run=2.0):
-        for okind, och, olo, ohi, _j in _runs(p2, min_run=2.0):
+    for kind, ch, lo, hi, _i in r1:
+        for okind, och, olo, ohi, _j in r2:
             if kind != okind:
                 continue
             gap = abs(ch - och)
@@ -710,28 +750,52 @@ def _wide_overlap(p1: list[Point], p2: list[Point]) -> float:
     return total
 
 
-def _crowd_cost(points: list[Point], same: list[list[Point]], other: list[list[Point]]) -> float:
-    tight = sum(coincident_run_length(points, path) for path in same)
-    tight += sum(coincident_run_length(points, path) for path in other)
-    wide = sum(_wide_overlap(points, path) for path in other)
+def _wide_overlap(p1: list[Point], p2: list[Point]) -> float:
+    """Shared length of different conductors that are closer than one lane."""
+
+    return _wide_overlap_runs(_runs(p1, min_run=2.0), _runs(p2, min_run=2.0))
+
+
+def _crowd_cost_runs(
+    pts_8: list[_Run],
+    pts_2: list[_Run],
+    same_8: list[list[_Run]],
+    other_8: list[list[_Run]],
+    other_2: list[list[_Run]],
+) -> float:
+    tight = sum(_coincident_run_length_runs(pts_8, r) for r in same_8)
+    tight += sum(_coincident_run_length_runs(pts_8, r) for r in other_8)
+    wide = sum(_wide_overlap_runs(pts_2, r) for r in other_2)
     return tight + wide
 
 
-def _crowd_segment(
-    points: list[Point], same: list[list[Point]], other: list[list[Point]]
+def _crowd_cost(points: list[Point], same: list[list[Point]], other: list[list[Point]]) -> float:
+    return _crowd_cost_runs(
+        _runs(points),
+        _runs(points, min_run=2.0),
+        [_runs(p) for p in same],
+        [_runs(p) for p in other],
+        [_runs(p, min_run=2.0) for p in other],
+    )
+
+
+def _crowd_segment_runs(
+    pts_8: list[_Run],
+    pts_2: list[_Run],
+    same_8: list[list[_Run]],
+    other_2: list[list[_Run]],
 ) -> tuple[str, int] | None:
     found: tuple[float, str, int] | None = None
 
-    def take(paths: list[list[Point]], *, wide: bool) -> None:
+    def take(pts_runs: list[_Run], path_runs_list: list[list[_Run]], *, wide: bool) -> None:
         nonlocal found
-        min_run = 2.0 if wide else MIN_RUN
-        for kind, ch, lo, hi, index in _runs(points, min_run=min_run):
-            for path in paths:
-                for okind, och, olo, ohi, _j in _runs(path, min_run=min_run):
+        limit = LANE_GAP if wide else ALIGN + 1e-6
+        for kind, ch, lo, hi, index in pts_runs:
+            for path_runs in path_runs_list:
+                for okind, och, olo, ohi, _j in path_runs:
                     if kind != okind:
                         continue
                     gap = abs(ch - och)
-                    limit = LANE_GAP if wide else ALIGN + 1e-6
                     if gap >= limit:
                         continue
                     overlap = min(hi, ohi) - max(lo, olo)
@@ -743,11 +807,22 @@ def _crowd_segment(
                     if found is None or overlap > found[0]:
                         found = (overlap, kind, index)
 
-    take(same, wide=False)
-    take(other, wide=True)
+    take(pts_8, same_8, wide=False)
+    take(pts_2, other_2, wide=True)
     if found is None:
         return None
     return found[1], found[2]
+
+
+def _crowd_segment(
+    points: list[Point], same: list[list[Point]], other: list[list[Point]]
+) -> tuple[str, int] | None:
+    return _crowd_segment_runs(
+        _runs(points, min_run=MIN_RUN),
+        _runs(points, min_run=2.0),
+        [_runs(p, min_run=MIN_RUN) for p in same],
+        [_runs(p, min_run=2.0) for p in other],
+    )
 
 
 def pull_path(
@@ -776,15 +851,26 @@ def pull_path(
     pts = present_route(points)
     if not same and not other:
         return pts
+    same_8 = [_runs(p, min_run=MIN_RUN) for p in same]
+    other_8 = [_runs(p, min_run=MIN_RUN) for p in other]
+    other_2 = [_runs(p, min_run=2.0) for p in other]
+    other_05 = [_runs(p, skip_stubs=False, min_run=0.5) for p in other]
+    pts_8 = _runs(pts, min_run=MIN_RUN)
+    pts_2 = _runs(pts, min_run=2.0)
+    pts_05 = _runs(pts, skip_stubs=False, min_run=0.5)
     for _ in range(16):
-        hit = _crowd_segment(pts, same, other)
+        hit = _crowd_segment_runs(pts_8, pts_2, same_8, other_2)
         if hit is None:
             return pts
         kind, index = hit
-        before = _crowd_cost(pts, same, other)
-        before_share = shared_lane_length(pts, other, min_len=0.5)
-        seg_share = shared_lane_length([pts[index], pts[index + 1]], other, min_len=0.5)
-        best: tuple[int, list[Point], float] | None = None
+        before = _crowd_cost_runs(pts_8, pts_2, same_8, other_8, other_2)
+        before_share = _shared_lane_length_runs(pts_05, other_05, min_len=0.5)
+        seg_share = _shared_lane_length_runs(
+            _runs([pts[index], pts[index + 1]], skip_stubs=False, min_run=0.5),
+            other_05,
+            min_len=0.5,
+        )
+        best: tuple[int, list[Point], float, list[_Run], list[_Run], list[_Run]] | None = None
         for step in range(1, 10):
             for sign in (1, -1):
                 cand = _nudge_seg(pts, index, kind, sign * step * GRID)
@@ -794,7 +880,8 @@ def pull_path(
                 # Landing on a different number does not clear the one we left;
                 # when clearing a near-parallel (wide-overlap) segment whose
                 # collinear share is already 0, forbid introducing any new share.
-                share = shared_lane_length(cand, other, min_len=0.5)
+                cand_05 = _runs(cand, skip_stubs=False, min_run=0.5)
+                share = _shared_lane_length_runs(cand_05, other_05, min_len=0.5)
                 if seg_share > 0.05:
                     if share > before_share - 0.05:
                         continue
@@ -802,18 +889,23 @@ def pull_path(
                     continue
                 if walls and path_hits_obstacles(cand, walls, skip_ends=True):
                     continue
-                cost = _crowd_cost(cand, same, other) + share
+                cand_8 = _runs(cand, min_run=MIN_RUN)
+                cand_2 = _runs(cand, min_run=2.0)
+                cost = _crowd_cost_runs(cand_8, cand_2, same_8, other_8, other_2) + share
                 if cost >= before + before_share - 0.5:
                     continue
                 if best is None or cost < best[2] - 0.5 or (
                     cost <= best[2] + 0.5 and step < best[0]
                 ):
-                    best = (step, cand, cost)
+                    best = (step, cand, cost, cand_8, cand_2, cand_05)
             if best is not None and best[2] <= 0.5:
                 break
         if best is None:
             return pts
         pts = best[1]
+        pts_8 = best[3]
+        pts_2 = best[4]
+        pts_05 = best[5]
         if best[2] <= 0.5:
             return pts
     return pts
@@ -856,18 +948,23 @@ def path_hits_obstacles(
 ) -> bool:
     if end_clearance > 0:
         points = _trim_ends(points, end_clearance)
-    if len(points) < 2:
+    n = len(points)
+    if n < 2:
         return False
-    segs = list(zip(points, points[1:]))
-    if skip_ends and len(segs) >= 3:
+    start = 0
+    end = n - 1
+    if skip_ends and n >= 4:
         # Only the short pin stubs are exempt — a long first run through a body is a hit.
-        if _is_stub_seg(*segs[0]):
-            segs = segs[1:]
-        if segs and _is_stub_seg(*segs[-1]):
-            segs = segs[:-1]
-    for a, b in segs:
+        if _is_stub_seg(points[0], points[1]):
+            start = 1
+        if end > start and _is_stub_seg(points[n - 2], points[n - 1]):
+            end -= 1
+    for idx in range(start, end):
+        a = points[idx]
+        b = points[idx + 1]
+        ax, ay, bx, by = a.x, a.y, b.x, b.y
         for rect in obstacles:
-            if _segment_hits_rect(a.x, a.y, b.x, b.y, rect):
+            if _segment_hits_rect(ax, ay, bx, by, rect):
                 return True
     return False
 
@@ -919,16 +1016,6 @@ def _simplify(points: list[Point]) -> list[Point]:
     return compact
 
 
-def _stub_end(x: float, y: float, side: Side, stub: float) -> tuple[float, float]:
-    if side == "left":
-        return (x - stub, y)
-    if side == "right":
-        return (x + stub, y)
-    if side == "top":
-        return (x, y - stub)
-    return (x, y + stub)
-
-
 def _path_cost(points: list[Point]) -> float:
     """Length plus corners, plus a penalty for running far off the pin-to-pin box."""
     if len(points) < 2:
@@ -971,7 +1058,7 @@ def _grid_stub_end(
     x: float, y: float, side: Side, stub: float, obstacles: list[Rect]
 ) -> tuple[float, float]:
     """Stub endpoint snapped onto GRID when clear of foreign obstacles."""
-    sx, sy = _stub_end(x, y, side, stub)
+    sx, sy = stub_end(x, y, side, stub)
     if stub < GRID:
         return (sx, sy)
     min_dist = max(GRID, stub - 1.5)
@@ -1145,7 +1232,7 @@ def _ensure_stub_vertices(
         # and avoid landing on a 2.5 mm grid line where a crossing wire could hit the vertex.
         base = min(2.3, span * 0.30)
         if span >= 6.0:
-            sx, sy = _stub_end(pin_xy[0], pin_xy[1], side, base)
+            sx, sy = stub_end(pin_xy[0], pin_xy[1], side, base)
             coord = sx if side in ("left", "right") else sy
             if abs(coord - round(coord / GRID) * GRID) <= 0.2:
                 base = min(2.7, span * 0.35)
@@ -1155,14 +1242,14 @@ def _ensure_stub_vertices(
     span_a = abs(a1.x - a0.x) + abs(a1.y - a0.y)
     if (len(out) == 2 and span_a > 2.8) or span_a > STUB + 1.0:
         step = _safe_step((a0.x, a0.y), a_side, span_a)
-        sx, sy = _stub_end(a0.x, a0.y, a_side, step)
+        sx, sy = stub_end(a0.x, a0.y, a_side, step)
         if abs((a1.x - a0.x) * (sy - a0.y) - (a1.y - a0.y) * (sx - a0.x)) <= 1e-4:
             out.insert(1, Point(x=sx, y=sy))
     b1, b0 = out[-2], out[-1]
     span_b = abs(b0.x - b1.x) + abs(b0.y - b1.y)
     if (len(out) <= 3 and span_b > 2.8) or span_b > STUB + 1.0:
         step = _safe_step((b0.x, b0.y), b_side, span_b)
-        ex, ey = _stub_end(b0.x, b0.y, b_side, step)
+        ex, ey = stub_end(b0.x, b0.y, b_side, step)
         if abs((b1.x - b0.x) * (ey - b0.y) - (b1.y - b0.y) * (ex - b0.x)) <= 1e-4:
             out.insert(len(out) - 1, Point(x=ex, y=ey))
     return out
@@ -1632,7 +1719,7 @@ def _open_stub(x: float, y: float, side: Side, obstacles: list[Rect], stub: floa
 
     length = stub
     while length > 1.0:
-        sx, sy = _stub_end(x, y, side, length)
+        sx, sy = stub_end(x, y, side, length)
         blocked = False
         for rect in obstacles:
             if _inside(x, y, rect):
@@ -1864,8 +1951,8 @@ def _astar(
     foreign_paths: list[list[Point]] | None = None,
     same_paths: list[list[Point]] | None = None,
 ) -> list[Point] | None:
-    sx, sy = _stub_end(ax, ay, a_side, stub)
-    ex, ey = _stub_end(bx, by, b_side, stub)
+    sx, sy = stub_end(ax, ay, a_side, stub)
+    ex, ey = stub_end(bx, by, b_side, stub)
     si, sj = _cell(sx, sy)
     ei, ej = _cell(ex, ey)
 

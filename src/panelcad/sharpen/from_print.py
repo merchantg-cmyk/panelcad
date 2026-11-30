@@ -1750,7 +1750,6 @@ FROM_PRINT_OPS = tuple(
 MIN_DEVICES = 3
 MIN_WIRES = 2
 MIN_FAMILIES = 2
-MIN_WIRES_3WIRE = 6
 
 
 def _phase_op_done(turns: list[dict[str, Any]] | None, op: str) -> bool:
@@ -2970,15 +2969,6 @@ def _nudge_from_print(turns: list[dict[str, Any]], job: Path) -> str:
             gap = _three_wire_gap(turns, job)
             if gap and '"op":"place"' not in gap.replace(" ", ""):
                 return gap
-        need_wires = (
-            MIN_WIRES_3WIRE
-            if (
-                _lib_match(libs, "overload")
-                and _lib_match(libs, "contactors")
-                and _lib_match(libs, "operators")
-            )
-            else MIN_WIRES
-        )
         placed = sorted(_refs_from_turns(turns))
         extra = (
             " Wire each net drawn on the print. from/to are Ref.Pin. "
@@ -3248,9 +3238,6 @@ def from_print_task() -> Task:
         window_user=from_print_window_user,
         phase_allowed=from_print_phase_allowed,
     )
-
-
-FROM_PRINT_TASKS = {from_print_task().id: from_print_task()}
 
 
 def run_from_print(

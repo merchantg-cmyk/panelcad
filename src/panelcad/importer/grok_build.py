@@ -67,6 +67,7 @@ from panelcad.importer.vision import (
     SHORT_TILE_PROMPT,
     TILE_PROMPT,
     VisionFallback,
+    _VisionBudgetMixin,
     backend_label,
     coerce_detection_body,
     emit_vision_trace,
@@ -287,7 +288,7 @@ def safe_extra_argv(text: str) -> list[str]:
     return kept
 
 
-class GrokBuildVision:
+class GrokBuildVision(_VisionBudgetMixin):
     """One ``grok`` process per tile. A runner replaces the process in tests."""
 
     name = "grok-build"
@@ -353,35 +354,6 @@ class GrokBuildVision:
             with self._lock:
                 self._quiet_ready = True
 
-    def begin_page(self, page_id: str = "") -> None:
-        """Start this page's clock without resetting spend or the grok work directory."""
-
-        now = time.monotonic()
-        with self._lock:
-            self.page_started = now
-            clocks = getattr(self, "_page_clocks", None)
-            if not isinstance(clocks, dict):
-                clocks = {}
-                self._page_clocks = clocks
-            clocks[str(page_id or "")] = now
-
-    def allow_cost_guard(self) -> None:
-        """Keep reading after the caller was warned and chose to continue."""
-
-        with self._lock:
-            self.cost_guard_continued = True
-
-    def job_stop(self) -> str:
-        with self._lock:
-            cancelled = self.cancelled
-            spent = self.spent_usd
-            continued = self.cost_guard_continued
-        if cancelled:
-            return "cancelled"
-        if spent > self.settings.max_usd and not continued:
-            return "page cost guard"
-        return ""
-
     def finish_job(self) -> None:
         """Drop the shared cwd. Remove its empty session parent when cleanup is on."""
 
@@ -424,24 +396,6 @@ class GrokBuildVision:
         dest = work / ".grok"
         dest.mkdir(parents=True, exist_ok=True)
         (dest / "config.toml").write_text(text, encoding="utf-8")
-
-    def over_budget(self, page_id: str | None = None) -> str:
-        stop = self.job_stop()
-        if stop:
-            return stop
-        with self._lock:
-            if page_id:
-                started = getattr(self, "_page_clocks", {}).get(str(page_id), 0.0)
-            else:
-                started = self.page_started
-        if started and (time.monotonic() - started) > self.settings.page_timeout_s:
-            return "page timeout"
-        return ""
-
-    def extract(self, work: dict[str, Any]) -> dict[str, Any]:
-        if str(work.get("kind") or "") == "cleanup":
-            return self._extract_cleanup(work)
-        return self._extract_tile(work)
 
     def _extract_cleanup(self, work: dict[str, Any]) -> dict[str, Any]:
         """Ask for leftover facts. The reply is not a tile detection list."""

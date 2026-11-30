@@ -720,14 +720,6 @@ def dismiss_note(note_id: str) -> None:
     _write_guidance(data)
 
 
-def restore_note(note_id: str) -> None:
-    data = _guidance_document()
-    raw = data.get("notes_dismissed")
-    seen = [str(item) for item in raw] if isinstance(raw, list) else []
-    data["notes_dismissed"] = [item for item in seen if item != str(note_id)]
-    _write_guidance(data)
-
-
 def _csv_scan(text: str) -> tuple[str, str | None]:
     """Find a parts, wire, or I/O header in the first lines. Return the tail."""
 

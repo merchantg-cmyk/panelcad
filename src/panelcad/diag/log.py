@@ -45,10 +45,6 @@ def reset_logging() -> None:
     _configured = False
 
 
-def logging_configured() -> bool:
-    return _configured
-
-
 def configure_logging(
     *,
     max_bytes: int = MAX_LOG_BYTES,

@@ -145,7 +145,6 @@ class BomDock(QWidget):
         self._on_export = on_export
         self._on_export_grouped = on_export_grouped
         self._on_import = on_import
-        self._on_select_ref = on_select_ref
         self._rows: list[dict[str, str]] = []
         self._needs_rows: list[dict[str, str]] = []
         from panelcad.theme import MARGIN_PX, SPACING_PX

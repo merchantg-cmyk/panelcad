@@ -26,7 +26,6 @@ BOT_FILENAME = "_report_bot.txt"
 RELEASE_WEBHOOK_ENV = "PANELCAD_RELEASE_BUG_WEBHOOK"
 RELEASE_BOT_TOKEN_ENV = "PANELCAD_RELEASE_SLACK_BOT_TOKEN"
 RELEASE_BOT_CHANNEL_ENV = "PANELCAD_RELEASE_SLACK_CHANNEL"
-PUBLIC_BUILD_ENV = "PANELCAD_PUBLIC_BUILD"
 # Display name for a build that embedded a bot. Not a workspace id.
 TEAM_CHANNEL = "#panelcad-bugs"
 _CHANNEL_ID_RE = re.compile(r"^[CGD][A-Z0-9]{8,32}$")
@@ -149,12 +148,6 @@ def classify_release_bot_token(token: str) -> str:
     if _BOT_TOKEN_RE.fullmatch(text) is None:
         return "not a Slack bot token"
     return ""
-
-
-def release_bot_channel_allowed(channel: str) -> bool:
-    """True when a build-time channel is a Slack conversation id."""
-
-    return classify_release_channel(channel) == ""
 
 
 def embedded_channel_id() -> str:

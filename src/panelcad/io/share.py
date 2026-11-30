@@ -6,17 +6,13 @@ See ``docs/SHARED_FOLDERS.md``.
 
 from __future__ import annotations
 
-import difflib
-import getpass
 import hashlib
 import json
 import logging
 import os
-import platform
-import shutil
+import re
 import threading
 import time
-import uuid
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -46,6 +42,24 @@ log = logging.getLogger("panelcad.io.share")
 _guard = threading.Lock()
 _file_guard = threading.Lock()
 _counts: dict[str, int] = {}
+
+_LAZY_STDLIB = frozenset({"difflib", "getpass", "platform", "shutil", "uuid"})
+
+
+def _lazy_mod(name: str) -> Any:
+    mod = globals().get(name)
+    if mod is None:
+        import importlib
+
+        mod = importlib.import_module(name)
+        globals()[name] = mod
+    return mod
+
+
+def __getattr__(name: str) -> Any:
+    if name in _LAZY_STDLIB:
+        return _lazy_mod(name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 class ShareError(Exception):
@@ -139,6 +153,8 @@ def now_iso() -> str:
 
 
 def current_user() -> str:
+    import getpass
+
     try:
         name = getpass.getuser()
     except Exception:  # noqa: BLE001 — a locked password database still saves
@@ -148,6 +164,8 @@ def current_user() -> str:
 
 
 def current_host() -> str:
+    import platform
+
     return platform.node().strip() or "unknown"
 
 
@@ -396,6 +414,8 @@ def store_project_lock(project: Path | str, info: LockInfo) -> None:
 
 
 def _our_lock() -> LockInfo:
+    import uuid
+
     from panelcad.diag.crash import process_start_token
 
     pid = os.getpid()
@@ -492,39 +512,42 @@ def heartbeat_project_lock(project: Path | str, token: str) -> bool:
         return True
 
 
-_CONFLICT_MARK = None
+_CONFLICT_MARK = re.compile(
+    r"\s+\([^)]*conflict[^)]*\)|\s+\[[^\]]*conflict[^\]]*\]|\s+\(\d+\)",
+    re.IGNORECASE,
+)
+_COPY_OF_RE = re.compile(r"^copy of\s+", re.IGNORECASE)
+_BACKUP_RANK_RE = re.compile(
+    r"(\d{8}-\d{6})(?:-(\d+))?\.pcad\.yaml",
+    re.IGNORECASE,
+)
 
 
 def _conflict_mark():
-    global _CONFLICT_MARK
-    if _CONFLICT_MARK is None:
-        import re
-
-        _CONFLICT_MARK = re.compile(
-            r"\s+\([^)]*conflict[^)]*\)|\s+\[[^\]]*conflict[^\]]*\]|\s+\(\d+\)",
-            re.IGNORECASE,
-        )
     return _CONFLICT_MARK
 
 
 def _strip_conflict_marks(name: str) -> str:
-    import re
-
     previous = None
     current = name
     while current != previous:
         previous = current
-        current = _conflict_mark().sub("", current).strip()
-    return re.sub(r"^copy of\s+", "", current, flags=re.IGNORECASE).strip()
+        current = _CONFLICT_MARK.sub("", current).strip()
+    return _COPY_OF_RE.sub("", current).strip()
 
 
 def is_conflict_copy(project: Path, candidate: Path) -> bool:
     """True for a Drive/Dropbox/OneDrive sibling of ``project``."""
 
-    if not candidate.is_file() or candidate.name.startswith("."):
+    name = candidate.name
+    if name.startswith("."):
         return False
-    low = candidate.name.lower()
+    low = name.lower()
     if low.endswith(".lock.json") or ".partial-" in low:
+        return False
+    if _strip_conflict_marks(name) != project.name:
+        return False
+    if not candidate.is_file():
         return False
     try:
         if candidate.resolve() == project.resolve():
@@ -532,29 +555,52 @@ def is_conflict_copy(project: Path, candidate: Path) -> bool:
     except OSError:
         if candidate == project:
             return False
-    return _strip_conflict_marks(candidate.name) == project.name
+    return True
 
 
 def find_conflict_copies(project: Path | str) -> list[Path]:
     path = Path(project)
     folder = path.parent
-    if not folder.is_dir():
-        return []
+    project_name = path.name
+    resolved_project: Path | None = None
     found: list[Path] = []
     try:
-        children = list(folder.iterdir())
+        with os.scandir(folder) as it:
+            for entry in it:
+                name = entry.name
+                if name.startswith("."):
+                    continue
+                low = name.lower()
+                if low.endswith(".lock.json") or ".partial-" in low:
+                    continue
+                if _strip_conflict_marks(name) != project_name:
+                    continue
+                try:
+                    if not entry.is_file():
+                        continue
+                    candidate = folder / name
+                    if resolved_project is None:
+                        try:
+                            resolved_project = path.resolve()
+                        except OSError:
+                            resolved_project = path
+                    try:
+                        if candidate.resolve() == resolved_project:
+                            continue
+                    except OSError:
+                        if candidate == path:
+                            continue
+                    found.append(candidate)
+                except OSError:
+                    continue
     except OSError:
         return []
-    for item in children:
-        try:
-            if is_conflict_copy(path, item):
-                found.append(item)
-        except OSError:
-            continue
     return sorted(found, key=lambda item: item.name.lower())
 
 
 def unified_diff_text(disk: str, current: str, name: str) -> str:
+    import difflib
+
     rows = difflib.unified_diff(
         disk.splitlines(),
         current.splitlines(),
@@ -573,13 +619,7 @@ def unified_diff_text(disk: str, current: str, name: str) -> str:
 def _backup_rank(path: Path) -> tuple[str, int]:
     """Oldest first. A bare timestamp is suffix 0; ``-10`` is newer than ``-2``."""
 
-    import re
-
-    match = re.fullmatch(
-        r"(\d{8}-\d{6})(?:-(\d+))?\.pcad\.yaml",
-        path.name,
-        flags=re.IGNORECASE,
-    )
+    match = _BACKUP_RANK_RE.fullmatch(path.name)
     if match is None:
         return ("", 0)
     return (match.group(1), int(match.group(2) or 0))
@@ -647,7 +687,8 @@ def _backup_previous(project: Path) -> Path | None:
         dest = folder / f"{stamp}-{index}.pcad.yaml"
         index += 1
     try:
-        _retry(lambda: shutil.copy2(project, dest))
+        copy2 = _lazy_mod("shutil").copy2
+        _retry(lambda: copy2(project, dest))
     except OSError as exc:
         try:
             dest.unlink(missing_ok=True)
@@ -699,6 +740,8 @@ def atomic_write_text(
     raises ``FileBusy``. An error before the replace (the folder cannot be
     written, the path is not a folder) propagates unchanged.
     """
+
+    import uuid
 
     dest = Path(io_path(path))
     dest.parent.mkdir(parents=True, exist_ok=True)

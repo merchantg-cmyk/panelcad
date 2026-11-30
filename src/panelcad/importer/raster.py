@@ -58,7 +58,6 @@ INFERRED_CONFIDENCE = 0.55
 # A 1–2 digit terminal label lives inside the symbol, next to the pin.
 TERMINAL_MARGIN_MM = 6.0
 TERMINAL_PIN_MM = 8.0
-ENDPOINT_LIBRARY = "iec.connection.node"
 from panelcad.ocr.tesseract_runtime import (
     TESSDATA_MESSAGE,
     TESSERACT_MESSAGE,
@@ -88,7 +87,9 @@ def prepare_opencv(image: Image.Image) -> tuple[Image.Image, dict[str, float]]:
         den = np.asarray(den_img)
     else:
         angle = 0.0
-    return Image.fromarray(den), {"deskew_deg": float(angle)}
+    out = Image.fromarray(den)
+    out.info["_despeckled"] = True
+    return out, {"deskew_deg": float(angle)}
 
 
 def _upscale_low_res(image: Image.Image, width_mm: float, height_mm: float) -> Image.Image:
@@ -211,11 +212,12 @@ def read_pixels(
 
     from panelcad.importer.imageutil import despeckle_preserving_strokes
 
-    clean_rgb, speckled = despeckle_preserving_strokes(np.asarray(image.convert("RGB"), dtype=np.uint8))
-    if speckled:
-        cleaned = Image.fromarray(clean_rgb)
-        cleaned.info.update(image.info)
-        image = cleaned
+    if not image.info.get("_despeckled"):
+        clean_rgb, speckled = despeckle_preserving_strokes(np.asarray(image.convert("RGB"), dtype=np.uint8))
+        if speckled:
+            cleaned = Image.fromarray(clean_rgb)
+            cleaned.info.update(image.info)
+            image = cleaned
     image = _upscale_low_res(image, width_mm, height_mm)
     rgb = np.asarray(image.convert("RGB"))
     gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
@@ -229,7 +231,7 @@ def read_pixels(
     if using_electrical:
         ppocr.clear_last_error()
     try:
-        tokens = _ocr_tokens(gray, rgb, ppm, width_mm, height_mm)
+        tokens = _ocr_tokens(gray, rgb, ppm, width_mm, height_mm, catalog=catalog)
         if using_electrical and ppocr.last_error():
             ocr_error = ppocr.last_error()
             ocr_skipped = True
@@ -261,22 +263,33 @@ def read_pixels(
     is_layout = kind in {"panel_layout", "door_layout"}
     binary = _ink(gray)
     insets = effective_insets(detect_frame_insets(binary, width_mm, height_mm), tokens, width_mm, height_mm)
-    labeled = label_tokens(tokens, width_mm, height_mm, insets=insets)
+    labeled = label_tokens(tokens, width_mm, height_mm, insets=insets, catalog=catalog)
     # A one-pixel template only hits when the grid lands on the stroke. Dilate
     # the ink so a match within the stroke width still counts.
     match_ink = cv2.dilate(binary, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3)))
+    score_cache: dict[tuple[tuple[int, ...], bytes], np.ndarray] = {}
     devices = [
-        _match_symbol(tok, match_ink, ppm, rgb.shape, catalog, standard, height_mm=height_mm)
+        _match_symbol(
+            tok,
+            match_ink,
+            ppm,
+            rgb.shape,
+            catalog,
+            standard,
+            height_mm=height_mm,
+            score_cache=score_cache,
+        )
         for tok in labeled["tags"]
     ]
+    del score_cache
     if not is_layout and not ocr_error:
-        devices.extend(_coils_from_ink(gray, binary, devices, ppm, catalog, standard))
+        devices.extend(_coils_from_ink(gray, binary, devices, ppm, catalog, standard, match_ink=match_ink))
         devices.extend(_fuses_from_ink(gray, match_ink, devices, ppm, catalog, standard))
         _land_body_symbols(binary, devices, ppm, catalog, standard)
         _mark_secondary_fuses(devices)
         _drop_ocr_ghosts_on_transformers(devices, standard=standard)
     _sibling_terminal_captions(gray, devices, ppm, catalog)
-    _mark_caption_tags(devices, tokens)
+    _mark_caption_tags(devices, tokens, catalog=catalog)
     # Rotation first, so the trace sees line pins on the bus side. Spread after
     # the trace so a moved origin does not leave the ink.
     orient_ladder_devices(devices, catalog, spread=False)
@@ -610,7 +623,12 @@ def detect_frame_insets(
 _CAPTION_TAG = re.compile(r"^[A-Z]{1,3}\d{2,4}$")
 
 
-def _mark_caption_tags(devices: list[dict[str, Any]], tokens: list[dict[str, Any]]) -> None:
+def _mark_caption_tags(
+    devices: list[dict[str, Any]],
+    tokens: list[dict[str, Any]],
+    *,
+    catalog: Any = None,
+) -> None:
     """A guessed letter-first tag sitting in a caption is title ink, not a relay.
 
     Number-first power tags stay. CR055 beside prose such as a conveyor note
@@ -631,7 +649,7 @@ def _mark_caption_tags(devices: list[dict[str, Any]], tokens: list[dict[str, Any
         prose = 0
         for tok in tokens:
             text = str(tok.get("text") or "").strip()
-            if len(text) < 4 or is_device_tag(text) or is_wire_label(text) or is_cross_ref(text):
+            if len(text) < 4 or is_device_tag(text, catalog) or is_wire_label(text) or is_cross_ref(text):
                 continue
             try:
                 tx = float(tok.get("x") or 0)
@@ -644,7 +662,7 @@ def _mark_caption_tags(devices: list[dict[str, Any]], tokens: list[dict[str, Any
         long = 0
         for tok in tokens:
             text = str(tok.get("text") or "").strip()
-            if len(text) < 5 or is_device_tag(text) or is_wire_label(text) or is_cross_ref(text):
+            if len(text) < 5 or is_device_tag(text, catalog) or is_wire_label(text) or is_cross_ref(text):
                 continue
             try:
                 tx = float(tok.get("x") or 0)
@@ -678,7 +696,15 @@ def require_tesseract() -> str:
     return path
 
 
-def _ocr_tokens(gray: np.ndarray, rgb: np.ndarray, ppm: float, width_mm: float, height_mm: float) -> list[dict[str, Any]]:
+def _ocr_tokens(
+    gray: np.ndarray,
+    rgb: np.ndarray,
+    ppm: float,
+    width_mm: float,
+    height_mm: float,
+    *,
+    catalog: Any = None,
+) -> list[dict[str, Any]]:
     from panelcad.ocr.dispatch import tesseract_required
 
     pytesseract = None
@@ -688,8 +714,8 @@ def _ocr_tokens(gray: np.ndarray, rgb: np.ndarray, ppm: float, width_mm: float, 
         require_tesseract()
     try:
         ink = _text_ink(gray, rgb)
-        tokens = _sparse_tokens(_ocr_canvas(gray, rgb), ppm, height_mm, pytesseract)
-        tokens.extend(_ruled_numbers(gray, ink, ppm, tokens, pytesseract))
+        tokens = _sparse_tokens(_ocr_canvas(gray, rgb), ppm, height_mm, pytesseract, catalog=catalog)
+        tokens.extend(_ruled_numbers(gray, ink, ppm, tokens, pytesseract, catalog=catalog))
     except TesseractMissing:
         raise
     except Exception as exc:  # noqa: BLE001 — missing binary is a clear message, other OCR errors propagate
@@ -728,7 +754,14 @@ def _text_ink(gray: np.ndarray, rgb: np.ndarray) -> np.ndarray:
     return (gray < 200).astype(np.uint8) * 255
 
 
-def _sparse_tokens(canvas: np.ndarray, ppm: float, height_mm: float, pytesseract: Any) -> list[dict[str, Any]]:
+def _sparse_tokens(
+    canvas: np.ndarray,
+    ppm: float,
+    height_mm: float,
+    pytesseract: Any,
+    *,
+    catalog: Any = None,
+) -> list[dict[str, Any]]:
     """Tags and wire numbers that Tesseract can see among the symbols."""
 
     height, width = canvas.shape
@@ -763,7 +796,7 @@ def _sparse_tokens(canvas: np.ndarray, ppm: float, height_mm: float, pytesseract
         while x < width:
             piece = np.ascontiguousarray(canvas[y:y_end, x : min(width, x + strip)])
             if height_mm <= 360.0 or float((piece < 235).mean()) >= 0.0002:
-                found.extend(_tokens_in_band(piece, ppm, y, x, pytesseract))
+                found.extend(_tokens_in_band(piece, ppm, y, x, pytesseract, catalog=catalog))
                 if pytesseract is None and ppocr.last_error():
                     onnx_failed = True
                     break
@@ -782,6 +815,8 @@ def _tokens_in_band(
     y0: int,
     x0: int,
     pytesseract: Any,
+    *,
+    catalog: Any = None,
 ) -> list[dict[str, Any]]:
     from panelcad.ocr.dispatch import image_to_data
 
@@ -797,9 +832,9 @@ def _tokens_in_band(
         if conf < 45:
             continue
         raw_text = str(raw or "")
-        text = _fix_token(raw_text)
+        text = _fix_token(raw_text, catalog=catalog)
         if not text:
-            text = _reread_broken_tag(up, data, index, ppm)
+            text = _reread_broken_tag(up, data, index, ppm, catalog=catalog)
         if not text:
             continue
         w_px = float(data["width"][index]) / 2.0
@@ -880,7 +915,14 @@ def _merge_letters(comps: list[tuple[int, int, int, int]], ppm: float) -> list[t
     return groups
 
 
-def _reread_broken_tag(image: np.ndarray, data: dict[str, Any], index: int, ppm: float) -> str:
+def _reread_broken_tag(
+    image: np.ndarray,
+    data: dict[str, Any],
+    index: int,
+    ppm: float,
+    *,
+    catalog: Any = None,
+) -> str:
     """Read a tag whose letter Tesseract turned into a symbol or dropped.
 
     The word box already holds K1 when the letter was read as a mark. A lone
@@ -900,11 +942,11 @@ def _reread_broken_tag(image: np.ndarray, data: dict[str, Any], index: int, ppm:
         int(data["width"][index]),
         int(data["height"][index]),
     )
-    fixed = _fix_token(_ocr_word(image, box, expand_left_mm=0.0, psm=7, ppm=ppm))
+    fixed = _fix_token(_ocr_word(image, box, expand_left_mm=0.0, psm=7, ppm=ppm), catalog=catalog)
     if TAG_RE.match(fixed):
         return fixed
     if cleaned.isdigit() and len(cleaned) == 1:
-        fixed = _fix_token(_ocr_word(image, box, expand_left_mm=2.6, psm=8, ppm=ppm))
+        fixed = _fix_token(_ocr_word(image, box, expand_left_mm=2.6, psm=8, ppm=ppm), catalog=catalog)
         if TAG_RE.match(fixed):
             return fixed
     return ""
@@ -938,7 +980,27 @@ def _ocr_word(
     return str(image_to_string(bigger, config=config) or "").strip()
 
 
-def _fix_token(raw: str) -> str:
+def _is_digit_confused_wire(token: str) -> bool:
+    """True when an alphanumeric OCR token looks like a digit-confused wire number.
+
+    A single leading O/I before digits (O06, O12, I05), a trailing O after
+    digits (11O -> 110), or a single digit-confusable letter before a
+    leading-zero tail (S02, B01, G05, Z04) is a misread wire number, while real
+    device tags (OL1, S1, S2, S10, G1, B1, L1, M1) stay tags.
+    """
+
+    if not token or "-" in token or not (2 <= len(token) <= 4):
+        return False
+    if re.fullmatch(r"[OI]\d{1,3}", token):
+        return True
+    if re.fullmatch(r"\d{1,3}O", token):
+        return True
+    if re.fullmatch(r"[OISBZG]0\d{1,2}", token):
+        return True
+    return False
+
+
+def _fix_token(raw: str, *, catalog: Any = None) -> str:
     """Turn an OCR token into a tag or wire number. A letter read as a digit stays a letter.
 
     Bracketed cross-references are not wire numbers. A hyphenated device tag
@@ -949,7 +1011,7 @@ def _fix_token(raw: str) -> str:
         return ""
     hyphenated = re.sub(r"[^A-Za-z0-9\-]", "", raw or "").upper()
     if (
-        is_device_tag(hyphenated)
+        (is_device_tag(hyphenated, catalog) and not _is_digit_confused_wire(hyphenated))
         or LEAD_WIRE_RE.match(hyphenated)
         or BUS_WIRE_RE.match(hyphenated)
         or HYPHEN_WIRE_RE.match(hyphenated)
@@ -958,7 +1020,12 @@ def _fix_token(raw: str) -> str:
     text = re.sub(r"[^A-Za-z0-9]", "", raw or "").upper()
     if not text:
         return ""
-    if is_device_tag(text) or LEAD_WIRE_RE.match(text) or BUS_WIRE_RE.match(text) or text in CONVENTIONAL_WIRES:
+    if (
+        (is_device_tag(text, catalog) and not _is_digit_confused_wire(text))
+        or LEAD_WIRE_RE.match(text)
+        or BUS_WIRE_RE.match(text)
+        or text in CONVENTIONAL_WIRES
+    ):
         return text
     options: list[str] = []
     if all(char.isdigit() or char in "OILSBZG" for char in text):
@@ -981,7 +1048,7 @@ def _fix_token(raw: str) -> str:
             return kept[0]
     if numbered:
         return numbered[0]
-    if text in {"L1", "L2", "L3", "N", "PE"} or WIRE_RE.match(text) or is_device_tag(text):
+    if text in {"L1", "L2", "L3", "N", "PE"} or WIRE_RE.match(text) or is_device_tag(text, catalog):
         return text
     if LEAD_WIRE_RE.match(text) or BUS_WIRE_RE.match(text):
         return text
@@ -1005,6 +1072,8 @@ def _ruled_numbers(
     ppm: float,
     existing: list[dict[str, Any]],
     pytesseract: Any,
+    *,
+    catalog: Any = None,
 ) -> list[dict[str, Any]]:
     """Wire numbers drawn on a ruled line. The line is removed and the digits are closed back up."""
 
@@ -1033,7 +1102,7 @@ def _ruled_numbers(
         if w / ppm > 22:
             continue
         text = _read_closed_digits(gray, lines, x, y, w, h, ppm, pytesseract)
-        text = _fix_token(text)
+        text = _fix_token(text, catalog=catalog)
         if not text or not WIRE_RE.match(text):
             continue
         found.append(
@@ -1642,7 +1711,9 @@ def _read_title_cells(rgb: np.ndarray, ppm: float, width_mm: float, height_mm: f
             if bot_row - top_row < int(2.4 * ppm):
                 continue
             cell = column[top_row + 1 : bot_row - 1]
-            if cell.size == 0 or cell.shape[0] < 6:
+            if cell.size == 0 or cell.shape[0] < 6 or cell.shape[1] < 6:
+                continue
+            if int(cell.max()) - int(cell.min()) < 6:
                 continue
             found.extend(_cell_words(cell, pytesseract, ppm, origin_x=left + 2, origin_y=top + top_row + 1))
     return [tok for tok in found if 0 <= tok["x"] <= width_mm + 2 and 0 <= tok["y"] <= height_mm + 2]
@@ -1689,6 +1760,7 @@ def _match_symbol(
     standard: str,
     *,
     height_mm: float = 0.0,
+    score_cache: dict[tuple[tuple[int, ...], bytes], np.ndarray] | None = None,
 ) -> dict[str, Any]:
     tag = str(token["text"])
     candidates = _candidates(catalog, tag_prefix(tag), standard, tag)
@@ -1697,7 +1769,9 @@ def _match_symbol(
     best: tuple[float, Any, float, float] | None = None
     scores: list[tuple[float, Any]] = []
     for device in candidates[:12]:
-        score, ox, oy = _search_template(binary, device, ppm, shape, left, base_y)
+        score, ox, oy = _search_template(
+            binary, device, ppm, shape, left, base_y, score_cache=score_cache
+        )
         scores.append((score, device))
         if best is None or score > best[0]:
             best = (score, device, ox, oy)
@@ -1739,7 +1813,7 @@ def _match_symbol(
 
     ref = str(getattr(device, "ref_prefix", "") or "").upper()
     prefix = tag_prefix(tag)
-    contact = contact_tag_parts(tag) is not None and "aux" in str(device.library_id).lower()
+    contact = contact_tag_parts(tag, catalog) is not None and "aux" in str(device.library_id).lower()
     prefix_differs = bool(ref and prefix and prefix != ref and not contact)
     same = [item for item in scores if shape_class(item[1]) == shape_class(device)]
     other = [item[0] for item in scores if shape_class(item[1]) != shape_class(device)]
@@ -1818,7 +1892,7 @@ def _candidates(catalog: Any, prefix: str, standard: str, tag: str = "") -> list
     # coil or relay, not the contact graphic. Search the contact symbols too.
     from panelcad.importer.read import contact_tag_parts
 
-    if contact_tag_parts(upper):
+    if contact_tag_parts(upper, catalog):
         seen = {device.library_id for device in found}
         stem = "nema." if std == "NEMA/ANSI" else "iec." if std == "IEC" else ""
         for device in catalog.devices.values():
@@ -1847,6 +1921,7 @@ def _search_template(
     x_span: tuple[float, float] = (-8.0, 14.0),
     y_span: tuple[float, float] = (-6.0, 18.0),
     cover_origin: bool = False,
+    score_cache: dict[tuple[tuple[int, ...], bytes], np.ndarray] | None = None,
 ) -> tuple[float, float, float]:
     # A caption sits above the body or under it. The default window is the OCR
     # tag, which is not the symbol origin. Open it by the body size so the
@@ -1865,7 +1940,17 @@ def _search_template(
     best_score = 0.0
     best_xy = (left, base_y)
     for tmpl in templates:
-        score, ox, oy = _score_template(binary, tmpl, ppm, left, base_y, x_span, y_span, cover_origin)
+        score, ox, oy = _score_template(
+            binary,
+            tmpl,
+            ppm,
+            left,
+            base_y,
+            x_span,
+            y_span,
+            cover_origin,
+            score_cache=score_cache,
+        )
         if score > best_score:
             best_score = score
             best_xy = (ox, oy)
@@ -1881,17 +1966,30 @@ def _score_template(
     x_span: tuple[float, float],
     y_span: tuple[float, float],
     cover_origin: bool,
+    *,
+    score_cache: dict[tuple[tuple[int, ...], bytes], np.ndarray] | None = None,
 ) -> tuple[float, float, float]:
     if tmpl is None:
         return 0.0, left, base_y
     th, tw = tmpl.shape
     page_h, page_w = binary.shape[:2]
-    total = int((tmpl > 0).sum())
+    total = int(np.count_nonzero(tmpl))
     if total < 8 or page_h < th or page_w < tw:
         return 0.0, left, base_y
     # A 1.5 mm lattice steps over the peak. One pixel shift changes the fraction
     # from a sure hit to a miss, so the window is scored at every pixel.
-    response = cv2.matchTemplate(binary, tmpl, cv2.TM_CCORR)
+    # Callers that scan many tags on one immutable page image pass a local
+    # per-call score_cache to reuse full-frame responses with exact FFT tie-breaking.
+    if score_cache is not None:
+        t_key = (tmpl.shape, tmpl.tobytes())
+        response = score_cache.get(t_key)
+        if response is None:
+            response = cv2.matchTemplate(binary, tmpl, cv2.TM_CCORR)
+            if len(score_cache) >= 64:
+                score_cache.clear()
+            score_cache[t_key] = response
+    else:
+        response = cv2.matchTemplate(binary, tmpl, cv2.TM_CCORR)
     x0 = max(0, int(round((left + x_span[0]) * ppm)))
     x1 = min(response.shape[1], int(round((left + x_span[1]) * ppm)))
     y0 = max(0, int(round((base_y + y_span[0]) * ppm)))
@@ -1911,6 +2009,91 @@ def _score_template(
     return float(window[iy, ix]) / total, px / ppm, py / ppm
 
 
+_TEMPLATE_CACHE: dict[tuple[Any, ...], np.ndarray | None] = {}
+
+
+def _prim_template_sig(prim: Any) -> Any:
+    if isinstance(prim, dict):
+        return tuple(sorted((str(k), repr(v)) for k, v in prim.items()))
+    pts = getattr(prim, "points", None)
+    pts_t = tuple(tuple(pt) if isinstance(pt, (list, tuple)) else pt for pt in pts) if pts else ()
+    return (
+        getattr(prim, "type", ""),
+        getattr(prim, "x", 0.0),
+        getattr(prim, "y", 0.0),
+        getattr(prim, "w", 0.0),
+        getattr(prim, "h", 0.0),
+        getattr(prim, "x2", 0.0),
+        getattr(prim, "y2", 0.0),
+        getattr(prim, "r", 0.0),
+        getattr(prim, "start", 0.0),
+        getattr(prim, "sweep", 0.0),
+        pts_t,
+        getattr(prim, "text", ""),
+        getattr(prim, "size", 0.0),
+        getattr(prim, "fill", False),
+    )
+
+
+def _template_cache_key(device: Any, ppm: float, style: str) -> tuple[Any, ...]:
+    lib_id = str(getattr(device, "library_id", "") or "")
+    sw = float(getattr(device, "schematic_width", 0) or 0)
+    sh = float(getattr(device, "schematic_height", 0) or 0)
+    prims = tuple(_prim_template_sig(p) for p in (getattr(device, "primitives", ()) or ()))
+    pins = tuple(
+        (
+            getattr(p, "id", ""),
+            getattr(p, "x", 0.0),
+            getattr(p, "y", 0.0),
+            getattr(p, "side", ""),
+            getattr(p, "label", ""),
+        )
+        for p in (getattr(device, "pins", ()) or ())
+    )
+    props = getattr(device, "properties", None)
+    props_t = tuple(sorted((str(k), repr(v)) for k, v in props.items())) if isinstance(props, dict) and props else ()
+    return (
+        lib_id,
+        float(ppm),
+        style,
+        sw,
+        sh,
+        str(getattr(device, "category", "") or ""),
+        str(getattr(device, "block_kind", "") or ""),
+        str(getattr(device, "standard", "") or ""),
+        pins,
+        prims,
+        props_t,
+    )
+
+
+def _active_ink_bbox(img: np.ndarray) -> tuple[int, int, int, int] | None:
+    x, y, w, h = cv2.boundingRect(img)
+    if w <= 0 or h <= 0:
+        return None
+    return (x, y, x + w, y + h)
+
+
+def _match_template_cropped(
+    img: np.ndarray,
+    tmpl: np.ndarray,
+    bbox: tuple[int, int, int, int] | None,
+) -> tuple[np.ndarray, int, int] | None:
+    if bbox is None:
+        return None
+    th, tw = tmpl.shape
+    page_h, page_w = img.shape[:2]
+    ix0, iy0, ix1, iy1 = bbox
+    ox = max(0, ix0 - (tw - 1))
+    oy = max(0, iy0 - (th - 1))
+    rx1 = min(page_w, ix1 + tw - 1)
+    ry1 = min(page_h, iy1 + th - 1)
+    if rx1 - ox < tw or ry1 - oy < th:
+        return None
+    roi = img[oy:ry1, ox:rx1]
+    return cv2.matchTemplate(roi, tmpl, cv2.TM_CCORR), ox, oy
+
+
 def _render_template(device: Any, ppm: float) -> np.ndarray | None:
     from panelcad.render.painter import is_control_coil
 
@@ -1923,6 +2106,10 @@ def _render_template(device: Any, ppm: float) -> np.ndarray | None:
 
 def _render_drawn_symbol(device: Any, ppm: float, coil_style: str) -> np.ndarray | None:
     """Ink of the symbol as the sheet draws it, without the tag letters."""
+
+    key = _template_cache_key(device, ppm, f"drawn:{coil_style}")
+    if key in _TEMPLATE_CACHE:
+        return _TEMPLATE_CACHE[key]
 
     from panelcad.core.models import Component
     from panelcad.render.painter import Painter, draw_device
@@ -1973,15 +2160,27 @@ def _render_drawn_symbol(device: Any, ppm: float, coil_style: str) -> np.ndarray
         coil_style=coil_style,
         captions=False,
     )
-    if int(ink.image.sum()) < 8:
-        return None
-    return ink.image
+    res: np.ndarray | None = None
+    if int(ink.image.sum()) >= 8:
+        ink.image.flags.writeable = False
+        res = ink.image
+    if len(_TEMPLATE_CACHE) > 2048:
+        _TEMPLATE_CACHE.clear()
+    if key[0]:
+        _TEMPLATE_CACHE[key] = res
+    return res
 
 
 def _render_primitive_template(device: Any, ppm: float) -> np.ndarray | None:
+    key = _template_cache_key(device, ppm, "prim")
+    if key in _TEMPLATE_CACHE:
+        return _TEMPLATE_CACHE[key]
+
     width = max(4, int(float(device.schematic_width) * ppm) + 2)
     height = max(4, int(float(device.schematic_height) * ppm) + 2)
     if width > 800 or height > 800:
+        if key[0]:
+            _TEMPLATE_CACHE[key] = None
         return None
     image = np.zeros((height, width), np.uint8)
 
@@ -2000,9 +2199,15 @@ def _render_primitive_template(device: Any, ppm: float) -> np.ndarray | None:
         elif kind == "polyline" and prim.points:
             pts = np.array([pt(x, y) for x, y in prim.points], np.int32)
             cv2.polylines(image, [pts], False, 1, 1)
-    if int(image.sum()) < 8:
-        return None
-    return image
+    res: np.ndarray | None = None
+    if int(image.sum()) >= 8:
+        image.flags.writeable = False
+        res = image
+    if len(_TEMPLATE_CACHE) > 2048:
+        _TEMPLATE_CACHE.clear()
+    if key[0]:
+        _TEMPLATE_CACHE[key] = res
+    return res
 
 
 def _land_body_symbols(
@@ -2033,27 +2238,37 @@ def _land_body_symbols(
         elif token == "IEC" and not lib.startswith("iec."):
             continue
         parts.append(device)
+    bbox = _active_ink_bbox(binary)
     peaks: list[tuple[float, float, float, Any]] = []
+    peak_cache: dict[tuple[tuple[int, ...], bytes], list[tuple[float, float, float]]] = {}
     for part in parts:
         tmpl = _render_primitive_template(part, ppm)
         if tmpl is None:
             continue
-        total = int((tmpl > 0).sum())
+        total = int(np.count_nonzero(tmpl))
         if total < 8 or binary.shape[0] <= tmpl.shape[0] or binary.shape[1] <= tmpl.shape[1]:
             continue
-        response = cv2.matchTemplate(binary, tmpl, cv2.TM_CCORR)
-        work = response.copy()
-        th, tw = tmpl.shape
-        for _ in range(6):
-            index = int(np.argmax(work))
-            iy, ix = divmod(index, work.shape[1])
-            score = float(work[iy, ix]) / total
-            if score < MATCH_MIN:
-                break
-            y0, y1 = max(0, iy - max(th // 2, 1)), min(work.shape[0], iy + max(th // 2, 1))
-            x0, x1 = max(0, ix - max(tw // 2, 1)), min(work.shape[1], ix + max(tw // 2, 1))
-            work[y0:y1, x0:x1] = 0
-            peaks.append((score, ix / ppm, iy / ppm, part))
+        mask_key = (tmpl.shape, tmpl.tobytes())
+        cached_peaks = peak_cache.get(mask_key)
+        if cached_peaks is None:
+            cached_peaks = []
+            matched = _match_template_cropped(binary, tmpl, bbox)
+            if matched is not None:
+                work, ox_off, oy_off = matched
+                th, tw = tmpl.shape
+                for _ in range(6):
+                    index = int(np.argmax(work))
+                    iy, ix = divmod(index, work.shape[1])
+                    score = float(work[iy, ix]) / total
+                    if score < MATCH_MIN:
+                        break
+                    y0, y1 = max(0, iy - max(th // 2, 1)), min(work.shape[0], iy + max(th // 2, 1))
+                    x0, x1 = max(0, ix - max(tw // 2, 1)), min(work.shape[1], ix + max(tw // 2, 1))
+                    work[y0:y1, x0:x1] = 0
+                    cached_peaks.append((score, (ox_off + ix) / ppm, (oy_off + iy) / ppm))
+            peak_cache[mask_key] = cached_peaks
+        for score, ox, oy in cached_peaks:
+            peaks.append((score, ox, oy, part))
     peaks.sort(key=lambda item: item[0], reverse=True)
     used: set[int] = set()
     for score, ox, oy, part in peaks:
@@ -2193,10 +2408,10 @@ def _sibling_terminal_captions(
                 return
             texts = data.get("text") or []
             for index, raw in enumerate(texts):
-                tag = _fix_token(str(raw or "").strip())
+                tag = _fix_token(str(raw or "").strip(), catalog=catalog)
                 if not tag or tag in taken or not tag.startswith(family + "-"):
                     continue
-                if not is_device_tag(tag):
+                if not is_device_tag(tag, catalog):
                     continue
                 try:
                     left = int(data["left"][index])
@@ -2369,6 +2584,8 @@ def _read_fuse_tag_near(
     height: float,
     ppm: float,
     taken: set[str],
+    *,
+    catalog: Any = None,
 ) -> str:
     """OCR the caption above a fuse body. Blank / already-used tags stay unread."""
 
@@ -2377,7 +2594,7 @@ def _read_fuse_tag_near(
     from panelcad.ocr.dispatch import get_engine, image_to_string, tesseract_required
 
     def accept(raw: str) -> str:
-        tag = _fix_token(str(raw or "").strip())
+        tag = _fix_token(str(raw or "").strip(), catalog=catalog)
         if not tag:
             return ""
         # Crop often glues the fuse tag to the adjacent wire number (FU1+102→FU1102).
@@ -2386,9 +2603,9 @@ def _read_fuse_tag_near(
             tag = glued.group(1).upper()
         # Embedded FU1 inside noisy OCR (``2FU13102``).
         embedded = re.search(r"FU\d{1,2}", tag, re.IGNORECASE)
-        if embedded and (not is_device_tag(tag) or len(tag) > 4):
+        if embedded and (not is_device_tag(tag, catalog) or len(tag) > 4):
             tag = embedded.group(0).upper()
-        if not tag or tag in taken or not is_device_tag(tag):
+        if not tag or tag in taken or not is_device_tag(tag, catalog):
             return ""
         if tag_prefix(tag) not in {"FU", "F"}:
             return ""
@@ -2497,11 +2714,13 @@ def _fuses_from_ink(
     tmpl = _render_template(part, ppm)
     if tmpl is None:
         return []
-    total = int((tmpl > 0).sum())
+    total = int(np.count_nonzero(tmpl))
     if total < 8 or match_ink.shape[0] <= tmpl.shape[0] or match_ink.shape[1] <= tmpl.shape[1]:
         return []
-    response = cv2.matchTemplate(match_ink, tmpl, cv2.TM_CCORR)
-    work = response.copy()
+    matched = _match_template_cropped(match_ink, tmpl, _active_ink_bbox(match_ink))
+    if matched is None:
+        return []
+    work, ox_off, oy_off = matched
     th, tw = tmpl.shape
     peaks: list[tuple[float, float, float]] = []
     for _ in range(8):
@@ -2513,7 +2732,7 @@ def _fuses_from_ink(
         y0, y1 = max(0, iy - max(th // 2, 1)), min(work.shape[0], iy + max(th // 2, 1))
         x0, x1 = max(0, ix - max(tw // 2, 1)), min(work.shape[1], ix + max(tw // 2, 1))
         work[y0:y1, x0:x1] = 0
-        peaks.append((score, ix / ppm, iy / ppm))
+        peaks.append((score, (ox_off + ix) / ppm, (oy_off + iy) / ppm))
     for score, ox, oy in peaks:
         if any(abs(ox - x) < 8.0 and abs(oy - y) < 8.0 for x, y in claimed):
             continue
@@ -2538,6 +2757,7 @@ def _fuses_from_ink(
             float(part.schematic_height),
             ppm,
             taken,
+            catalog=catalog,
         )
         if not tag:
             continue
@@ -2572,6 +2792,8 @@ def _coils_from_ink(
     ppm: float,
     catalog: Any,
     standard: str,
+    *,
+    match_ink: np.ndarray | None = None,
 ) -> list[dict[str, Any]]:
     """Coils whose tag sits inside the circle. The stroke is wiped, then read.
 
@@ -2601,21 +2823,27 @@ def _coils_from_ink(
         if device.get("library_id")
     ]
     taken = {str(device.get("tag") or "") for device in devices}
+    if match_ink is None:
+        match_ink = cv2.dilate(binary, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3)))
+    bbox = _active_ink_bbox(match_ink)
+    response_cache: dict[tuple[tuple[int, ...], bytes], tuple[np.ndarray, int, int] | None] = {}
     found: list[dict[str, Any]] = []
     for device in coils:
         for style in ("circle", "square"):
             tmpl = _render_drawn_symbol(device, ppm, style)
             if tmpl is None:
                 continue
-            total = int((tmpl > 0).sum())
+            total = int(np.count_nonzero(tmpl))
             if total < 8 or binary.shape[0] <= tmpl.shape[0] or binary.shape[1] <= tmpl.shape[1]:
                 continue
-            # A one-pixel circle only hits the stroke when the grid lands on it.
-            # Dilate the same way symbol matching does, so a coil on a coarse
-            # scan still peaks.
-            match_ink = cv2.dilate(binary, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3)))
-            response = cv2.matchTemplate(match_ink, tmpl, cv2.TM_CCORR)
-            work = response.copy()
+            mask_key = (tmpl.shape, tmpl.tobytes())
+            if mask_key not in response_cache:
+                response_cache[mask_key] = _match_template_cropped(match_ink, tmpl, bbox)
+            matched = response_cache[mask_key]
+            if matched is None:
+                continue
+            resp, ox_off, oy_off = matched
+            work = resp.copy()
             th, tw = tmpl.shape
             for _ in range(12):
                 index = int(np.argmax(work))
@@ -2629,11 +2857,11 @@ def _coils_from_ink(
                 x0, x1 = max(0, ix - max(tw // 2, 1)), min(work.shape[1], ix + max(tw // 2, 1))
                 work[y0:y1, x0:x1] = 0
                 work[iy, ix] = 0
-                ox, oy = ix / ppm, iy / ppm
+                ox, oy = (ox_off + ix) / ppm, (oy_off + iy) / ppm
                 if any(abs(ox - x) < 8.0 and abs(oy - y) < 8.0 for x, y in claimed):
                     continue
-                tag = _read_coil_tag(gray, ox, oy, device, ppm)
-                if not tag or not is_device_tag(tag) or tag in taken:
+                tag = _read_coil_tag(gray, ox, oy, device, ppm, catalog=catalog)
+                if not tag or not is_device_tag(tag, catalog) or tag in taken:
                     continue
                 # A weak circle is kept only when the letters are a coil tag.
                 # A misread such as F5 is not a coil.
@@ -2673,6 +2901,8 @@ def _read_coil_tag(
     oy: float,
     device: Any,
     ppm: float,
+    *,
+    catalog: Any = None,
 ) -> str:
     """Letters inside a coil. A blank interior stays unread. Nothing is invented."""
 
@@ -2720,8 +2950,8 @@ def _read_coil_tag(
             except Exception as exc:  # noqa: BLE001
                 _reraise_tesseract(exc)
                 return ""
-            tag = _fix_token(str(heard or "").strip())
-            if tag and is_device_tag(tag):
+            tag = _fix_token(str(heard or "").strip(), catalog=catalog)
+            if tag and is_device_tag(tag, catalog):
                 return tag
     return ""
 
@@ -3003,13 +3233,6 @@ def collapse_wire_numbers(wires: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return [wire for wire in kept if wire is not None]
 
 
-def _pinned_with_number(kept: list[dict[str, Any] | None], number: str) -> dict[str, Any]:
-    for item in kept:
-        if item and str(item.get("number") or "") == number and item.get("from_pin") and item.get("to_pin") and not item.get("ambiguous"):
-            return item
-    return {}
-
-
 def _same_number_elsewhere(loose: dict[str, Any] | None, pinned: dict[str, Any]) -> bool:
     """A second printing of the same digits, far from the pinned wire, stays.
 
@@ -3197,6 +3420,7 @@ def align_vision_devices(
     ppm = rgb.shape[1] / width_mm
     gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
     binary = cv2.dilate(_ink(gray), cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3)))
+    score_cache: dict[tuple[tuple[int, ...], bytes], np.ndarray] = {}
     aligned: list[dict[str, Any]] = []
     for device in devices:
         item = dict(device)
@@ -3211,7 +3435,7 @@ def align_vision_devices(
             item["type"] = pixel.get("type") or item.get("type") or item.get("symbol") or ""
             aligned.append(item)
             continue
-        snapped = _snap_tag_to_ink(item, binary, ppm, catalog, standard)
+        snapped = _snap_tag_to_ink(item, binary, ppm, catalog, standard, score_cache=score_cache)
         if snapped is not None:
             item.update(snapped)
         aligned.append(item)
@@ -3241,6 +3465,8 @@ def _snap_tag_to_ink(
     ppm: float,
     catalog: Any,
     standard: str,
+    *,
+    score_cache: dict[tuple[tuple[int, ...], bytes], np.ndarray] | None = None,
 ) -> dict[str, Any] | None:
     tag = str(device.get("tag") or "")
     candidates = _candidates(catalog, tag_prefix(tag), standard, tag)
@@ -3268,6 +3494,7 @@ def _snap_tag_to_ink(
             x_span=(-16.0, 16.0),
             y_span=(-16.0, 16.0),
             cover_origin=True,
+            score_cache=score_cache,
         )
         total = ink_count.get(part.library_id)
         if total is None:
@@ -3370,7 +3597,7 @@ def wire_number_reject_reason(
         return "XREF_RE"
     if _single_letter_wire(number):
         return "LETTER"
-    if _tag_shaped_wire(number, devices):
+    if _tag_shaped_wire(number, devices, catalog=catalog):
         return "TAG_RE"
     try:
         x = float(wire.get("x"))
@@ -3392,7 +3619,12 @@ def wire_number_reject_reason(
     return ""
 
 
-def _tag_shaped_wire(number: str, devices: list[dict[str, Any]]) -> bool:
+def _tag_shaped_wire(
+    number: str,
+    devices: list[dict[str, Any]],
+    *,
+    catalog: Any = None,
+) -> bool:
     """A device tag, or any tag-shaped token, is not a wire number.
 
     L1 matches the tag pattern and stays, because it is a conventional wire.
@@ -3404,7 +3636,7 @@ def _tag_shaped_wire(number: str, devices: list[dict[str, Any]]) -> bool:
     tags = {str(device.get("tag") or "").strip().upper() for device in devices if device.get("tag")}
     if token in tags:
         return True
-    return is_device_tag(token)
+    return is_device_tag(token, catalog)
 
 
 def _single_letter_wire(number: str) -> bool:
@@ -3585,74 +3817,6 @@ def _assign_traced(
     wire["inferred"] = inferred
     if inferred:
         wire["confidence"] = round(min(float(wire.get("confidence") or INFERRED_CONFIDENCE), INFERRED_CONFIDENCE), 2)
-
-
-def _nearest_segment(
-    point: tuple[float, float],
-    segments: list[tuple[tuple[float, float], tuple[float, float]]],
-    limit: float,
-) -> list[list[float]] | None:
-    best = None
-    best_d = limit
-    for start, end in segments:
-        distance = _segment_distance(point[0], point[1], start, end)
-        if distance <= best_d:
-            best_d = distance
-            best = (start, end)
-    if best is None:
-        return None
-    return [[best[0][0], best[0][1]], [best[1][0], best[1][1]]]
-
-
-def _nearest_free_pin(
-    point: tuple[float, float],
-    pins: list[tuple[str, str, float, float]],
-    used: set[tuple[str, str]],
-    limit: float,
-) -> tuple[str, str, float, float] | None:
-    best = None
-    best_d = limit
-    for pin in pins:
-        key = (pin[0], pin[1])
-        if key in used:
-            continue
-        distance = math.hypot(pin[2] - point[0], pin[3] - point[1])
-        if distance <= best_d:
-            best_d = distance
-            best = pin
-    return best
-
-
-def _endpoint_tag(number: str, used: set[str]) -> str:
-    body = "".join(ch for ch in number.upper() if ch.isalnum()) or "X"
-    tag = "WN" + body[:10]
-    candidate = tag
-    suffix = 2
-    while candidate in used:
-        candidate = f"{tag}{suffix}"
-        suffix += 1
-    used.add(candidate)
-    return candidate
-
-
-def _endpoint_device(tag: str, point: tuple[float, float], wire: dict[str, Any]) -> dict[str, Any]:
-    # Pin A sits at (0, 5) inside the node, so the node origin puts A on the free end.
-    return {
-        "tag": tag,
-        "library_id": ENDPOINT_LIBRARY,
-        "guess": False,
-        "x": round(point[0], 2),
-        "y": round(point[1] - 5.0, 2),
-        "confidence": INFERRED_CONFIDENCE,
-        "needs_review": True,
-        "endpoint": True,
-        "unreadable": False,
-        "type": "node",
-        "symbol": "node",
-        "source": "model",
-        "model_assisted": True,
-        "label": str(wire.get("number") or ""),
-    }
 
 
 def stitch_wire_seams(wires: list[dict[str, Any]]) -> list[dict[str, Any]]:

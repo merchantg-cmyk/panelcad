@@ -1,28 +1,30 @@
 from __future__ import annotations
 
 import errno
+from functools import lru_cache
 from pathlib import Path
-
-import yaml
 
 from panelcad.core.models import Project
 from panelcad.io.share import atomic_write_text
 from panelcad.library.yaml_load import safe_load as _yaml_load
 
 
-class _ProjectDumper(yaml.SafeDumper):
-    pass
+@lru_cache(maxsize=1)
+def _project_dumper():
+    import yaml
 
+    class _ProjectDumper(yaml.SafeDumper):
+        pass
 
-def _represent_str(dumper: yaml.SafeDumper, data: str) -> yaml.ScalarNode:
-    # PyYAML implements YAML 1.1, where raw U+0085 (NEL) inside single-quoted
-    # scalars is line-folded to a space on reload; double-quoting emits \N.
-    if "\x85" in data:
-        return dumper.represent_scalar("tag:yaml.org,2002:str", data, style='"')
-    return dumper.represent_str(data)
+    def _represent_str(dumper: yaml.SafeDumper, data: str) -> yaml.ScalarNode:
+        # PyYAML implements YAML 1.1, where raw U+0085 (NEL) inside single-quoted
+        # scalars is line-folded to a space on reload; double-quoting emits \N.
+        if "\x85" in data:
+            return dumper.represent_scalar("tag:yaml.org,2002:str", data, style='"')
+        return dumper.represent_str(data)
 
-
-_ProjectDumper.add_representer(str, _represent_str)
+    _ProjectDumper.add_representer(str, _represent_str)
+    return _ProjectDumper
 
 
 def describe_open_error(exc: BaseException, path: Path | str) -> str:
@@ -339,7 +341,9 @@ def dump_project(project: Project) -> str:
     else:
         data.pop("net_wire_specs", None)
     _prune_share(data)
-    return yaml.dump(data, Dumper=_ProjectDumper, sort_keys=False, allow_unicode=True)
+    import yaml
+
+    return yaml.dump(data, Dumper=_project_dumper(), sort_keys=False, allow_unicode=True)
 
 
 def omit_default_panel_fields(data: dict) -> None:

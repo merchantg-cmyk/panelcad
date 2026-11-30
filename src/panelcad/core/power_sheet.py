@@ -6,6 +6,7 @@ importer, OCR, or the circuit builder.
 
 from __future__ import annotations
 
+from functools import lru_cache
 from typing import Any
 
 _POWER_LIB_TOKENS = (
@@ -42,6 +43,14 @@ _POWER_ROLES = frozenset(
 )
 
 
+@lru_cache(maxsize=2048)
+def _is_power_library_id(library_id: str) -> bool:
+    lid = library_id.lower()
+    if lid.endswith((".ol_contact", ".aux_no", ".aux_nc", ".coil")):
+        return False
+    return any(tok in lid for tok in _POWER_LIB_TOKENS)
+
+
 def is_power_sheet(sheet: Any, parts: list[Any] | None = None) -> bool:
     """True when a schematic sheet contains 3-phase power feeder components."""
 
@@ -49,12 +58,12 @@ def is_power_sheet(sheet: Any, parts: list[Any] | None = None) -> bool:
     if roles & _POWER_ROLES:
         return True
     for comp in getattr(sheet, "components", []) or []:
-        role = str(comp.properties.get("role") or "").strip().lower()
-        if role in _POWER_ROLES:
-            return True
-        lid = str(getattr(comp, "library_id", "") or "").lower()
-        if lid.endswith((".ol_contact", ".aux_no", ".aux_nc", ".coil")):
-            continue
-        if any(tok in lid for tok in _POWER_LIB_TOKENS):
+        raw_role = comp.properties.get("role")
+        if raw_role:
+            role = str(raw_role).strip().lower()
+            if role in _POWER_ROLES:
+                return True
+        lid = getattr(comp, "library_id", "") or ""
+        if lid and _is_power_library_id(str(lid)):
             return True
     return False

@@ -12,7 +12,7 @@ from PIL import Image
 from panelcad.api.session import Session
 from panelcad.importer.build import build_session
 from panelcad.importer.extract import normalize_classification, normalize_submission, slice_facts
-from panelcad.importer.ingest import ingest_paths, is_print_path
+from panelcad.importer.ingest import ingest_paths
 from panelcad.importer.parts import match_rows
 from panelcad.importer.photos import layout_targets, proposals_from_photo
 from panelcad.importer.read import page_kind_from_title, read_title_block
@@ -138,17 +138,13 @@ EMPTY_IMPORT_MESSAGE = (
 )
 
 from panelcad.importer.preserve_mode import (
-    PRESERVE_SCAN_KINDS as _PRESERVE_SCAN_KINDS,  # noqa: F401
     PRESERVE_SCAN_PAGE_KINDS as _PRESERVE_SCAN_PAGE_KINDS,
     default_scan_layout_mode as _scan_default_layout,  # noqa: F401
     resolve_effective_layout_mode,
 )
 from panelcad.importer.scan_dispatch import (
-    block_row_in_any_turn as _block_row_in_any_turn,  # noqa: F401
     dispatch_scan_read,
-    is_narrow_strip_row as _is_narrow_strip_row,  # noqa: F401
     looks_like_strip_device as _looks_like_strip_device,
-    peek_layout_page_kind as _peek_layout_page_kind,  # noqa: F401
     raw_has_terminal_strip as _raw_has_terminal_strip,
     route_scan_page,
 )
@@ -496,7 +492,6 @@ class ImportJob:
             self.ws = Workspace(root)
         self.manifest: dict[str, Any] = self.ws.manifest()
         self.backend_name = str(self.manifest.get("backend") or "auto")
-        self._recordings: dict[str, dict[str, Any]] | None = None
         self._backend: Any = None
         self._on_tick: Any = None
         self._on_cost_guard: Any = None
@@ -510,6 +505,7 @@ class ImportJob:
         self._fallbacks = 0
         self._fallback_reasons: list[str] = []
         self._page_started: dict[str, float] = {}
+        self._page_images: dict[str, tuple[Image.Image, Image.Image | None]] = {}
         self.diagnostics: ImportDiagnostics | None = None
         self._load_bookkeeping()
 
@@ -583,7 +579,6 @@ class ImportJob:
             # preset none must not probe a live model. The page is still read from pixels.
             backend = "raster"
         job.backend_name = backend
-        job._recordings = recordings
         job._on_tick = on_tick
         job._on_cost_guard = on_cost_guard
         job._backend = backend_for(backend, recordings, model, vision=settings, transport=transport)
@@ -645,7 +640,6 @@ class ImportJob:
             job.backend_name = settings.preset
         elif str(job.backend_name).strip().lower() == "auto":
             job.backend_name = "raster"
-        job._recordings = recordings
         job._on_tick = on_tick
         job._on_cost_guard = on_cost_guard
         job._backend = backend_for(job.backend_name, recordings, model, vision=settings, transport=transport)
@@ -863,11 +857,6 @@ class ImportJob:
 
         return extract_import_from_to(self)
 
-    def apply_from_to_edits(self, **kwargs: Any) -> Any:
-        from panelcad.importer.ladder_synth import apply_import_from_to_edits
-
-        return apply_import_from_to_edits(self, **kwargs)
-
     def build(
         self,
         *,
@@ -982,23 +971,6 @@ class ImportJob:
         self._stamp_rebuilt(session)
         return session
 
-    def set_cleanup_vision(self, preset: str, model: str = "") -> None:
-        """Point the gap cleanup at a vision backend. The page read is already finished.
-
-        Raster import stays the source of the facts. This only affects
-        ``wrap_up_scan`` inside ``build`` when the layout is a ladder.
-        """
-
-        from panelcad.importer.vision import backend_for
-        from panelcad.importer.vision_config import VisionSettings
-
-        settings = VisionSettings(preset=preset, model=model).resolved()
-        self._backend = backend_for(settings.preset, vision=settings)
-        vision = dict(self.manifest.get("vision") or {})
-        vision["preset"] = settings.preset
-        vision["model"] = settings.model
-        self.manifest["vision"] = vision
-
     def _drain(self) -> None:
         backend = self._backend
         if backend is None or getattr(backend, "name", "") == "external":
@@ -1025,7 +997,7 @@ class ImportJob:
         sources = [Path(path) for path in self.manifest.get("sources") or []]
         raw_dpi = self.manifest.get("dpi")
         dpi = float(raw_dpi) if raw_dpi else None
-        pages = ingest_paths(sources, self.ws, dpi=dpi)
+        pages = ingest_paths(sources, self.ws, dpi=dpi, image_cache=self._page_images)
         self.manifest["pages"] = [page["id"] for page in pages]
 
     def _classify(self) -> dict[str, Any] | None:
@@ -1055,10 +1027,21 @@ class ImportJob:
             if existing:
                 continue
             page = self._page(page_id)
-            tiles, skipped = partition_page_tiles(page)
+            cached = self._page_images.pop(page_id, None)
+            source_image: Image.Image | None = None
+            if cached is not None:
+                raw_img = cached[0]
+                source_image = raw_img if raw_img.mode == "RGB" else raw_img.convert("RGB")
+            elif page.get("image"):
+                try:
+                    with Image.open(page["image"]) as opened:
+                        source_image = opened.convert("RGB")
+                except OSError:
+                    source_image = None
+            tiles, skipped = partition_page_tiles(page, source_image=source_image)
             for tile in tiles:
                 dest = self.ws.path("pages", page_id, "tiles", f"{tile['id']}.png")
-                crop_tile(page, tile, dest)
+                crop_tile(page, tile, dest, source_image=source_image)
                 tile["crop"] = str(dest)
             for tile in skipped:
                 self._write_tile_skip(page_id, tile)
@@ -2043,7 +2026,13 @@ class ImportJob:
 
         from panelcad.importer.raster import prepare_opencv, refine_with_model
 
-        image = Image.open(page["image"]).convert("RGB")
+        cached = self._page_images.pop(str(page.get("id") or ""), None)
+        if cached is not None:
+            raw_img, cached_sharp = cached
+            image = raw_img if raw_img.mode == "RGB" else raw_img.convert("RGB")
+        else:
+            cached_sharp = None
+            image = Image.open(page["image"]).convert("RGB")
         ink = image_ink_fraction(image)
         width_mm = float(page["width_mm"])
         height_mm = float(page["height_mm"])
@@ -2051,24 +2040,38 @@ class ImportJob:
         # degraded title band, and then electrical OCR is selected by mistake.
         pinned = _choose_raster_ocr_backend(image, width_mm, height_mm)
         prepared, angles = prepare_opencv(image)
-        prepared.save(page["image"])
+        prepared.save(page["image"], compress_level=1)
+        page_id = str(page.get("id") or "")
+        if page_id:
+            self._page_images[page_id] = (prepared, None)
         fine_angle = float(angles.get("deskew_deg") or 0.0)
         page["deskew_deg"] = fine_angle
         strip_image: Image.Image | None = None
-        sharp_path = str(page.get("sharp_image") or "")
-        if sharp_path and Path(sharp_path).is_file():
-            try:
-                sharp_img = Image.open(sharp_path).convert("RGB")
-                if abs(fine_angle) >= 0.3:
-                    sharp_img = sharp_img.rotate(
-                        -fine_angle,
-                        resample=Image.Resampling.BICUBIC,
-                        expand=False,
-                        fillcolor=(255, 255, 255),
-                    )
-                strip_image = sharp_img
-            except Exception:  # noqa: BLE001
-                strip_image = None
+        if cached_sharp is not None:
+            sharp_img = cached_sharp if cached_sharp.mode == "RGB" else cached_sharp.convert("RGB")
+            if abs(fine_angle) >= 0.3:
+                sharp_img = sharp_img.rotate(
+                    -fine_angle,
+                    resample=Image.Resampling.BICUBIC,
+                    expand=False,
+                    fillcolor=(255, 255, 255),
+                )
+            strip_image = sharp_img
+        else:
+            sharp_path = str(page.get("sharp_image") or "")
+            if sharp_path and Path(sharp_path).is_file():
+                try:
+                    sharp_img = Image.open(sharp_path).convert("RGB")
+                    if abs(fine_angle) >= 0.3:
+                        sharp_img = sharp_img.rotate(
+                            -fine_angle,
+                            resample=Image.Resampling.BICUBIC,
+                            expand=False,
+                            fillcolor=(255, 255, 255),
+                        )
+                    strip_image = sharp_img
+                except Exception:  # noqa: BLE001
+                    strip_image = None
         standard = str(self.manifest.get("standard") or (page.get("classification") or {}).get("standard") or "")
         vision_on = self._vision_client() is not None
         facts = _read_pixels_for_scan(
@@ -2137,7 +2140,7 @@ class ImportJob:
             return str(dest)
         image = Image.open(page["image"])
         image.thumbnail((1000, 1000))
-        image.save(dest)
+        image.save(dest, compress_level=1)
         return str(dest)
 
     def _add_photo_files(self, files: list[Path]) -> None:
@@ -2145,7 +2148,7 @@ class ImportJob:
             index = len(self.manifest.get("photos") or []) + 1
             photo_id = f"photo_{index:03d}"
             dest = self.ws.path("photos", f"{photo_id}.png")
-            Image.open(path).convert("RGB").save(dest)
+            Image.open(path).convert("RGB").save(dest, compress_level=1)
             doc = {"id": photo_id, "source": str(path), "image": str(dest)}
             self.ws.write_json(doc, "photos", f"{photo_id}.json")
             self.manifest.setdefault("photos", []).append(photo_id)
@@ -2642,11 +2645,12 @@ def extract_print(path: Path | str, *, catalog: Any = None) -> dict[str, Any]:
     try:
         with tempfile.TemporaryDirectory(prefix="panelcad-print-") as tmp:
             workspace = Workspace(Path(tmp))
-            pages = ingest_paths([src], workspace)
+            image_cache: dict[str, tuple[Image.Image, Image.Image | None]] = {}
+            pages = ingest_paths([src], workspace, image_cache=image_cache)
             for page in pages or []:
                 if not isinstance(page, dict):
                     continue
-                facts = _facts_from_ingested_page(page, workspace, cat)
+                facts = _facts_from_ingested_page(page, workspace, cat, image_cache=image_cache)
                 if facts.get("ocr_skipped"):
                     ocr_skipped = True
                 sheet_id = str(page.get("id") or "")
@@ -2714,7 +2718,13 @@ def _wire_end(wire: dict[str, Any], side: str) -> str:
     return f"{tag}.{pin}" if tag and pin else tag
 
 
-def _facts_from_ingested_page(page: dict[str, Any], workspace: Workspace, catalog: Any) -> dict[str, Any]:
+def _facts_from_ingested_page(
+    page: dict[str, Any],
+    workspace: Workspace,
+    catalog: Any,
+    *,
+    image_cache: dict[str, tuple[Image.Image, Image.Image | None]] | None = None,
+) -> dict[str, Any]:
     """Vector words/strokes, or a raster page with OCR optional."""
 
     page_id = str(page.get("id") or "")
@@ -2726,6 +2736,19 @@ def _facts_from_ingested_page(page: dict[str, Any], workspace: Workspace, catalo
         from panelcad.importer.vectors import read_drawing
 
         return read_drawing(list(tokens), list(strokes or []), width, height, catalog)
+    cached = image_cache.pop(page_id, None) if image_cache is not None else None
+    if cached is not None and width > 0 and height > 0:
+        img, sharp_img = cached
+        strip_image = (sharp_img if sharp_img.mode == "RGB" else sharp_img.convert("RGB")) if sharp_img is not None else None
+        return _read_pixels_for_scan(
+            img,
+            width_mm=width,
+            height_mm=height,
+            standard="",
+            allow_missing_ocr=True,
+            catalog=catalog,
+            strip_image=strip_image,
+        )
     image_path = str(page.get("image") or "")
     if image_path and Path(image_path).is_file() and width > 0 and height > 0:
         try:
@@ -2834,7 +2857,3 @@ def _tags_by_kind(stitched: dict[str, Any]) -> dict[str, set[str]]:
             if device.get("tag"):
                 found[kind].add(str(device["tag"]))
     return found
-
-
-def looks_like_print(paths: list[Path]) -> bool:
-    return any(is_print_path(path) for path in paths)

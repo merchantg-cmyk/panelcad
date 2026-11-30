@@ -182,7 +182,7 @@ def _library_key(project: Project, catalog: Catalog) -> tuple:
 def _project_key(project: Project) -> str:
     """Other pages too: a cross-reference moves when a coil on another sheet moves."""
 
-    title = project.title_block.model_dump(mode="json") if project.title_block is not None else None
+    title_json = project.title_block.model_dump_json() if project.title_block is not None else "null"
     pages = []
     for page in project.sheets:
         pages.append(
@@ -206,7 +206,11 @@ def _project_key(project: Project) -> str:
                 "wires": [(wire.id, wire.frm, wire.to, wire.number) for wire in page.wires],
             }
         )
-    return _blob({"name": project.name, "title": title, "sheets": pages})
+    hasher = hashlib.blake2s(digest_size=16)
+    hasher.update(title_json.encode("utf-8"))
+    hasher.update(b"\0")
+    hasher.update(_blob({"name": project.name, "sheets": pages}).encode("utf-8"))
+    return hasher.hexdigest()
 
 
 def _digest(value: object) -> str:
@@ -237,19 +241,30 @@ def drawing_key(
 ) -> tuple:
     """Everything that moves a route, a wire number, or a tag on this sheet."""
 
-    payload = (
-        sheet.id,
-        bool(ladder),
-        int(sheet_no),
-        sheet.model_dump(mode="json"),
-        _project_key(project),
-        _library_key(project, catalog),
-    )
-    return (sheet.id, bool(ladder), int(sheet_no), _digest(payload))
+    hasher = hashlib.blake2s(digest_size=16)
+    hasher.update(sheet.id.encode("utf-8"))
+    hasher.update(b"\0")
+    hasher.update(b"1" if ladder else b"0")
+    hasher.update(b"\0")
+    hasher.update(str(int(sheet_no)).encode("ascii"))
+    hasher.update(b"\0")
+    hasher.update(sheet.model_dump_json().encode("utf-8"))
+    hasher.update(b"\0")
+    hasher.update(_project_key(project).encode("utf-8"))
+    hasher.update(b"\0")
+    for lib_id, dev_hash in _library_key(project, catalog):
+        hasher.update(lib_id.encode("utf-8"))
+        hasher.update(b":")
+        hasher.update(dev_hash.encode("utf-8"))
+        hasher.update(b"\0")
+    return (sheet.id, bool(ladder), int(sheet_no), hasher.hexdigest())
 
 
 @contextmanager
 def share_resolved_labels():
+    if _CACHE.get() is not None:
+        yield
+        return
     token = _CACHE.set({})
     try:
         yield
@@ -263,6 +278,7 @@ class ResolvedLabels:
     marks: dict[str, tuple[float, float, str]]
     xrefs: list
     routes: dict[str, list[Point]]
+    specs: dict[str, str] | None = None
 
 
 def resolve_labels(
@@ -320,8 +336,21 @@ def resolve_labels(
             xrefs = list(xref_mod.place_xref_labels(project, catalog, sheet, ladder=ladder))
         except (KeyError, ValueError, IndexError):
             xrefs = []
-    _avoid(sheet, catalog, project, tags, marks, xrefs, routes, ladder=ladder, sheet_no=sheet_no, captions=captions)
-    resolved = ResolvedLabels(tags=tags, marks=marks, xrefs=xrefs, routes=routes)
+    specs = bundle_spec_plan(sheet, routes, ladder=ladder)
+    _avoid(
+        sheet,
+        catalog,
+        project,
+        tags,
+        marks,
+        xrefs,
+        routes,
+        ladder=ladder,
+        sheet_no=sheet_no,
+        captions=captions,
+        specs=specs,
+    )
+    resolved = ResolvedLabels(tags=tags, marks=marks, xrefs=xrefs, routes=routes, specs=specs)
     _STORED[key] = resolved
     if cache is not None:
         cache[key] = resolved
@@ -346,10 +375,12 @@ def _avoid(
     ladder: bool,
     sheet_no: int,
     captions: bool = True,
+    specs: dict[str, str] | None = None,
 ) -> None:
     from panelcad.render.sheet_labels import _line_number_boxes
 
-    specs = bundle_spec_plan(sheet, routes, ladder=ladder)
+    if specs is None:
+        specs = bundle_spec_plan(sheet, routes, ladder=ladder)
     named_bodies = sheet_symbol_bodies(sheet, catalog)
     # Off-page arrows and junction nodes are not "bodies" for routing, but
     # their ink still covers text. A wire number keeps the right to sit on the

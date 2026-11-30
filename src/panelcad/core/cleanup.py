@@ -170,12 +170,6 @@ def arrange_io(sheet: Sheet, catalog: Catalog) -> dict[str, Any]:
     return {"modules": len(modules), "field": len(others), "scaled": scaled}
 
 
-def fit_io_fields(sheet: Sheet, catalog: Catalog) -> dict[str, Any]:
-    """Back-compat wrapper — full I/O pack lives in arrange_io."""
-    return arrange_io(sheet, catalog)
-
-
-
 def unstack(sheet: Sheet, catalog: Catalog, *, skip_modules: bool = False) -> int:
     from panelcad.render.io_ladder import is_io_module
 
@@ -204,9 +198,7 @@ def unstack(sheet: Sheet, catalog: Catalog, *, skip_modules: bool = False) -> in
     return moved
 
 _POWER_POLES = {"L1", "L2", "L3", "T1", "T2", "T3"}
-_OL_POWER = {"1", "2", "3", "4", "5", "6"}
 _OL_CTRL = {"95", "96", "97", "98"}
-_RUNG_PITCH = 56.0
 
 
 def _used_pins(sheet: Sheet, ref: str) -> set[str]:
@@ -1126,23 +1118,73 @@ def _split_over_dense(session: Session, sheet_id: str) -> list[str]:
     from panelcad.core.spacing import page_fullness
 
     sheet = session.sheet(sheet_id)
-    if not _measured(sheet) or not page_fullness(sheet, session.catalog).get("over_dense"):
+    if not _measured(sheet):
+        return [sheet_id]
+    before_fullness = page_fullness(sheet, session.catalog)
+    if not before_fullness.get("over_dense"):
         return [sheet_id]
     if not _keeps_rungs(session, sheet):
         # A rough placement is not a built page. Cleanup arranges it and
         # pulls parts back inside the border instead.
         return [sheet_id]
+    cap = before_fullness.get("capacity") or {}
+    before_count_over = (
+        int(before_fullness.get("devices") or 0) > int(cap.get("max_devices") or 0)
+        or int(before_fullness.get("rungs") or 0) > int(cap.get("max_rungs") or 0)
+        or int(before_fullness.get("busiest_rung") or 0) > int(cap.get("max_per_rung") or 0)
+    )
+    outside_ids = list(before_fullness.get("outside") or ())
+    before_outside = len(outside_ids)
+    if not before_count_over:
+        from panelcad.core.spacing import _body_box
+        from panelcad.render.titleblock import working_rect
+
+        wx, wy, ww, wh = working_rect(sheet)
+        outside_set = set(outside_ids)
+        has_splittable_overflow = False
+        for comp in sheet.components:
+            if comp.id not in outside_set:
+                continue
+            try:
+                dev = session.catalog.get(comp.library_id)
+            except KeyError:
+                continue
+            box = _body_box(comp, dev)
+            if box[2] > wx + ww + 0.6 or box[3] > wy + wh + 0.6:
+                has_splittable_overflow = True
+                break
+        if not has_splittable_overflow:
+            return [sheet_id]
+    orig_fields = {
+        name: getattr(session.project, name)
+        for name in type(session.project).model_fields
+    }
     saved = session.project.model_copy(deep=True)
+    # Run the speculative split on a detached copy so a rolled-back split
+    # never mutates a caller's live Sheet reference in place.
+    _restore_project(session, saved.model_copy(deep=True))
     try:
         result = session.split_sheet(sheet_id, apply=True)
     except Exception:  # noqa: BLE001
         # A page the splitter cannot handle (no ladder rails to feed, for
         # example) is tidied as one page. Inside Cleanup's undo step a failed
         # split is not rolled back for us, so put the project back here.
-        _restore_project(session, saved)
+        for name, val in orig_fields.items():
+            setattr(session.project, name, val)
         return [sheet_id]
     pages = [str(page) for page in (result.get("pages") or []) if page]
     if len(pages) > 1:
+        if not before_count_over:
+            after_outside = sum(
+                len(page_fullness(session.sheet(page), session.catalog).get("outside") or ())
+                for page in pages
+            )
+            if after_outside >= before_outside:
+                # Splitting vertically did not pull any off-sheet symbol back
+                # inside the drawing area (e.g. a left/right margin overhang).
+                for name, val in orig_fields.items():
+                    setattr(session.project, name, val)
+                return [sheet_id]
         from panelcad.core.sheet_quality import CROSSING_ALLOWANCE, PRIMARY, sheet_quality
 
         before = sheet_quality(saved.sheet(sheet_id), session.catalog, saved)
@@ -1162,8 +1204,12 @@ def _split_over_dense(session: Session, sheet_id: str) -> list[str]:
             # through symbols, and adds crossings (feed arrows) only within
             # the allowance and only when it clears an overlap. Otherwise
             # keep the page whole.
-            _restore_project(session, saved)
+            for name, val in orig_fields.items():
+                setattr(session.project, name, val)
             return [sheet_id]
+    else:
+        for name, val in orig_fields.items():
+            setattr(session.project, name, val)
     return pages or [sheet_id]
 
 

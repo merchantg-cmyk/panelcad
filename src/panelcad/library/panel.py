@@ -108,14 +108,6 @@ _ENVELOPE_REQUIRED = (
 )
 MIN_ENVELOPE_MM = 1.0
 CATALOG_DEPTH_MISSING_KEY = "catalog_depth_missing"
-# Caller-supplied place/set_properties keys that must not invent catalog-ready.
-_UNTRUSTED_READY_KEYS = (
-    "dim_source",
-    ENVELOPE_CONFIRMED_KEY,
-    ENVELOPE_BY_KEY,
-    ENVELOPE_AT_KEY,
-    *ENVELOPE_SNAPSHOT_KEYS,
-)
 _CALLER_CATALOG_KEYS = ("catalog_key", "catalog_verified", "catalog_source")
 _CALLER_ENVELOPE_KEYS = (
     ENVELOPE_CONFIRMED_KEY,
@@ -869,21 +861,6 @@ def sanitize_caller_properties(
         props.pop(key, None)
     if str(props.get("dim_source") or "") == "catalog":
         props.pop("dim_source", None)
-    return props
-
-
-def trusted_place_properties(
-    properties: dict[str, Any] | None, parts: Any = None
-) -> dict[str, Any]:
-    """Keep a real assigned SKU; drop caller confirmation and catalog laundering."""
-
-    props = sanitize_caller_properties(properties, parts=parts)
-    if assigned_catalog_ready_props(props, parts=parts):
-        return props
-    for key in _UNTRUSTED_READY_KEYS:
-        props.pop(key, None)
-    for key in ("width_mm", "height_mm", "depth_mm"):
-        props.pop(key, None)
     return props
 
 

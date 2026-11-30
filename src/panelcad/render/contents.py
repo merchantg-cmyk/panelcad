@@ -162,7 +162,11 @@ def draw_sheet_body(
         if resolved is not None
         else place_wire_marks(sheet, catalog, mark_routes, ladder=elementary, project=project)
     )
-    specs = bundle_spec_plan(sheet, mark_routes, ladder=elementary)
+    specs = (
+        resolved.specs
+        if (resolved is not None and not generated_io and resolved.specs is not None)
+        else bundle_spec_plan(sheet, mark_routes, ladder=elementary)
+    )
     default_stroke = INK if elementary else "#0b4ea2"
     default_width = 0.55 if elementary else 0.45
     pens = wire_phase_pens(project, sheet, catalog) if project is not None else {}
@@ -172,7 +176,8 @@ def draw_sheet_body(
         # Paper under the phase color hides the black symbol ink: the supply
         # lead, and each pole's own blade, heater, and load lead. The trip bar
         # is not in this list.
-        runs = [*line_side_runs(project, sheet, catalog), *pole_runs(project, sheet, catalog)]
+        side_runs = line_side_runs(project, sheet, catalog)
+        runs = [*side_runs, *pole_runs(project, sheet, catalog)]
         # All paper first. A run's paper laid after its neighbour's colour cut a
         # white seam into every joint of a heater drawn as arcs.
         # Draw on DEVICES so symbol-internal pole overlays never pollute the DXF WIRES layer.
@@ -187,7 +192,7 @@ def draw_sheet_body(
                 painter.polyline(run.points)
             painter.set_stroke(run.pen.stroke, run.pen.width)
             painter.polyline(run.points)
-        for callout in line_side_callouts(project, sheet, catalog):
+        for callout in line_side_callouts(project, sheet, catalog, runs=side_runs):
             painter.set_layer("WIRES")
             if callout.cap is not None:
                 if callout.pen.outline:

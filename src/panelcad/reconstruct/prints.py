@@ -17,7 +17,6 @@ import yaml
 
 from panelcad.reconstruct.models import ObservedItem, PrintMismatch, Reconstruction, item_is_layout_ready
 
-PRINT_INDEX_KIND = "print_index"
 # Same raster types the print importer already ingests. A PNG scan used to
 # stop here, before any page was read, and the attach note claimed the
 # pipeline was still missing.

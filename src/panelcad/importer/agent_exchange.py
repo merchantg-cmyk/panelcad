@@ -283,7 +283,6 @@ def _publish_page(dest: Path, page: dict[str, Any], work: Path) -> dict[str, Any
     if not kept:
         kept, skipped = grid, []
     tiles: list[dict[str, Any]] = []
-    tile_dir = pages / page_id / "tiles"
     for tile in kept:
         tile_rel = f"pages/{page_id}/tiles/{tile['id']}.png"
         if image_src.is_file() or (dest / image_rel).is_file():
@@ -1672,35 +1671,6 @@ def _label_pitch(group: list[dict[str, Any]], vertical: bool) -> float:
         return 0.0
     gaps.sort()
     return gaps[len(gaps) // 2]
-
-
-def _title_token_blocked(
-    token: dict[str, Any],
-    cluster: list[dict[str, Any]],
-    lines: list[dict[str, Any]],
-    page: dict[str, Any],
-    limit: float,
-) -> bool:
-    if _is_title_label(str(token.get("text") or "")):
-        blocked_kind = False
-    else:
-        blocked_kind = _belongs_to_a_device(token, page)
-    box = _as_box(token)
-    if box is None:
-        return True
-    near = [item for item in cluster if (_as_box(item) is not None and _box_gap(box, _as_box(item) or box) <= limit)]
-    if not near:
-        return True
-    if blocked_kind:
-        return True
-    center = _token_center(token)
-    for item in near:
-        other = _token_center(item)
-        if center is None or other is None:
-            continue
-        if _segment_crosses_long_line(center, other, lines):
-            return True
-    return False
 
 
 def _belongs_to_a_device(token: dict[str, Any], page: dict[str, Any]) -> bool:

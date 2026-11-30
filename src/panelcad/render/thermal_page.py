@@ -377,7 +377,3 @@ def write_thermal_pdf(session: Any, path: Path | str, report: dict[str, Any] | N
     out["path"] = str(dest)
     out["pages"] = len(spans)
     return out
-
-
-def thermal_page_count(report: dict[str, Any], page_w: float, page_h: float) -> int:
-    return len(thermal_spans(report, page_w, page_h))

@@ -44,16 +44,6 @@ def score_projects(truth: Project, built: Project, *, catalog: Any = None) -> di
     }
 
 
-def score_sheet(truth: Project, built: Project, sheet_id: str, *, catalog: Any = None) -> dict[str, Any]:
-    """Score one sheet. Sheet ids are titles when the import rebuilt them."""
-
-    truth_sheet = _sheet(truth, sheet_id)
-    built_sheet = _sheet(built, sheet_id)
-    if truth_sheet is None or built_sheet is None:
-        return score_projects(truth, built, catalog=catalog)
-    return score_sheet_pair(truth_sheet, built_sheet, catalog=catalog, sheet=sheet_id)
-
-
 def score_sheet_pair(truth_sheet: Any, built_sheet: Any, catalog: Any = None, *, sheet: str = "") -> dict[str, Any]:
     """Score two sheets that are the same drawing, whatever they were named."""
 
@@ -112,16 +102,6 @@ def _recall(truth: set[str], built: set[str]) -> float:
     if not truth:
         return 1.0
     return len(truth & built) / len(truth)
-
-
-def _sheet(project: Project, sheet_id: str) -> Any:
-    try:
-        return project.sheet(sheet_id)
-    except KeyError:
-        for sheet in project.sheets:
-            if sheet.title == sheet_id or sheet.id == sheet_id:
-                return sheet
-    return None
 
 
 def _class_of(component: Any, catalog: Any) -> str:

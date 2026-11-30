@@ -17,7 +17,6 @@ from panelcad.library.catalog import Catalog, default_catalog
 
 _RAIL_HOT_TOKENS = {"L1", "24V", "+24V", "24VDC", "+24VDC", "L+", "X1", "HOT", "120VAC", "120V"}
 _RAIL_RET_TOKENS = {"L2", "0V", "0VDC", "M", "N", "X2", "COM", "RET", "NEUTRAL"}
-_POWER_RAIL_TOKENS = {"L1", "L2", "L3", "T1", "T2", "T3", "U", "V", "W", "U1", "V1", "W1", "PE", "GND"}
 
 
 @dataclass
@@ -2062,7 +2061,7 @@ def apply_import_from_to_edits(
     known_dev_tags = {d.tag for d in schedule.devices}
     rail_tokens = _RAIL_HOT_TOKENS | _RAIL_RET_TOKENS | {schedule.rail_hot.upper(), schedule.rail_return.upper()}
     for r in schedule.from_to_rows:
-        for end_tag, end_pin, is_from in ((r.from_tag, r.from_pin, True), (r.to_tag, r.to_pin, False)):
+        for end_tag, end_pin in ((r.from_tag, r.from_pin), (r.to_tag, r.to_pin)):
             if not end_tag or end_tag.upper() in rail_tokens or end_tag in known_dev_tags:
                 continue
             role, lid, dpins = _classify_device_role_and_library(
@@ -2774,7 +2773,7 @@ def _build_clean_control_ladder_sheets(
 
     # Ensure any device referenced in ctrl_rows exists in dev_map
     for r in ctrl_rows:
-        for tag, pin, is_from in ((r.from_tag, r.from_pin, True), (r.to_tag, r.to_pin, False)):
+        for tag, pin in ((r.from_tag, r.from_pin), (r.to_tag, r.to_pin)):
             if not tag or tag.upper() in (_RAIL_HOT_TOKENS | _RAIL_RET_TOKENS):
                 continue
             if tag not in dev_map:

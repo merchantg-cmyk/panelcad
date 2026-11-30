@@ -91,13 +91,6 @@ class SessionReconstructMixin:
 
         return identify(self, photo_id, vision=vision, recordings=recordings)
 
-    def reconstruct_library_choices(self, query: str = "", *, limit: int = 8) -> list[dict[str, Any]]:
-        """Published parts for the missing-info editor. Does not change the project."""
-
-        from panelcad.reconstruct.feedback import library_choices
-
-        return library_choices(self, query, limit=limit)
-
     def reconstruct_apply_missing_info(
         self,
         item_id: str,

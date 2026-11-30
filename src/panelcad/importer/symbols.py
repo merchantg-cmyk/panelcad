@@ -201,13 +201,13 @@ _CATALOG_PREFIX = {
     "PBLT": "PB",
 }
 
-def supported_tag_family(tag: str) -> str:
+def supported_tag_family(tag: str, catalog: Any = None) -> str:
     """The device family this printed tag names, or empty when the sheet cannot build it."""
 
     from panelcad.importer.read import is_device_tag
 
     text = str(tag or "").strip().upper()
-    if not text or not is_device_tag(text):
+    if not text or not is_device_tag(text, catalog):
         return ""
     if re.fullmatch(r"\d+G", text):
         return "motor"
@@ -448,7 +448,7 @@ def generic_family_symbol(
     elif part is not None:
         family = shape_class(part)
     if not family:
-        family = supported_tag_family(tag)
+        family = supported_tag_family(tag, catalog=catalog)
     if not family:
         return ""
     polarity = ""
@@ -575,7 +575,7 @@ def resolve_symbol(
     if not pool and nema:
         # The printed family still names a NEMA symbol when the ref letters differ
         # (K is a contactor, S is a pushbutton). No NEMA row stays unresolved.
-        family = supported_tag_family(tag)
+        family = supported_tag_family(tag, catalog=catalog)
         family_query = TYPE_QUERY.get(family, "")
         if family_query:
             pool = _nema_devices(_usable(catalog.search(family_query, standard=std)))
@@ -593,7 +593,7 @@ def resolve_symbol(
             ]
         )
     pool = _drop_ground(pool, tag)
-    pool = _pushbutton_over_limit(pool, tag, asked)
+    pool = _pushbutton_over_limit(pool, tag, asked, catalog=catalog)
     if not pool:
         return {"library_id": "", "confidence": 0.0, "guess": False, "symbol": ""}
     upper = str(tag or "").upper()
@@ -657,7 +657,13 @@ def _contact_sense(text: str) -> str:
     return ""
 
 
-def _pushbutton_over_limit(devices: list[Any], tag: str, asked: str) -> list[Any]:
+def _pushbutton_over_limit(
+    devices: list[Any],
+    tag: str,
+    asked: str,
+    *,
+    catalog: Any = None,
+) -> list[Any]:
     """An IEC S tag with no contact sense is a pushbutton, not a limit switch.
 
     Limit switches share the S prefix and have no panel size, so a prefix
@@ -665,7 +671,7 @@ def _pushbutton_over_limit(devices: list[Any], tag: str, asked: str) -> list[Any
     follows that sense.
     """
 
-    if supported_tag_family(tag) != "pushbutton" or _contact_sense(asked):
+    if supported_tag_family(tag, catalog=catalog) != "pushbutton" or _contact_sense(asked):
         return devices
     if not any(shape_class(device) == "limit" for device in devices):
         return devices

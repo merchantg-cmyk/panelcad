@@ -3,13 +3,12 @@ from __future__ import annotations
 import copy
 import functools
 import json
-import shutil
-import tempfile
+import sys
 import weakref
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from panelcad.core.geometry import Page
 from panelcad.core.layout import (
@@ -40,9 +39,7 @@ from panelcad.core.layout import (
     tray_aabb,
     place_on_rail,
     rail_height,
-    separate_vertically,
 )
-from panelcad.render.titleblock import lift_off_title_block, working_rect
 from panelcad.library.panel import (
     ENVELOPE_AT_KEY,
     ENVELOPE_BY_KEY,
@@ -71,7 +68,6 @@ from panelcad.library.panel import (
     strip_placeholder_guesses,
 )
 from panelcad.core.models import (
-    CommPort,
     Component,
     Device,
     Enclosure,
@@ -88,21 +84,14 @@ from panelcad.core.models import (
     infer_pin_side,
 )
 from panelcad.library.ports import (
-    default_kind_side,
     effective_ports,
     network_address,
-    parse_port,
-    port_matches_medium,
-    retain_known_ip,
 )
-from panelcad.io import share as project_share
-from panelcad.io.yaml_format import load_project, save_project
 from panelcad.library.catalog import Catalog, default_catalog
 from panelcad.library.parts import PartsCatalog, default_parts_catalog
-from panelcad.render.reports import wire_rows, write_csv
-from panelcad.render.sheet import parse_pin_ref
-from panelcad.render.svg import sheet_to_svg
-import panelcad.reconstruct.placeholder  # noqa: F401 — register layout_ready extras
+
+if TYPE_CHECKING:
+    from panelcad.io import share as project_share
 
 
 
@@ -121,22 +110,24 @@ def _grab_screenshot() -> bytes | None:
 
 def _log_io(action: str, path: object = None) -> None:
     try:
-        from panelcad.diag.log import log_io
-
-        log_io(action, path)
+        log_mod = sys.modules.get("panelcad.diag.log")
+        if log_mod is None:
+            return
+        log_mod.log_io(action, path)
     except Exception:  # noqa: BLE001
         return
 
 
 def _note_project(session: Session) -> None:
     try:
-        from panelcad.diag.crash import note_open_project
-
         name = str(getattr(session.project, "name", "") or "")
         stored = absolute_project_path(session.path)
         if stored is not None:
             session.path = stored
-        note_open_project(session.path, name, session=session)
+        crash_mod = sys.modules.get("panelcad.diag.crash")
+        if crash_mod is None:
+            return
+        crash_mod.note_open_project(session.path, name, session=session)
     except Exception:  # noqa: BLE001
         return
 
@@ -145,18 +136,20 @@ def _bind_primary(session: Session) -> None:
     """Register the drawing a crash should copy. Helpers must not call this."""
 
     try:
-        from panelcad.diag.crash import set_recovery_session
-
-        set_recovery_session(session)
+        crash_mod = sys.modules.get("panelcad.diag.crash")
+        if crash_mod is None:
+            return
+        crash_mod.set_recovery_session(session)
     except Exception:  # noqa: BLE001
         return
 
 
 def _remember_saved(session: Session) -> None:
     try:
-        from panelcad.diag.crash import remember_saved
-
-        remember_saved(session)
+        crash_mod = sys.modules.get("panelcad.diag.crash")
+        if crash_mod is None:
+            return
+        crash_mod.remember_saved(session)
     except Exception:  # noqa: BLE001
         return
 
@@ -191,11 +184,14 @@ def _traced_path(action: str):
 def _project_snapshot(session: "Session") -> tuple[bytes, str]:
     """YAML of the open project written only to a temp file."""
 
+    import shutil
+    import tempfile
+
     folder = Path(tempfile.mkdtemp(prefix="panelcad-report-"))
     dest = folder / "project.pcad.yaml"
     source = str(session.path or "")
     try:
-        save_project(session.project, dest)
+        _lazy_get("save_project")(session.project, dest)
         return dest.read_bytes(), source
     finally:
         shutil.rmtree(folder, ignore_errors=True)
@@ -306,6 +302,12 @@ class Session(SessionTroubleshootMixin, SessionReconstructMixin, SessionPortsMix
         parts: PartsCatalog | None = None,
     ) -> None:
         self.project = project
+        if getattr(project, "reconstruct", None) is not None or any(
+            comp.library_id == "reconstruct.measured_envelope"
+            for sh in project.sheets
+            for comp in sh.components
+        ):
+            import panelcad.reconstruct.placeholder  # noqa: F401 — register layout_ready extras
         project_dir = path.parent if path else None
         self.catalog = catalog or default_catalog(project_dir)
         self.parts = parts or default_parts_catalog(project_dir)
@@ -895,20 +897,34 @@ class Session(SessionTroubleshootMixin, SessionReconstructMixin, SessionPortsMix
 
     @classmethod
     def open(cls, path: Path | str) -> Session:
+        from panelcad.core.ladder import stamp_drawing_style
+        from panelcad.io.yaml_format import load_project
+
         p = absolute_project_path(path) or Path(path)
         project = load_project(p)
-        from panelcad.core.ladder import stamp_drawing_style
-        from panelcad.reconstruct.store import apply_sidecar
-
         stamp_drawing_style(project)
-        apply_sidecar(project, p)
+        has_embed = "panelcad_reconstruct" in (project.properties or {})
+        has_reconstruct = getattr(project, "reconstruct", None) is not None
+        p_name = p.name
+        stem = p_name[:-10] if p_name.endswith(".pcad.yaml") else p.stem
+        if has_embed or has_reconstruct or p.with_name(f"{stem}.reconstruct.yaml").is_file():
+            from panelcad.reconstruct.store import apply_sidecar
+
+            apply_sidecar(project, p)
         session = cls(project, catalog=default_catalog(p.parent), path=p)
-        from panelcad.needs_info import install_resolved_devices
+        if any(
+            "resolved_library" in comp.properties
+            for sh in session.project.sheets
+            for comp in sh.components
+            if comp.properties
+        ):
+            from panelcad.needs_info import install_resolved_devices
 
-        install_resolved_devices(session)
-        from panelcad.render.terminal_strip import ensure_terminal_pages
+            install_resolved_devices(session)
+        if any(sh.kind == "terminal" for sh in session.project.sheets):
+            from panelcad.render.terminal_strip import ensure_terminal_pages
 
-        ensure_terminal_pages(session.project, session.catalog)
+            ensure_terminal_pages(session.project, session.catalog)
         session._prepare_share()
         _log_io("open", p)
         _bind_primary(session)
@@ -929,24 +945,32 @@ class Session(SessionTroubleshootMixin, SessionReconstructMixin, SessionPortsMix
         recovery copy is not the save target, and it stays unmodified.
         """
 
+        from panelcad.core.ladder import stamp_drawing_style
         from panelcad.diag.paths import is_under_recovery
+        from panelcad.io import share as project_share
+        from panelcad.io.yaml_format import load_project
 
         recovery = Path(recovery_path)
         project = load_project(recovery)
-        from panelcad.core.ladder import stamp_drawing_style
-
         stamp_drawing_style(project)
         target: Path | None = None
         raw = "" if project_path is None else str(project_path).strip()
         if raw and not is_under_recovery(raw):
             target = absolute_project_path(raw)
         session = cls(project, path=target)
-        from panelcad.needs_info import install_resolved_devices
+        if any(
+            "resolved_library" in comp.properties
+            for sh in session.project.sheets
+            for comp in sh.components
+            if comp.properties
+        ):
+            from panelcad.needs_info import install_resolved_devices
 
-        install_resolved_devices(session)
-        from panelcad.render.terminal_strip import ensure_terminal_pages
+            install_resolved_devices(session)
+        if any(sh.kind == "terminal" for sh in session.project.sheets):
+            from panelcad.render.terminal_strip import ensure_terminal_pages
 
-        ensure_terminal_pages(session.project, session.catalog)
+            ensure_terminal_pages(session.project, session.catalog)
         session.recovered = True
         session._prepare_share()
         _log_io("recover", recovery)
@@ -1915,6 +1939,8 @@ class Session(SessionTroubleshootMixin, SessionReconstructMixin, SessionPortsMix
                 return io_card_column(device), max(TOP_Y, y)
             return x, y
         if is_ladder_sheet(sheet, self.project):
+            from panelcad.render.titleblock import working_rect
+
             pins = [p for p in device.pins if p.side in ("left", "right")]
             off = pins[0].y if pins else device.schematic_height / 2.0
             ys = series_rung_ys(sheet, self.catalog)
@@ -2517,6 +2543,8 @@ class Session(SessionTroubleshootMixin, SessionReconstructMixin, SessionPortsMix
             crossing.append((keep_end, move_end, net, "device"))
         sheet.wires = stay_wires
         sheet.components = [comp for comp in sheet.components if comp.id not in move_ids]
+        from panelcad.render.titleblock import working_rect
+
         _wx, wy, _ww, _wh = working_rect(dest)
         top = min(float(comp.y) for comp in moving)
         dy = (wy + 18.0) - top
@@ -3388,7 +3416,7 @@ class Session(SessionTroubleshootMixin, SessionReconstructMixin, SessionPortsMix
                 _log_io("error", f"needs_info_library {_safe_io_error(exc)}")
             self._push_share_event(dest, previous)
             try:
-                save_project(self.project, dest)
+                _lazy_get("save_project")(self.project, dest)
             except Exception:
                 self._pop_share_event()
                 raise
@@ -3397,6 +3425,8 @@ class Session(SessionTroubleshootMixin, SessionReconstructMixin, SessionPortsMix
             self.project.title_block.logo = previous_logo
             self._restore_relocated_paths(media)
             raise
+        from panelcad.io import share as project_share
+
         self.recovered = False
         try:
             self._disk_stamp = project_share.file_stamp(dest)
@@ -3419,6 +3449,7 @@ class Session(SessionTroubleshootMixin, SessionReconstructMixin, SessionPortsMix
         if path is None:
             return
         from panelcad.diag.paths import is_under_recovery
+        from panelcad.io import share as project_share
 
         if is_under_recovery(path):
             return
@@ -3433,6 +3464,7 @@ class Session(SessionTroubleshootMixin, SessionReconstructMixin, SessionPortsMix
 
     def _refuse_unsafe_save(self, dest: Path) -> None:
         from panelcad.diag.paths import is_under_recovery
+        from panelcad.io import share as project_share
 
         if is_under_recovery(dest):
             return
@@ -3451,6 +3483,8 @@ class Session(SessionTroubleshootMixin, SessionReconstructMixin, SessionPortsMix
             raise project_share.ReadOnlyProject(holder)
 
     def _foreign_lock(self, dest: Path) -> bool:
+        from panelcad.io import share as project_share
+
         if not project_share.folder_is_shared(dest):
             return False
         info = project_share.read_project_lock(dest)
@@ -3464,6 +3498,7 @@ class Session(SessionTroubleshootMixin, SessionReconstructMixin, SessionPortsMix
 
     def _push_share_event(self, dest: Path, previous: Path | None) -> None:
         from panelcad.diag.paths import is_under_recovery
+        from panelcad.io import share as project_share
 
         if is_under_recovery(dest):
             self._share_restore = None
@@ -3474,6 +3509,7 @@ class Session(SessionTroubleshootMixin, SessionReconstructMixin, SessionPortsMix
             copied = previous is not None and not self._same_file(previous, dest)
             summary = "saved a copy" if copied else "saved"
         from panelcad.core.models import ShareEvent
+        from panelcad.io import share as project_share
 
         event = ShareEvent(
             user=project_share.current_user(),
@@ -3523,6 +3559,7 @@ class Session(SessionTroubleshootMixin, SessionReconstructMixin, SessionPortsMix
 
     def _claim_saved_path(self, previous: Path | None, dest: Path) -> None:
         from panelcad.diag.paths import is_under_recovery
+        from panelcad.io import share as project_share
 
         if is_under_recovery(dest):
             return
@@ -3587,6 +3624,8 @@ class Session(SessionTroubleshootMixin, SessionReconstructMixin, SessionPortsMix
         token = self._lock_token
         self._lock_token = ""
         if token:
+            from panelcad.io import share as project_share
+
             project_share.release_project_lock(self.path, token)
 
     def take_over_lock(self) -> None:
@@ -3594,6 +3633,8 @@ class Session(SessionTroubleshootMixin, SessionReconstructMixin, SessionPortsMix
 
         if self.path is None:
             raise ValueError("no project file")
+        from panelcad.io import share as project_share
+
         old = self._lock_token
         claim = project_share.claim_project_lock(self.path, take_over=True, current_token="")
         self._apply_claim(claim, record=True)
@@ -3606,6 +3647,8 @@ class Session(SessionTroubleshootMixin, SessionReconstructMixin, SessionPortsMix
         token = self._lock_token
         if not token or self.path is None:
             return
+        from panelcad.io import share as project_share
+
         if project_share.heartbeat_project_lock(self.path, token):
             return
         info = project_share.read_project_lock(self.path)
@@ -3636,6 +3679,8 @@ class Session(SessionTroubleshootMixin, SessionReconstructMixin, SessionPortsMix
             return True
         if not self._same_file(self.path, self._stamped_path):
             return True
+        from panelcad.io import share as project_share
+
         return (
             project_share.file_stamp(self.path, pauses=project_share.WATCH_PAUSES)
             == self._disk_stamp
@@ -3644,6 +3689,7 @@ class Session(SessionTroubleshootMixin, SessionReconstructMixin, SessionPortsMix
     def preview_diff(self) -> str:
         """Text diff of the file on disk and this session. Does not write."""
 
+        from panelcad.io import share as project_share
         from panelcad.io.yaml_format import dump_project
 
         if self.path is None or not self.path.is_file():
@@ -3732,6 +3778,8 @@ class Session(SessionTroubleshootMixin, SessionReconstructMixin, SessionPortsMix
 
     @_traced_path("export_svg")
     def export_svg(self, path: Path | str, sheet_id: str | None = None) -> Path:
+        from panelcad.render.svg import sheet_to_svg
+
         sheet = self.sheet(sheet_id)
         svg = sheet_to_svg(
             sheet,
@@ -4223,6 +4271,8 @@ class Session(SessionTroubleshootMixin, SessionReconstructMixin, SessionPortsMix
         dest_dir = self.path.parent / "assets"
         dest = dest_dir / f"company_logo{src.suffix.lower() or '.png'}"
         if src.resolve() != dest.resolve():
+            import shutil
+
             dest_dir.mkdir(parents=True, exist_ok=True)
             shutil.copy2(src, dest)
         self.project.title_block.logo = (Path("assets") / dest.name).as_posix()
@@ -4362,6 +4412,8 @@ class Session(SessionTroubleshootMixin, SessionReconstructMixin, SessionPortsMix
         dest_dir.mkdir(parents=True, exist_ok=True)
         dest = dest_dir / f"{comp.id}_pic{src.suffix.lower() or '.png'}"
         if src.resolve() != dest.resolve():
+            import shutil
+
             shutil.copy2(src, dest)
         comp.picture = (Path("assets") / dest.name).as_posix()
         return dest
@@ -4812,6 +4864,8 @@ class Session(SessionTroubleshootMixin, SessionReconstructMixin, SessionPortsMix
 
     @_traced_path("export_cross_reference")
     def export_cross_reference(self, path: Path | str) -> Path:
+        from panelcad.render.reports import write_csv
+
         dest = Path(path)
         write_csv(dest, self.cross_reference_report() or self.cross_reference_rows())
         return dest
@@ -4906,11 +4960,6 @@ class Session(SessionTroubleshootMixin, SessionReconstructMixin, SessionPortsMix
             lambda: clear_jumpers(self.project, self.catalog, refs=refs, group=group),
         )
 
-    def jumper_rows(self, strip: str | None = None) -> list[dict[str, str]]:
-        from panelcad.core.jumper import jumper_bom_rows
-
-        return jumper_bom_rows(self.project, self.catalog, strip=strip)
-
     def list_terminal_strips(self) -> list[dict[str, Any]]:
         from panelcad.core.terminal_strip import list_terminal_strips
 
@@ -5000,6 +5049,8 @@ class Session(SessionTroubleshootMixin, SessionReconstructMixin, SessionPortsMix
 
     @_traced_path("export_terminal_strips")
     def export_terminal_strips(self, path: Path | str) -> Path:
+        from panelcad.render.reports import write_csv
+
         dest = Path(path)
         write_csv(dest, self.terminal_strip_rows())
         return dest
@@ -5011,6 +5062,8 @@ class Session(SessionTroubleshootMixin, SessionReconstructMixin, SessionPortsMix
 
     @_traced_path("export_audit")
     def export_audit(self, path: Path | str) -> Path:
+        from panelcad.render.reports import write_csv
+
         dest = Path(path)
         write_csv(dest, self.audit_schematic_panel())
         return dest
@@ -5132,6 +5185,8 @@ class Session(SessionTroubleshootMixin, SessionReconstructMixin, SessionPortsMix
 
     @_traced_path("export_checks")
     def export_checks(self, path: Path | str, *, include_suppressed: bool = False) -> Path:
+        from panelcad.render.reports import write_csv
+
         dest = Path(path)
         write_csv(dest, self.design_checks(include_suppressed=include_suppressed))
         return dest
@@ -5419,6 +5474,8 @@ class Session(SessionTroubleshootMixin, SessionReconstructMixin, SessionPortsMix
 
     @_traced_path("export_io")
     def export_io_list(self, path: Path | str) -> Path:
+        from panelcad.render.reports import write_csv
+
         dest = Path(path)
         write_csv(dest, self.io_rows())
         return dest
@@ -5583,6 +5640,8 @@ class Session(SessionTroubleshootMixin, SessionReconstructMixin, SessionPortsMix
 
     @_traced_path("export_panel_wires")
     def export_panel_wires(self, path: Path | str) -> Path:
+        from panelcad.render.reports import write_csv
+
         dest = Path(path)
         write_csv(dest, self.panel_wire_annotations())
         return dest
@@ -5731,6 +5790,8 @@ class Session(SessionTroubleshootMixin, SessionReconstructMixin, SessionPortsMix
 
     @_traced_path("export_wire_list")
     def export_wire_list(self, path: Path | str) -> Path:
+        from panelcad.render.reports import wire_rows, write_csv
+
         dest = Path(path)
         write_csv(dest, wire_rows(self.project))
         return dest
@@ -6106,13 +6167,6 @@ class Session(SessionTroubleshootMixin, SessionReconstructMixin, SessionPortsMix
         s = cls.create("Imported")
         import_any(s, p, replace=False)
         return s
-
-    def list_library(self, query: str = "") -> list[str]:
-        return [
-            d.library_id
-            for d in self.catalog.search(query)
-            if d.library_id not in {"reconstruct.needs_info", "reconstruct.measured_envelope"}
-        ]
 
     def list_sheets(self) -> list[dict[str, Any]]:
         total = len(self.project.sheets)
@@ -6621,6 +6675,8 @@ class Session(SessionTroubleshootMixin, SessionReconstructMixin, SessionPortsMix
         if sheet.kind not in {"schematic", "io"} or not refs:
             return []
         wanted = {str(ref) for ref in refs}
+        from panelcad.render.titleblock import lift_off_title_block
+
         moved: list[str] = []
         for comp in sheet.components:
             if comp.id not in wanted:
@@ -7055,6 +7111,8 @@ class Session(SessionTroubleshootMixin, SessionReconstructMixin, SessionPortsMix
             for ref, _d, props, lib in field
         ]
         kept = dest.enclosure
+        from panelcad.render.titleblock import working_rect
+
         wx, wy, ww, wh = working_rect(dest)
         avail_w = max(20.0, ww - 8.0)
         avail_h = max(20.0, wh - 12.0)
@@ -7587,6 +7645,8 @@ class Session(SessionTroubleshootMixin, SessionReconstructMixin, SessionPortsMix
             if device is None:
                 return False
             return classify_role(device, comp) == "door"
+
+        from panelcad.render.titleblock import working_rect
 
         wx, wy, ww, wh = working_rect(dest)
         kept = dest.enclosure if keep_size and dest.enclosure is not None else None
@@ -8273,18 +8333,9 @@ def _install_activity_notes() -> None:
 _install_activity_notes()
 
 
-def _headless_qt() -> bool:
-    import os
-
-    if os.environ.get("QT_QPA_PLATFORM") == "offscreen":
-        return True
-    return not os.environ.get("DISPLAY") and not os.environ.get("WAYLAND_DISPLAY")
-
-
 from panelcad.qt_app import (
     ensure_qt_app as _ensure_qt_app,
     install_headless_qt_filter,
-    prepare_qt_fonts,
 )
 
 
@@ -8294,3 +8345,40 @@ def create_project(name: str) -> Session:
 
 def open_project(path: Path | str) -> Session:
     return Session.open(path)
+
+
+_LAZY_ATTRS: dict[str, tuple[str, str | None]] = {
+    "project_share": ("panelcad.io.share", None),
+    "load_project": ("panelcad.io.yaml_format", "load_project"),
+    "save_project": ("panelcad.io.yaml_format", "save_project"),
+    "wire_rows": ("panelcad.render.reports", "wire_rows"),
+    "write_csv": ("panelcad.render.reports", "write_csv"),
+    "parse_pin_ref": ("panelcad.render.sheet", "parse_pin_ref"),
+    "sheet_to_svg": ("panelcad.render.svg", "sheet_to_svg"),
+    "working_rect": ("panelcad.render.titleblock", "working_rect"),
+    "lift_off_title_block": ("panelcad.render.titleblock", "lift_off_title_block"),
+}
+
+
+def _lazy_get(name: str) -> Any:
+    val = globals().get(name)
+    if val is None:
+        val = __getattr__(name)
+    return val
+
+
+def __getattr__(name: str) -> Any:
+    spec = _LAZY_ATTRS.get(name)
+    if spec is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    mod_name, attr = spec
+    import importlib
+
+    mod = importlib.import_module(mod_name)
+    value = mod if attr is None else getattr(mod, attr)
+    globals()[name] = value
+    return value
+
+
+def __dir__() -> list[str]:
+    return sorted(set(globals()) | set(_LAZY_ATTRS))

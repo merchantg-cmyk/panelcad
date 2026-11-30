@@ -18,7 +18,6 @@ from panelcad.core.models import Component, Project, Sheet, Wire, WireNumbering
 from panelcad.library.catalog import Catalog
 
 SCHEMES = ("sheet_line", "sequential", "iec")
-WireScheme = Literal["sheet_line", "sequential", "iec"]
 
 # Pass-through: the same wire network continues through these symbols.
 _PASSTHROUGH_CATS = frozenset({"connection.node", "connection.offpage"})
@@ -163,10 +162,6 @@ def conventional_name(text: str | None, extras: Iterable[str] = ()) -> str:
     if upper in _CONVENTIONAL or upper in extra or _CONVENTIONAL_RE.match(compact):
         return raw
     return ""
-
-
-def is_conventional(text: str | None, extras: Iterable[str] = ()) -> bool:
-    return bool(conventional_name(text, extras))
 
 
 def is_locked(wire: Wire) -> bool:
@@ -675,7 +670,12 @@ def assign_wire_numbers(
             number = _norm(wire.number)
             if not number:
                 continue
-            if mode == "full" and overwrite and not is_protected(wire, extras):
+            if (
+                mode == "full"
+                and overwrite
+                and not is_protected(wire, extras)
+                and not _touches_rail(_sheet, project, wire)
+            ):
                 continue
             used.add(number)
 
@@ -689,6 +689,14 @@ def assign_wire_numbers(
             continue
         sheet = min(items, key=lambda row: (_sheet_no(project, row[0].id), row[1].id))[0]
         chosen = _pick_existing(wires, extras, overwrite=(mode == "full" and overwrite))
+        if not chosen and mode == "full" and overwrite:
+            # Printed rail-landing numbers are preserved even when overwrite=True;
+            # keep other wires in the same net aligned with that preserved number.
+            for item_sheet, wire in items:
+                num = _norm(wire.number)
+                if num and _touches_rail(item_sheet, project, wire):
+                    chosen = num
+                    break
         if not chosen:
             for wire in wires:
                 conv = conventional_name(wire.net, extras)
@@ -707,15 +715,15 @@ def assign_wire_numbers(
                 continue
             if current and is_protected(wire, extras):
                 continue
-            if mode == "full" and overwrite and not is_protected(wire, extras):
-                wire.number = chosen
-                assigned += 1
-                continue
             # A printed sheet/line number is never replaced by the rail's name.
             if _sheet_line_number(current) and _rail_label(chosen, sheet, project):
                 continue
             # Printed numbers stay. Sharing L2 does not turn 102 into 104.
             if current and _touches_rail(sheet, project, wire):
+                continue
+            if mode == "full" and overwrite and not is_protected(wire, extras):
+                wire.number = chosen
+                assigned += 1
                 continue
             if not current:
                 wire.number = chosen

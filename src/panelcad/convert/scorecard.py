@@ -2074,7 +2074,6 @@ def score_conversion_item(
     """Run IEC -> NEMA conversion and round-trip IEC -> NEMA -> IEC on `item` and score all metrics."""
     orig_session = item.build_session()
     orig_iec_project = orig_session.project.model_copy(deep=True)
-    orig_iec_from_to = _canonical_from_to_tuples(orig_session)
 
     work_session = item.build_session()
     engine_mode, backend = _resolve_mode_and_backend(item, mode, ai_backend=ai_backend)

@@ -31,9 +31,6 @@ class Point(BaseModel):
     x: float
     y: float
 
-    def as_tuple(self) -> tuple[float, float]:
-        return (self.x, self.y)
-
 
 class Page(BaseModel):
     model_config = ConfigDict(defer_build=True)
@@ -92,6 +89,16 @@ def rotate_point(x: float, y: float, rotation: int, ox: float = 0.0, oy: float =
     raise ValueError(f"rotation must be 0/90/180/270, got {rotation}")
 
 
+def stub_end(x: float, y: float, side: Side, stub: float) -> tuple[float, float]:
+    if side == "left":
+        return (x - stub, y)
+    if side == "right":
+        return (x + stub, y)
+    if side == "top":
+        return (x, y - stub)
+    return (x, y + stub)
+
+
 def manhattan_route(
     ax: float,
     ay: float,
@@ -103,15 +110,6 @@ def manhattan_route(
 ) -> list[Point]:
     """Orthogonal path from pin A to pin B with a short stub out of each pin."""
 
-    def stub_end(x: float, y: float, side: Side) -> tuple[float, float]:
-        if side == "left":
-            return (x - stub, y)
-        if side == "right":
-            return (x + stub, y)
-        if side == "top":
-            return (x, y - stub)
-        return (x, y + stub)
-
     # Stubs that pass each other reverse the stroke: down past the next pin, then back.
     # A motor a few millimetres under an overload was that hook. Stop at mid-gap.
     if (a_side == "bottom" and b_side == "top" and by >= ay) or (
@@ -120,8 +118,8 @@ def manhattan_route(
         gap = abs(by - ay)
         if stub > gap / 2.0:
             stub = gap / 2.0
-    sx, sy = stub_end(ax, ay, a_side)
-    ex, ey = stub_end(bx, by, b_side)
+    sx, sy = stub_end(ax, ay, a_side, stub)
+    ex, ey = stub_end(bx, by, b_side, stub)
     pts = [Point(x=ax, y=ay), Point(x=sx, y=sy)]
     # Prefer a mid vertical or horizontal depending on remaining delta.
     if a_side in ("left", "right") and b_side in ("left", "right"):

@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from datetime import date
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from panelcad.core.route import component_aabb
 
@@ -54,6 +54,8 @@ _COUNT_KEYS = (
 class RevisionCloud(BaseModel):
     """A revision cloud on one sheet. Coordinates are sheet millimetres, top-left origin."""
 
+    model_config = ConfigDict(defer_build=True)
+
     id: str
     sheet: str
     x: float
@@ -68,6 +70,8 @@ class RevisionCloud(BaseModel):
 class IssuedRevision(BaseModel):
     """One issued snapshot. ``snapshot`` is the project without nested snapshots."""
 
+    model_config = ConfigDict(defer_build=True)
+
     rev: str
     date: str = ""
     description: str = ""
@@ -79,6 +83,8 @@ class IssuedRevision(BaseModel):
 
 class RevisionControl(BaseModel):
     """Offline revision history kept inside the ``.pcad.yaml`` file."""
+
+    model_config = ConfigDict(defer_build=True)
 
     scheme: Scheme = "letter"
     clear_clouds_on_issue: bool = True
@@ -282,12 +288,6 @@ def _near(a: Box, b: Box, gap: float) -> bool:
         and a[1] - gap < b[1] + b[3]
         and b[1] - gap < a[1] + a[3]
     )
-
-
-def merge_boxes(boxes: list[Box], gap: float = MERGE_GAP) -> list[Box]:
-    """Union boxes whose edges are within ``gap`` millimetres."""
-
-    return [box for box, _note in _merge_noted([(box, "") for box in boxes], gap)]
 
 
 def _merge_noted(items: list[tuple[Box, str]], gap: float = MERGE_GAP) -> list[tuple[Box, str]]:

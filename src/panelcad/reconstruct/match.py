@@ -85,12 +85,14 @@ def _match_from_part(part: CatalogPart, score: float) -> CatalogMatch:
 
 
 def _device_pool(devices: Any) -> list[Any]:
+    from collections.abc import Mapping
+
     if devices is None:
         return []
     table = getattr(devices, "devices", None)
-    if isinstance(table, dict):
+    if isinstance(table, Mapping):
         return list(table.values())
-    if isinstance(devices, dict):
+    if isinstance(devices, Mapping):
         return list(devices.values())
     return []
 

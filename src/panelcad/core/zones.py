@@ -51,10 +51,6 @@ class ZoneGrid:
         n = max(1, int(index))
         return chr(ord("A") + n - 1)
 
-    def row_center_y(self, index: int) -> float:
-        n = max(1, min(self.rows, int(index)))
-        return self.wy + (n - 0.5) * self.rh
-
     def col_center_x(self, index: int) -> float:
         n = max(1, min(self.cols, int(index)))
         return self.wx + (n - 0.5) * self.cw
@@ -220,8 +216,3 @@ def nema_line_at(
     pitch: float | None = None,
 ) -> int:
     return nema_line_from_index(sheet_no, rung_index_at(sheet, y, project=project, pitch=pitch))
-
-
-def iec_ref_at(sheet: Sheet, x: float, sheet_no: int) -> str:
-    col = zone_grid(sheet).col_at(x)
-    return f"/{max(1, int(sheet_no))}.{col}"

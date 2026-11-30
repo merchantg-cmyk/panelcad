@@ -14,7 +14,6 @@ from panelcad.core.troubleshoot_guide import session_rows
 PAGE_W = 215.9
 PAGE_H = 279.4
 _LEFT = 12.0
-_RIGHT = PAGE_W - 12.0
 _BOTTOM = PAGE_H - 14.0
 
 

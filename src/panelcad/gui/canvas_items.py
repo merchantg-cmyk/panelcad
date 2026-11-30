@@ -452,7 +452,6 @@ class ComponentItem(QGraphicsItem):
         # control page are two placements, and each keeps its own position.
         self.sheet_id = str(sheet_id or "")
         self.device = device
-        self._library_id = component.library_id
         from panelcad.library.panel import is_info_needed_placeholder
 
         self._needs_info = is_info_needed_placeholder(component, device)

@@ -347,12 +347,6 @@ def photo_to_mm(photo: Photo, x: float, y: float) -> tuple[float, float] | None:
     return (photo.origin_x_mm + rx * float(metric["sx"]), photo.origin_y_mm + ry * float(metric["sy"]))
 
 
-def region_center_mm(photo: Photo, region: Any) -> tuple[float, float] | None:
-    x = float(getattr(region, "x", 0) or 0) + float(getattr(region, "w", 0) or 0) / 2.0
-    y = float(getattr(region, "y", 0) or 0) + float(getattr(region, "h", 0) or 0) / 2.0
-    return photo_to_mm(photo, x, y)
-
-
 def region_top_left_mm(photo: Photo, region: Any) -> tuple[float, float] | None:
     """Occupied-rectangle top-left in millimetres (layout x/y)."""
 
@@ -361,28 +355,6 @@ def region_top_left_mm(photo: Photo, region: Any) -> tuple[float, float] | None:
         float(getattr(region, "x", 0) or 0),
         float(getattr(region, "y", 0) or 0),
     )
-
-
-def align_origins(photos: list[Photo], anchors: list[tuple[str, float, float, float, float]]) -> int:
-    """Shift later photos so a shared landmark sits at the same millimetres.
-
-    ``anchors`` are ``(photo_id, pixel_x, pixel_y, target_x_mm, target_y_mm)``.
-    Photos without a scale are left alone. Returns how many origins were written.
-    """
-
-    by_id = {photo.id: photo for photo in photos}
-    moved = 0
-    for photo_id, px, py, tx, ty in anchors:
-        photo = by_id.get(photo_id)
-        if photo is None or mm_per_px(photo) is None:
-            continue
-        here = photo_to_mm(photo, px, py)
-        if here is None:
-            continue
-        photo.origin_x_mm += tx - here[0]
-        photo.origin_y_mm += ty - here[1]
-        moved += 1
-    return moved
 
 
 def scale_payload(photo: Photo) -> dict[str, Any]:

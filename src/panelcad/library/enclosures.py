@@ -69,10 +69,6 @@ class StandardEnclosure:
     def panel_width_in(self) -> float:
         return self.panel_width_mm / INCH_MM
 
-    @property
-    def volume_in3(self) -> float:
-        return self.height_in * self.width_in * self.depth_in
-
     def display_name(self, *, units: str = "in") -> str:
         nema = f"NEMA {self.nema}" if self.nema else "enclosure"
         mat = self.material or "steel"
@@ -201,8 +197,16 @@ def _row_from_raw(raw: dict[str, Any]) -> StandardEnclosure:
     )
 
 
+def _clone_value(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {k: _clone_value(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_clone_value(v) for v in value]
+    return value
+
+
 def load_enclosure_file(path: Path, library: EnclosureLibrary) -> None:
-    data = _lib_yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    data = _lib_yaml.load_file_cached(path) or {}
     if not isinstance(data, dict):
         return
     defaults = data.get("defaults") or {}
@@ -221,12 +225,54 @@ def load_enclosure_file(path: Path, library: EnclosureLibrary) -> None:
             library.boxes.append(box)
 
 
-def load_enclosures(project_dir: Path | None = None) -> EnclosureLibrary:
-    library = EnclosureLibrary()
+_ENCLOSURE_CACHE: dict[tuple, EnclosureLibrary] = {}
+_ENCLOSURE_CACHE_MAX = 4
+_LARGEST_BOX_CACHE: dict[tuple, float] = {}
+_LARGEST_BOX_CACHE_MAX = 4
+
+
+def clear_enclosure_cache() -> None:
+    _ENCLOSURE_CACHE.clear()
+    _LARGEST_BOX_CACHE.clear()
+    _lib_yaml.clear_file_cache()
+
+
+def _enclosure_source_key(project_dir: Path | None) -> tuple:
+    env = os.environ.get("PANELCAD_ENCLOSURE_PATH", "")
+    root = "" if project_dir is None else os.path.realpath(project_dir)
+    files: list[tuple[str, int, int]] = []
     for path in enclosure_search_paths(project_dir):
-        if path.is_file():
-            load_enclosure_file(path, library)
-    return library
+        try:
+            st = os.stat(path)
+        except OSError:
+            files.append((str(path), 0, 0))
+        else:
+            files.append((os.path.realpath(path), int(st.st_mtime_ns), int(st.st_size)))
+    return (env, root, tuple(files))
+
+
+def _detach_enclosures(source: EnclosureLibrary) -> EnclosureLibrary:
+    return EnclosureLibrary(
+        boxes=list(source.boxes),
+        defaults=_clone_value(source.defaults),
+    )
+
+
+def load_enclosures(project_dir: Path | None = None) -> EnclosureLibrary:
+    key = _enclosure_source_key(project_dir)
+    found = _ENCLOSURE_CACHE.get(key)
+    if found is None:
+        found = EnclosureLibrary()
+        for path in enclosure_search_paths(project_dir):
+            if path.is_file():
+                load_enclosure_file(path, found)
+        _ENCLOSURE_CACHE[key] = found
+        while len(_ENCLOSURE_CACHE) > _ENCLOSURE_CACHE_MAX:
+            _ENCLOSURE_CACHE.pop(next(iter(_ENCLOSURE_CACHE)))
+    return _detach_enclosures(found)
+
+
+load_enclosures.cache_clear = clear_enclosure_cache  # type: ignore[attr-defined]
 
 
 def largest_box_mm(library: EnclosureLibrary | None = None) -> float:
@@ -236,8 +282,25 @@ def largest_box_mm(library: EnclosureLibrary | None = None) -> float:
     Shared with PR #40 ``require_explicit_envelope``.
     """
 
-    boxes = (library or load_enclosures()).boxes
+    if library is None:
+        key = _enclosure_source_key(None)
+        cached = _LARGEST_BOX_CACHE.get(key)
+        if cached is not None:
+            return cached
+        boxes = load_enclosures().boxes
+        biggest = 0.0
+        for box in boxes:
+            biggest = max(biggest, box.width_mm, box.height_mm, box.depth_mm)
+        result = biggest if biggest > 0 else 90.0 * INCH_MM
+        _LARGEST_BOX_CACHE[key] = result
+        while len(_LARGEST_BOX_CACHE) > _LARGEST_BOX_CACHE_MAX:
+            _LARGEST_BOX_CACHE.pop(next(iter(_LARGEST_BOX_CACHE)))
+        return result
+    boxes = library.boxes
     biggest = 0.0
     for box in boxes:
         biggest = max(biggest, box.width_mm, box.height_mm, box.depth_mm)
     return biggest if biggest > 0 else 90.0 * INCH_MM
+
+
+largest_box_mm.cache_clear = clear_enclosure_cache  # type: ignore[attr-defined]

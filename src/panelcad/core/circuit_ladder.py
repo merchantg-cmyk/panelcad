@@ -24,8 +24,6 @@ RUNG_PITCH = 36.0
 CONTACT_GAP = 12.0
 RAIL_PAD = 14.0
 BODY_GAP = 3.0
-NEXT_HEAD = 28.0
-RETURN_NETS = frozenset({"0V", "0VDC", "L2", "X2", "N", "NEUTRAL"})
 
 
 def _rail_hint(extra: dict[str, Any] | None) -> Any:
@@ -2025,20 +2023,3 @@ def apply_plc_io_pins(session: Any, sheet_id: str, extra: dict[str, Any]) -> Non
             continue
         x, y, side = spec
         rcomp.pin_overrides[pid] = PinOverride(x=float(x), y=float(y), side=side)
-
-
-def coil_a1_nets(session: Any, sheet_id: str) -> list[tuple[str, str]]:
-    """(coil_ref, net on A1) for every coil-like symbol on the sheet."""
-
-    sheet = session.sheet(sheet_id)
-    found: list[tuple[str, str]] = []
-    for comp in sheet.components:
-        lib = comp.library_id.lower()
-        if not any(token in lib for token in ("coil", "contactors.coil", "relays.", "timers.", "pilot")):
-            if "coil" not in lib:
-                continue
-        for wire in sheet.wires:
-            for end in (wire.frm, wire.to):
-                if end == f"{comp.id}.A1" or end == f"{comp.id}.X1":
-                    found.append((comp.id, str(wire.net or "")))
-    return found

@@ -630,19 +630,3 @@ class ProblemsDock(QWidget):
         else:
             menu.addAction("Ignore", self._ignore_current)
         menu.exec(self.table.viewport().mapToGlobal(pos))
-
-
-def jump_payload(row: dict[str, str]) -> dict[str, str]:
-    """Normalize a table/marker click so the window can switch sheet and select."""
-
-    return {
-        "id": str(row.get("id") or ""),
-        "check": str(row.get("check") or ""),
-        "sheet": str(row.get("sheet") or ""),
-        "ref": str(row.get("ref") or ""),
-        "target": str(row.get("target") or ""),
-        "x": str(row.get("x") or ""),
-        "y": str(row.get("y") or ""),
-        "message": str(row.get("message") or ""),
-        "severity": str(row.get("severity") or ""),
-    }

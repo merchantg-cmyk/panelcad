@@ -117,9 +117,6 @@ class PhotoView(QLabel):
         )
         self.update()
 
-    def draw_missed_box_mode(self) -> bool:
-        return self._draw_missed_mode
-
     def pending_missed_region(self) -> dict[str, float] | None:
         return dict(self._pending_missed_region) if self._pending_missed_region else None
 

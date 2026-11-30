@@ -269,6 +269,23 @@ def _place_device_tags(
         if layout is not None:
             layouts[comp.id] = layout
 
+    def _flipped_aux_layout(
+        comp, device, size: float
+    ) -> tuple[float, float, str, float]:
+        from panelcad.core.ink import TAG_DY, TAG_INK_DY, _drawn_top_world
+
+        scale = comp.visual_scale()
+        above_y = float(comp.y) - TAG_DY * scale
+        drawn_top = _drawn_top_world(device, comp)
+        if drawn_top is not None:
+            above_y = max(above_y, drawn_top - TAG_INK_DY * scale)
+        return (
+            comp.x + float(device.schematic_width) * scale * 0.5,
+            above_y,
+            "middle",
+            size,
+        )
+
     def _flip_aux_off_conductors(
         current: dict[str, tuple[float, float, str, float]],
     ) -> dict[str, tuple[float, float, str, float]]:
@@ -303,14 +320,8 @@ def _place_device_tags(
             device = devices.get(comp.id)
             if device is None:
                 continue
-            scale = comp.visual_scale()
             size = float(layout[3])
-            above = (
-                comp.x + float(device.schematic_width) * scale * 0.5,
-                float(comp.y) - 2.5 * scale,
-                "middle",
-                size,
-            )
+            above = _flipped_aux_layout(comp, device, size)
             above_box = text_box(above[0], above[1], label, size, "middle")
             if above_box is None:
                 continue
@@ -449,15 +460,9 @@ def _place_device_tags(
                 hits_wire = any(boxes_overlap(box, obstacle, pad=TAG_SIZE) for obstacle in geom)
                 if hits_wire:
                     device = devices.get(comp.id)
-                    scale = comp.visual_scale()
                     size = float(layout[3])
                     if device is not None:
-                        above = (
-                            comp.x + float(device.schematic_width) * scale * 0.5,
-                            float(comp.y) - 2.5 * scale,
-                            "middle",
-                            size,
-                        )
+                        above = _flipped_aux_layout(comp, device, size)
                         above_box = text_box(above[0], above[1], label, size, "middle")
                         if above_box is not None and not any(
                             boxes_overlap(above_box, obstacle, pad=TAG_SIZE) for obstacle in geom

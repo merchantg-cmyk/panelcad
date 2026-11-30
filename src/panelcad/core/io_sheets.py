@@ -9,9 +9,7 @@ The 14 mm I/O packer is left for older io sheets.
 
 from __future__ import annotations
 
-import csv
 import re
-from pathlib import Path
 from typing import Any
 
 from panelcad.core.models import PinOverride
@@ -2622,28 +2620,3 @@ def generate_sheets(session: Any, module_refs: list[str] | None = None, *, fuses
                 sheets.append(extra)
     _reflow_racks(session)
     return {"sheets": sheets, "modules": [comp.id for _sheet, comp in targets], "warnings": warnings, "fuses": use_fuses}
-
-
-def import_points_csv(session: Any, module_ref: str, path: Path | str) -> dict[str, Any]:
-    """Assign points from a CSV with columns pin, tag, description, field."""
-
-    raw = Path(path).read_text(encoding="utf-8-sig")
-    reader = csv.DictReader(raw.splitlines())
-    updated: list[str] = []
-    for row in reader:
-        if not row:
-            continue
-        lowered = {(key or "").strip().lower(): (value or "").strip() for key, value in row.items()}
-        pin = lowered.get("pin") or lowered.get("address") or ""
-        if not pin:
-            continue
-        assign_point(
-            session,
-            module_ref,
-            pin,
-            tag=lowered.get("tag") or None,
-            description=lowered.get("description") or None,
-            field=lowered.get("field") or None,
-        )
-        updated.append(pin)
-    return {"updated": updated}

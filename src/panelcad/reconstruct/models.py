@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 PHOTO_ROLES = (
     "backpanel",
@@ -31,17 +31,11 @@ PhotoRole = Literal[
     "wire_numbers",
     "other",
 ]
-PRINT_KINDS = ("project", "pdf", "scan", "index", "other")
 PrintKind = Literal["project", "pdf", "scan", "index", "other"]
-SCALE_KINDS = ("din_rail", "catalog_part", "wire_duct", "measured")
 ScaleKind = Literal["din_rail", "catalog_part", "wire_duct", "measured"]
-ITEM_ROLES = ("part", "terminal", "wire_number", "device_tag", "rail", "duct")
 ItemRole = Literal["part", "terminal", "wire_number", "device_tag", "rail", "duct"]
-ITEM_STATUS = ("unconfirmed", "catalog", "envelope", "needs_info")
 ItemStatus = Literal["unconfirmed", "catalog", "envelope", "needs_info"]
-STEP_KINDS = ("identify_part", "trace_wire", "confirm_connection", "confirm_scale", "compare", "needs_info")
 StepKind = Literal["identify_part", "trace_wire", "confirm_connection", "confirm_scale", "compare", "needs_info"]
-STEP_STATUS = ("open", "answered", "confirmed", "skipped")
 StepStatus = Literal["open", "answered", "confirmed", "skipped"]
 
 # TS35 / EN 60715 hat height. Used only when the tech says the mark is a DIN rail.
@@ -56,7 +50,6 @@ PERSPECTIVE_SCALE_FRACTION = 0.12
 # Part envelopes live on a panel face; 2 m is already past any real device.
 ENVELOPE_MIN_MM = 0.5
 ENVELOPE_MAX_MM = 2000.0
-ENVELOPE_MOUNTS = ("din_rail", "backplate", "door", "field")
 PHOTO_EXTS = {".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp", ".webp"}
 PHONE_EXPORT_EXTS = {".heic", ".heif"}
 PRINT_EXTS = {".pdf", ".dxf", ".pcad.yaml", ".yaml", ".yml"} | PHOTO_EXTS
@@ -65,12 +58,16 @@ PRINT_EXTS = {".pdf", ".dxf", ".pcad.yaml", ".yaml", ".yml"} | PHOTO_EXTS
 class PhotoCorner(BaseModel):
     """One corner of the panel face in photo pixels (tech-adjustable)."""
 
+    model_config = ConfigDict(defer_build=True)
+
     x: float
     y: float
 
 
 class PhotoRegion(BaseModel):
     """Axis-aligned crop in photo pixels (top-left origin)."""
+
+    model_config = ConfigDict(defer_build=True)
 
     x: float = 0.0
     y: float = 0.0
@@ -80,6 +77,8 @@ class PhotoRegion(BaseModel):
 
 class ScaleReference(BaseModel):
     """A known real length the tech marked on the photo. Never guessed."""
+
+    model_config = ConfigDict(defer_build=True)
 
     kind: ScaleKind
     known_mm: float
@@ -95,6 +94,8 @@ class ScaleReference(BaseModel):
 
 class Photo(BaseModel):
     """One phone photo of the physical panel, stored with the project."""
+
+    model_config = ConfigDict(defer_build=True)
 
     id: str
     path: str
@@ -120,6 +121,8 @@ class Photo(BaseModel):
 
 
 class CatalogMatch(BaseModel):
+    model_config = ConfigDict(defer_build=True)
+
     manufacturer: str
     catalog: str
     library_id: str
@@ -133,6 +136,8 @@ class CatalogMatch(BaseModel):
 
 class ObservedItem(BaseModel):
     """Something read from a panel photo. Not a layout part until confirmed."""
+
+    model_config = ConfigDict(defer_build=True)
 
     id: str
     photo_id: str
@@ -168,6 +173,8 @@ class ObservedItem(BaseModel):
 
 
 class ChecklistItem(BaseModel):
+    model_config = ConfigDict(defer_build=True)
+
     id: str
     kind: StepKind
     prompt: str
@@ -187,6 +194,8 @@ class ChecklistItem(BaseModel):
 class PrintSource(BaseModel):
     """Secondary drawing / previous print. Never the primary layout source."""
 
+    model_config = ConfigDict(defer_build=True)
+
     id: str
     path: str
     kind: PrintKind = "other"
@@ -196,6 +205,8 @@ class PrintSource(BaseModel):
 
 
 class PrintMismatch(BaseModel):
+    model_config = ConfigDict(defer_build=True)
+
     check: str
     message: str
     photo_tag: str = ""
@@ -208,6 +219,8 @@ class PrintMismatch(BaseModel):
 
 class Reconstruction(BaseModel):
     """As-built photo reconstruction stored on the project. Omitted when unused."""
+
+    model_config = ConfigDict(defer_build=True)
 
     photos: list[Photo] = Field(default_factory=list)
     items: list[ObservedItem] = Field(default_factory=list)
@@ -235,12 +248,6 @@ class Reconstruction(BaseModel):
             if item.id == step_id:
                 return item
         raise KeyError(f"no reconstruct step '{step_id}'")
-
-    def print_source(self, print_id: str) -> PrintSource:
-        for item in self.prints:
-            if item.id == print_id:
-                return item
-        raise KeyError(f"no reconstruct print '{print_id}'")
 
     def is_empty(self) -> bool:
         return not (

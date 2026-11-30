@@ -1498,44 +1498,6 @@ def _cluster_centers(coords: list[float], box: tuple[float, float, float, float]
     return [sum(group) / len(group) for group in groups]
 
 
-def _segment_crosses_box(
-    start: tuple[float, float],
-    end: tuple[float, float],
-    box: tuple[float, float, float, float],
-    reach: float,
-) -> bool:
-    return bool(_side_crossings(start, end, box, reach))
-
-
-def _side_crossings(
-    start: tuple[float, float],
-    end: tuple[float, float],
-    box: tuple[float, float, float, float],
-    reach: float,
-) -> list[tuple[str, float]]:
-    """Where a straight run meets a side. A long lead counts even if its ends are far."""
-
-    x0, y0, x1, y1 = box
-    found: list[tuple[str, float]] = []
-    if abs(start[0] - end[0]) <= max(reach, abs(start[1] - end[1]) * 0.3):
-        along = (start[0] + end[0]) / 2.0
-        y_lo, y_hi = sorted((start[1], end[1]))
-        if x0 - reach <= along <= x1 + reach:
-            if y_lo - reach <= y0 <= y_hi + reach:
-                found.append(("top", along))
-            if y_lo - reach <= y1 <= y_hi + reach:
-                found.append(("bottom", along))
-    if abs(start[1] - end[1]) <= max(reach, abs(start[0] - end[0]) * 0.3):
-        along = (start[1] + end[1]) / 2.0
-        x_lo, x_hi = sorted((start[0], end[0]))
-        if y0 - reach <= along <= y1 + reach:
-            if x_lo - reach <= x0 <= x_hi + reach:
-                found.append(("left", along))
-            if x_lo - reach <= x1 <= x_hi + reach:
-                found.append(("right", along))
-    return found
-
-
 def _grown_sides(current: Any, candidate: Any) -> list[str]:
     """Sides where the larger symbol has more terminals than the one we matched."""
 
