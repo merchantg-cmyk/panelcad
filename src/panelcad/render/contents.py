@@ -319,6 +319,9 @@ def draw_sheet_body(
             if trunk is None:
                 continue
             for jx, jy in trunk.landings:
+                # Only interior T-junctions get a dot; top/bottom rail corners stay clean bends.
+                if not (trunk.y_top + 0.45 < jy < trunk.y_bot - 0.45):
+                    continue
                 if any(abs(jx - x) <= 0.45 and abs(jy - y) <= 0.45 for x, y in dots):
                     continue
                 dots.append((jx, jy))

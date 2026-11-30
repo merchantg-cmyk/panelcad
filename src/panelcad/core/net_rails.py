@@ -966,16 +966,10 @@ def plan_net_rails(
     if not any(e[0].wire.id in routes for e in right_loads):
         return EMPTY_RAIL_PLAN
 
-    # Compute vertical extents of the painted rails.
+    # Compute vertical extents of the painted rails strictly from each rail's own taps
+    # so neither rail hangs past its top or bottom landing.
     ret_dedup = _dedupe_landings(ret_landings)
     ret_ys = [y for _x, y in ret_dedup]
-    wired_bot = max((b[3] for b in wired_boxes), default=max(ret_ys))
-    rail_top = max(wy + 7.5, _snap_down(min(ret_ys) - 5.0))
-    if sup_landings:
-        rail_top = max(wy + 7.5, min(rail_top, _snap_down(min(y for _x, y in sup_landings) - 5.0)))
-    rail_bot = min(bounds[3] - 2.0, _snap_up(max(max(ret_ys) + 8.0, wired_bot + 6.0)))
-    if sup_landings:
-        rail_bot = min(bounds[3] - 2.0, max(rail_bot, _snap_up(max(y for _x, y in sup_landings) + 8.0)))
 
     # Ensure rail extents stay clear of symbols and never cross foreign wires past landings.
     ret_wire_ids = {e[0].wire.id for e in ret_entries}
@@ -990,7 +984,7 @@ def plan_net_rails(
     ) -> tuple[float, float]:
         req_lo = min(req_ys)
         req_hi = max(req_ys)
-        t, b = top_y, bot_y
+        t, b = max(top_y, req_lo), min(bot_y, req_hi)
         for ox0, oy0, ox1, oy1 in obstacles:
             if ox0 <= rx <= ox1:
                 if oy1 <= req_lo:
@@ -1011,7 +1005,7 @@ def plan_net_rails(
                             b = min(b, req_hi if wy_seg - req_hi <= 15.0 else wy_seg - 5.0)
         return (min(t, req_lo), max(b, req_hi))
 
-    r_top, r_bot = _clamp_rail_span(ret_x, rail_top, rail_bot, ret_ys, ret_wire_ids)
+    r_top, r_bot = _clamp_rail_span(ret_x, min(ret_ys), max(ret_ys), ret_ys, ret_wire_ids)
     ret_trunk = NetRailTrunk(
         role="return",
         net_label=ret_label,
@@ -1026,7 +1020,7 @@ def plan_net_rails(
     if hot_x is not None and y_hot_top is not None and len(sup_landings) >= 2:
         sup_dedup = _dedupe_landings(sup_landings)
         s_ys = [y for _x, y in sup_dedup]
-        s_top, s_bot = _clamp_rail_span(hot_x, rail_top, rail_bot, s_ys, sup_wire_ids)
+        s_top, s_bot = _clamp_rail_span(hot_x, min(s_ys), max(s_ys), s_ys, sup_wire_ids)
         sup_trunk = NetRailTrunk(
             role="supply",
             net_label=sup_label or "24V",
@@ -1073,3 +1067,103 @@ def rail_trunk_obstacles(
         if tbox is not None:
             boxes.append(tbox)
     return boxes
+
+
+def net_rail_issues(
+    sheet: Sheet,
+    catalog: Catalog,
+    project: Project | None = None,
+    *,
+    plan: NetRailPlan | None = None,
+    marks: dict[str, tuple[float, float, str]] | None = None,
+) -> list[str]:
+    """Report hanging rail tails and stacked/duplicate rail labels on a schematic or I/O sheet."""
+
+    from panelcad.render.io_ladder import io_bus_spans, io_bus_xs
+    from panelcad.render.wire_labels import place_wire_marks
+    from panelcad.render.wiring import route_sheet_wires
+
+    issues: list[str] = []
+    hand_io = is_io_sheet(sheet) and not is_generated_io_sheet(sheet)
+    active_plan = plan if plan is not None else plan_net_rails(sheet, catalog, project)
+
+    # 1. Painted NetRailTrunk tails extending past first/last landing.
+    if active_plan.draw_rails or hand_io:
+        for trunk in (active_plan.supply, active_plan.ret):
+            if trunk is None or not trunk.landings:
+                continue
+            ys = [y for _x, y in trunk.landings]
+            lo, hi = min(ys), max(ys)
+            if trunk.y_top < lo - 0.5:
+                issues.append(
+                    f"{sheet.id}: {trunk.net_label} rail extends {lo - trunk.y_top:.1f} mm above top tap"
+                )
+            if trunk.y_bot > hi + 0.5:
+                issues.append(
+                    f"{sheet.id}: {trunk.net_label} rail tail hangs {trunk.y_bot - hi:.1f} mm past last tap"
+                )
+
+    routes = route_sheet_wires(sheet, catalog, project=project)
+
+    # 2. Hand-drawn I/O bus spans extending past active taps.
+    if hand_io:
+        supply_x, zero_x = io_bus_xs()
+        (sup_top, sup_bot), (ret_top, ret_bot) = io_bus_spans(
+            sheet, catalog, project=project, routes=routes, net_rail_plan=active_plan
+        )
+        for label, bx, y0, y1 in (("24V", supply_x, sup_top, sup_bot), ("0V", zero_x, ret_top, ret_bot)):
+            tap_ys = [
+                p.y
+                for pts in routes.values()
+                for p in pts
+                if abs(p.x - bx) <= 0.45
+            ]
+            if len(tap_ys) >= 2:
+                lo, hi = min(tap_ys), max(tap_ys)
+                if y0 < lo - 0.5:
+                    issues.append(
+                        f"{sheet.id}: {label} I/O bus extends {lo - y0:.1f} mm above top tap"
+                    )
+                if y1 > hi + 0.5:
+                    issues.append(
+                        f"{sheet.id}: {label} I/O bus tail hangs {y1 - hi:.1f} mm past last tap"
+                    )
+
+    # 3. Duplicate rail header labels & stacked identical rail-net wire labels.
+    wire_marks = (
+        marks
+        if marks is not None
+        else place_wire_marks(sheet, catalog, routes, ladder=False, project=project)
+    )
+    painted_labels: set[str] = set()
+    if active_plan.draw_rails:
+        for trunk in (active_plan.supply, active_plan.ret):
+            if trunk is not None and trunk.net_label:
+                painted_labels.add(trunk.net_label.strip().upper())
+    elif hand_io:
+        painted_labels.update({"24V", "0V"})
+
+    rail_label_seats: dict[str, list[tuple[str, float, float]]] = {}
+    for wire in sheet.wires:
+        at = wire_marks.get(wire.id)
+        if at is None:
+            continue
+        tok = str(wire.drawn_mark(ladder=False) or "").strip().upper()
+        if not tok:
+            continue
+        if tok in painted_labels and wire.id in active_plan.routes:
+            issues.append(
+                f"{sheet.id}: wire {wire.id} repeats painted rail label '{tok}'"
+            )
+        if tok in _RETURN_NETS or tok in _SUPPLY_NETS:
+            rail_label_seats.setdefault(tok, []).append((wire.id, at[0], at[1]))
+
+    for tok, seats in rail_label_seats.items():
+        for i, (wid_a, ax, ay) in enumerate(seats):
+            for wid_b, bx, by in seats[i + 1 :]:
+                if math.hypot(ax - bx, ay - by) < 15.0:
+                    issues.append(
+                        f"{sheet.id}: stacked duplicate rail label '{tok}' on {wid_a} and {wid_b}"
+                    )
+
+    return issues
