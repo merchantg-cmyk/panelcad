@@ -50,7 +50,6 @@ class PartPickerDialog(QDialog):
     ) -> None:
         super().__init__(parent)
         self.session = session
-        self._library_id = library_id
         self._hits: list[dict[str, Any]] = []
         self.setWindowTitle("Catalog part")
         self.resize(980, 560)

@@ -6,6 +6,7 @@ Applies to schematic sheets with drawing_style=ladder only.
 
 from __future__ import annotations
 
+from functools import lru_cache
 from typing import TYPE_CHECKING, Any, Literal
 
 from panelcad.core.geometry import Point
@@ -209,11 +210,13 @@ def rename_rail_endpoints(project: Project, old_names: list[tuple[Any, str, str]
 HOLD_DROP = 28.0
 
 
+@lru_cache(maxsize=2048)
 def is_aux_library(library_id: str) -> bool:
     lib = str(library_id or "").lower()
     return "aux_no" in lib or "aux_nc" in lib or ".aux" in lib
 
 
+@lru_cache(maxsize=2048)
 def is_lamp_library(library_id: str) -> bool:
     """Pilot / indicator — a load, not a series contact on the coil rung."""
 
@@ -266,8 +269,17 @@ def _head(ref: str) -> str:
 def is_rail_ref(ref: str, hot: str, ret: str) -> bool:
     """True when *ref* is exactly a rail name. ``L1.X2`` is a device pin, not L1."""
 
-    token = str(ref or "").strip()
-    if not token or "." in token:
+    if not ref:
+        return False
+    if isinstance(ref, str):
+        if "." in ref:
+            return False
+        token = ref.strip()
+    else:
+        token = str(ref).strip()
+        if "." in token:
+            return False
+    if not token:
         return False
     folded = token.upper()
     return folded == str(hot).strip().upper() or folded == str(ret).strip().upper()
@@ -310,12 +322,6 @@ def series_rung_ys(sheet: Sheet, catalog) -> list[float]:
             continue
         used.append(y)
     return used
-
-
-def on_series_rung(points: list[Point], series_ys: list[float], tol: float = 3.0) -> bool:
-    if not points or not series_ys:
-        return False
-    return all(any(abs(p.y - y) < tol for y in series_ys) for p in points)
 
 
 def ladder_route(ax: float, ay: float, bx: float, by: float) -> list[Point]:
@@ -422,17 +428,19 @@ def ladder_rail_ys(sheet: Sheet, project: Project | None = None) -> tuple[float,
 def _last_ladder_rung_y(sheet: Sheet, project: Project | None, limit: float) -> float:
     """Lowest rung whose line number is still inside the working area."""
 
-    from panelcad.core.zones import rung_y
+    from panelcad.core.zones import MAX_RUNG_INDEX, rung_pitch_mm, zone_grid
 
-    y = rung_y(sheet, 1, project=project)
-    index = 1
-    while index < 99:
-        nxt = rung_y(sheet, index + 1, project=project)
-        if nxt > float(limit) + 1e-6:
-            break
+    origin = zone_grid(sheet).rung_origin()
+    step = rung_pitch_mm(project)
+    cap = float(limit) + 1e-6
+    if origin + step > cap:
+        return origin
+    index = min(MAX_RUNG_INDEX, max(1, int((cap - origin) / step) + 1))
+    while index < MAX_RUNG_INDEX and origin + index * step <= cap:
         index += 1
-        y = nxt
-    return y
+    while index > 1 and origin + (index - 1) * step > cap:
+        index -= 1
+    return origin + (index - 1) * step
 
 
 def _sheet_names_its_rails(sheet: Sheet) -> bool:
@@ -475,15 +483,21 @@ def rail_short_message(
 def rail_geometry(sheet: Sheet, project: Project | None = None) -> RailGeometry | None:
     """Rails the sheet paints. Empty on a power schematic, a layout, or freeform."""
 
-    if _rails_disabled(sheet):
+    hot_raw = str(getattr(sheet, "rail_hot", "") or "").strip()
+    ret_raw = str(getattr(sheet, "rail_return", "") or "").strip()
+    if hot_raw.lower() == "none" or ret_raw.lower() == "none":
+        return None
+    own_lower = str(getattr(sheet, "drawing_style", "") or "").strip().lower()
+    if own_lower in {"freeform", "schematic", "power", "point_to_point"}:
         return None
     style = sheet_drawing_style(sheet, project)
-    hot, ret = rail_names(sheet, project)
     if style == "ladder" and sheet.kind in {"schematic", "io"}:
+        hot, ret = rail_names(sheet, project)
         left, right = rail_xs(sheet)
         top, bottom = ladder_rail_ys(sheet, project)
         return RailGeometry("ladder", hot, ret, left, right, top, bottom)
     if style == "iec" and sheet.kind == "schematic":
+        hot, ret = rail_names(sheet, project)
         left, right = rail_xs(sheet)
         top, bottom = iec_rail_ys(sheet)
         return RailGeometry("iec", hot, ret, left, right, top, bottom)
@@ -609,17 +623,19 @@ def rail_landing_points(
 ) -> list[tuple[float, float]]:
     """Where a wire meets a drawn rail. One point per distinct junction."""
 
-    if rail_geometry(sheet, project) is None:
+    geom = rail_geometry(sheet, project)
+    if geom is None:
         return []
+    hot, ret = geom.hot, geom.ret
     found: list[tuple[float, float]] = []
     for wire in sheet.wires:
         pts = routes.get(wire.id) if routes else None
         if not pts:
             continue
         ends = []
-        if endpoint_is_rail(sheet, wire.frm, project):
+        if is_rail_ref(wire.frm, hot, ret):
             ends.append(pts[0])
-        if endpoint_is_rail(sheet, wire.to, project):
+        if is_rail_ref(wire.to, hot, ret):
             ends.append(pts[-1])
         for pt in ends:
             x, y = float(pt.x), float(pt.y)

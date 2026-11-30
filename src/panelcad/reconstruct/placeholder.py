@@ -11,23 +11,12 @@ from panelcad.library.panel import (
     register_layout_ready_extra,
     require_explicit_envelope,
 )
-from panelcad.reconstruct.geometry import mm_per_px, photo_to_mm
-from panelcad.reconstruct.models import ObservedItem, SCALE_ERROR_TOLERANCE_MM
+from panelcad.reconstruct.models import ObservedItem
 
 NEEDS_INFO_LIBRARY_ID = "reconstruct.needs_info"
 # Drawing-only mark. Never stored as a tech-entered millimetre.
 PLACEHOLDER_MARK_W = 18.0
 PLACEHOLDER_MARK_H = 12.0
-MISSING_FIELDS = (
-    "part_number",
-    "manufacturer",
-    "width_mm",
-    "height_mm",
-    "depth_mm",
-    "mount",
-    "terminals",
-    "wires",
-)
 
 
 def reconstruct_mode(session: Any) -> bool:
@@ -73,25 +62,6 @@ def missing_fields(item: ObservedItem) -> list[str]:
     if item.role == "part" and not item.wire_number:
         missing.append("wires")
     return missing
-
-
-def approx_size(photo: Any, region: Any) -> dict[str, float | None]:
-    """Photo-derived size estimate. Never a real dimension."""
-
-    if mm_per_px(photo) is None:
-        return {"approx_width_mm": None, "approx_height_mm": None, "approx_error_mm": None}
-    x0, y0 = float(getattr(region, "x", 0) or 0), float(getattr(region, "y", 0) or 0)
-    x1 = x0 + float(getattr(region, "w", 0) or 0)
-    y1 = y0 + float(getattr(region, "h", 0) or 0)
-    a = photo_to_mm(photo, x0, y0)
-    b = photo_to_mm(photo, x1, y1)
-    if a is None or b is None:
-        return {"approx_width_mm": None, "approx_height_mm": None, "approx_error_mm": None}
-    return {
-        "approx_width_mm": abs(b[0] - a[0]),
-        "approx_height_mm": abs(b[1] - a[1]),
-        "approx_error_mm": float(getattr(photo, "scale_error_mm", None) or SCALE_ERROR_TOLERANCE_MM),
-    }
 
 
 def placeholder_properties(item: ObservedItem, photo: Any) -> dict[str, Any]:

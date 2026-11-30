@@ -44,14 +44,6 @@ def write_backpanel_photo(path: Path, *, seed: int = 7) -> dict[str, Any]:
     return meta
 
 
-def write_door_photo(path: Path, *, seed: int = 11) -> dict[str, Any]:
-    src = _paint_door()
-    meta = _warp_and_noise(src, path, seed=seed, inset=36)
-    meta["role"] = "door_inside"
-    meta["kind"] = "panel_photo"
-    return meta
-
-
 def write_nameplate_photo(path: Path, *, seed: int = 19) -> dict[str, Any]:
     """Close-up of a dirty, glared LS MC-9b nameplate — typical phone crop."""
 
@@ -167,20 +159,6 @@ def _paint_nameplate() -> QImage:
     painter.setBrush(QColor(255, 255, 240, 110))
     painter.setPen(Qt.PenStyle.NoPen)
     painter.drawEllipse(240, 80, 160, 70)
-    painter.end()
-    return image
-
-
-def _paint_door() -> QImage:
-    image = QImage(640, 480, QImage.Format.Format_RGB32)
-    image.fill(QColor("#5c5a54"))
-    painter = QPainter(image)
-    painter.fillRect(30, 24, 580, 430, QColor("#7a7670"))
-    painter.setBrush(QColor("#c0392b"))
-    painter.setPen(QColor("#111111"))
-    painter.drawEllipse(280, 160, 80, 80)
-    painter.setFont(QFont("DejaVu Sans", 10, QFont.Weight.Bold))
-    painter.drawText(QRect(260, 250, 120, 24), Qt.AlignmentFlag.AlignCenter, "ESTOP")
     painter.end()
     return image
 

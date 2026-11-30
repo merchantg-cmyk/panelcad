@@ -29,6 +29,7 @@ import cv2
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
+from panelcad.ocr.tesseract_engine import _unmap_point
 from panelcad.ocr.types import OcrSpan
 
 _CHARSET = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ-:/."
@@ -45,7 +46,7 @@ _DIGIT_LOOKALIKE = str.maketrans({"O": "0", "I": "1", "L": "1", "S": "5", "B": "
 _DESIGNATION_LEFT = re.compile(r"^[A-Z]{1,6}\d{1,4}(?:-\d{1,4})?$")
 _DESIGNATION_RIGHT = re.compile(r"^\d{1,4}$")
 
-_Bank = tuple[np.ndarray, np.ndarray, list[str]]
+_Bank = tuple[np.ndarray, np.ndarray, list[str], np.ndarray, list[str], np.ndarray]
 _BANK: _Bank | None = None
 
 
@@ -114,7 +115,22 @@ def _suppress_overlaps(spans: list[OcrSpan]) -> list[OcrSpan]:
     kept = list(upright)
     rest = [span for span in spans if span not in upright]
     for span in sorted(rest, key=lambda item: (item.confidence * max(len(item.text), 1)), reverse=True):
-        if any(_iou(span, other) > 0.3 for other in kept):
+        x0 = span.left
+        y0 = span.top
+        x1 = x0 + span.width
+        y1 = y0 + span.height
+        overlapped = False
+        for other in kept:
+            ox0 = other.left
+            oy0 = other.top
+            ox1 = ox0 + other.width
+            oy1 = oy0 + other.height
+            if x1 <= ox0 or ox1 <= x0 or y1 <= oy0 or oy1 <= y0:
+                continue
+            if _iou(span, other) > 0.3:
+                overlapped = True
+                break
+        if overlapped:
             continue
         kept.append(span)
     return kept
@@ -175,21 +191,6 @@ def _rotate_cw(image: np.ndarray, degrees: int) -> np.ndarray:
     return image
 
 
-def _unmap_point(x: int, y: int, applied_cw: int, width: int, height: int) -> tuple[int, int]:
-    """Inverse of ``_rotate_cw`` for one pixel. ``applied_cw`` is the view rotation."""
-
-    if applied_cw == 90:
-        # CW 90: new_x = height - 1 - old_y, new_y = old_x.
-        return y, height - 1 - x
-    if applied_cw == 180:
-        return width - 1 - x, height - 1 - y
-    if applied_cw == 270:
-        # CW 270: new_x = old_y, new_y = width - 1 - old_x.
-        # old_x = width - 1 - new_y, old_y = new_x.
-        return width - 1 - y, x
-    return x, y
-
-
 def _unmap_spans(spans: list[OcrSpan], applied_cw: int, width: int, height: int) -> list[OcrSpan]:
     if applied_cw == 0:
         return spans
@@ -231,19 +232,21 @@ def _read_upright(
     rotation: int,
 ) -> list[OcrSpan]:
     gray = _gray(image)
-    if gray.size == 0 or float(gray.std()) < 3.0:
+    if gray.size == 0 or float(cv2.meanStdDev(gray)[1][0, 0]) < 3.0:
         return []
     ink = _ink(gray)
     # A tag on a sheet is a few hundred dark pixels, not a percentage of the page.
-    if int((ink > 0).sum()) < 25 or float(ink.mean()) / 255.0 > 0.72:
+    ink_count = cv2.countNonZero(ink)
+    if ink_count < 25 or float(ink_count) / float(ink.size) > 0.72:
         return []
     ink = _suppress_rules(ink)
     boxes = _glyph_boxes(ink, mode)
     if not boxes:
         return []
+    features = [_feature_at(gray, ink, x, y, w, h) for x, y, w, h in boxes]
+    predictions = _classify_batch(features)
     glyphs: list[_Glyph] = []
-    for x, y, w, h in boxes:
-        label, confidence = _classify(_feature_at(gray, ink, x, y, w, h))
+    for (x, y, w, h), (label, confidence) in zip(boxes, predictions):
         if allowed is not None and label not in allowed:
             continue
         if confidence < _MIN_NCC:
@@ -265,6 +268,20 @@ def _read_upright(
     return _join_designations(spans)
 
 
+def _hist_quantile_from_cdf(cdf: np.ndarray, total: int, q: float) -> float:
+    if total <= 1:
+        return float(np.searchsorted(cdf, 0, side="right"))
+    pos = (total - 1) * (q / 100.0)
+    lo_idx = int(pos)
+    hi_idx = min(total - 1, lo_idx + 1)
+    frac = pos - lo_idx
+    v_lo = int(np.searchsorted(cdf, lo_idx, side="right"))
+    if hi_idx == lo_idx or frac == 0.0:
+        return float(v_lo)
+    v_hi = int(np.searchsorted(cdf, hi_idx, side="right"))
+    return v_lo + frac * (v_hi - v_lo)
+
+
 def _gray(image: np.ndarray) -> np.ndarray:
     if image.ndim == 2:
         gray = image
@@ -279,14 +296,28 @@ def _gray(image: np.ndarray) -> np.ndarray:
         return np.zeros((1, 1), np.uint8)
     if gray.dtype != np.uint8:
         gray = np.clip(gray, 0, 255).astype(np.uint8)
+    total = int(gray.size)
+    if total == 0:
+        return gray
+    hist = cv2.calcHist([gray], [0], None, [256], [0, 256]).ravel()
+    cdf = np.cumsum(hist, dtype=np.int64)
+    mid1 = (total - 1) // 2
+    mid2 = total // 2
+    median = 0.5 * (
+        int(np.searchsorted(cdf, mid1, side="right"))
+        + int(np.searchsorted(cdf, mid2, side="right"))
+    )
     # A blue sheet or a dark photo has light ink. Flip so ink is dark.
-    if float(np.median(gray)) < 115.0:
+    if median < 115.0:
         gray = 255 - gray
-    low = float(np.percentile(gray, 2))
-    high = float(np.percentile(gray, 98))
+        hist = hist[::-1]
+        cdf = np.cumsum(hist, dtype=np.int64)
+    low = _hist_quantile_from_cdf(cdf, total, 2.0)
+    high = _hist_quantile_from_cdf(cdf, total, 98.0)
     if high > low + 18.0:
-        stretched = (gray.astype(np.float32) - low) * (255.0 / (high - low))
-        gray = np.clip(stretched, 0, 255).astype(np.uint8)
+        vals = np.arange(256, dtype=np.float32)
+        lut = np.clip((vals - low) * (255.0 / (high - low)), 0, 255).astype(np.uint8)
+        gray = cv2.LUT(gray, lut)
     return gray
 
 
@@ -307,7 +338,7 @@ def _suppress_rules(ink: np.ndarray) -> np.ndarray:
     """Drop long straight rules. A wire through a digit is one of those rules."""
 
     height, width = ink.shape
-    rules = np.zeros_like(ink)
+    rules: np.ndarray | None = None
     # A rule runs a long way across the crop. A glyph stem does not. The
     # importer enlarges a tag before this runs, so a short kernel would delete
     # the upright of a "1".
@@ -316,19 +347,34 @@ def _suppress_rules(ink: np.ndarray) -> np.ndarray:
     # than the digit stem or a "1" disappears.
     if width >= 28:
         kernel = _rule_kernel(width)
-        horizontal = cv2.morphologyEx(
-            ink, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (kernel, 1))
-        )
-        rules = cv2.bitwise_or(rules, horizontal)
+        row_sums = cv2.reduce(ink, 1, cv2.REDUCE_SUM, dtype=cv2.CV_32S).ravel()
+        active_rows = np.flatnonzero(row_sums >= kernel * 255)
+        if active_rows.size > 0:
+            sub = np.ascontiguousarray(ink[active_rows, :])
+            horiz_sub = cv2.morphologyEx(
+                sub, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (kernel, 1))
+            )
+            if cv2.countNonZero(horiz_sub) > 0:
+                rules = np.zeros_like(ink)
+                rules[active_rows, :] = horiz_sub
     if height >= 40:
         kernel = _rule_kernel(height)
-        vertical = cv2.morphologyEx(
-            ink, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (1, kernel))
-        )
-        rules = cv2.bitwise_or(rules, vertical)
+        col_sums = cv2.reduce(ink, 0, cv2.REDUCE_SUM, dtype=cv2.CV_32S).ravel()
+        active_cols = np.flatnonzero(col_sums >= kernel * 255)
+        if active_cols.size > 0:
+            sub = np.ascontiguousarray(ink[:, active_cols])
+            vert_sub = cv2.morphologyEx(
+                sub, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (1, kernel))
+            )
+            if cv2.countNonZero(vert_sub) > 0:
+                if rules is None:
+                    rules = np.zeros_like(ink)
+                    rules[:, active_cols] = vert_sub
+                else:
+                    rules[:, active_cols] = cv2.bitwise_or(rules[:, active_cols], vert_sub)
+    if rules is None:
+        return ink
     cleaned = cv2.subtract(ink, rules)
-    if int(rules.max()) == 0:
-        return cleaned
     # Join a glyph only where a rule cut it. Other letters keep their original gap.
     closed = cv2.morphologyEx(cleaned, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_RECT, (1, 5)))
     bridge = cv2.dilate(rules, cv2.getStructuringElement(cv2.MORPH_RECT, (1, 5)))
@@ -337,30 +383,27 @@ def _suppress_rules(ink: np.ndarray) -> np.ndarray:
 
 def _glyph_boxes(ink: np.ndarray, mode: str) -> list[tuple[int, int, int, int]]:
     count, _labels, stats, _centroids = cv2.connectedComponentsWithStats(ink, 8)
-    if count > 4000:
+    if count > 4000 or count <= 1:
         return []
     height, width = ink.shape
-    raw: list[tuple[int, int, int, int]] = []
-    for index in range(1, count):
-        x, y, w, h, area = (int(v) for v in stats[index])
-        if area < 8 or h < 4 or w < 1:
-            continue
-        if mode == "page":
-            # A full sheet uses a low cap so a symbol box is not a glyph. A
-            # tight crop is mostly the word, so the same cap would drop it.
-            if height < 200:
-                max_h = height * 0.92
-            else:
-                max_h = max(64.0, height * 0.18)
-            if h < 4 or h > max_h or w > width * 0.5:
-                continue
-            if h <= 3 and w > 36:
-                continue
-            if w <= 5 and h > 24:
-                continue
-        elif h > height * 0.96 and w > width * 0.96:
-            continue
-        raw.append((x, y, w, h))
+    body = stats[1:]
+    xs = body[:, cv2.CC_STAT_LEFT]
+    ys = body[:, cv2.CC_STAT_TOP]
+    ws = body[:, cv2.CC_STAT_WIDTH]
+    hs = body[:, cv2.CC_STAT_HEIGHT]
+    areas = body[:, cv2.CC_STAT_AREA]
+    keep = (areas >= 8) & (hs >= 4) & (ws >= 1)
+    if mode == "page":
+        # A full sheet uses a low cap so a symbol box is not a glyph. A
+        # tight crop is mostly the word, so the same cap would drop it.
+        max_h = height * 0.92 if height < 200 else max(64.0, height * 0.18)
+        keep &= (hs <= max_h) & (ws <= width * 0.5) & ~((hs <= 3) & (ws > 36)) & ~((ws <= 5) & (hs > 24))
+    else:
+        keep &= ~((hs > height * 0.96) & (ws > width * 0.96))
+    raw = [
+        (int(row[0]), int(row[1]), int(row[2]), int(row[3]))
+        for row in body[keep, :4].tolist()
+    ]
     raw = _merge_stacked_dots(raw)
     return _split_wide(ink, raw)
 
@@ -372,22 +415,41 @@ def _merge_stacked_dots(boxes: list[tuple[int, int, int, int]]) -> list[tuple[in
         return boxes
     heights = sorted(box[3] for box in boxes)
     typical = heights[len(heights) // 2]
+    dot_limit = typical * 0.7
+    dot_widths = [box[2] for box in boxes if box[3] < dot_limit]
+    if not dot_widths:
+        return boxes
+    max_dot_w = max(dot_widths)
+    gap_limit = typical * 0.8
     used = [False] * len(boxes)
     merged: list[tuple[int, int, int, int]] = []
     order = sorted(range(len(boxes)), key=lambda index: (boxes[index][0], boxes[index][1]))
-    for index in order:
+    n_order = len(order)
+    for pos in range(n_order):
+        index = order[pos]
         if used[index]:
             continue
         x, y, w, h = boxes[index]
+        if h >= dot_limit:
+            merged.append((x, y, w, h))
+            used[index] = True
+            continue
         partner = None
-        for other in order:
-            if other == index or used[other]:
+        x_stop = x + w * 0.5 + max_dot_w
+        cx = x + w / 2.0
+        for pos2 in range(pos + 1, n_order):
+            other = order[pos2]
+            if used[other]:
                 continue
             ox, oy, ow, oh = boxes[other]
-            if abs((x + w / 2) - (ox + ow / 2)) > max(w, ow):
+            if ox > x_stop:
+                break
+            if oh >= dot_limit:
+                continue
+            if abs(cx - (ox + ow / 2.0)) > max(w, ow):
                 continue
             gap = max(y, oy) - min(y + h, oy + oh)
-            if -2 <= gap <= typical * 0.8 and h < typical * 0.7 and oh < typical * 0.7:
+            if -2 <= gap <= gap_limit:
                 partner = other
                 break
         if partner is None:
@@ -546,6 +608,8 @@ def _join_designations(spans: list[OcrSpan]) -> list[OcrSpan]:
         progressed = True
         while progressed:
             progressed = False
+            if not _DESIGNATION_LEFT.match(current.text):
+                break
             for other_index, nxt in enumerate(ordered):
                 if other_index == index or other_index in used:
                     continue
@@ -555,7 +619,7 @@ def _join_designations(spans: list[OcrSpan]) -> list[OcrSpan]:
                 gap = nxt.left - (current.left + current.width)
                 if gap < -3 or gap > 1.15 * height:
                     continue
-                if not (_DESIGNATION_LEFT.match(current.text) and _DESIGNATION_RIGHT.match(nxt.text)):
+                if not _DESIGNATION_RIGHT.match(nxt.text):
                     continue
                 if current.text.endswith("-"):
                     text = f"{current.text}{nxt.text}"
@@ -617,14 +681,11 @@ def _feature(crop: np.ndarray) -> np.ndarray:
 
 
 def _fit(binary: np.ndarray) -> np.ndarray:
-    ys, xs = np.where(binary > 0)
     canvas = np.zeros((_CANVAS_H, _CANVAS_W), np.float32)
-    if len(xs) == 0:
+    x, y, width, height = cv2.boundingRect(binary)
+    if width < 1 or height < 1:
         return canvas
-    crop = binary[int(ys.min()) : int(ys.max()) + 1, int(xs.min()) : int(xs.max()) + 1]
-    height, width = crop.shape
-    if height < 1 or width < 1:
-        return canvas
+    crop = binary[y : y + height, x : x + width]
     scale = min(_CANVAS_W / width, _CANVAS_H / height)
     resized_w = max(1, int(round(width * scale)))
     resized_h = max(1, int(round(height * scale)))
@@ -636,24 +697,37 @@ def _fit(binary: np.ndarray) -> np.ndarray:
     return canvas
 
 
+def _classify_batch(features: list[np.ndarray]) -> list[tuple[str, float]]:
+    if not features:
+        return []
+    _centered, _norms, _labels, unit_bank, unique_labels, class_ids = _bank()
+    if unit_bank.size == 0 or not unique_labels:
+        return [("", 0.0)] * len(features)
+    samples = np.stack(features).astype(np.float32)
+    samples -= samples.mean(axis=1, keepdims=True)
+    norms = np.linalg.norm(samples, axis=1, keepdims=True) + 1e-6
+    samples /= norms
+    sims = unit_bank @ samples.T
+    num_classes = len(unique_labels)
+    class_scores = np.full((num_classes, len(features)), -np.inf, dtype=np.float32)
+    np.maximum.at(class_scores, class_ids, sims)
+    results: list[tuple[str, float]] = []
+    for j in range(len(features)):
+        col = class_scores[:, j]
+        idx1 = int(np.argmax(col))
+        score1 = float(col[idx1])
+        label = unique_labels[idx1]
+        if num_classes > 1:
+            col[idx1] = -np.inf
+            idx2 = int(np.argmax(col))
+            score2 = float(col[idx2])
+            label = _prefer_electrical_pair(label, unique_labels[idx2], score1 - score2)
+        results.append((label, max(0.0, min(1.0, score1))))
+    return results
+
+
 def _classify(feature: np.ndarray) -> tuple[str, float]:
-    centered, norms, labels = _bank()
-    if centered.size == 0:
-        return "", 0.0
-    sample = feature.astype(np.float32)
-    sample = sample - float(sample.mean())
-    norm = float(np.linalg.norm(sample)) + 1e-6
-    sims = centered @ sample / (norms * norm)
-    best_for: dict[str, float] = {}
-    for index, score in enumerate(sims.tolist()):
-        label = labels[index]
-        if label not in best_for or score > best_for[label]:
-            best_for[label] = score
-    ordered = sorted(best_for.items(), key=lambda item: item[1], reverse=True)
-    label, score = ordered[0]
-    second, second_score = ordered[1] if len(ordered) > 1 else ("", score)
-    label = _prefer_electrical_pair(label, second, score - second_score)
-    return label, max(0.0, min(1.0, score))
+    return _classify_batch([feature])[0]
 
 
 def _prefer_electrical_pair(label: str, second: str, margin: float) -> str:
@@ -691,11 +765,17 @@ def _build_bank() -> _Bank:
         labels.append(label)
     if not features:
         empty = np.zeros((0, _CANVAS_W * _CANVAS_H), np.float32)
-        return empty, empty, []
+        empty_1d = np.zeros((0,), np.float32)
+        empty_ids = np.zeros((0,), np.int32)
+        return empty, empty_1d, [], empty, [], empty_ids
     matrix = np.stack(features).astype(np.float32)
     centered = matrix - matrix.mean(axis=1, keepdims=True)
-    norms = np.linalg.norm(centered, axis=1) + 1e-6
-    return centered, norms.astype(np.float32), labels
+    norms = (np.linalg.norm(centered, axis=1) + 1e-6).astype(np.float32)
+    unit_bank = np.ascontiguousarray((centered / norms[:, None]).astype(np.float32))
+    unique_labels = list(dict.fromkeys(labels))
+    label_to_id = {lbl: idx for idx, lbl in enumerate(unique_labels)}
+    class_ids = np.array([label_to_id[lbl] for lbl in labels], dtype=np.int32)
+    return centered, norms, labels, unit_bank, unique_labels, class_ids
 
 
 def _prototypes() -> list[tuple[str, np.ndarray]]:
@@ -775,10 +855,3 @@ def _font_files() -> list[Path]:
             found.append(path)
             seen.add(key)
     return found
-
-
-def clear_prototype_bank() -> None:
-    """Drop the cached prototypes. Tests use this when they need a fresh bank."""
-
-    global _BANK
-    _BANK = None

@@ -107,9 +107,6 @@ class UpdateProgressDialog(QDialog):
         buttons.addWidget(cancel)
         layout.addLayout(buttons)
 
-    def set_detail(self, text: str) -> None:
-        self.label.setText(text)
-
     def reject(self) -> None:
         self.cancelled = True
         if self._on_cancel is not None:

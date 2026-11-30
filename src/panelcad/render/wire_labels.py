@@ -355,9 +355,9 @@ def _drawn_lead_segments(sheet: Sheet, catalog: Catalog) -> list[tuple[Point, Po
             device = catalog.get(comp.library_id)
         except KeyError:
             continue
-        pins = [(float(pin.x), float(pin.y)) for pin in device.pins]
-        if not pins:
+        if not device.pins:
             continue
+        pins = [(float(pin.x), float(pin.y)) for pin in device.pins]
         hidden = {str(pin_id) for pin_id in (comp.properties.get("hidden_pins") or [])}
         scale = float(comp.visual_scale() or 1.0)
         rotation = int(comp.rotation or 0)
@@ -450,7 +450,34 @@ def _host_segments(pts: list[Point]) -> list[tuple[Point, Point, float, bool]]:
 
     _merge(cols, vertical=True)
     _merge(rows, vertical=False)
-    return raw + extra
+    if not extra:
+        return raw
+    seen = {
+        (
+            (
+                a.x if a.x <= b.x else b.x,
+                a.y if a.y <= b.y else b.y,
+                b.x if a.x <= b.x else a.x,
+                b.y if a.y <= b.y else a.y,
+            ),
+            vertical,
+        )
+        for a, b, _length, vertical in raw
+    }
+    for item in extra:
+        a, b, _length, vertical = item
+        key = (
+            (
+                a.x if a.x <= b.x else b.x,
+                a.y if a.y <= b.y else b.y,
+                b.x if a.x <= b.x else a.x,
+                b.y if a.y <= b.y else a.y,
+            ),
+            vertical,
+        )
+        if key not in seen:
+            raw.append(item)
+    return raw
 
 
 def _offsets(
@@ -1327,8 +1354,16 @@ def _score(
     # point, and the gauge line hangs under the number. Covering that stem is
     # the same fault as covering the route.
     if obstacles is not None:
-        if obstacles.stems.overlap_ids(box, 0.0):
-            score += _CROSS_CONDUCTOR
+        stem_boxes = obstacles.stems.boxes
+        if stem_boxes:
+            if len(stem_boxes) <= 16:
+                ax0, ay0, ax1, ay1 = box
+                for bx0, by0, bx1, by1 in stem_boxes:
+                    if not (ax1 <= bx0 or bx1 <= ax0 or ay1 <= by0 or by1 <= ay0):
+                        score += _CROSS_CONDUCTOR
+                        break
+            elif obstacles.stems.count(box, 0.0, limit=0):
+                score += _CROSS_CONDUCTOR
     else:
         for a, b in stem_segs or []:
             if boxes_overlap(box, _seg_box(a, b, _STEM_PAD)):
@@ -1336,7 +1371,17 @@ def _score(
                 break
     if index is not None:
         own_strokes = index._own_strokes.get(own_id, ())
-        own_gap = min((box_gap(box, s) for s in own_strokes), default=None)
+        if own_strokes:
+            bx0, by0, bx1, by1 = box
+            own_gap = None
+            for sx0, sy0, sx1, sy1 in own_strokes:
+                gx = bx0 - sx1 if bx0 - sx1 >= sx0 - bx1 else sx0 - bx1
+                gy = by0 - sy1 if by0 - sy1 >= sy0 - by1 else sy0 - by1
+                g = gx if gx >= gy else gy
+                if own_gap is None or g < own_gap:
+                    own_gap = g
+        else:
+            own_gap = None
     else:
         own_gap = _gap_to_strokes(box, own_segs)
     if own_gap is not None:
@@ -1364,12 +1409,18 @@ def _score(
     if ceiling is not None and score - (40.0 * 0.35) >= ceiling:
         return score
     if obstacles is not None:
-        pin_hits = obstacles.pins.overlap_ids(box, 0.0)
-        for i in sorted(pin_hits):
-            pin = pin_boxes[i]
-            # Symbol bodies are stored with a sentinel width so a label can leave
-            # the 4 mm gap between stacked Circuit Builder symbols.
-            score += 3200.0 if (pin[2] - pin[0]) > 8.0 and (pin[3] - pin[1]) > 8.0 else 600.0
+        if pin_boxes:
+            if len(pin_boxes) <= 16:
+                ax0, ay0, ax1, ay1 = box
+                for bx0, by0, bx1, by1 in pin_boxes:
+                    if not (ax1 <= bx0 or bx1 <= ax0 or ay1 <= by0 or by1 <= ay0):
+                        score += 3200.0 if (bx1 - bx0) > 8.0 and (by1 - by0) > 8.0 else 600.0
+            else:
+                for i in obstacles.pins.overlap_ids(box, 0.0):
+                    pin = pin_boxes[i]
+                    # Symbol bodies are stored with a sentinel width so a label can leave
+                    # the 4 mm gap between stacked Circuit Builder symbols.
+                    score += 3200.0 if (pin[2] - pin[0]) > 8.0 and (pin[3] - pin[1]) > 8.0 else 600.0
     else:
         for pin in pin_boxes:
             if boxes_overlap(box, pin):
@@ -1386,22 +1437,48 @@ def _score(
     # 105 on K2:T2) made the only nearer-own seat lose to one nearer 106.
     if 0.0 < span < 4.0:
         if obstacles is not None:
-            for _i in obstacles.captions.overlap_ids(box, 1.0):
-                score += 3600.0
+            cap_boxes = obstacles.captions.boxes
+            if cap_boxes:
+                if len(cap_boxes) <= 16:
+                    ax0, ay0, ax1, ay1 = box
+                    for bx0, by0, bx1, by1 in cap_boxes:
+                        if not (ax1 + 1.0 <= bx0 or bx1 + 1.0 <= ax0 or ay1 + 1.0 <= by0 or by1 + 1.0 <= ay0):
+                            score += 3600.0
+                else:
+                    n_cap = obstacles.captions.count(box, 1.0)
+                    if n_cap:
+                        score += 3600.0 * n_cap
         else:
             for caption in caption_boxes or []:
                 if boxes_overlap(box, caption, pad=1.0):
                     score += 3600.0
     if obstacles is not None:
-        for _i in obstacles.tags.overlap_ids(box, 0.0):
-            # Circuit Builder treats this band as the device tag. It has to
-            # lose to a clear slot along the lead, and still lose to a real
-            # conductor crossing.
-            score += 4500.0
-        for _i in obstacles.placed.overlap_ids(box, MARK_GAP):
-            # Must beat conductor/dot hits. A 4 mm Circuit Builder gap used to
-            # pick the cheap left slot on 102 even when it sat on 101.
-            score += 2800.0
+        tag_list = obstacles.tags.boxes
+        if tag_list:
+            if len(tag_list) <= 16:
+                ax0, ay0, ax1, ay1 = box
+                for bx0, by0, bx1, by1 in tag_list:
+                    if not (ax1 <= bx0 or bx1 <= ax0 or ay1 <= by0 or by1 <= ay0):
+                        # Circuit Builder treats this band as the device tag. It has to
+                        # lose to a clear slot along the lead, and still lose to a real
+                        # conductor crossing.
+                        score += 4500.0
+            else:
+                n_tag = obstacles.tags.count(box, 0.0)
+                if n_tag:
+                    score += 4500.0 * n_tag
+        if placed:
+            if len(placed) <= 16:
+                ax0, ay0, ax1, ay1 = box
+                for bx0, by0, bx1, by1 in placed:
+                    if not (ax1 + MARK_GAP <= bx0 or bx1 + MARK_GAP <= ax0 or ay1 + MARK_GAP <= by0 or by1 + MARK_GAP <= ay0):
+                        # Must beat conductor/dot hits. A 4 mm Circuit Builder gap used to
+                        # pick the cheap left slot on 102 even when it sat on 101.
+                        score += 2800.0
+            else:
+                n_pl = obstacles.placed.count(box, MARK_GAP)
+                if n_pl:
+                    score += 2800.0 * n_pl
     else:
         for band in tag_bands or []:
             if boxes_overlap(box, band):
@@ -1451,14 +1528,22 @@ def _score(
     # symbol body is unchanged; these only reject ink on the drawn outline,
     # a motor lead strip, a winding channel, or a generated I/O body.
     if obstacles is not None:
-        if obstacles.outlines.overlap_ids(box, 0.15):
-            score += 8000.0
+        out_list = obstacles.outlines.boxes
+        if out_list:
+            if len(out_list) <= 16:
+                ax0, ay0, ax1, ay1 = box
+                for bx0, by0, bx1, by1 in out_list:
+                    if not (ax1 + 0.15 <= bx0 or bx1 + 0.15 <= ax0 or ay1 + 0.15 <= by0 or by1 + 0.15 <= ay0):
+                        score += 8000.0
+                        break
+            elif obstacles.outlines.count(box, 0.15, limit=0):
+                score += 8000.0
     elif any(boxes_overlap(box, outline, pad=0.15) for outline in (outline_boxes or [])):
         score += 8000.0
     if schematic_boxes:
         cx = (box[0] + box[2]) * 0.5
         cy = (box[1] + box[3]) * 0.5
-        if obstacles is not None:
+        if obstacles is not None and len(schematic_boxes) > 16:
             bodies = obstacles.schematic.boxes_at(cx, cy)
         else:
             bodies = schematic_boxes
@@ -1467,18 +1552,47 @@ def _score(
                 score += 5000.0
                 break
     if obstacles is not None:
-        for _i in obstacles.io.overlap_ids(box, 0.0):
-            # A graze of a generated I/O body has to lose to a slot a few
-            # millimetres further along the lead.
-            score += 9000.0
-        for _i in obstacles.leads.overlap_ids(box, 0.0):
-            score += 450.0
-        for i in sorted(obstacles.channels.overlap_ids(box, 0.0)):
-            channel = (channel_boxes or [])[i]
-            cx = (box[0] + box[2]) / 2.0
-            cy = (box[1] + box[3]) / 2.0
-            if not pts or _dist_to_route(cx, cy, pts) > 3.5:
-                score += 120.0
+        io_list = obstacles.io.boxes
+        if io_list:
+            if len(io_list) <= 16:
+                ax0, ay0, ax1, ay1 = box
+                for bx0, by0, bx1, by1 in io_list:
+                    if not (ax1 <= bx0 or bx1 <= ax0 or ay1 <= by0 or by1 <= ay0):
+                        # A graze of a generated I/O body has to lose to a slot a few
+                        # millimetres further along the lead.
+                        score += 9000.0
+            else:
+                n_io = obstacles.io.count(box, 0.0)
+                if n_io:
+                    score += 9000.0 * n_io
+        lead_list = obstacles.leads.boxes
+        if lead_list:
+            if len(lead_list) <= 16:
+                ax0, ay0, ax1, ay1 = box
+                for bx0, by0, bx1, by1 in lead_list:
+                    if not (ax1 <= bx0 or bx1 <= ax0 or ay1 <= by0 or by1 <= ay0):
+                        score += 450.0
+            else:
+                n_lead = obstacles.leads.count(box, 0.0)
+                if n_lead:
+                    score += 450.0 * n_lead
+        ch_list = obstacles.channels.boxes
+        if ch_list:
+            if len(ch_list) <= 16:
+                ax0, ay0, ax1, ay1 = box
+                cx = (ax0 + ax1) / 2.0
+                cy = (ay0 + ay1) / 2.0
+                for bx0, by0, bx1, by1 in ch_list:
+                    if not (ax1 <= bx0 or bx1 <= ax0 or ay1 <= by0 or by1 <= ay0):
+                        if not pts or _dist_to_route(cx, cy, pts) > 3.5:
+                            score += 120.0
+            else:
+                ch_hits = obstacles.channels.overlap_ids(box, 0.0)
+                if ch_hits:
+                    cx = (box[0] + box[2]) / 2.0
+                    cy = (box[1] + box[3]) / 2.0
+                    if not pts or _dist_to_route(cx, cy, pts) > 3.5:
+                        score += 120.0 * len(ch_hits)
     else:
         for body in io_boxes or []:
             if boxes_overlap(box, body):
@@ -1987,10 +2101,17 @@ def place_wire_marks(
     # The long run keeps a repeated number. A 2 mm jumper used to print the
     # mark and the conductor that actually carries it stayed blank.
     wires.sort(key=_span, reverse=True)
+    drawn_marks = {w.id: w.drawn_mark(ladder=ladder) for w in sheet.wires}
+    wires_by_mark: dict[str, list] = {}
+    for w in sheet.wires:
+        m_tok = drawn_marks[w.id]
+        if m_tok:
+            wires_by_mark.setdefault(m_tok, []).append(w)
+    all_routes = [(w.id, routes.get(w.id) or []) for w in sheet.wires]
     suppressed: set[str] = set()
     grouped: dict[str, list] = {}
     for wire in wires:
-        token = wire.drawn_mark(ladder=ladder)
+        token = drawn_marks[wire.id]
         if not token or token in rail_marks:
             continue
         grouped.setdefault(token, []).append(wire)
@@ -2022,29 +2143,28 @@ def place_wire_marks(
             for wire in cluster:
                 if wire.id != keeper.id:
                     suppressed.add(wire.id)
+    placed_by_mark: dict[str, list[str]] = {}
     for wire in wires:
         if wire.id in suppressed:
             continue
-        mark = wire.drawn_mark(ladder=ladder)
+        mark = drawn_marks[wire.id]
         if not mark:
             continue
         pts = routes.get(wire.id) or []
         if not ladder and _jumper_repeats_terminal(sheet, catalog, wire, mark, pts):
             continue
         if mark not in rail_marks:
+            same_placed = placed_by_mark.get(mark, ())
             # One number per power node. The longest run was sorted first, so
             # a second L1 beside the reversing contactor does not print again.
-            if not ladder and any(
-                (other := by_id.get(other_id)) is not None and other.drawn_mark(ladder=ladder) == mark
-                for other_id in out
-            ):
+            if not ladder and same_placed:
                 continue
             already = False
-            for other_id in out:
+            cable = str(wire.cable or "").strip()
+            for other_id in same_placed:
                 other = by_id.get(other_id)
-                if other is None or other.drawn_mark(ladder=ladder) != mark:
+                if other is None:
                     continue
-                cable = str(wire.cable or "").strip()
                 if cable and str(other.cable or "").strip() != cable:
                     continue
                 other_pts = routes.get(other_id) or []
@@ -2062,9 +2182,8 @@ def place_wire_marks(
         prefer_vert = _vertical_pref(pts)
         companions = {
             other.id
-            for other in sheet.wires
+            for other in wires_by_mark.get(mark, ())
             if other.id != wire.id
-            and other.drawn_mark(ladder=ladder) == mark
             and (
                 routes_share_line(pts, routes.get(other.id) or [])
                 or routes_share_collinear_run(pts, routes.get(other.id) or [])
@@ -2079,10 +2198,17 @@ def place_wire_marks(
             if pts
             else None
         )
-        foreign = [routes.get(other.id) or [] for other in sheet.wires if other.id != wire.id]
+        foreign = [r for wid, r in all_routes if wid != wire.id]
+        scored_len: dict[tuple[float, float, str], float] = {}
+        is_bundle = bundle_note(spec)
         for x, y, align, length in _candidates(
             pts, mark, spec, close=close, tight=tight, foreign=foreign
         ):
+            ckey = (x, y, align)
+            prev_len = scored_len.get(ckey)
+            if prev_len is not None and length <= prev_len:
+                continue
+            scored_len[ckey] = length
             box = mark_box(x, y, mark, align=align, spec=spec)
             score = _score(
                 box,
@@ -2096,7 +2222,7 @@ def place_wire_marks(
                 align,
                 anchor=(x, y),
                 bounds=bounds,
-                bundle=bundle_note(spec),
+                bundle=is_bundle,
                 lead_boxes=lead_boxes,
                 channel_boxes=channel_boxes,
                 outline_boxes=outline_boxes,
@@ -2118,6 +2244,7 @@ def place_wire_marks(
         if best is None:
             best = fallback_anchor(pts)
         out[wire.id] = best
+        placed_by_mark.setdefault(mark, []).append(wire.id)
         seated = mark_box(best[0], best[1], mark, align=best[2], spec=spec)
         placed.append(seated)
         obstacles.add_placed(seated)

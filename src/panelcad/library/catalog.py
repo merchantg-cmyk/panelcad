@@ -10,9 +10,21 @@ from panelcad.core.block import parse_attributes
 from panelcad.core.models import Device, PinDef
 from panelcad.core.primitives import Primitive, expand_draw_item, land_leads_on_circle
 from panelcad.library import yaml_load as _lib_yaml
+from panelcad.library.io_modules import (
+    IoGroup,
+    IoModule,
+    IoPoint,
+    IoPower,
+    finalize_io_modules,
+    install_io_modules,
+    is_io_module_file,
+)
 from panelcad.library.panel import resolve_panel
+from panelcad.library.parts import _LazyCloneDict, is_parts_library_file
 from panelcad.library.paths import library_search_paths
 from panelcad.library.ports import parse_port
+
+_LazyDeviceDict = _LazyCloneDict
 
 
 class Catalog:
@@ -31,37 +43,97 @@ class Catalog:
         return str(library_id) in self.devices
 
     def load_defaults(self, project_dir: Path | None = None) -> None:
-        from panelcad.core.refs import load_ref_prefix_maps
+        from panelcad.core.refs import (
+            NEMA_STANDARD,
+            PREFIX_FILENAME,
+            _as_prefix_map,
+            _merge_prefix_maps,
+            _prefix_search_dirs,
+            is_prefix_library_file,
+        )
 
+        prefix_data_by_dir: dict[str, dict[str, Any]] = {}
         for directory in library_search_paths(project_dir):
-            self.load_dir(directory)
-        self.ref_prefix_maps = load_ref_prefix_maps(project_dir)
+            self.load_dir(
+                directory,
+                _is_prefix_fn=is_prefix_library_file,
+                _prefix_sink=prefix_data_by_dir,
+            )
+        merged: dict[str, dict[str, str]] = {}
+        for directory in _prefix_search_dirs(project_dir):
+            resolved = os.path.realpath(directory)
+            data = prefix_data_by_dir.get(resolved)
+            if data is None:
+                path = directory / PREFIX_FILENAME
+                if path.is_file():
+                    raw = _lib_yaml.load_file_cached(path) or {}
+                    data = raw if isinstance(raw, dict) else {}
+            if not data:
+                continue
+            block = data.get("standards")
+            if not isinstance(block, dict):
+                block = {
+                    key: value
+                    for key, value in data.items()
+                    if key not in {"kind", "version", "devices"}
+                }
+            maps: dict[str, dict[str, str]] = {}
+            for raw_std, raw_map in (block or {}).items():
+                std = normalize_standard(str(raw_std), default="")
+                if std != NEMA_STANDARD:
+                    continue
+                mapped = _as_prefix_map(raw_map)
+                if mapped:
+                    maps[std] = mapped
+            _merge_prefix_maps(merged, maps)
+        self.ref_prefix_maps = merged
 
-    def load_dir(self, directory: Path) -> None:
-        if not directory.is_dir():
+    def load_dir(
+        self,
+        directory: Path,
+        *,
+        _is_prefix_fn: Any = None,
+        _prefix_sink: dict[str, dict[str, Any]] | None = None,
+    ) -> None:
+        try:
+            with os.scandir(directory) as it:
+                entries = [entry.name for entry in it]
+        except OSError:
             return
-        for path in sorted(directory.glob("*.yaml")):
-            self.load_file(path)
-        for path in sorted(directory.glob("*.yml")):
-            self.load_file(path)
-        from panelcad.library.io_modules import finalize_io_modules
+        if _is_prefix_fn is None:
+            from panelcad.core.refs import is_prefix_library_file
 
+            _is_prefix_fn = is_prefix_library_file
+        yaml_names = sorted(n for n in entries if n.endswith(".yaml"))
+        yml_names = sorted(n for n in entries if n.endswith(".yml"))
+        for name in yaml_names + yml_names:
+            self.load_file(
+                directory / name,
+                _is_prefix_fn=_is_prefix_fn,
+                _prefix_sink=_prefix_sink,
+            )
         finalize_io_modules(self)
 
-    def load_file(self, path: Path) -> None:
-        data = _lib_yaml.safe_load(path.read_text(encoding="utf-8")) or {}
-        from panelcad.core.refs import is_prefix_library_file
+    def load_file(
+        self,
+        path: Path,
+        *,
+        _is_prefix_fn: Any = None,
+        _prefix_sink: dict[str, dict[str, Any]] | None = None,
+    ) -> None:
+        data = _lib_yaml.load_file_cached(path) or {}
+        if _is_prefix_fn is None:
+            from panelcad.core.refs import is_prefix_library_file
 
-        if is_prefix_library_file(data):
+            _is_prefix_fn = is_prefix_library_file
+        if _is_prefix_fn(data):
             self._loaded_files.append(path)
+            if _prefix_sink is not None and path.name == "ref_prefixes.yaml" and isinstance(data, dict):
+                _prefix_sink[os.path.realpath(path.parent)] = data
             return
-        from panelcad.library.parts import is_parts_library_file
-
         if is_parts_library_file(data):
             self._loaded_files.append(path)
             return
-        from panelcad.library.io_modules import is_io_module_file, install_io_modules
-
         if is_io_module_file(data):
             install_io_modules(self, data, path)
             self._loaded_files.append(path)
@@ -139,6 +211,8 @@ class Catalog:
             yaml.safe_dump(data, sort_keys=False, allow_unicode=True),
             encoding="utf-8",
         )
+        _lib_yaml.invalidate_file_cache(dest)
+        _CATALOG_CACHE.clear()
         loaded = _device_from_raw(lib_name, raw)
         self.devices[loaded.library_id] = loaded
         self._device_files[loaded.library_id] = dest
@@ -386,46 +460,129 @@ _CATALOG_CACHE_MAX = 4
 def _catalog_source_key(project_dir: Path | None) -> tuple:
     """Search path plus file mtimes. A saved library edit or a new overlay misses."""
 
-    from panelcad.library.paths import library_search_paths
-
     env = os.environ.get("PANELCAD_LIBRARY_PATH", "")
-    root = "" if project_dir is None else str(Path(project_dir).resolve())
+    root = "" if project_dir is None else os.path.realpath(project_dir)
     files: list[tuple[str, int, int]] = []
     for directory in library_search_paths(project_dir):
         try:
-            folder = directory.stat()
+            folder = os.stat(directory)
         except OSError:
             files.append((str(directory), 0, 0))
             continue
-        resolved_dir = directory.resolve()
-        files.append((str(resolved_dir), int(folder.st_mtime_ns), 0))
-        names = sorted(directory.glob("*.yaml")) + sorted(directory.glob("*.yml"))
-        for path in names:
+        resolved_dir = os.path.realpath(directory)
+        files.append((resolved_dir, int(folder.st_mtime_ns), 0))
+        yaml_entries = []
+        yml_entries = []
+        with os.scandir(resolved_dir) as it:
+            for entry in it:
+                name = entry.name
+                if name.endswith(".yaml"):
+                    yaml_entries.append((name, entry))
+                elif name.endswith(".yml"):
+                    yml_entries.append((name, entry))
+        yaml_entries.sort(key=lambda x: x[0])
+        yml_entries.sort(key=lambda x: x[0])
+        for name, entry in yaml_entries + yml_entries:
             try:
-                stat = path.stat()
+                stat = entry.stat()
             except OSError:
-                files.append((str(path), 0, 0))
+                files.append((os.path.join(str(directory), name), 0, 0))
             else:
-                files.append((str(resolved_dir / path.name), int(stat.st_mtime_ns), int(stat.st_size)))
+                files.append((os.path.join(resolved_dir, name), int(stat.st_mtime_ns), int(stat.st_size)))
     return (env, root, tuple(files))
 
 
-def _clone_row(value: Any) -> Any:
-    copy = getattr(value, "model_copy", None)
-    if copy is None:
+def _fast_clone_value(value: Any) -> Any:
+    if value is None or isinstance(value, (str, int, float, bool)):
         return value
-    return value.model_copy(deep=True)
+    if isinstance(value, dict):
+        return {k: _fast_clone_value(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_fast_clone_value(v) for v in value]
+    if isinstance(value, tuple):
+        return tuple(_fast_clone_value(v) for v in value)
+    if isinstance(value, set):
+        return {_fast_clone_value(v) for v in value}
+    model_copy = getattr(value, "model_copy", None)
+    if callable(model_copy):
+        return model_copy(deep=True)
+    import copy
+
+    return copy.deepcopy(value)
+
+
+def _fast_clone_primitive(prim: Any) -> Any:
+    if isinstance(prim, Primitive):
+        return prim.model_copy(update={"points": list(prim.points)} if prim.points else None)
+    return _fast_clone_value(prim)
+
+
+def _fast_clone_device(device: Any) -> Any:
+    if not isinstance(device, Device):
+        copy_fn = getattr(device, "model_copy", None)
+        return copy_fn(deep=True) if copy_fn is not None else device
+    return device.model_copy(
+        update={
+            "tags": list(device.tags),
+            "pins": [p.model_copy() for p in device.pins],
+            "primitives": [_fast_clone_primitive(p) for p in device.primitives],
+            "attributes": [a.model_copy() for a in device.attributes],
+            "ports": [p.model_copy() for p in device.ports],
+            "panel": device.panel.model_copy(),
+            "footprint_primitives": [_fast_clone_primitive(p) for p in device.footprint_primitives],
+            "footprint_attributes": [a.model_copy() for a in device.footprint_attributes],
+            "properties": {k: _fast_clone_value(v) for k, v in device.properties.items()} if device.properties else {},
+        }
+    )
+
+
+def _fast_clone_io_module(mod: Any) -> Any:
+    if not isinstance(mod, IoModule):
+        return _fast_clone_value(mod)
+    return IoModule(
+        id=mod.id,
+        catalog=mod.catalog,
+        manufacturer=mod.manufacturer,
+        platform=mod.platform,
+        series=mod.series,
+        library_id=mod.library_id,
+        verified=mod.verified,
+        message=mod.message,
+        source=mod.source,
+        point_type=mod.point_type,
+        supply=mod.supply,
+        address_style=mod.address_style,
+        address_base=mod.address_base,
+        io_type=mod.io_type,
+        return_note=mod.return_note,
+        points=[
+            IoPoint(pin=p.pin, terminal=p.terminal, index=p.index, pair=p.pair, name=p.name)
+            for p in mod.points
+        ],
+        groups=[IoGroup(common=g.common, points=list(g.points)) for g in mod.groups],
+        power=[
+            IoPower(pin=p.pin, terminal=p.terminal, role=p.role, point=p.point)
+            for p in mod.power
+        ],
+        unwired=[
+            IoPower(pin=p.pin, terminal=p.terminal, role=p.role, point=p.point)
+            for p in mod.unwired
+        ],
+        terminal_order=[list(row) for row in mod.terminal_order],
+        panel=_fast_clone_value(mod.panel) if mod.panel else {},
+        accessories=[dict(acc) for acc in mod.accessories],
+    )
 
 
 def _detach_catalog(source: Catalog) -> Catalog:
     """A new device dict. Editing one session does not change the next."""
 
     copy = Catalog()
-    copy.devices = {key: _clone_row(device) for key, device in source.devices.items()}
+    copy.devices = _LazyDeviceDict(source.devices, _fast_clone_device)
     copy._loaded_files = list(source._loaded_files)
     copy._device_files = dict(source._device_files)
     copy.ref_prefix_maps = {key: dict(value) for key, value in source.ref_prefix_maps.items()}
-    copy.io_modules = {key: _clone_row(module) for key, module in source.io_modules.items()}
+    copy.io_modules = _LazyDeviceDict(source.io_modules, _fast_clone_io_module)
     return copy
 
 

@@ -1286,10 +1286,12 @@ def _supply_trip(supply_part: Any, curve: str, required: float) -> tuple[str, fl
 
 
 def _iter_parts(parts: Any) -> list[Any]:
+    from collections.abc import Mapping
+
     if parts is None:
         return []
     pool = getattr(parts, "parts", None)
-    if isinstance(pool, dict):
+    if isinstance(pool, Mapping):
         return list(pool.values())
     return list(parts)
 

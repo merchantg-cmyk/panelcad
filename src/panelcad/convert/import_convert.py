@@ -60,7 +60,6 @@ _POWER_PINS: frozenset[str] = frozenset(
     }
 )
 _POWER_RAILS: frozenset[str] = frozenset({"L1", "L2", "L3", "PE", "N"})
-_CONTROL_RAILS: frozenset[str] = frozenset({"L+", "0V", "24V", "+24V", "0VDC", "+24VDC"})
 
 
 def clean_iec_tag(raw: str | None) -> str:
@@ -496,10 +495,6 @@ class ImportedIECPrintDraft:
     def unresolved_rows(self) -> list[ImportedFromToRow]:
         threshold = float(self.confidence_threshold or DEFAULT_IMPORT_CONFIDENCE_THRESHOLD)
         return [r for r in self.from_to_rows if r.needs_review or r.confidence < threshold]
-
-    def unresolved_devices(self) -> list[ImportedDeviceRecord]:
-        threshold = float(self.confidence_threshold or DEFAULT_IMPORT_CONFIDENCE_THRESHOLD)
-        return [d for d in self.devices if d.needs_review or d.confidence < threshold]
 
     def refresh_decisions(self) -> list[ConversionDecision]:
         """Rebuild ``decisions`` from current low-confidence devices and From-To rows."""
@@ -1882,18 +1877,7 @@ def build_iec_project_from_imported_from_to(
         if d.tag not in power_tags:
             control_tags.add(d.tag)
 
-    # If a contactor (e.g. K1) is in both power_tags (L1..T3) and control_tags (A1/A2),
-    # keep K1 as ac3_9a on power sheet and place K1 coil or keep K1 on control if no power sheet.
     both_tags = power_tags & control_tags
-    for bt in list(both_tags):
-        # In PanelCAD component IDs are unique per project unless split; if K1 has power poles AND A1/A2 coil on control,
-        # check if we should keep power + control onseparate sheets or single sheet.
-        # Wait: in PanelCAD `Component.id` is unique per sheet, and `convert_standard` handles K1 on power sheet + K1 coil or K1 on one sheet!
-        # Wait: let's check if `check_project` allows duplicate component IDs across sheets.
-        # `check_project` checks `duplicate_component_id` across the project!
-        # So in PanelCAD, a contactor on the power sheet is `KM1` or `K1` and on the control sheet its coil is `K1` (if power is `KM1`) or if power is `K1`, `iec.contactors.ac3_9a` has pins `L1..T3` AND `A1, A2, 13, 14`!
-        pass
-
     sheets_created: list[Sheet] = []
     used_pins: dict[str, set[str]] = {}
 

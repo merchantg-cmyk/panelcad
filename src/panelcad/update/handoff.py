@@ -124,9 +124,6 @@ class UpgradePlan:
         data["steps"] = list(self.steps)
         return data
 
-    def to_json(self) -> str:
-        return json.dumps(self.to_dict(), indent=2) + "\n"
-
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> UpgradePlan:
         env = data.get("env") or {}

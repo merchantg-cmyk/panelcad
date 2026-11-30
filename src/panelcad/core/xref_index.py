@@ -27,7 +27,7 @@ from panelcad.core.xref import (
     xref_families,
     xref_style,
 )
-from panelcad.core.zones import sheet_number, zone_at, zone_grid
+from panelcad.core.zones import sheet_number, zone_grid
 from panelcad.library.catalog import Catalog
 
 
@@ -715,17 +715,4 @@ def _end_location(
         "location": loc.display(style),
         "page_zone": f"{loc.sheet_no}-{loc.zone()}",
         "sheet": sheet.id,
-    }
-
-
-def zone_of_point(project: Project, sheet: Sheet, x: float, y: float) -> dict[str, str]:
-    loc = location_of(project, sheet, x, y)
-    row, col, _index = zone_at(sheet, x, y)
-    return {
-        "sheet": sheet.id,
-        "sheet_no": str(loc.sheet_no),
-        "zone": f"{row}{col}",
-        "page_zone": f"{loc.sheet_no}-{row}{col}",
-        "location": loc.display(xref_style(project, sheet)),
-        "line": str(loc.line),
     }

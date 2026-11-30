@@ -408,6 +408,35 @@ def rectify_perspective(
     return Image.fromarray(warped), quad_list, h_list, True
 
 
+def _hist_median_and_dark(gray: np.ndarray) -> tuple[float, float]:
+    total = int(gray.size)
+    if total <= 0:
+        return 255.0, 0.0
+    hist = cv2.calcHist([gray], [0], None, [256], [0, 256]).ravel()
+    cdf = np.cumsum(hist, dtype=np.int64)
+    mid1 = (total - 1) // 2
+    mid2 = total // 2
+    v1 = int(np.searchsorted(cdf, mid1, side="right"))
+    v2 = int(np.searchsorted(cdf, mid2, side="right"))
+    median = 0.5 * (v1 + v2)
+    dark = float(cdf[199]) / float(total)
+    return median, dark
+
+
+def _hist_quantile(cdf: np.ndarray, total: int, q: float) -> float:
+    if total <= 1:
+        return float(np.searchsorted(cdf, 0, side="right"))
+    pos = (total - 1) * (q / 100.0)
+    lo_idx = int(pos)
+    hi_idx = min(total - 1, lo_idx + 1)
+    frac = pos - lo_idx
+    v_lo = int(np.searchsorted(cdf, lo_idx, side="right"))
+    if hi_idx == lo_idx or frac == 0.0:
+        return float(v_lo)
+    v_hi = int(np.searchsorted(cdf, hi_idx, side="right"))
+    return v_lo + frac * (v_hi - v_lo)
+
+
 def normalize_illumination(
     gray_or_image: np.ndarray | Image.Image,
     *,
@@ -421,6 +450,16 @@ def normalize_illumination(
     else:
         gray = gray_or_image
 
+    if gray.size == 0:
+        return gray, False
+
+    # A clean line drawing is already white. Rewriting it softens the tags.
+    # A photo or a faded sheet has a lower median or a large dark region.
+    if not force:
+        median, dark = _hist_median_and_dark(gray)
+        if median >= 248.0 and dark < 0.08:
+            return gray, False
+
     h, w = gray.shape[:2]
     ksize = max(31, (min(h, w) // 16) | 1)
     if ksize % 2 == 0:
@@ -429,15 +468,12 @@ def normalize_illumination(
     bg = cv2.morphologyEx(gray, cv2.MORPH_CLOSE, kernel)
     bg = cv2.GaussianBlur(bg, (0, 0), sigmaX=max(8.0, ksize * 0.25))
 
-    p98 = float(np.percentile(bg, 98))
-    p5 = float(np.percentile(bg, 5))
+    bg_hist = cv2.calcHist([bg], [0], None, [256], [0, 256]).ravel()
+    bg_cdf = np.cumsum(bg_hist, dtype=np.int64)
+    bg_total = int(bg.size)
+    p98 = _hist_quantile(bg_cdf, bg_total, 98.0)
+    p5 = _hist_quantile(bg_cdf, bg_total, 5.0)
     bg_spread = p98 - p5
-    # A clean line drawing is already white. Rewriting it softens the tags.
-    # A photo or a faded sheet has a lower median or a large dark region.
-    median = float(np.median(gray))
-    dark = float(np.mean(gray < 200))
-    if not force and median >= 248.0 and dark < 0.08:
-        return gray, False
     if not force and bg_spread < 12.0 and p5 >= 238.0:
         return gray, False
 
@@ -498,299 +534,6 @@ def normalize_camera_dpi(
     eff_x = round(float(width_px) * 25.4 / max(float(sheet_mm[0]), 1e-6), 2)
     eff_y = round(float(height_px) * 25.4 / max(float(sheet_mm[1]), 1e-6), 2)
     return (eff_x, eff_y), source_dpi, True
-
-
-def fallback_text_score(gray: np.ndarray) -> float:
-    """Estimate horizontal readable text density without Tesseract.
-
-    Horizontal text lines form horizontal chains of character-sized connected
-    components, whereas a 90-degree rotated page turns those text lines into
-    vertical chains. Combining horizontal glyph-chain ratio with bottom-right
-    title-block density cleanly separates 0/90/180/270 orientations.
-    """
-    h, w = gray.shape[:2]
-    scale = min(1.0, 1200.0 / float(max(h, w)))
-    small = (
-        cv2.resize(gray, (int(round(w * scale)), int(round(h * scale))), interpolation=cv2.INTER_AREA)
-        if scale < 1.0
-        else gray
-    )
-    sh, sw = small.shape[:2]
-    norm, _ = normalize_illumination(small)
-    ink = (norm < 185).astype(np.uint8)
-
-    y0, y1 = int(sh * 0.08), int(sh * 0.92)
-    x0, x1 = int(sw * 0.08), int(sw * 0.92)
-    roi = ink[y0:y1, x0:x1]
-    num, _, stats, _ = cv2.connectedComponentsWithStats(roi)
-    glyph_mask = np.zeros_like(roi)
-    glyph_count = 0
-    for i in range(1, num):
-        cw = int(stats[i, cv2.CC_STAT_WIDTH])
-        ch = int(stats[i, cv2.CC_STAT_HEIGHT])
-        area = int(stats[i, cv2.CC_STAT_AREA])
-        if 2 <= cw <= 26 and 4 <= ch <= 32 and 5 <= area <= 360:
-            gx = int(stats[i, cv2.CC_STAT_LEFT])
-            gy = int(stats[i, cv2.CC_STAT_TOP])
-            glyph_mask[gy : gy + ch, gx : gx + cw] = 255
-            glyph_count += 1
-
-    if glyph_count == 0:
-        return 0.0
-
-    h_close = cv2.morphologyEx(
-        glyph_mask,
-        cv2.MORPH_CLOSE,
-        cv2.getStructuringElement(cv2.MORPH_RECT, (13, 2)),
-    )
-    v_close = cv2.morphologyEx(
-        glyph_mask,
-        cv2.MORPH_CLOSE,
-        cv2.getStructuringElement(cv2.MORPH_RECT, (2, 13)),
-    )
-
-    h_num, _, h_stats, _ = cv2.connectedComponentsWithStats(h_close)
-    h_chains = sum(
-        1
-        for i in range(1, h_num)
-        if h_stats[i, cv2.CC_STAT_WIDTH] >= 2.2 * max(1, h_stats[i, cv2.CC_STAT_HEIGHT])
-        and 6 <= h_stats[i, cv2.CC_STAT_HEIGHT] <= 34
-        and h_stats[i, cv2.CC_STAT_WIDTH] >= 18
-    )
-
-    v_num, _, v_stats, _ = cv2.connectedComponentsWithStats(v_close)
-    v_chains = sum(
-        1
-        for i in range(1, v_num)
-        if v_stats[i, cv2.CC_STAT_HEIGHT] >= 2.2 * max(1, v_stats[i, cv2.CC_STAT_WIDTH])
-        and 6 <= v_stats[i, cv2.CC_STAT_WIDTH] <= 34
-        and v_stats[i, cv2.CC_STAT_HEIGHT] >= 18
-    )
-
-    chain_ratio = float(h_chains + 1) / float(v_chains + 1)
-    bottom_half = float(ink[sh // 2 :, :].mean()) + 1e-6
-    top_half = float(ink[: sh // 2, :].mean()) + 1e-6
-    right_half = float(ink[:, sw // 2 :].mean()) + 1e-6
-    left_half = float(ink[:, : sw // 2].mean()) + 1e-6
-    tb_bias = 1.0 + 0.15 * min(1.5, bottom_half / top_half) + 0.10 * min(1.5, right_half / left_half)
-    return float(h_chains) * chain_ratio * tb_bias
-
-
-def _find_font_path() -> str | None:
-    candidates = (
-        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-        "/usr/share/fonts/TTF/DejaVuSans.ttf",
-        "C:/Windows/Fonts/DejaVuSans.ttf",
-        "C:/Windows/Fonts/arial.ttf",
-    )
-    for c in candidates:
-        if Path(c).exists():
-            return c
-    return None
-
-
-@lru_cache(maxsize=8)
-def _char_templates(font_px: int) -> dict[str, np.ndarray]:
-    font_path = _find_font_path()
-    font = (
-        ImageFont.truetype(font_path, size=max(8, int(font_px)))
-        if font_path
-        else ImageFont.load_default()
-    )
-    templates: dict[str, np.ndarray] = {}
-    for ch in "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ+-/.:":
-        canvas = Image.new("L", (64, 64), 0)
-        draw = ImageDraw.Draw(canvas)
-        draw.text((8, 8), ch, fill=255, font=font)
-        arr = np.asarray(canvas, dtype=np.uint8)
-        ys, xs = np.where(arr > 48)
-        if len(xs) == 0:
-            continue
-        crop = arr[ys.min() : ys.max() + 1, xs.min() : xs.max() + 1]
-        templates[ch] = (crop > 96).astype(np.float32)
-    return templates
-
-
-def _classify_glyph(crop_bin: np.ndarray, templates: dict[str, np.ndarray]) -> tuple[str, float]:
-    gh, gw = crop_bin.shape[:2]
-    aspect = gw / float(max(gh, 1))
-    best_ch = ""
-    best_score = -1.0
-    for ch, tmpl in templates.items():
-        th, tw = tmpl.shape[:2]
-        t_aspect = tw / float(max(th, 1))
-        if abs(aspect - t_aspect) > 0.48:
-            continue
-        resized = cv2.resize(crop_bin.astype(np.float32), (tw, th), interpolation=cv2.INTER_LINEAR)
-        a = resized - resized.mean()
-        b = tmpl - tmpl.mean()
-        denom = float(np.linalg.norm(a) * np.linalg.norm(b))
-        if denom <= 1e-6:
-            continue
-        score = float(np.sum(a * b) / denom)
-        if score > best_score:
-            best_score = score
-            best_ch = ch
-    return best_ch, best_score
-
-
-def fallback_ocr_tokens(
-    rgb: np.ndarray,
-    width_mm: float,
-    height_mm: float,
-) -> list[dict[str, Any]]:
-    """Pure-OpenCV glyph template OCR fallback when Tesseract is not installed."""
-    gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY) if rgb.ndim == 3 else rgb
-    norm, _ = normalize_illumination(gray)
-    h, w = norm.shape[:2]
-    ppm = w / max(float(width_mm), 1.0)
-    if ppm < 3.0:
-        return []
-
-    font_px = max(10, int(round(3.15 * ppm)))
-    templates_main = _char_templates(font_px)
-    templates_small = _char_templates(max(9, int(round(2.6 * ppm))))
-    if not templates_main:
-        return []
-
-    ink = (norm < 190).astype(np.uint8) * 255
-    num, _, stats, _ = cv2.connectedComponentsWithStats(ink)
-    min_h = max(6, int(round(1.6 * ppm)))
-    max_h = max(18, int(round(4.6 * ppm)))
-    min_w = max(2, int(round(0.35 * ppm)))
-    max_w = max(16, int(round(4.2 * ppm)))
-
-    glyphs: list[dict[str, Any]] = []
-    for i in range(1, num):
-        gx = int(stats[i, cv2.CC_STAT_LEFT])
-        gy = int(stats[i, cv2.CC_STAT_TOP])
-        gw = int(stats[i, cv2.CC_STAT_WIDTH])
-        gh = int(stats[i, cv2.CC_STAT_HEIGHT])
-        area = int(stats[i, cv2.CC_STAT_AREA])
-        if not (min_w <= gw <= max_w and min_h <= gh <= max_h and area >= 5):
-            continue
-        crop = (norm[gy : gy + gh, gx : gx + gw] < 195).astype(np.uint8)
-        ch1, sc1 = _classify_glyph(crop, templates_main)
-        ch2, sc2 = _classify_glyph(crop, templates_small)
-        ch, sc = (ch1, sc1) if sc1 >= sc2 else (ch2, sc2)
-        if sc >= 0.56 and ch:
-            glyphs.append(
-                {
-                    "x": gx,
-                    "y": gy,
-                    "w": gw,
-                    "h": gh,
-                    "ch": ch,
-                    "score": sc,
-                }
-            )
-
-    if not glyphs:
-        return []
-
-    glyphs.sort(key=lambda g: (g["y"] // max(4, min_h // 2), g["x"]))
-    used = [False] * len(glyphs)
-    words: list[list[dict[str, Any]]] = []
-    for i, g in enumerate(glyphs):
-        if used[i]:
-            continue
-        used[i] = True
-        line = [g]
-        for j in range(i + 1, len(glyphs)):
-            if used[j]:
-                continue
-            cand = glyphs[j]
-            last = line[-1]
-            same_baseline = abs((cand["y"] + cand["h"] * 0.5) - (last["y"] + last["h"] * 0.5)) <= max(4.0, last["h"] * 0.45)
-            similar_h = abs(cand["h"] - last["h"]) <= max(4, int(last["h"] * 0.45))
-            gap = cand["x"] - (last["x"] + last["w"])
-            if same_baseline and similar_h and -2 <= gap <= max(6, int(last["h"] * 0.65)):
-                line.append(cand)
-                used[j] = True
-        words.append(line)
-
-    tokens: list[dict[str, Any]] = []
-    for word in words:
-        word.sort(key=lambda g: g["x"])
-        text = "".join(g["ch"] for g in word).strip(".:/")
-        if not text:
-            continue
-        avg_score = sum(g["score"] for g in word) / len(word)
-        if len(text) == 1 and not text.isdigit():
-            continue
-        if avg_score < 0.62:
-            continue
-        x0 = min(g["x"] for g in word)
-        y0 = min(g["y"] for g in word)
-        x1 = max(g["x"] + g["w"] for g in word)
-        y1 = max(g["y"] + g["h"] for g in word)
-        tokens.append(
-            {
-                "text": text,
-                "x": round(x0 / ppm, 2),
-                "y": round(y0 / ppm, 2),
-                "w": round((x1 - x0) / ppm, 2),
-                "h": round((y1 - y0) / ppm, 2),
-                "confidence": round(min(0.95, max(0.55, avg_score)), 2),
-            }
-        )
-    return tokens
-
-
-def prepare_scan(
-    image: Image.Image,
-    *,
-    rectify: bool = True,
-    normalize_lighting: bool = False,
-) -> PreparedScan:
-    from .imageutil import auto_rotate, deskew
-
-    raw_dpi = image.info.get("dpi")
-    dpi_tuple: tuple[float, float] | None = None
-    if isinstance(raw_dpi, tuple) and len(raw_dpi) == 2:
-        try:
-            dpi_tuple = (float(raw_dpi[0]), float(raw_dpi[1]))
-        except (TypeError, ValueError):
-            dpi_tuple = None
-
-    turned, quarter_turns = auto_rotate(image)
-    work_img = turned
-    quad_list: list[tuple[float, float]] | None = None
-    homography: list[list[float]] | None = None
-    rectified = False
-
-    if rectify:
-        rect_img, quad_list, homography, rectified = rectify_perspective(turned)
-        if rectified:
-            work_img = rect_img
-
-    # Always run fine Hough/row-variance deskew: either as the primary fallback when
-    # no 4-corner perspective quad was present, or to remove any tiny residual tilt.
-    fixed_img, skew_deg = deskew(work_img)
-
-    illum_applied = False
-    if normalize_lighting:
-        rgb = np.asarray(fixed_img.convert("RGB"), dtype=np.uint8)
-        gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
-        norm_gray, illum_applied = normalize_illumination(gray)
-        if illum_applied:
-            fixed_img = Image.fromarray(cv2.cvtColor(norm_gray, cv2.COLOR_GRAY2RGB))
-
-    eff_dpi, src_dpi, _ = normalize_camera_dpi(fixed_img.width, fixed_img.height, dpi_tuple)
-    if eff_dpi is not None:
-        fixed_img.info["dpi"] = eff_dpi
-
-    return PreparedScan(
-        image=fixed_img,
-        quarter_turns=quarter_turns,
-        deskew_deg=round(float(skew_deg), 2),
-        rectified=rectified,
-        perspective_quad=quad_list,
-        homography=homography,
-        illumination_normalized=illum_applied,
-        effective_dpi=eff_dpi,
-        source_dpi=src_dpi,
-    )
 
 
 @lru_cache(maxsize=16)

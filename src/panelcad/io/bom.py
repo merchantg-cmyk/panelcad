@@ -759,13 +759,6 @@ def split_refs(value: str) -> list[str]:
 
 
 @dataclass
-class BomChange:
-    action: str
-    ref: str
-    detail: str = ""
-
-
-@dataclass
 class BomResult:
     updated: list[str] = field(default_factory=list)
     created: list[str] = field(default_factory=list)

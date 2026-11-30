@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+
 from panelcad.core.geometry import Point, Side
 from panelcad.core.layout import is_generated_io_sheet, is_io_sheet, is_layout_sheet, is_network_sheet
 from panelcad.core.models import Component, Device, Project, Sheet, Wire
@@ -22,6 +24,7 @@ from panelcad.library.catalog import Catalog
 from panelcad.memory import CountLRU, sheet_cache_limit
 from panelcad.render.sheet import parse_pin_ref, pin_side_world, pin_world, resolve_pin
 from panelcad.render.titleblock import title_block_rect, working_rect
+from panelcad.render.wire_labels import boxes_overlap
 
 
 def _symbol_size(sheet: Sheet, catalog: Catalog, comp: Component, device: Device) -> tuple[float, float]:
@@ -612,6 +615,8 @@ def _path_enters_own_body(
     catalog: Catalog,
     wire: Wire,
     points: list[Point],
+    *,
+    base_aabbs: dict[str, Rect] | None = None,
 ) -> bool:
     """True when a route cuts across the interior of one of its own endpoint symbols."""
 
@@ -628,7 +633,11 @@ def _path_enters_own_body(
             continue
         if (device.category or "").lower().startswith("connection.notes"):
             continue
-        box = component_obstacle(sheet, catalog, comp, pad=0.0)
+        box = (
+            base_aabbs[ref]
+            if base_aabbs is not None and ref in base_aabbs
+            else component_obstacle(sheet, catalog, comp, pad=0.0)
+        )
         interior = _body_interior(box, inset=0.6)
         if path_hits_obstacles(points, [interior], skip_ends=False):
             return True
@@ -690,15 +699,19 @@ def _terminal_row_routes(
     wx, wy, ww, wh = working_rect(sheet)
     tx, ty, tw, th = title_block_rect(sheet)
     title_top = ty
+    title_rect: Rect = (tx, ty, tx + tw, ty + th)
 
     # Precompute component obstacles and device tags for corridor discovery.
+    base_boxes: dict[str, Rect] = {}
     comp_boxes: dict[str, Rect] = {}
     tag_boxes: dict[str, Rect] = {}
     for comp in sheet.components:
         dev = devs.get(comp.id)
         if dev is None or (dev.category or "").lower().startswith("connection.notes"):
             continue
-        comp_boxes[comp.id] = component_obstacle(sheet, catalog, comp, pad=0.8)
+        base_box = component_obstacle(sheet, catalog, comp, pad=0.0)
+        base_boxes[comp.id] = base_box
+        comp_boxes[comp.id] = expand_rect(base_box, 0.8)
         layout = device_ref_layout(dev, comp, ref_align="middle")
         if layout is not None:
             tbox = text_box(layout[0], layout[1], comp.id, layout[3], layout[2])
@@ -833,9 +846,10 @@ def _terminal_row_routes(
                 continue
             plain = ladder_route(ax, ay, bx, by)
             skip = {ref for ref in (a_ref, b_ref) if ref in by_id}
-            walls = sheet_obstacles(sheet, catalog, skip=skip)
+            walls = [box for cid, box in comp_boxes.items() if cid not in skip]
+            walls.append(title_rect)
             blocked = path_hits_obstacles(plain, walls, skip_ends=False) or _path_enters_own_body(
-                sheet, catalog, wire, plain
+                sheet, catalog, wire, plain, base_aabbs=base_boxes
             )
             if not blocked:
                 continue
@@ -1003,6 +1017,84 @@ def _terminal_row_routes(
     return out
 
 
+@dataclass(frozen=True)
+class _SheetRouteCtx:
+    base_aabbs: dict[str, Rect]
+    walls_08: dict[str, Rect]
+    walls_neg05: dict[str, Rect]
+    supply_interiors: list[Rect]
+    title_rect: Rect
+    work_bounds: Rect
+    is_io: bool
+    is_gen_io: bool
+    is_ladder: bool
+    is_iec_col: bool
+    comp_by_id: dict[str, Component]
+    devs: dict[str, Device]
+
+
+def _build_route_ctx(sheet: Sheet, catalog: Catalog, project: Project | None) -> _SheetRouteCtx:
+    from panelcad.core.ladder import is_iec_column_sheet, is_ladder_sheet
+
+    is_io = is_io_sheet(sheet)
+    is_gen_io = is_generated_io_sheet(sheet)
+    is_layout = is_layout_sheet(sheet)
+    is_ladder = is_ladder_sheet(sheet, project)
+    is_iec_col = is_iec_column_sheet(sheet, project)
+
+    comp_by_id: dict[str, Component] = {}
+    devs: dict[str, Device] = {}
+    base_aabbs: dict[str, Rect] = {}
+    walls_08: dict[str, Rect] = {}
+    walls_neg05: dict[str, Rect] = {}
+    supply_interiors: list[Rect] = []
+    for comp in sheet.components:
+        comp_by_id[comp.id] = comp
+        try:
+            dev = catalog.get(comp.library_id)
+        except KeyError:
+            continue
+        devs[comp.id] = dev
+        w, h = _symbol_size(sheet, catalog, comp, dev)
+        s = comp.visual_scale()
+        rot = 0 if is_layout else comp.rotation
+        aabb = component_aabb(comp.x, comp.y, w * s, h * s, rot, comp.mirror)
+        base_aabbs[comp.id] = aabb
+        cat = dev.category or ""
+        if not cat.lower().startswith("connection.notes"):
+            walls_08[comp.id] = expand_rect(aabb, 0.8)
+            walls_neg05[comp.id] = expand_rect(aabb, -0.5)
+        if _is_supply_category(cat):
+            supply_interiors.append(_interior_box(aabb))
+    tx, ty, tw, th = title_block_rect(sheet)
+    wx, wy, ww, wh = working_rect(sheet)
+    return _SheetRouteCtx(
+        base_aabbs=base_aabbs,
+        walls_08=walls_08,
+        walls_neg05=walls_neg05,
+        supply_interiors=supply_interiors,
+        title_rect=(tx, ty, tx + tw, ty + th),
+        work_bounds=(wx, wy + 4.0, wx + ww, wy + wh - 2.0),
+        is_io=is_io,
+        is_gen_io=is_gen_io,
+        is_ladder=is_ladder,
+        is_iec_col=is_iec_col,
+        comp_by_id=comp_by_id,
+        devs=devs,
+    )
+
+
+def _devs_have_category(devs: dict[str, Device], refs: set[str], prefixes: tuple[str, ...]) -> bool:
+    for ref in refs:
+        dev = devs.get(ref)
+        if dev is None:
+            continue
+        cat = (dev.category or "").lower()
+        if any(cat.startswith(prefix) or prefix in cat for prefix in prefixes):
+            return True
+    return False
+
+
 def route_wire(
     sheet: Sheet,
     catalog: Catalog,
@@ -1010,6 +1102,9 @@ def route_wire(
     extra_obstacles: list[Rect] | None = None,
     project: Project | None = None,
     lanes: list[Rect] | None = None,
+    *,
+    check_terminal: bool = True,
+    _ctx: _SheetRouteCtx | None = None,
 ) -> list[Point]:
     ax, ay, a_side, bx, by, b_side = wire_ends(sheet, catalog, wire, project)
     # A stored diagonal (the old midpoint fallback) is not a route.
@@ -1023,13 +1118,17 @@ def route_wire(
     bused = _rotated_bus_route(sheet, catalog, wire, ax, ay, a_side, bx, by, b_side)
     if bused is not None and not _crosses_foreign(bused, lanes):
         return present_route(bused)
-    if is_io_sheet(sheet) and not is_generated_io_sheet(sheet):
+    is_io = _ctx.is_io if _ctx is not None else is_io_sheet(sheet)
+    is_gen_io = _ctx.is_gen_io if _ctx is not None else is_generated_io_sheet(sheet)
+    if is_io and not is_gen_io:
         from panelcad.core.geometry import manhattan_route
 
         return manhattan_route(ax, ay, a_side, bx, by, b_side, stub=2.0)
     from panelcad.core.ladder import is_iec_column_sheet, is_ladder_sheet, ladder_route
 
-    if is_ladder_sheet(sheet, project) or is_generated_io_sheet(sheet) or is_iec_column_sheet(sheet, project):
+    is_ladder = _ctx.is_ladder if _ctx is not None else is_ladder_sheet(sheet, project)
+    is_iec_col = _ctx.is_iec_col if _ctx is not None else is_iec_column_sheet(sheet, project)
+    if is_ladder or is_gen_io or is_iec_col:
         plain = ladder_route(ax, ay, bx, by)
         ends: set[str] = set()
         for end in (wire.frm, wire.to):
@@ -1039,30 +1138,49 @@ def route_wire(
                 ref = str(end).split(".")[0]
             if ref:
                 ends.add(ref)
-        if is_ladder_sheet(sheet, project) and _terminal_end(sheet, catalog, ends):
+        if check_terminal and is_ladder and (
+            _devs_have_category(_ctx.devs, ends, ("terminal",))
+            if _ctx is not None
+            else _terminal_end(sheet, catalog, ends)
+        ):
             planned = _terminal_row_routes(sheet, catalog, project).get(wire.id)
             if planned is not None:
                 return planned
         # A supply body on a rung is always walked around. Any other straight
         # rung that cuts a symbol (including terminal boxes or its own body) is
         # walked around too; only a phase lane stays on its pin.
-        blocks = _supply_interiors(sheet, catalog)
+        blocks = _ctx.supply_interiors if _ctx is not None else _supply_interiors(sheet, catalog)
         around = bool(blocks and path_hits_obstacles(plain, blocks, skip_ends=True))
-        walls = sheet_obstacles(sheet, catalog, skip=ends)
-        # Check strict symbol body interiors (pad=-0.5) so a horizontal bus sharing
-        # a pin Y along a neighbor's top/bottom edge (e.g. IEC column branches) stays
-        # straight instead of ducking through adjacent terminal labels.
-        body_walls = sheet_obstacles(sheet, catalog, skip=ends, pad=-0.5)
-        is_power_pair = _any_category(sheet, catalog, ends, ("protection.fuse", "power.transformer"))
+        if _ctx is not None:
+            walls = [r for cid, r in _ctx.walls_08.items() if cid not in ends]
+            walls.append(_ctx.title_rect)
+            body_walls = [r for cid, r in _ctx.walls_neg05.items() if cid not in ends]
+            body_walls.append(_ctx.title_rect)
+            is_power_pair = _devs_have_category(_ctx.devs, ends, ("protection.fuse", "power.transformer"))
+            is_power_lane = _devs_have_category(
+                _ctx.devs,
+                ends,
+                ("load.motor", "protection.overload", "switching.contactor", "connection.offpage"),
+            )
+            base_aabbs = _ctx.base_aabbs
+        else:
+            walls = sheet_obstacles(sheet, catalog, skip=ends)
+            # Check strict symbol body interiors (pad=-0.5) so a horizontal bus sharing
+            # a pin Y along a neighbor's top/bottom edge (e.g. IEC column branches) stays
+            # straight instead of ducking through adjacent terminal labels.
+            body_walls = sheet_obstacles(sheet, catalog, skip=ends, pad=-0.5)
+            is_power_pair = _any_category(sheet, catalog, ends, ("protection.fuse", "power.transformer"))
+            is_power_lane = _power_lane(sheet, catalog, ends)
+            base_aabbs = None
         if (
             not around
-            and not _power_lane(sheet, catalog, ends)
+            and not is_power_lane
             and (
                 (body_walls and path_hits_obstacles(plain, body_walls, skip_ends=True))
                 or (
-                    is_ladder_sheet(sheet, project)
+                    is_ladder
                     and not is_power_pair
-                    and _path_enters_own_body(sheet, catalog, wire, plain)
+                    and _path_enters_own_body(sheet, catalog, wire, plain, base_aabbs=base_aabbs)
                 )
             )
         ):
@@ -1073,27 +1191,42 @@ def route_wire(
             # the straight run enters it. The pin stub stays exempt.
             own_walls: list[Rect] = []
             for ref in ends:
-                comp = next((item for item in sheet.components if item.id == ref), None)
-                if comp is None:
-                    continue
-                wall = component_obstacle(sheet, catalog, comp)
+                if _ctx is not None:
+                    aabb = _ctx.base_aabbs.get(ref)
+                    if aabb is None:
+                        continue
+                    wall = _ctx.walls_08.get(ref) or expand_rect(aabb, 0.8)
+                    base_box = aabb
+                else:
+                    comp = next((item for item in sheet.components if item.id == ref), None)
+                    if comp is None:
+                        continue
+                    wall = component_obstacle(sheet, catalog, comp)
+                    base_box = component_obstacle(sheet, catalog, comp, pad=0.0)
                 if path_hits_obstacles(plain, [wall], skip_ends=True) or path_hits_obstacles(
-                    plain, [_body_interior(component_obstacle(sheet, catalog, comp, pad=0.0))], skip_ends=False
+                    plain, [_body_interior(base_box)], skip_ends=False
                 ):
                     own_walls.append(wall)
-            wx, wy, ww, wh = working_rect(sheet)
-            bounds = (wx, wy + 4.0, wx + ww, wy + wh - 2.0)
+            if _ctx is not None:
+                bounds = _ctx.work_bounds
+            else:
+                wx, wy, ww, wh = working_rect(sheet)
+                bounds = (wx, wy + 4.0, wx + ww, wy + wh - 2.0)
             return present_route(
                 route_orthogonal(ax, ay, a_side, bx, by, b_side, [*walls, *own_walls], bounds=bounds)
             )
         return present_route(plain)
     # Every symbol is an obstacle, including the two this wire lands on.
     # Stubs out of the pin are ignored (path_hits skip_ends); the body is not.
-    obstacles = sheet_obstacles(sheet, catalog, skip=set())
+    if _ctx is not None:
+        obstacles = [*_ctx.walls_08.values(), _ctx.title_rect]
+        bounds = _ctx.work_bounds
+    else:
+        obstacles = sheet_obstacles(sheet, catalog, skip=set())
+        wx, wy, ww, wh = working_rect(sheet)
+        bounds = (wx, wy + 4.0, wx + ww, wy + wh - 2.0)
     if extra_obstacles:
         obstacles = [*obstacles, *extra_obstacles]
-    wx, wy, ww, wh = working_rect(sheet)
-    bounds = (wx, wy + 4.0, wx + ww, wy + wh - 2.0)
     # Keep a route that already clears other conductors. Only a wire that sits
     # on one of them is sent around that lane.
     plain = route_orthogonal(ax, ay, a_side, bx, by, b_side, obstacles, bounds=bounds)
@@ -1160,36 +1293,45 @@ def _straight_routes(
     out: dict[str, list[Point]] = {}
     from panelcad.core.ladder import is_iec_column_sheet, is_ladder_sheet
 
+    ctx = _build_route_ctx(sheet, catalog, project)
     skip_pull = (
-        is_io_sheet(sheet)
+        ctx.is_io
         or is_layout_sheet(sheet)
         or is_ladder_sheet(sheet)
         or is_iec_column_sheet(sheet)
     )
-    symbols = [] if skip_pull else sheet_obstacles(sheet, catalog, skip=set())
+    symbols = [] if skip_pull else [*ctx.walls_08.values(), ctx.title_rect]
     walls = [] if skip_pull else [*symbols, *pin_keepouts(sheet, catalog)]
     terminal_planned = (
         _terminal_row_routes(sheet, catalog, project)
-        if is_ladder_sheet(sheet, project)
+        if ctx.is_ladder
         else {}
     )
+    need_foreign = (not skip_pull) or (ctx.is_io and not ctx.is_gen_io)
     for wire in sheet.wires:
         key = _conductor_key(wire)
-        foreign = [
-            path
-            for path, prior_key in zip(prior, prior_keys)
-            if prior_key != key
-        ]
+        foreign = (
+            [path for path, prior_key in zip(prior, prior_keys) if prior_key != key]
+            if need_foreign
+            else []
+        )
         if wire.id in terminal_planned:
             pts = terminal_planned[wire.id]
         else:
-            pts = route_wire(sheet, catalog, wire, project=project)
+            pts = route_wire(
+                sheet,
+                catalog,
+                wire,
+                project=project,
+                check_terminal=False,
+                _ctx=ctx,
+            )
         manual = False
         if wire.points and len(pts) >= 2 and _orthogonal(pts):
             manual = True
         if (
-            is_io_sheet(sheet)
-            and not is_generated_io_sheet(sheet)
+            ctx.is_io
+            and not ctx.is_gen_io
             and not manual
             and foreign
             and _io_route_clashes(pts, foreign)
@@ -1205,7 +1347,6 @@ def _straight_routes(
                 # a grid search. A path that still sits on one is refused below.
                 corridors = _lane_corridors(foreign)
                 ax, ay, a_side, bx, by, b_side = wire_ends(sheet, catalog, wire, project)
-                wx, wy, ww, wh = working_rect(sheet)
                 repaired = route_orthogonal(
                     ax,
                     ay,
@@ -1214,7 +1355,7 @@ def _straight_routes(
                     by,
                     b_side,
                     symbols,
-                    bounds=(wx, wy + 4.0, wx + ww, wy + wh - 2.0),
+                    bounds=ctx.work_bounds,
                     lanes=corridors,
                     allow_astar=False,
                 )
@@ -1326,16 +1467,6 @@ def _conductor_key(wire: Wire) -> str:
     return net or str(wire.id)
 
 
-def _rects_overlap(
-    a: tuple[float, float, float, float],
-    b: tuple[float, float, float, float],
-    pad: float = 0.0,
-) -> bool:
-    return not (
-        a[2] + pad <= b[0] or b[2] + pad <= a[0] or a[3] + pad <= b[1] or b[3] + pad <= a[1]
-    )
-
-
 def _collapse_points(points: list[Point]) -> list[Point]:
     if not points:
         return points
@@ -1384,7 +1515,7 @@ def _detour_clear(
         (side - 0.15, min(y_out, y_back), side + 0.15, max(y_out, y_back)),
         (min(x, side) - 0.15, y_back - 0.15, max(x, side) + 0.15, y_back + 0.15),
     )
-    return not any(_rects_overlap(span, obs, 0.2) for span in spans for obs in obstacles)
+    return not any(boxes_overlap(span, obs, pad=0.2) for span in spans for obs in obstacles)
 
 
 def _fit_table_detour(

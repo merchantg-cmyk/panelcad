@@ -211,7 +211,6 @@ def _adjustable_range(props: dict) -> tuple[float, float] | None:
     return (float(rng[0]), float(rng[1]))
 
 
-RATING_SIZE = 2.2
 RATING_STEP = 3.1
 
 
@@ -231,9 +230,3 @@ def rating_caption_positions(
     y0 = float(component.y) + float(height) * step * 0.55
     x = float(component.x) + span * step + 2.2 * step
     return [(x, y0 + index * RATING_STEP * step, line) for index, line in enumerate(lines)]
-
-
-def caption_is_oem(pin: PinDef, component: Component | None = None) -> bool:
-    """True when the drawn terminal text is an OEM caption, not the internal id."""
-    cap = pin_caption(pin, component)
-    return bool(cap) and cap != pin.id

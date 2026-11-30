@@ -562,13 +562,16 @@ def draw_device(
             rx, ry, align, size = layout
             painter.text(rx, ry, shown, size, align=align)
     elif is_aux_library(component.library_id) or component.properties.get("tag_below"):
-        tag_layout = (
-            component.x + device.schematic_width * s * 0.5,
-            component.y + device.schematic_height * s + 3.2 * s,
-            "middle",
-            2.6,
-        )
-        painter.text(tag_layout[0], tag_layout[1], shown, tag_layout[3], align="middle")
+        if tag_at is not None and tag_at[1] < component.y + device.schematic_height * s * 0.5:
+            tag_layout = tag_at
+        else:
+            tag_layout = (
+                component.x + device.schematic_width * s * 0.5,
+                component.y + device.schematic_height * s + 3.2 * s,
+                "middle",
+                2.6,
+            )
+        painter.text(tag_layout[0], tag_layout[1], shown, tag_layout[3], align=tag_layout[2])
     else:
         tag_layout = tag_at if tag_at is not None else device_ref_layout(device, component, ref_align=ref_align)
         if tag_layout is not None:
@@ -609,17 +612,27 @@ def _draw_pin_leads(
 
     from panelcad.core.pin_ink import pin_lead
 
+    scale = s if s > 0 else 1.0
+    rotation = int(component.rotation or 0)
     mirror = bool(component.mirror)
+    ox, oy = component.x, component.y
+    stroke_set = False
     for pin in device.pins:
         if hidden and pin.id in hidden:
             continue
         end = pin_lead(device, component, pin)
         if end is None:
             continue
+        if not stroke_set:
+            painter.set_stroke("#111111", 0.35)
+            stroke_set = True
         px, py = component.pin_xy(pin)
-        lead = Primitive(type="line", x=float(px), y=float(py), x2=end[0], y2=end[1])
-        painter.set_stroke("#111111", 0.35)
-        draw_primitive(painter, lead, component.x, component.y, component.rotation, scale=s, mirror=mirror)
+        rx1, ry1 = rotate_point(float(px) * scale, float(py) * scale, rotation)
+        rx2, ry2 = rotate_point(float(end[0]) * scale, float(end[1]) * scale, rotation)
+        if mirror:
+            rx1 = -rx1
+            rx2 = -rx2
+        painter.line(ox + rx1, oy + ry1, ox + rx2, oy + ry2)
 
 
 def _draw_block_attributes(painter: Painter, device: Device, component: Component, scale: float) -> None:

@@ -14,7 +14,6 @@ from __future__ import annotations
 from typing import Any
 
 from panelcad.core.motor_sizing import (
-    HP_TO_KW,
     feeder_ampacity,
     fmt_amps,
     is_iec_standard,
@@ -620,7 +619,3 @@ def _num(value: Any) -> str:
     except (TypeError, ValueError):
         return str(value)
     return f"{number:.2f}".rstrip("0").rstrip(".")
-
-
-def hp_from_kw(kw: float) -> float:
-    return float(kw) / HP_TO_KW

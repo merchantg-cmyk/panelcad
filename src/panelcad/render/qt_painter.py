@@ -3,13 +3,102 @@ from __future__ import annotations
 from pathlib import Path
 
 from PySide6.QtCore import QPointF, QRectF, Qt
-from PySide6.QtGui import QColor, QFont, QFontDatabase, QFontMetricsF, QPainter, QPen
+from PySide6.QtGui import (
+    QBrush,
+    QColor,
+    QFont,
+    QFontDatabase,
+    QFontMetricsF,
+    QPainter,
+    QPainterPath,
+    QPen,
+    QPolygonF,
+)
 
 from panelcad.render.painter import Painter
 
 _FONT_FAMILY: str | None = None
 _FONTS_READY = False
 _GLYPH_PX = 72
+
+_FONT_CACHE: dict[tuple[str, bool], tuple[QFont, QFontMetricsF]] = {}
+_ADVANCE_CACHE: dict[tuple[str, bool, str], float] = {}
+_ADVANCE_CACHE_MAX = 4096
+
+_COLOR_CACHE: dict[str, QColor] = {}
+_PEN_CACHE: dict[tuple[str, float], QPen] = {}
+_STYLE_CACHE_MAX = 1024
+_NO_BRUSH: QBrush | None = None
+_UNSET = object()
+
+
+def _no_brush() -> QBrush:
+    global _NO_BRUSH
+    if _NO_BRUSH is None:
+        _NO_BRUSH = QBrush(Qt.BrushStyle.NoBrush)
+    return _NO_BRUSH
+
+
+def _cached_color(color: str) -> QColor:
+    key = str(color)
+    cached = _COLOR_CACHE.get(key)
+    if cached is not None:
+        return cached
+    if len(_COLOR_CACHE) >= _STYLE_CACHE_MAX:
+        _COLOR_CACHE.clear()
+    qc = QColor(key)
+    _COLOR_CACHE[key] = qc
+    return qc
+
+
+def _cached_pen(color: str, width: float) -> QPen:
+    key = (str(color), float(width))
+    cached = _PEN_CACHE.get(key)
+    if cached is not None:
+        return cached
+    if len(_PEN_CACHE) >= _STYLE_CACHE_MAX:
+        _PEN_CACHE.clear()
+    pen = QPen(_cached_color(key[0]), key[1])
+    pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+    pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+    _PEN_CACHE[key] = pen
+    return pen
+
+
+def _make_font(family: str, bold: bool) -> QFont:
+    font = QFont(family)
+    font.setPixelSize(_GLYPH_PX)
+    if bold:
+        font.setBold(True)
+        font.setWeight(QFont.Weight.Bold)
+    font.setHintingPreference(QFont.PreferNoHinting)
+    font.setStyleStrategy(QFont.PreferAntialias)
+    return font
+
+
+def _gui_font_metrics(family: str, bold: bool) -> tuple[QFont, QFontMetricsF]:
+    key = (family, bool(bold))
+    cached = _FONT_CACHE.get(key)
+    if cached is not None:
+        return cached
+    if len(_FONT_CACHE) >= 64:
+        _FONT_CACHE.clear()
+    font = _make_font(family, bold)
+    fm = QFontMetricsF(font)
+    _FONT_CACHE[key] = (font, fm)
+    return font, fm
+
+
+def _gui_advance_px(family: str, bold: bool, text: str, fm: QFontMetricsF) -> float:
+    key = (family, bool(bold), text)
+    cached = _ADVANCE_CACHE.get(key)
+    if cached is not None:
+        return cached
+    adv = float(fm.horizontalAdvance(text))
+    if len(_ADVANCE_CACHE) >= _ADVANCE_CACHE_MAX:
+        _ADVANCE_CACHE.clear()
+    _ADVANCE_CACHE[key] = adv
+    return adv
 
 
 def draw_world_text(
@@ -32,16 +121,15 @@ def draw_world_text(
     if not text:
         return
     size_mm = max(0.9, float(size_mm))
-    font = QFont(_font_family())
-    font.setPixelSize(_GLYPH_PX)
-    if bold:
-        font.setBold(True)
-        font.setWeight(QFont.Weight.Bold)
-    font.setHintingPreference(QFont.PreferNoHinting)
-    font.setStyleStrategy(QFont.PreferAntialias)
-    fm = QFontMetricsF(font)
+    family = _font_family()
     scale = size_mm / float(_GLYPH_PX)
-    advance = fm.horizontalAdvance(text) * scale
+    if _on_gui_thread():
+        font, fm = _gui_font_metrics(family, bold)
+        advance = _gui_advance_px(family, bold, text, fm) * scale
+    else:
+        font = _make_font(family, bold)
+        fm = QFontMetricsF(font)
+        advance = float(fm.horizontalAdvance(text)) * scale
     local_x = 0.0
     if align == "middle":
         local_x = -advance / 2.0
@@ -51,8 +139,8 @@ def draw_world_text(
 
     ink = color or active_screen_ink() or "#111111"
     painter.save()
-    painter.setPen(QColor(ink))
-    painter.setBrush(QColor(0, 0, 0, 0))
+    painter.setPen(_cached_color(ink))
+    painter.setBrush(_no_brush())
     painter.setFont(font)
     painter.translate(x, y)
     if rotate:
@@ -91,15 +179,10 @@ def text_advance_mm(text: str, size_mm: float, *, bold: bool = False) -> float:
         from panelcad.core.ink import TEXT_ADVANCE
 
         return float(len(text)) * size_mm * (TEXT_ADVANCE * (1.06 if bold else 1.0))
-    font = QFont(_font_family())
-    font.setPixelSize(_GLYPH_PX)
-    if bold:
-        font.setBold(True)
-        font.setWeight(QFont.Weight.Bold)
-    font.setHintingPreference(QFont.PreferNoHinting)
-    font.setStyleStrategy(QFont.PreferAntialias)
-    advance = QFontMetricsF(font).horizontalAdvance(text)
-    return float(advance) * (size_mm / float(_GLYPH_PX))
+    family = _font_family()
+    _font, fm = _gui_font_metrics(family, bold)
+    advance = _gui_advance_px(family, bold, text, fm)
+    return advance * (size_mm / float(_GLYPH_PX))
 
 
 def _add_font(path: Path) -> str | None:
@@ -114,10 +197,12 @@ def _add_font(path: Path) -> str | None:
 
 def _font_family() -> str:
     """Load a real TTF. Named families like 'Segoe UI' tofu under offscreen/PDF."""
+    global _FONT_FAMILY, _FONTS_READY
+    if _FONTS_READY and _FONT_FAMILY:
+        return _FONT_FAMILY
     from panelcad.qt_app import ensure_qt_app
 
     ensure_qt_app()
-    global _FONT_FAMILY, _FONTS_READY
     if _FONTS_READY and _FONT_FAMILY:
         return _FONT_FAMILY
     regulars = [
@@ -170,35 +255,36 @@ class QtPainter(Painter):
     def __init__(self, qp: QPainter, *, print_paper: bool = False) -> None:
         self.qp = qp
         self._print_paper = print_paper
-        self._stroke = QColor("#111111")
-        self._sw = 0.35
-        self._fill: QColor | None = None
+        self._stroke_key: tuple[str, float] = ("#111111", 0.35)
+        self._fill_target: str | None = None
+        self._pen_key: tuple[str, float] | None = None
+        self._fill_key: object = _UNSET
 
     def set_stroke(self, color: str, width: float) -> None:
         if not self._print_paper:
             color = _screen_or_adapt(color)
-        self._stroke = QColor(color)
-        self._sw = width
+        self._stroke_key = (str(color), float(width))
 
     def set_fill(self, color: str | None) -> None:
         if color and self._print_paper:
             color = _PRINT_FILL.get(color.lower(), color)
         elif color:
             color = _screen_or_adapt(color)
-        self._fill = QColor(color) if color else None
+        self._fill_target = str(color) if color else None
 
     def _pen(self) -> QPen:
-        pen = QPen(self._stroke, self._sw)
-        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
-        pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
-        return pen
+        return _cached_pen(self._stroke_key[0], self._stroke_key[1])
 
     def _apply(self) -> None:
-        self.qp.setPen(self._pen())
-        if self._fill is None:
-            self.qp.setBrush(QColor(0, 0, 0, 0))
-        else:
-            self.qp.setBrush(self._fill)
+        if self._pen_key != self._stroke_key:
+            self.qp.setPen(_cached_pen(self._stroke_key[0], self._stroke_key[1]))
+            self._pen_key = self._stroke_key
+        if self._fill_key is _UNSET or self._fill_key != self._fill_target:
+            if self._fill_target is None:
+                self.qp.setBrush(_no_brush())
+            else:
+                self.qp.setBrush(_cached_color(self._fill_target))
+            self._fill_key = self._fill_target
 
     def rect(self, x: float, y: float, w: float, h: float) -> None:
         self._apply()
@@ -221,8 +307,6 @@ class QtPainter(Painter):
 
         if radius <= 0 or abs(sweep_deg) < 1e-9:
             return
-        from PySide6.QtGui import QPainterPath
-
         self._apply()
         rect = QRectF(cx - radius, cy - radius, radius * 2.0, radius * 2.0)
         path = QPainterPath()
@@ -234,16 +318,11 @@ class QtPainter(Painter):
         if len(points) < 2:
             return
         self._apply()
-        from PySide6.QtGui import QPolygonF
-
-        poly = QPolygonF([QPointF(x, y) for x, y in points])
-        self.qp.drawPolyline(poly)
+        self.qp.drawPolyline(QPolygonF([QPointF(x, y) for x, y in points]))
 
     def polygon(self, points: list[tuple[float, float]]) -> None:
         if len(points) < 3:
             return
-        from PySide6.QtGui import QPolygonF
-
         self._apply()
         self.qp.drawPolygon(QPolygonF([QPointF(x, y) for x, y in points]))
 
@@ -270,6 +349,8 @@ class QtPainter(Painter):
             renderer = QSvgRenderer(path)
             if renderer.isValid():
                 renderer.render(self.qp, target)
+                self._pen_key = None
+                self._fill_key = _UNSET
             return
         from panelcad.render.images import cached_qimage
 

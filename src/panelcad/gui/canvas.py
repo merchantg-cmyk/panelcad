@@ -50,16 +50,13 @@ from panelcad.gui.canvas_items import (
     FindingMarker,
     LIBRARY_MIME as LIBRARY_MIME,
     LogoSlotItem,
-    MARKER_STANDOFF as MARKER_STANDOFF,
     PANEL_SNAP,
-    PIN_DRAW_R as PIN_DRAW_R,
     PanelWiringOverlayItem,
     PhaseCalloutItem,
     PhaseLeadItem,
     PinItem,
     RailItem,
     RailJunctionItem,
-    ResizeHandle as ResizeHandle,
     RevisionCloudItem,
     SNAP,
     SheetChromeItem,
@@ -67,9 +64,6 @@ from panelcad.gui.canvas_items import (
     TraceHalo,
     TraceWireMark,
     TrayItem,
-    WIRE_HANDLE_HIT_MAX_MM as WIRE_HANDLE_HIT_MAX_MM,
-    WIRE_HANDLE_HIT_MM as WIRE_HANDLE_HIT_MM,
-    WIRE_HANDLE_HIT_PX as WIRE_HANDLE_HIT_PX,
     WIRE_HIT_MM as WIRE_HIT_MM,
     WIRE_HIT_PX as WIRE_HIT_PX,
     WireByWireSheetItem,
@@ -85,7 +79,6 @@ from panelcad.gui.canvas_items import (
     _problems_tab_current,
     _qc,
     _register_schematic_view_cls,
-    _screen_hex as _screen_hex,
     _wire_screen_pen,
     device_drawn_scene_bounds,
     finding_content_rect as finding_content_rect,
@@ -117,7 +110,6 @@ def _qt_item_alive(item: object | None) -> bool:
 
 class SchematicView(QGraphicsView):
     status = Signal(str)
-    pin_clicked = Signal(str)
     selection_changed = Signal()
     logo_clicked = Signal()
     project_changed = Signal()
@@ -3321,10 +3313,6 @@ class SchematicView(QGraphicsView):
     def zip_tie_mode(self) -> bool:
         return self.mode == "zip_tie"
 
-    @property
-    def _zip_tie_mode(self) -> bool:
-        return self.mode == "zip_tie"
-
     def set_zip_tie_mode(self, enabled: bool = True) -> None:
         if not enabled:
             self._cancel_zip_tie_drag()
@@ -3800,7 +3788,5 @@ def _ignore_mouse(item: QGraphicsItem) -> None:
     if isinstance(item, (QGraphicsLineItem, QGraphicsRectItem)):
         item.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsMovable, False)
 
-
-LayoutView = SchematicView
 
 _register_schematic_view_cls(SchematicView)

@@ -267,9 +267,6 @@ class RecordedJSONBackend:
         return {"confidence": 0.0, "reason": f"unknown task {task}", "model": self.model}
 
 
-FakeConversionAIBackend = RecordedJSONBackend
-
-
 class ConfiguredConversionAIBackend:
     """Lazy adapter to ``panelcad.ai.config`` (OpenAI-compatible / xAI / Ollama),
     falling back to deterministic offline heuristics when no live endpoint is enabled.
@@ -971,9 +968,11 @@ def suggest_symbol_counterpart(
         except KeyError:
             pass
 
+    from collections.abc import Mapping
+
     target_candidates: list[dict[str, Any]] = []
     devices_iter = getattr(catalog, "devices", {})
-    if isinstance(devices_iter, dict):
+    if isinstance(devices_iter, Mapping):
         dev_values = list(devices_iter.values())
     else:
         dev_values = list(devices_iter)

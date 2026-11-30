@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 import re
+import weakref
 from pathlib import Path
 from typing import Any, NamedTuple
 
@@ -292,13 +293,6 @@ def release_mupdf_store() -> None:
         shrink(100)
     except Exception:  # noqa: BLE001 — a cache clear must not fail the import
         return
-
-
-def tokens_from_dxf(path: Path | str) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    """Text from the first layout that has anything on it."""
-
-    page = dxf_pages(path)[0]
-    return list(page["tokens"]), dict(page["meta"])
 
 
 def dxf_pages(path: Path | str) -> list[dict[str, Any]]:
@@ -670,6 +664,40 @@ _CONTACT_CATEGORIES = (
 )
 
 
+_PREFIX_CONTACTS_CACHE: dict[int, tuple[weakref.ref[Any], Any, dict[str, bool]]] = {}
+_PREFIX_CONTACTS_CACHE_MAX = 64
+
+
+def _devices_cache_stamp(devices: Any) -> Any:
+    if devices is None:
+        return None
+    version = getattr(devices, "_version", None)
+    if version is not None:
+        return ("v", version, len(devices))
+    try:
+        return ("i", tuple((k, id(v)) for k, v in devices.items()))
+    except Exception:  # noqa: BLE001
+        return ("n", len(devices))
+
+
+def _build_prefix_contacts_map(catalog: Any) -> dict[str, bool]:
+    prefix_map: dict[str, bool] = {}
+    for device in catalog.devices.values():
+        dev_prefix = str(getattr(device, "ref_prefix", "") or "").upper()
+        if not dev_prefix:
+            continue
+        if prefix_map.get(dev_prefix):
+            continue
+        category = str(getattr(device, "category", "") or "").lower()
+        library = str(getattr(device, "library_id", "") or "").lower()
+        owns = category.startswith(_CONTACT_CATEGORIES) or "aux" in library or "ol_contact" in library
+        if owns:
+            prefix_map[dev_prefix] = True
+        else:
+            prefix_map.setdefault(dev_prefix, False)
+    return prefix_map
+
+
 def _prefix_owns_contacts(prefix: str, catalog: Any) -> bool | None:
     """Whether this tag family has aux or overload contacts in the catalog.
 
@@ -678,18 +706,27 @@ def _prefix_owns_contacts(prefix: str, catalog: Any) -> bool | None:
     when the catalog has no device with that prefix.
     """
 
-    seen = False
-    for device in catalog.devices.values():
-        if str(getattr(device, "ref_prefix", "") or "").upper() != prefix:
-            continue
-        seen = True
-        category = str(getattr(device, "category", "") or "").lower()
-        library = str(getattr(device, "library_id", "") or "").lower()
-        if category.startswith(_CONTACT_CATEGORIES) or "aux" in library or "ol_contact" in library:
-            return True
-    if not seen:
-        return None
-    return False
+    cat_id = id(catalog)
+    devices = getattr(catalog, "devices", None)
+    stamp = _devices_cache_stamp(devices)
+    entry = _PREFIX_CONTACTS_CACHE.get(cat_id)
+    if entry is not None:
+        ref, cached_stamp, prefix_map = entry
+        if ref() is catalog and cached_stamp == stamp:
+            return prefix_map.get(prefix)
+    prefix_map = _build_prefix_contacts_map(catalog)
+    try:
+        ref = weakref.ref(catalog)
+    except TypeError:
+        return prefix_map.get(prefix)
+    if len(_PREFIX_CONTACTS_CACHE) >= _PREFIX_CONTACTS_CACHE_MAX:
+        dead = [key for key, (old_ref, _, _) in _PREFIX_CONTACTS_CACHE.items() if old_ref() is None]
+        for key in dead:
+            _PREFIX_CONTACTS_CACHE.pop(key, None)
+        while len(_PREFIX_CONTACTS_CACHE) >= _PREFIX_CONTACTS_CACHE_MAX:
+            _PREFIX_CONTACTS_CACHE.pop(next(iter(_PREFIX_CONTACTS_CACHE)))
+    _PREFIX_CONTACTS_CACHE[cat_id] = (ref, stamp, prefix_map)
+    return prefix_map.get(prefix)
 
 
 def sheet_tag_names(tokens: list[dict[str, Any]] | None) -> set[str]:
@@ -912,33 +949,6 @@ def in_sheet_border(
     return False
 
 
-def _median_height(tokens: list[dict[str, Any]]) -> float:
-    heights = sorted(float(tok.get("h") or 0) for tok in tokens)
-    if not heights:
-        return 0.0
-    return heights[len(heights) // 2]
-
-
-def _height_clusters(tokens: list[dict[str, Any]], ratio: float = 1.10) -> list[list[dict[str, Any]]]:
-    """Group tag text whose heights are the same point size.
-
-    ``ratio`` is how much taller the next token can be and still share the
-    cluster. 10% keeps 7 pt and 9 pt apart and keeps a contact drawn a hair
-    smaller than its coil with the coil.
-    """
-
-    ordered = sorted(tokens, key=lambda tok: float(tok.get("h") or 0))
-    clusters: list[list[dict[str, Any]]] = [[ordered[0]]]
-    for tok in ordered[1:]:
-        floor = float(clusters[-1][0].get("h") or 0)
-        height = float(tok.get("h") or 0)
-        if floor > 0 and height <= floor * ratio:
-            clusters[-1].append(tok)
-        else:
-            clusters.append([tok])
-    return clusters
-
-
 def _best_drawing(text: str) -> str:
     """Longest drawing number in ``text`` that actually contains a digit."""
 
@@ -1049,7 +1059,7 @@ def label_tokens(
     working = []
     for tok in tokens:
         if _in_working(tok, width_mm, height_mm, insets) or _margin_device_token(
-            tok, width_mm, height_mm, insets
+            tok, width_mm, height_mm, insets, catalog=catalog
         ):
             working.append(dict(tok))
             continue
@@ -1676,14 +1686,6 @@ def _score_meets(score: float | None, floor: float) -> bool:
     if score is None:
         return True
     return score >= floor
-
-
-def _baseline_pitch(words: list[SheetGlyph]) -> float:
-    heights = [word.height for word in words if word.height > 0]
-    line = (sum(heights) / len(heights)) * 0.6 if heights else 1.0
-    if line < 0.4:
-        line = 0.4
-    return line
 
 
 def _glyph_lines(words: list[SheetGlyph]) -> list[list[SheetGlyph]]:
@@ -3145,11 +3147,13 @@ def _margin_device_token(
     width_mm: float,
     height_mm: float,
     insets: tuple[float, float, float, float] | None = None,
+    *,
+    catalog: Any = None,
 ) -> bool:
     """A real device tag in the zone band. Not a column letter and not the title strip."""
 
     text = str(tok.get("text") or "")
-    if not is_device_tag(text) or _grid_junk_tag(tok, width_mm, height_mm, insets):
+    if not is_device_tag(text, catalog) or _grid_junk_tag(tok, width_mm, height_mm, insets):
         return False
     try:
         x = float(tok["x"])

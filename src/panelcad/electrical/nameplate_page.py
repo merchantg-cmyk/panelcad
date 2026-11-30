@@ -8,7 +8,6 @@ on TEXT so a through-cut does not follow them.
 from __future__ import annotations
 
 import math
-import os
 from pathlib import Path
 
 import ezdxf
@@ -137,34 +136,6 @@ def write_nameplate_png(path: Path | str, plate: Nameplate, *, scale: float = 8.
     try:
         painter.scale(scale, scale)
         paint_marks(QtPainter(painter, print_paper=True), plate.marks, plate.width_mm, plate.height_mm)
-    finally:
-        if painter.isActive():
-            painter.end()
-    image.save(str(dest))
-    return dest
-
-
-def write_caution_png(path: Path | str, plate: Nameplate, *, scale: float = 8.0) -> Path | None:
-    if not plate.caution_marks or not plate.caution_size_mm:
-        return None
-    from PySide6.QtGui import QColor, QImage, QPainter
-
-    from panelcad.render.qt_painter import QtPainter
-
-    _ensure_app()
-    width, height = plate.caution_size_mm
-    dest = Path(path)
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    image = QImage(
-        max(1, math.ceil(width * scale)),
-        max(1, math.ceil(height * scale)),
-        QImage.Format.Format_RGB32,
-    )
-    image.fill(QColor("#ffffff"))
-    painter = QPainter(image)
-    try:
-        painter.scale(scale, scale)
-        paint_marks(QtPainter(painter, print_paper=True), plate.caution_marks, width, height)
     finally:
         if painter.isActive():
             painter.end()

@@ -92,7 +92,7 @@ def read_print(image: np.ndarray) -> list[OcrSpan] | None:
     global _LAST_ERROR
     from panelcad.ocr.weights import weights_ready
 
-    if image.size == 0 or not available() or not weights_ready():
+    if image.size == 0 or not weights_ready() or not available():
         return None
     height, width = image.shape[:2]
     # A D-size panel stays near 2560. A tabloid reads at 2000, and a fax or
@@ -130,7 +130,7 @@ def read_crop(image: np.ndarray) -> list[OcrSpan] | None:
 
     from panelcad.ocr.weights import weights_ready
 
-    if image.size == 0 or not available() or not weights_ready():
+    if image.size == 0 or not weights_ready() or not available():
         return None
     short = min(int(image.shape[0]), int(image.shape[1]))
     if short < 3:

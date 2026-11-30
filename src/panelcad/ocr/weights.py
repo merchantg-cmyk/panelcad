@@ -46,6 +46,22 @@ def _complete(root: Path) -> bool:
     return True
 
 
+_DEFAULT_ROOT_CACHE: tuple[str, Path | None] | None = None
+
+
+def _default_models_root() -> Path | None:
+    global _DEFAULT_ROOT_CACHE
+    raw = str(__file__)
+    cached = _DEFAULT_ROOT_CACHE
+    if cached is not None and cached[0] == raw:
+        return cached[1]
+    here = Path(raw).resolve()
+    # src/panelcad/ocr/weights.py -> checkout or %USERPROFILE%\\PanelCAD
+    root = here.parents[3] / "resources" / "ocr" / "electrical" / "models" if len(here.parents) > 3 else None
+    _DEFAULT_ROOT_CACHE = (raw, root)
+    return root
+
+
 def candidate_roots() -> list[Path]:
     """Override first. Otherwise the models shipped next to this install.
 
@@ -56,11 +72,8 @@ def candidate_roots() -> list[Path]:
     override = os.environ.get("PANELCAD_OCR_MODELS", "").strip()
     if override:
         return [Path(override)]
-    here = Path(__file__).resolve()
-    # src/panelcad/ocr/weights.py -> checkout or %USERPROFILE%\\PanelCAD
-    if len(here.parents) > 3:
-        return [here.parents[3] / "resources" / "ocr" / "electrical" / "models"]
-    return []
+    root = _default_models_root()
+    return [root] if root is not None else []
 
 
 def model_root() -> Path | None:
