@@ -175,3 +175,142 @@ def test_align_phase_pins_x_eliminates_phase_doglegs_without_rescaling():
     for w in sheet.wires:
         pts = routes[w.id]
         assert max(p.x for p in pts) - min(p.x for p in pts) <= 1e-3, (w.id, pts)
+
+
+def test_inline_contact_rung_alignment_and_return_rail_on_synthetic_multi_load():
+    """Closely-spaced E-Stop/STOP/START contacts align on one rung and loads return on right 0V rail."""
+
+    from panelcad.core.net_rails import plan_net_rails
+    from panelcad.render.sheet import pin_world, resolve_pin
+
+    session = Session.create("Multi-Load Return Rail Synth")
+    sheet = session.sheet()
+    session.place("iec.power.psu_24v_5a", ref="G1", x=280, y=150)
+    session.place("iec.operators.estop", ref="S0", x=40, y=150)
+    session.place("iec.operators.pb_nc", ref="S2", x=90, y=40)
+    session.place("iec.operators.pb_no", ref="S1", x=90, y=140)
+    session.place("iec.plc.compact_16dio", ref="A1", x=180, y=90)
+    session.place("iec.operators.pilot_light", ref="H1", x=330, y=40)
+    session.place("iec.relays.k_4co_24vdc", ref="K1", x=330, y=140)
+
+    session.wire("G1.plus", "S0.11", net="24V")
+    session.wire("S0.12", "S2.11", net="ES")
+    session.wire("S2.12", "A1.I0_0", net="STOP")
+    session.wire("S1.14", "A1.I0_1", net="START")
+    session.wire("G1.minus", "A1.M", net="0V")
+    session.wire("A1.Q0_0", "H1.X1", net="RUN_LT")
+    session.wire("H1.X2", "G1.minus", net="0V")
+    session.wire("A1.Q0_1", "K1.A1", net="RUN_COIL")
+    session.wire("K1.A2", "G1.minus", net="0V")
+
+    before_wires = _wire_signature(sheet)
+    arrange_signal_flow(sheet, session.catalog)
+    assert _wire_signature(sheet) == before_wires
+
+    # S0 -> S2 -> S1 -> A1 -> loads all ordered left-to-right; all 3 contacts on one horizontal rung.
+    s0, s2, s1, a1, h1, k1 = (sheet.component(cid) for cid in ("S0", "S2", "S1", "A1", "H1", "K1"))
+    assert s0.x < s2.x < s1.x < a1.x < min(h1.x, k1.x)
+
+    def _py(cid: str, pid: str) -> float:
+        comp = sheet.component(cid)
+        dev = session.catalog.get(comp.library_id)
+        return pin_world(comp, resolve_pin(dev, comp, pid))[1]
+
+    y_s0 = _py("S0", "12")
+    y_s2 = _py("S2", "12")
+    y_s1 = _py("S1", "14")
+    y_i1 = _py("A1", "I0_1")
+    assert abs(y_s0 - y_s2) <= 0.1
+    assert abs(y_s2 - y_s1) <= 0.1
+    assert abs(y_s1 - y_i1) <= 0.1
+
+    clear_route_cache()
+    plan = plan_net_rails(sheet, session.catalog, session.project)
+    assert plan.draw_rails is True
+    assert plan.supply is not None and plan.ret is not None
+    assert plan.ret.x > max(h1.x, k1.x)
+
+    routes = route_sheet_wires(sheet, session.catalog, project=session.project)
+    # Neither load return wraps back left below the PLC/contacts to reach G1.minus.
+    for wid in ("w7", "w9"):
+        pts = routes[wid]
+        assert any(abs(p.x - plan.ret.x) <= 0.2 for p in pts), (wid, pts)
+        # No horizontal bottom return segment runs leftward under A1.
+        for pa, pb in zip(pts, pts[1:]):
+            if abs(pa.y - pb.y) <= 0.1 and pb.x < pa.x - 10.0:
+                assert pa.y < a1.y, (wid, pa, pb, a1.y)
+
+    q = sheet_quality(sheet, session.catalog, session.project)
+    assert q["overlaps"] == 0 and q["through"] == 0, q
+    assert _label_covered(session.project, session.catalog) == []
+    assert _on_title_block(session.project, session.catalog) == []
+    assert arrange_signal_flow(sheet, session.catalog) == 0
+
+
+def test_dol_starter_control_inline_rung_and_return_rails():
+    """dol_starter control aligns S0/S2/S1/A1/H1 on one rung with right 0V rail; io hits 0 crossings."""
+
+    from panelcad.core.net_rails import plan_net_rails
+    from panelcad.render.io_ladder import io_bus_xs
+    from panelcad.render.sheet import pin_world, resolve_pin
+
+    dol_path = Path(__file__).resolve().parents[1] / "examples" / "dol_starter.pcad.yaml"
+    session = Session.open(dol_path)
+    control = session.project.sheet("control")
+
+    # Unwired devices/pins must stay untouched.
+    ctrl_ends = {end for w in control.wires for end in (w.frm, w.to)}
+    assert not any(str(e).startswith("H2.") for e in ctrl_ends)
+    assert "S1.13" not in ctrl_ends
+
+    def _py(sheet, cid: str, pid: str) -> float:
+        comp = sheet.component(cid)
+        dev = session.catalog.get(comp.library_id)
+        return pin_world(comp, resolve_pin(dev, comp, pid))[1]
+
+    # S0, S2 (STOP), S1 (START), A1.I0_1, A1.Q0_1, H1.X1, H1.X2 sit on one horizontal rung.
+    rung_ys = [
+        _py(control, "S0", "11"),
+        _py(control, "S2", "11"),
+        _py(control, "S1", "14"),
+        _py(control, "A1", "I0_1"),
+        _py(control, "A1", "Q0_1"),
+        _py(control, "H1", "X1"),
+        _py(control, "H1", "X2"),
+    ]
+    assert max(rung_ys) - min(rung_ys) <= 0.1, rung_ys
+    assert (
+        control.component("S0").x
+        < control.component("S2").x
+        < control.component("S1").x
+        < control.component("A1").x
+        < control.component("H1").x
+    )
+
+    clear_route_cache()
+    plan = plan_net_rails(control, session.catalog, session.project)
+    assert plan.draw_rails is True
+    assert plan.supply is not None and plan.ret is not None
+    routes = route_sheet_wires(control, session.catalog, project=session.project)
+    w16 = routes["w16"]
+    h1_y = _py(control, "H1", "X2")
+    # H1 return exits straight right onto the right 0V rail and rises — never wraps below H1.
+    assert w16[1].x > w16[0].x and abs(w16[1].x - plan.ret.x) <= 0.1, w16
+    assert max(p.y for p in w16) <= h1_y + 0.1, w16
+
+    # I/O sheet: 0 crossings, all 0V load returns land on right 0V bus, S4 fed from left 24V bus.
+    io_sheet = session.project.sheet("io")
+    supply_x, zero_x = io_bus_xs()
+    io_routes = route_sheet_wires(io_sheet, session.catalog, project=session.project)
+    io_q = sheet_quality(io_sheet, session.catalog, session.project)
+    assert io_q["crossings"] == 0, io_q
+    assert io_q["overlaps"] == 0 and io_q["through"] == 0, io_q
+    assert any(abs(p.x - supply_x) <= 0.1 for p in io_routes["w28"]), io_routes["w28"]
+    for wid in ("w21", "w26", "w31"):
+        pts = io_routes[wid]
+        assert any(abs(p.x - zero_x) <= 0.1 for p in pts), (wid, pts)
+        # Never wraps back left below A2 to reach A2.M.
+        a2 = io_sheet.component("A2")
+        for pa, pb in zip(pts, pts[1:]):
+            if abs(pa.y - pb.y) <= 0.1 and pb.x < pa.x - 10.0:
+                assert pa.y < a2.y, (wid, pa, pb, a2.y)

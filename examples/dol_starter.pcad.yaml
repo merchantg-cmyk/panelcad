@@ -119,42 +119,42 @@ sheets:
   - id: G1
     library_id: iec.power.psu_24v_5a
     x: 27.5
-    y: 81.0
+    y: 24.5
     rotation: 0
     mirror: false
     properties: {}
   - id: S0
     library_id: iec.operators.estop
-    x: 92.5
-    y: 71.0
+    x: 97.5
+    y: 91.5
     rotation: 0
     mirror: false
     properties: {}
   - id: S2
     library_id: iec.operators.pb_nc
-    x: 135.0
-    y: 73.0
+    x: 145.0
+    y: 93.5
     rotation: 0
     mirror: false
     properties: {}
   - id: S1
     library_id: iec.operators.pb_no
-    x: 135.0
-    y: 120.0
+    x: 190.0
+    y: 93.5
     rotation: 0
     mirror: false
     properties: {}
   - id: H1
     library_id: iec.operators.pilot_light
-    x: 280.0
-    y: 93.0
+    x: 352.5
+    y: 105.5
     rotation: 0
     mirror: false
     properties: {}
   - id: A1
     library_id: iec.plc.compact_16dio
-    x: 175.0
-    y: 65.0
+    x: 242.5
+    y: 77.5
     rotation: 0
     mirror: false
     properties:
@@ -162,8 +162,8 @@ sheets:
       address: 192.168.1.10
   - id: P1
     library_id: iec.hmi.panel_7in
-    x: 320.0
-    y: 110.0
+    x: 267.5
+    y: 175.0
     rotation: 0
     mirror: false
     properties:
@@ -171,8 +171,8 @@ sheets:
       address: 192.168.1.11
   - id: H2
     library_id: iec.operators.pilot_light
-    x: 320.0
-    y: 65.0
+    x: 352.5
+    y: 175.0
     rotation: 0
     mirror: false
     properties: {}
@@ -257,7 +257,7 @@ sheets:
   - id: H3
     library_id: iec.operators.pilot_light
     x: 202.5
-    y: 127.5
+    y: 133.0
     rotation: 0
     mirror: false
     properties: {}

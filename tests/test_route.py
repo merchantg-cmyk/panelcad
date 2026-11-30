@@ -569,3 +569,53 @@ def test_dol_starter_cleaned_sheets_have_direct_grid_routes():
     # Global label & title-block cleanliness across entire project.
     assert _label_covered(session.project, session.catalog) == []
     assert _on_title_block(session.project, session.catalog) == []
+
+
+def test_net_rails_no_bottom_wrap_and_clamped_supply_on_sample_catalog():
+    """Cleaned sample_catalog control routes H1 return to right 0V rail and clamps 24V rail above 0V."""
+
+    from pathlib import Path
+
+    from panelcad.core.checks import _label_covered, _on_title_block
+    from panelcad.core.net_rails import plan_net_rails
+    from panelcad.core.sheet_quality import sheet_quality
+    from panelcad.render.wiring import clear_route_cache, route_sheet_wires
+
+    session = Session.open(Path(__file__).resolve().parents[1] / "examples" / "sample_catalog.pcad.yaml")
+    session.cleanup(sheet_id="control")
+    control = session.project.sheet("control")
+
+    clear_route_cache()
+    plan = plan_net_rails(control, session.catalog, session.project)
+    assert plan.draw_rails is True
+    assert plan.supply is not None and plan.ret is not None
+
+    routes = route_sheet_wires(control, session.catalog, project=session.project)
+    # Supply vertical rail stops cleanly above horizontal 0V entry w8 (no visual rail tail crossing w8).
+    w8 = routes["w8"]
+    w8_h_ys = [a.y for a, b in zip(w8, w8[1:]) if abs(a.y - b.y) <= 0.1 and min(a.x, b.x) < plan.supply.x < max(a.x, b.x)]
+    assert w8_h_ys and plan.supply.y_bot < min(w8_h_ys) - 1.0, (plan.supply, w8)
+
+    # H1 return exits right onto right 0V rail and climbs up (no bottom wrap).
+    w10 = routes["w10"]
+    assert w10[1].x > w10[0].x and abs(w10[1].x - plan.ret.x) <= 0.1, w10
+    assert max(p.y for p in w10) <= w10[0].y + 0.1, w10
+
+    q = sheet_quality(control, session.catalog, session.project)
+    assert q["crossings"] <= 1 and q["overlaps"] == 0 and q["through"] == 0, q
+    assert _label_covered(session.project, session.catalog) == []
+    assert _on_title_block(session.project, session.catalog) == []
+
+
+def test_net_rail_rendering_emits_headers_in_svg():
+    """SVG rendering emits painted 24V/0V net rail headers on cleaned signal-flow sheets."""
+
+    from pathlib import Path
+
+    from panelcad.render.svg import sheet_to_svg
+
+    session = Session.open(Path(__file__).resolve().parents[1] / "examples" / "dol_starter.pcad.yaml")
+    control = session.project.sheet("control")
+    svg = sheet_to_svg(control, session.catalog, project=session.project, sheet_index=1)
+    assert ">24V<" in svg and ">0V<" in svg
+    assert "#c0392b" in svg and "#2c3e50" in svg
