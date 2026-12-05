@@ -398,6 +398,64 @@ def test_pilot_fed_beside_a_taller_output_keeps_a_direct_rung():
     assert _label_covered(session.project, session.catalog) == []
 
 
+def test_print_and_pdf_leave_device_positions_unchanged(tmp_path: Path):
+    """File > Print and Export PDF seat a copy. The open drawing stays put."""
+
+    from PySide6.QtGui import QPageLayout, QPageSize
+    from PySide6.QtPrintSupport import QPrinter
+    from PySide6.QtWidgets import QApplication
+
+    from panelcad.core.signal_layout import seated_project
+    from panelcad.render.page import paint_project_on_device
+
+    if QApplication.instance() is None:
+        QApplication([])
+
+    dol_path = Path(__file__).resolve().parents[1] / "examples" / "dol_starter.pcad.yaml"
+    session = Session.open(dol_path)
+    io_sheet = session.project.sheet("io")
+    # Off the rung, so seating would move it if print wrote the live session.
+    io_sheet.component("H3").x = 40.0
+    io_sheet.component("H3").y = 170.0
+    wires = _wire_signature(io_sheet)
+    positions = [
+        (sheet.id, comp.id, comp.x, comp.y)
+        for sheet in session.project.sheets
+        for comp in sheet.components
+    ]
+
+    printed = seated_project(session.project, session.catalog)
+    assert printed.sheet("io").component("H3").y != 170.0
+    run = next(wire for wire in printed.sheet("io").wires if wire.net == "RUN_LT")
+    ax, ay, _a_side, bx, by, _b_side = wire_ends(printed.sheet("io"), session.catalog, run, printed)
+    assert abs(ay - by) <= 0.2
+    # The rung is long enough for a short net mark between the pin dots.
+    assert abs(bx - ax) >= 16.0
+    printer = QPrinter(QPrinter.PrinterMode.HighResolution)
+    printer.setOutputFormat(QPrinter.OutputFormat.PdfFormat)
+    printer.setOutputFileName(str(tmp_path / "print.pdf"))
+    printer.setPageSize(QPageSize(QPageSize.PageSizeId.Letter))
+    printer.setPageOrientation(QPageLayout.Orientation.Landscape)
+    paint_project_on_device(
+        printer,
+        printed,
+        session.catalog,
+        fit_to_page=True,
+        base_dir=dol_path.parent,
+    )
+    assert (tmp_path / "print.pdf").stat().st_size > 0
+
+    session.export_pdf(tmp_path / "export.pdf", sheet_id="io")
+    assert (tmp_path / "export.pdf").stat().st_size > 0
+
+    assert [
+        (sheet.id, comp.id, comp.x, comp.y)
+        for sheet in session.project.sheets
+        for comp in sheet.components
+    ] == positions
+    assert _wire_signature(session.project.sheet("io")) == wires
+
+
 def test_issue_signal_sheets_puts_raw_catalog_pilot_on_its_output_rung():
     """Printing seats a stranded pilot on the output rung without adding wires."""
 

@@ -1275,14 +1275,20 @@ def _seat_direct_rungs(
         pin_dx = dst_off[0]
         going_right = src_off[2] == "right"
         pin_xs: list[float] = []
+        # Leave the pin dots and a short net mark on the rung. END_KEEP is the
+        # clearance wire_labels keeps off each end; the mark is six characters
+        # at the printed size.
+        from panelcad.render.wire_labels import END_KEEP, MARK_SIZE, _text_w
+
+        lead = END_KEEP * 2.0 + _text_w("000000", MARK_SIZE)
         if going_right:
-            x = src_x + 6.0
+            x = src_x + lead
             limit = x_hi - (width - pin_dx)
             while x < limit:
                 pin_xs.append(x)
                 x += GRID
         else:
-            x = src_x - 6.0
+            x = src_x - lead
             limit = x_lo + pin_dx
             while x > limit:
                 pin_xs.append(x)
@@ -1379,21 +1385,34 @@ def _seat_direct_rungs(
             continue
 
 
-def issue_signal_sheets(session: Any) -> int:
-    """Seat signal-flow and compact I/O sheets the way a print should read.
+def _issue_signal_project(project: Any, catalog: Catalog) -> int:
+    """Seat signal sheets on ``project``. Connections are not rewritten."""
 
-    Same placement cleanup already uses. A sheet that is already on its rungs
-    does not move. Connections are not rewritten.
-    """
-
-    catalog = session.catalog
     moved = 0
-    for sheet in session.project.sheets:
+    for sheet in project.sheets:
         if is_compact_io_signal_sheet(sheet, catalog):
             moved += int(arrange_io_signal_flow(sheet, catalog).get("moved") or 0)
         elif is_signal_flow_sheet(sheet, catalog):
             moved += arrange_signal_flow(sheet, catalog)
     return moved
+
+
+def issue_signal_sheets(session: Any) -> int:
+    """Seat signal-flow and compact I/O sheets on this session.
+
+    Same placement cleanup already uses. A sheet that is already on its rungs
+    does not move.
+    """
+
+    return _issue_signal_project(session.project, session.catalog)
+
+
+def seated_project(project: Any, catalog: Catalog) -> Any:
+    """A copy with signal sheets seated for the page. ``project`` stays put."""
+
+    printed = project.model_copy(deep=True)
+    _issue_signal_project(printed, catalog)
+    return printed
 
 
 def arrange_signal_flow(sheet: Sheet, catalog: Catalog) -> int:

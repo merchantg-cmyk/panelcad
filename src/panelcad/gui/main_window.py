@@ -3296,11 +3296,10 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
 
     def print_sheet(self) -> None:
         self.canvas.sync_positions()
-        from panelcad.core.elementary_layout import issue_project
-        from panelcad.core.signal_layout import issue_signal_sheets
+        from panelcad.core.signal_layout import seated_project
 
-        issue_project(self.session)
-        issue_signal_sheets(self.session)
+        # Seat a copy. File > Print must not move devices the user can still Save.
+        printed = seated_project(self.session.project, self.session.catalog)
         from PySide6.QtGui import QAction
         from PySide6.QtPrintSupport import QPrintDialog, QPrintPreviewDialog, QPrinter
 
@@ -3313,13 +3312,13 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
         )
 
         printer = QPrinter(QPrinter.PrinterMode.HighResolution)
-        n = len(self.session.project.sheets)
+        n = len(printed.sheets)
         current = self.session.sheet_index() + 1
         configure_sheet_printer(printer, n, current_page=current)
         # Preview locks its page buffer from the printer before paintRequested.
         # Set landscape/portrait from the first sheet up front so the buffer
         # matches; otherwise fit math and the bitmap disagree and the sheet clips.
-        first = self.session.project.sheets[0]
+        first = printed.sheets[0]
         fw, fh = first.page.dimensions()
         apply_sheet_orientation(printer, fw, fh)
 
@@ -3328,7 +3327,7 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
             # Honor PageRange / CurrentPage from the print dialog.
             paint_project_on_device(
                 device,
-                self.session.project,
+                printed,
                 self.session.catalog,
                 base_dir=self.session.path.parent if self.session.path else None,
                 fit_to_page=True,
