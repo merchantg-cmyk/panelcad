@@ -204,7 +204,7 @@ ACTION_TIPS: dict[str, tuple[str, str]] = {
     "Reports": ("Wire lists, the BOM reports, the nameplate, and the quote.", "print"),
     "Revisions": ("Issue a revision and mark the changes.", "print"),
     "Help": ("Open the searchable how-tos. F1.", "start"),
-    "Export": ("Shop files: wire markers and PLC tag tables.", "print"),
+    "Export": ("Shop files: wire labels, wire markers, and PLC tag tables.", "print"),
     "Drawing prefs": ("Standard, ladder style, wire numbers, and cross-reference marks.", "wires"),
     "Theme": ("Light, dark, or the same colors as Windows.", "dark-mode"),
     "Light": ("Use the light window colors.", "dark-mode"),
@@ -230,6 +230,7 @@ ACTION_TIPS: dict[str, tuple[str, str]] = {
     "Export BOM…": ("Save the bill of materials as a spreadsheet.", "parts"),
     "Export BOM grouped…": ("Save the bill of materials grouped by part number.", "parts"),
     "Export wire list…": ("Save the wire list for this drawing.", "wires"),
+    "Wire Labels…": ("Print wire-number labels from the wire list.", "wires"),
     "Wire Markers…": ("Print one wire marker for each end of a conductor.", "wires"),
     "PLC Tags…": ("Export PLC tags for the programming software.", "devices"),
     "Import…": (
