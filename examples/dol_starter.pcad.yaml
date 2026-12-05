@@ -242,7 +242,7 @@ sheets:
       station: '2'
   - id: K2
     library_id: iec.relays.k_4co_24vdc
-    x: 202.5
+    x: 220.532
     y: 57.0
     rotation: 0
     mirror: false
@@ -256,8 +256,8 @@ sheets:
     properties: {}
   - id: H3
     library_id: iec.operators.pilot_light
-    x: 202.5
-    y: 133.0
+    x: 186.532
+    y: 77.0
     rotation: 0
     mirror: false
     properties: {}

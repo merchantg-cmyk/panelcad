@@ -3801,15 +3801,17 @@ class Session(SessionTroubleshootMixin, SessionReconstructMixin, SessionPortsMix
 
         _ensure_qt_app()
         from panelcad.core.elementary_layout import issue_project
+        from panelcad.core.signal_layout import seated_project
         from panelcad.render.terminal_strip import ensure_terminal_pages
 
         issue_project(self)
         ensure_terminal_pages(self.project, self.catalog)
+        printed = seated_project(self.project, self.catalog)
         dest = Path(path)
         dest.parent.mkdir(parents=True, exist_ok=True)
-        sheets = [self.sheet(sheet_id)] if sheet_id else list(self.project.sheets)
+        sheets = [printed.sheet(sheet_id)] if sheet_id else list(printed.sheets)
         project_to_pdf(
-            self.project,
+            printed,
             self.catalog,
             dest,
             sheets=sheets,
@@ -5946,20 +5948,28 @@ class Session(SessionTroubleshootMixin, SessionReconstructMixin, SessionPortsMix
 
         from panelcad.core.checks import require_layout_ready_for_build
         from panelcad.core.elementary_layout import issue_project
+        from panelcad.core.signal_layout import seated_project
 
         # INFO NEEDED markers may print, stamped NOT FOR BUILD. A real generic
         # or other unconfirmed part still blocks the package.
         issue_project(self)
-        require_layout_ready_for_build(
-            self.project, self.catalog, allow_needs_info_placeholders=True
-        )
-        from panelcad.render.print_package import write_print_package
-        _ensure_qt_app()
-        dest = Path(path)
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        return write_print_package(
-            self, dest, sections=sections, paper=paper, sheet_ids=sheet_ids
-        )
+        printed = seated_project(self.project, self.catalog)
+        saved = self.project
+        self.project = printed
+        try:
+            require_layout_ready_for_build(
+                self.project, self.catalog, allow_needs_info_placeholders=True
+            )
+            from panelcad.render.print_package import write_print_package
+
+            _ensure_qt_app()
+            dest = Path(path)
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            return write_print_package(
+                self, dest, sections=sections, paper=paper, sheet_ids=sheet_ids
+            )
+        finally:
+            self.project = saved
 
     def import_print(
         self,
