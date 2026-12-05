@@ -356,3 +356,70 @@ def test_net_rails_have_no_hanging_tails_or_duplicate_rail_labels():
     label_issues = net_rail_issues(control, session.catalog, session.project, plan=plan, marks=bad_marks)
     assert any("repeats painted rail label" in msg for msg in label_issues), label_issues
     assert any("stacked duplicate rail label" in msg for msg in label_issues), label_issues
+
+
+def test_pilot_fed_beside_a_taller_output_keeps_a_direct_rung():
+    """A lamp on the next PLC output sits on that pin's rung, not under the relay."""
+
+    from panelcad.render.io_ladder import io_bus_xs
+
+    session = Session.create("Direct pilot rung")
+    sheet = session.add_sheet("io", title="I/O", kind="io")
+    session.set_active_sheet("io")
+    session.place("adc.click.c2_03cpu", ref="A2", x=100, y=40, snap=False)
+    session.place("iec.relays.k_4co_24vdc", ref="K2", x=40, y=40, snap=False)
+    session.place("iec.operators.pilot_light", ref="H3", x=40, y=160, snap=False)
+    session.wire("A2.Y1", "K2.A1", net="RUN_COIL")
+    session.wire("K2.A2", "A2.M", net="0V")
+    session.wire("A2.Y2", "H3.X1", net="RUN_LT")
+    session.wire("H3.X2", "A2.M", net="0V")
+
+    assert is_compact_io_signal_sheet(sheet, session.catalog)
+    arrange_io_signal_flow(sheet, session.catalog)
+    assert arrange_io_signal_flow(sheet, session.catalog)["moved"] == 0
+
+    clear_route_cache()
+    routes = route_sheet_wires(sheet, session.catalog, project=session.project)
+    run = next(w for w in sheet.wires if w.net == "RUN_LT")
+    ax, ay, _as, bx, by, _bs = wire_ends(sheet, session.catalog, run, session.project)
+    assert abs(ay - by) <= 0.2, (ay, by)
+    pts = routes[run.id]
+    assert abs(pts[0].x - ax) <= 1e-6 and abs(pts[0].y - ay) <= 1e-6
+    assert abs(pts[-1].x - bx) <= 1e-6 and abs(pts[-1].y - by) <= 1e-6
+    assert max(p.y for p in pts) - min(p.y for p in pts) <= 0.2, pts
+    q = sheet_quality(sheet, session.catalog, session.project)
+    assert q["crossings"] == 0 and q["overlaps"] == 0 and q["through"] == 0, q
+    _supply_x, zero_x = io_bus_xs()
+    # The relay return still reaches the right 0V bus.
+    assert any(
+        w.net == "0V" and str(w.frm).startswith("K2.") and any(abs(p.x - zero_x) <= 0.2 for p in routes[w.id])
+        for w in sheet.wires
+    )
+    assert _label_covered(session.project, session.catalog) == []
+
+
+def test_issue_signal_sheets_puts_raw_catalog_pilot_on_its_output_rung():
+    """Printing seats a stranded pilot on the output rung without adding wires."""
+
+    from panelcad.core.signal_layout import issue_signal_sheets
+    from panelcad.render.sheet import pin_world, resolve_pin
+
+    sample_path = Path(__file__).resolve().parents[1] / "examples" / "sample_catalog.pcad.yaml"
+    session = Session.open(sample_path)
+    control = session.project.sheet("control")
+    before = _wire_signature(control)
+    issue_signal_sheets(session)
+    assert _wire_signature(control) == before
+
+    def _py(cid: str, pid: str) -> float:
+        comp = control.component(cid)
+        dev = session.catalog.get(comp.library_id)
+        return pin_world(comp, resolve_pin(dev, comp, pid))[1]
+
+    assert abs(_py("H1", "X1") - _py("A1", "Q0_1")) <= 0.2
+    clear_route_cache()
+    routes = route_sheet_wires(control, session.catalog, project=session.project)
+    run = next(w for w in control.wires if w.net == "RUN_LT")
+    pts = routes[run.id]
+    assert max(p.y for p in pts) - min(p.y for p in pts) <= 0.2, pts
+    assert _label_covered(session.project, session.catalog) == []

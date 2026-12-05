@@ -3801,9 +3801,11 @@ class Session(SessionTroubleshootMixin, SessionReconstructMixin, SessionPortsMix
 
         _ensure_qt_app()
         from panelcad.core.elementary_layout import issue_project
+        from panelcad.core.signal_layout import issue_signal_sheets
         from panelcad.render.terminal_strip import ensure_terminal_pages
 
         issue_project(self)
+        issue_signal_sheets(self)
         ensure_terminal_pages(self.project, self.catalog)
         dest = Path(path)
         dest.parent.mkdir(parents=True, exist_ok=True)
@@ -5946,10 +5948,12 @@ class Session(SessionTroubleshootMixin, SessionReconstructMixin, SessionPortsMix
 
         from panelcad.core.checks import require_layout_ready_for_build
         from panelcad.core.elementary_layout import issue_project
+        from panelcad.core.signal_layout import issue_signal_sheets
 
         # INFO NEEDED markers may print, stamped NOT FOR BUILD. A real generic
         # or other unconfirmed part still blocks the package.
         issue_project(self)
+        issue_signal_sheets(self)
         require_layout_ready_for_build(
             self.project, self.catalog, allow_needs_info_placeholders=True
         )

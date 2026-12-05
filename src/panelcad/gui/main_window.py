@@ -3296,6 +3296,11 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
 
     def print_sheet(self) -> None:
         self.canvas.sync_positions()
+        from panelcad.core.elementary_layout import issue_project
+        from panelcad.core.signal_layout import issue_signal_sheets
+
+        issue_project(self.session)
+        issue_signal_sheets(self.session)
         from PySide6.QtGui import QAction
         from PySide6.QtPrintSupport import QPrintDialog, QPrintPreviewDialog, QPrinter
 
