@@ -334,7 +334,9 @@ def test_update_notice_waits_until_the_window_is_on_screen(
     card = splash_mod.show_splash(force=True)
     assert card is not None and card.isVisible()
     window = MainWindow(Session.create("Notice"))
-    stop = False
+    closed = False
+    timer = QTimer()
+    timer.setInterval(20)
     try:
         window.resize(1000, 700)
         window.show()
@@ -355,7 +357,7 @@ def test_update_notice_waits_until_the_window_is_on_screen(
         loop = QEventLoop()
 
         def dismiss() -> None:
-            if stop:
+            if closed:
                 return
             for widget in app.topLevelWidgets():
                 if widget.__class__.__name__ != "UpdateNoticeDialog" or not widget.isVisible():
@@ -363,21 +365,21 @@ def test_update_notice_waits_until_the_window_is_on_screen(
                 seen["splash"] = splash_mod.splash_is_visible()
                 seen["topmost"] = _topmost_and_visible(card)
                 seen["parent"] = widget.parentWidget()
+                timer.stop()
                 widget.accept()
                 loop.quit()
                 return
-            QTimer.singleShot(20, dismiss)
 
-        QTimer.singleShot(20, dismiss)
+        timer.timeout.connect(dismiss)
+        timer.start()
         QTimer.singleShot(800, loop.quit)
         loop.exec()
         assert seen.get("splash") is False
         assert seen.get("topmost") is False
         assert seen.get("parent") is window
     finally:
-        stop = True
-        dismiss = None
-        card = None
+        closed = True
+        timer.stop()
         _release(app, window)
 
 

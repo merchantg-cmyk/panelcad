@@ -139,7 +139,6 @@ EMPTY_IMPORT_MESSAGE = (
 
 from panelcad.importer.preserve_mode import (  # noqa: E402
     PRESERVE_SCAN_PAGE_KINDS as _PRESERVE_SCAN_PAGE_KINDS,
-    default_scan_layout_mode as _scan_default_layout,  # noqa: F401
     resolve_effective_layout_mode,
 )
 from panelcad.importer.scan_dispatch import (  # noqa: E402
