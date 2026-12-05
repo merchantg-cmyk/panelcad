@@ -2405,6 +2405,63 @@ def electrical_wire_markers(
     typer.echo(result["note"])
 
 
+@elec.command("wire-labels")
+def electrical_wire_labels(
+    project: Path,
+    out: Path = typer.Option(..., "--out", "-o"),
+    fmt: Optional[str] = typer.Option(
+        None,
+        "--format",
+        help="csv or pdf. The file suffix is used when this is omitted.",
+    ),
+    target: str = typer.Option(
+        "generic",
+        "--target",
+        help="generic, brady, ptouch, dymo, or epson. Used for a CSV.",
+    ),
+    preset: str = typer.Option(
+        "12mm",
+        "--preset",
+        help="Sleeve or tape width for a PDF: 6mm, 9mm, 12mm, 18mm, 24mm, 36mm, 50mm.",
+    ),
+    width_mm: Optional[float] = typer.Option(None, "--width-mm", help="PDF cell width, millimetres."),
+    length_mm: Optional[float] = typer.Option(None, "--length-mm", help="PDF cell length, millimetres."),
+    per_end: bool = typer.Option(False, "--per-end", help="Two copies, one for each wire end."),
+    from_to: bool = typer.Option(False, "--from-to", help="Print the from and to terminals."),
+    copies: int = typer.Option(1, "--copies", help="Extra copies of each label, from 1 to 99."),
+    sort: bool = typer.Option(True, "--sort/--no-sort", help="Sort by wire number."),
+    dedupe: bool = typer.Option(
+        True,
+        "--dedupe/--no-dedupe",
+        help="Collapse labels that would print the same text. Flagged ? labels stay separate.",
+    ),
+) -> None:
+    """Wire-number labels from the wire list. CSV for a label program, or a PDF of cells."""
+
+    session = Session.open(project)
+    try:
+        result = session.export_wire_labels(
+            out,
+            fmt=fmt,
+            target=target,
+            preset=preset,
+            width_mm=width_mm,
+            length_mm=length_mm,
+            per_end=per_end,
+            include_from_to=from_to,
+            copies=copies,
+            sort=sort,
+            dedupe=dedupe,
+        )
+    except (OSError, ValueError) as exc:
+        typer.echo(str(exc).splitlines()[0], err=True)
+        raise typer.Exit(code=1) from None
+    typer.echo(
+        f"wire labels {result['path']}  {result['physical']}  {result['format']}  "
+        f"flagged {result['flagged']}"
+    )
+
+
 @elec.command("retag")
 def electrical_retag(
     project: Path,
