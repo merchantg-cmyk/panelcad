@@ -390,7 +390,7 @@ def _place_sheet(session: Session, sheet_id: str, sheet: dict[str, Any], report:
         except LayoutNotReadyError as exc:
             _hold_unready_layout(session, sheet_id, tag, library_id, x, y, report, str(exc))
             continue
-        except Exception as exc:  # noqa: BLE001 — one bad symbol does not drop the page
+        except Exception as exc:
             if "already exists" in str(exc).lower():
                 existing = _find_component(session, tag)
                 if existing is not None:
@@ -404,7 +404,7 @@ def _place_sheet(session: Session, sheet_id: str, sheet: dict[str, Any], report:
                     ):
                         try:
                             session.delete_component(existing.id, sheet_id=sheet_id)
-                        except Exception:  # noqa: BLE001
+                        except Exception:
                             pass
                         else:
                             try:
@@ -419,7 +419,7 @@ def _place_sheet(session: Session, sheet_id: str, sheet: dict[str, Any], report:
                                     snap=snap,
                                     scale=float(device.get("scale") or 1.0),
                                 )
-                            except Exception as retry_exc:  # noqa: BLE001
+                            except Exception as retry_exc:
                                 report["skipped"].append(
                                     {
                                         "tag": tag,
@@ -581,7 +581,7 @@ def _wire_sheet(session: Session, sheet_id: str, sheet: dict[str, Any], report: 
             if edge not in used:
                 try:
                     _import_wire(session, device_pin, rail, number=number, sheet_id=sheet_id)
-                except Exception:  # noqa: BLE001 — one rail end stays in the review list
+                except Exception:
                     report["unresolved_wires"].append(
                         {"number": number, "reason": "ambiguous", "sheet": sheet_id, "confidence": wire.get("confidence") or 0}
                     )
@@ -741,7 +741,7 @@ def _wire_potential(
     for pin in pins:
         try:
             _import_wire(session, pin, rail, net=number, number=number, sheet_id=sheet_id)
-        except Exception:  # noqa: BLE001 — one end stays in the review list
+        except Exception:
             continue
         report["wires"].append({"number": number, "sheet": sheet_id, "from": pin, "to": rail})
         placed = True
@@ -832,7 +832,7 @@ def _connect_traced(
             number=str(wire.get("number") or ""),
             sheet_id=sheet_id,
         )
-    except Exception:  # noqa: BLE001
+    except Exception:
         return None
     used.add(edge)
     return (f"{a}.{pa}", f"{b}.{pb}")
@@ -954,7 +954,7 @@ def _hold_unready_layout(
                 },
                 snap=False,
             )
-        except Exception as exc:  # noqa: BLE001 — the review row is the record
+        except Exception as exc:
             report["skipped"].append(
                 {
                     "tag": tag,
@@ -1146,7 +1146,7 @@ def _place_needs_info_anchor(
             snap=False,
             allow_needs_info=True,
         )
-    except Exception:  # noqa: BLE001 — the wire stays unresolved when the anchor cannot be placed
+    except Exception:
         return None
 
 
@@ -1311,7 +1311,7 @@ def _place_unknown_device(
         )
         placed_id = comp.id
         placed_lib = comp.library_id
-    except Exception as exc:  # noqa: BLE001 — the review row still records the miss
+    except Exception as exc:
         if "already exists" not in str(exc).lower():
             report["skipped"].append(
                 {"tag": tag, "reason": "needs_info", "sheet": sheet_id, "detail": "unknown device"}
@@ -2897,7 +2897,7 @@ def _stamp_properties(
             from panelcad.importer.ladder_synth import extract_import_from_to
 
             from_to_sched = extract_import_from_to(stitched, catalog=session.catalog).to_dict()
-        except Exception:  # noqa: BLE001
+        except Exception:
             from_to_sched = {}
     session.project.properties["print_import"] = {
         "items": items,
@@ -2937,11 +2937,11 @@ def _close_preserve_seal_in_tips(
 
     try:
         from panelcad.importer.ladder_synth import extract_import_from_to
-    except Exception:  # noqa: BLE001
+    except Exception:
         return
     try:
         schedule = extract_import_from_to(stitched, catalog=session.catalog)
-    except Exception:  # noqa: BLE001
+    except Exception:
         return
 
     def _end(tag: str, pin: str) -> str:
@@ -3011,7 +3011,7 @@ def _close_preserve_seal_in_tips(
         sheet_id = str(row.sheet_id or "")
         try:
             _import_wire(session, frm, to, number=number or None, sheet_id=sheet_id or None)
-        except Exception:  # noqa: BLE001
+        except Exception:
             continue
         existing.add(edge)
         report["wires"].append(

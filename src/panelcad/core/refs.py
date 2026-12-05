@@ -34,7 +34,7 @@ def resolve_drawing_standard(session: Any, sheet_id: str | None = None) -> str:
     if sheet is None:
         try:
             sheet = session.sheet()
-        except Exception:  # noqa: BLE001
+        except Exception:
             sheet = None
     if sheet is not None:
         raw = str(getattr(sheet, "standard", "") or "").strip()

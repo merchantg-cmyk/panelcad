@@ -20,7 +20,6 @@ from panelcad.core.models import (
     NetworkInfo,
     Panel,
     PhaseColors,
-    PhasePalette,
     PinOverride,
     Project,
     Rail,

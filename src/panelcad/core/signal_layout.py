@@ -19,7 +19,7 @@ from typing import Any
 from panelcad.core.layout import is_generated_io_sheet, is_io_sheet, is_layout_sheet
 from panelcad.core.models import Component, Device, PinDef, Sheet
 from panelcad.core.pin_geometry import parse_pin_ref
-from panelcad.core.route import GRID, Rect, component_aabb
+from panelcad.core.route import GRID
 from panelcad.library.catalog import Catalog
 from panelcad.render.titleblock import title_block_rect, working_rect
 

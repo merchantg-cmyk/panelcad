@@ -687,7 +687,7 @@ class ImportReviewPanel(QWidget):
         )
         label.setPixmap(fitted)
 
-    def resizeEvent(self, event) -> None:  # noqa: N802
+    def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
         item = self.current_item()
         if item is not None:

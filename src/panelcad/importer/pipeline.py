@@ -57,14 +57,14 @@ def _preview_paint_allowed() -> bool:
     try:
         from PySide6.QtCore import QThread
         from PySide6.QtWidgets import QApplication
-    except Exception:  # noqa: BLE001 — no Qt means no preview, not a failed import
+    except Exception:
         return False
     app = QApplication.instance()
     if app is None:
         return False
     try:
         return QThread.currentThread() is app.thread()
-    except Exception:  # noqa: BLE001
+    except Exception:
         return False
 
 
@@ -137,12 +137,12 @@ EMPTY_IMPORT_MESSAGE = (
     "Check the review list, the page rotation, and the vision backend."
 )
 
-from panelcad.importer.preserve_mode import (
+from panelcad.importer.preserve_mode import (  # noqa: E402
     PRESERVE_SCAN_PAGE_KINDS as _PRESERVE_SCAN_PAGE_KINDS,
     default_scan_layout_mode as _scan_default_layout,  # noqa: F401
     resolve_effective_layout_mode,
 )
-from panelcad.importer.scan_dispatch import (
+from panelcad.importer.scan_dispatch import (  # noqa: E402
     dispatch_scan_read,
     looks_like_strip_device as _looks_like_strip_device,
     raw_has_terminal_strip as _raw_has_terminal_strip,
@@ -1351,7 +1351,7 @@ class ImportJob:
 
         try:
             attach_rebuilt_previews(session, items, self.ws.path("review"))
-        except Exception:  # noqa: BLE001 — a missing preview does not undo the project
+        except Exception:
             return
         self.ws.write_json(items, "review.json")
 
@@ -1458,7 +1458,7 @@ class ImportJob:
             try:
                 with Image.open(page["image"]) as handle:
                     sheet_px[page["id"]] = {"w": int(handle.size[0]), "h": int(handle.size[1])}
-            except Exception:  # noqa: BLE001 — unit detection still has the crop image
+            except Exception:
                 sheet_px[page["id"]] = {"w": 0, "h": 0}
         results: list[tuple[dict[str, Any], str] | None] = [None] * total
 
@@ -1508,7 +1508,7 @@ class ImportJob:
                     return index, piece, exc.reason
                 except AssertionError:
                     raise
-                except Exception:  # noqa: BLE001 — one tile must not kill the pool
+                except Exception:
                     if self.diagnostics is not None:
                         self.diagnostics.note_fallback(page, tile, "vision request failed")
                     piece = _fallback_slice(pixel, tile, "vision request failed")
@@ -1930,7 +1930,7 @@ class ImportJob:
         if callback is not None:
             try:
                 allowed = bool(callback(dict(info)))
-            except Exception:  # noqa: BLE001 — a failed prompt still warns and skips
+            except Exception:
                 allowed = False
         if allowed and hasattr(client, "allow_cost_guard"):
             client.allow_cost_guard()
@@ -2070,7 +2070,7 @@ class ImportJob:
                             fillcolor=(255, 255, 255),
                         )
                     strip_image = sharp_img
-                except Exception:  # noqa: BLE001
+                except Exception:
                     strip_image = None
         standard = str(self.manifest.get("standard") or (page.get("classification") or {}).get("standard") or "")
         vision_on = self._vision_client() is not None
@@ -2497,7 +2497,7 @@ def _image_info(path: str) -> dict[str, Any]:
             info["width_px"] = int(handle.size[0])
             info["height_px"] = int(handle.size[1])
             raw = (getattr(handle, "info", {}) or {}).get("dpi")
-    except Exception:  # noqa: BLE001 — a bad crop still logs the path
+    except Exception:
         return info
     if isinstance(raw, (int, float)) and not isinstance(raw, bool):
         info["dpi"] = float(raw)
@@ -2685,7 +2685,7 @@ def extract_print(path: Path | str, *, catalog: Any = None) -> dict[str, Any]:
                             "sheet": sheet_id,
                         }
                     )
-    except Exception as exc:  # noqa: BLE001 — reconstruct still gets a payload
+    except Exception as exc:
         empty["note"] = f"{type(exc).__name__}: {exc}"
         return empty
     extracted = bool(tags or wires)
@@ -2757,7 +2757,7 @@ def _facts_from_ingested_page(
             if sharp_path and Path(sharp_path).is_file():
                 try:
                     strip_image = Image.open(sharp_path).convert("RGB")
-                except Exception:  # noqa: BLE001
+                except Exception:
                     strip_image = None
             with Image.open(image_path) as image:
                 return _read_pixels_for_scan(
@@ -2769,7 +2769,7 @@ def _facts_from_ingested_page(
                     catalog=catalog,
                     strip_image=strip_image,
                 )
-        except Exception:  # noqa: BLE001
+        except Exception:
             return {}
     return {}
 

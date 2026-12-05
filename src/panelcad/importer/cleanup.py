@@ -1205,7 +1205,7 @@ def wrap_up_scan(
     calls = 1
     try:
         reply = backend.extract(work)
-    except Exception as exc:  # noqa: BLE001 — a model miss leaves the deterministic sheet
+    except Exception as exc:
         seconds = round(time.perf_counter() - started, 3)
         return {
             "called": True,
@@ -1904,7 +1904,7 @@ def _layout_issue_set(session: Session) -> set[str]:
             continue
         try:
             found.update(elementary_layout_issues(session, sheet))
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             found.add(f"{sheet.id}: checker failed ({exc})")
     return found
 
@@ -2046,7 +2046,7 @@ def _apply_keeping_passes(
             _restore(session, snap)
             dropped.extend({"reason": "not applied", "item": item, "error": exc.reason} for item in unit)
             continue
-        except Exception as exc:  # noqa: BLE001 — a bad fact must not discard the project
+        except Exception as exc:
             _restore(session, snap)
             dropped.extend({"reason": "not applied", "item": item, "error": str(exc)} for item in unit)
             continue
@@ -2075,7 +2075,7 @@ def _apply_keeping_passes(
             if not quiet:
                 _redraw(session)
             after = _layout_issue_set(session)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             _restore(session, snap)
             dropped.extend({"reason": "not applied", "item": item, "error": str(exc)} for item in unit)
             continue
@@ -2472,7 +2472,7 @@ def _has_unresolved_device(session: Session, pages: list[dict[str, Any]] | None 
                 return True
         try:
             sheet_issues = elementary_layout_issues(session, sheet)
-        except Exception:  # noqa: BLE001
+        except Exception:
             sheet_issues = []
         layout_rejected |= _rejected_ids(sheet, sheet_issues)
     for gap in remaining_gaps(session, pages):
@@ -2533,7 +2533,7 @@ def _completion_issues(session: Session, pages: list[dict[str, Any]] | None = No
             for finding in elementary_layout_issues(session, sheet):
                 if finding not in issues:
                     issues.append(finding)
-        except Exception:  # noqa: BLE001
+        except Exception:
             issues.append(f"{sheet.id}: layout check failed")
         for comp in sheet.components:
             wired = _wired_pin_ids(sheet, comp.id)
@@ -4994,7 +4994,7 @@ def _record_cleanup_open_stubs(
         try:
             picture = Image.open(img_path)
             picture.load()
-        except Exception:  # noqa: BLE001
+        except Exception:
             continue
         if picture.width < 64 or picture.height < 64:
             continue
@@ -5003,7 +5003,7 @@ def _record_cleanup_open_stubs(
             w_dim, h_dim = sheet.page.dimensions()
             width_mm = float(w_dim) or 431.8
             height_mm = float(h_dim) or 279.4
-        except Exception:  # noqa: BLE001
+        except Exception:
             pass
         width_mm, height_mm = _scan_frame_mm(picture, width_mm, height_mm)
         if width_mm <= 0 or height_mm <= 0:
@@ -5267,13 +5267,13 @@ def _scan_frame_mm(picture: Any, width_mm: float, height_mm: float) -> tuple[flo
         if aspect_mismatch:
             try:
                 return _sheet_for_photo(px_w, px_h)
-            except Exception:  # noqa: BLE001
+            except Exception:
                 return width_mm, height_mm
         return width_mm, height_mm
 
     try:
         image_w, image_h = sheet_size_mm(picture)
-    except Exception:  # noqa: BLE001
+    except Exception:
         image_w, image_h = width_mm, height_mm
 
     if abs(image_w - width_mm) > 8.0 or abs(image_h - height_mm) > 8.0:
@@ -5281,7 +5281,7 @@ def _scan_frame_mm(picture: Any, width_mm: float, height_mm: float) -> tuple[flo
     if aspect_mismatch:
         try:
             return _sheet_for_photo(px_w, px_h)
-        except Exception:  # noqa: BLE001
+        except Exception:
             return width_mm, height_mm
     return width_mm, height_mm
 

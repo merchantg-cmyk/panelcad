@@ -157,7 +157,7 @@ def test_gui_export_package_uses_package_dialog(tmp_path: Path):
     opened = []
 
     class Probe(pkg.PrintPackageDialog):
-        def exec(self):  # noqa: A003
+        def exec(self):
             opened.append(self)
             return self.DialogCode.Rejected
 

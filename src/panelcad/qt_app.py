@@ -27,7 +27,7 @@ def install_headless_qt_filter() -> None:
     previous = qInstallMessageHandler(None)
     depth = 0
 
-    def _quiet(mode, context, message) -> None:  # noqa: ANN001
+    def _quiet(mode, context, message) -> None:
         nonlocal depth
         text = str(message or "")
         # Only this warning. Dropping every QFontDatabase message during
@@ -51,7 +51,7 @@ def prepare_qt_fonts() -> None:
 
     try:
         install_headless_qt_filter()
-    except Exception:  # noqa: BLE001 — a headless import still runs without Qt
+    except Exception:
         return
 
 

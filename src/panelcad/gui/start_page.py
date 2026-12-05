@@ -155,7 +155,7 @@ class _ElideLabel(QLabel):
             font.setBold(True)
             self.setFont(font)
 
-    def paintEvent(self, event) -> None:  # noqa: N802
+    def paintEvent(self, event) -> None:
         del event
         painter = QPainter(self)
         painter.setFont(self.font())
@@ -243,19 +243,19 @@ class _RecentRow(QFrame):
         text.addWidget(modified)
         row.addLayout(text, 1)
 
-    def mouseReleaseEvent(self, event) -> None:  # noqa: N802
+    def mouseReleaseEvent(self, event) -> None:
         if event.button() == Qt.MouseButton.LeftButton:
             self._open(self._path)
         super().mouseReleaseEvent(event)
 
-    def keyPressEvent(self, event) -> None:  # noqa: N802
+    def keyPressEvent(self, event) -> None:
         if event.key() in {Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space}:
             self._open(self._path)
             event.accept()
             return
         super().keyPressEvent(event)
 
-    def focusInEvent(self, event) -> None:  # noqa: N802
+    def focusInEvent(self, event) -> None:
         from PySide6.QtGui import QStatusTipEvent
         from PySide6.QtWidgets import QApplication
 

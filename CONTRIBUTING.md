@@ -32,6 +32,14 @@ pip install -e ".[dev]"
 ```
 
 On Windows, `scripts\check.ps1`. Both set `QT_QPA_PLATFORM=offscreen`.
+Both run `ruff check` before pytest.
+
+## Checks
+
+| Rule | What it stops | Enforced by |
+| --- | --- | --- |
+| Ruff `F401`, `E402`, `F811`, `RUF100` | An unused import, an import below the top of a file that is not already marked, a name defined twice while the first is unused, and a `# noqa` for a rule this gate does not run | `./scripts/check` and CI |
+| Ruff `F841` on `src/panelcad/settings.py` only | An assignment in the settings cache that never escapes the function. That is a missed `global`, and the cache clear is thrown away | `./scripts/check` and CI |
 
 `examples/dol_starter.pcad.yaml` is the generic project to open. Customer
 examples are not part of a public tree. Tests that need them skip when the

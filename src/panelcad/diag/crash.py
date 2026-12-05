@@ -151,7 +151,7 @@ def reset_state() -> None:
             from PySide6.QtCore import qInstallMessageHandler
 
             qInstallMessageHandler(_prev_qt)
-        except Exception:  # noqa: BLE001
+        except Exception:
             pass
         _install_qt.done = False  # type: ignore[attr-defined]
     _restore_click()
@@ -160,7 +160,7 @@ def reset_state() -> None:
         from panelcad.diag.runtime import reset_process_diagnostics
 
         reset_process_diagnostics()
-    except Exception:  # noqa: BLE001
+    except Exception:
         pass
     _started = False
     _fatal = False
@@ -193,7 +193,7 @@ def _close_fault_handle() -> None:
     global _fault_handle
     try:
         faulthandler.disable()
-    except Exception:  # noqa: BLE001
+    except Exception:
         pass
     handle = _fault_handle
     _fault_handle = None
@@ -212,7 +212,7 @@ def _restore_click() -> None:
         import click
 
         click.core.Command.invoke = _original_invoke
-    except Exception:  # noqa: BLE001
+    except Exception:
         pass
     _original_invoke = None
 
@@ -517,11 +517,11 @@ def enable_fault_log() -> None:
     _close_fault_handle()
     path = fault_log_path()
     ensure_dir(path.parent)
-    handle = open(path, "ab", buffering=0)  # noqa: SIM115 — faulthandler keeps it
+    handle = open(path, "ab", buffering=0)
     _fault_handle = handle
     try:
         faulthandler.enable(file=handle, all_threads=True)
-    except Exception:  # noqa: BLE001
+    except Exception:
         log_event("error", "faulthandler enable failed")
 
 
@@ -746,7 +746,7 @@ def _project_token(session: Any) -> str:
     try:
         payload = project.model_dump(mode="json")
         raw = json.dumps(payload, sort_keys=True, default=str, ensure_ascii=False)
-    except Exception:  # noqa: BLE001
+    except Exception:
         return ""
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
@@ -799,7 +799,7 @@ def autosave_now() -> Path | None:
         from panelcad.io.yaml_format import save_project
 
         save_project(session.project, dest)
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         log_event("error", f"autosave {type(exc).__name__}")
         return None
     try:
@@ -845,14 +845,14 @@ def _maintenance_loop() -> None:
         if now - last_beat >= HEARTBEAT_SECONDS:
             try:
                 heartbeat_now()
-            except Exception:  # noqa: BLE001
+            except Exception:
                 pass
             last_beat = now
         interval = autosave_seconds()
         if interval > 0 and now - last_save >= interval:
             try:
                 autosave_now()
-            except Exception:  # noqa: BLE001
+            except Exception:
                 pass
             last_save = now
 
@@ -943,7 +943,7 @@ def _write_recovery() -> Path | None:
         return None
     try:
         from panelcad.io.yaml_format import save_project
-    except Exception:  # noqa: BLE001
+    except Exception:
         return None
     dest = ensure_dir(recovery_dir()) / f"recovery-{_new_id()}.pcad.yaml"
     user_path = getattr(session, "path", None)
@@ -954,7 +954,7 @@ def _write_recovery() -> Path | None:
         return None
     try:
         save_project(session.project, dest)
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         log_event("error", f"recovery {type(exc).__name__}")
         return None
     try:
@@ -1030,7 +1030,7 @@ def _thread_hook(args: threading.ExceptHookArgs) -> None:
         )
         exc = args.exc_value if isinstance(args.exc_value, BaseException) else RuntimeError("thread")
         record_exception(exc, source="thread", tb=text, fatal=False)
-    except Exception:  # noqa: BLE001
+    except Exception:
         pass
     if _prev_thread is not None:
         _prev_thread(args)
@@ -1048,7 +1048,7 @@ def _install_qt() -> None:
         return
     try:
         from PySide6.QtCore import qInstallMessageHandler
-    except Exception:  # noqa: BLE001
+    except Exception:
         return
     _prev_qt = qInstallMessageHandler(_qt_handler)
     _install_qt.done = True  # type: ignore[attr-defined]
@@ -1073,7 +1073,7 @@ def _qt_handler(mode, context, message) -> None:  # type: ignore[no-untyped-def]
                 tb=f"Qt message: {text}",
                 fatal=mode == QtMsgType.QtFatalMsg,
             )
-    except Exception:  # noqa: BLE001
+    except Exception:
         pass
     finally:
         _qt_depth -= 1
@@ -1086,14 +1086,14 @@ def crash_dialog_parent() -> Any:
 
     try:
         from PySide6.QtWidgets import QApplication
-    except Exception:  # noqa: BLE001
+    except Exception:
         return None
     app = QApplication.instance()
     if app is None:
         return None
     try:
         from panelcad.gui.main_window import MainWindow
-    except Exception:  # noqa: BLE001
+    except Exception:
         return None
     widgets = list(app.topLevelWidgets())
     for widget in widgets:
@@ -1119,7 +1119,7 @@ def _present_crash(record: dict[str, str]) -> None:
         _dialogs += 1
         dlg = CrashDialog(crash_dialog_parent(), record)
         dlg.exec()
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         log_event("error", f"crash dialog {type(exc).__name__}")
 
 

@@ -95,7 +95,7 @@ def _running_qthreads() -> list:
         try:
             if isinstance(obj, QThread) and obj is not current and obj.isRunning():
                 found.append(obj)
-        except Exception:  # noqa: BLE001 — a dead wrapper is not running
+        except Exception:
             continue
     return found
 

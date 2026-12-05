@@ -118,7 +118,7 @@ def _release(app: QApplication, *widgets) -> None:
         try:
             widget._closing = True
             widget._defer_startup_updates = False
-        except Exception:  # noqa: BLE001 — a plain dialog has neither flag
+        except Exception:
             pass
         _stop_live_checks(widget)
         try:
@@ -376,10 +376,8 @@ def test_update_notice_waits_until_the_window_is_on_screen(
         assert seen.get("parent") is window
     finally:
         stop = True
-        # ``dismiss`` re-arms itself, so it sits in a closure cycle with the
-        # card and the loop. Break it here instead of leaving it to the GC.
-        dismiss = None  # noqa: F841
-        card = None  # noqa: F841
+        dismiss = None
+        card = None
         _release(app, window)
 
 

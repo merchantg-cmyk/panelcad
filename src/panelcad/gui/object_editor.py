@@ -149,7 +149,7 @@ class ObjectEditor(QDialog):
         try:
             with self.session.command("object editor"):
                 self._write()
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             QMessageBox.warning(self, "Object editor", str(exc))
             return
         self.accept()

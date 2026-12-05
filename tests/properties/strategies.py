@@ -8,7 +8,6 @@ from typing import Any
 from hypothesis import strategies as st
 
 from panelcad.api.session import Session
-from panelcad.core.models import Component, Wire
 
 # Verified NEMA and IEC catalog IDs with their exact left/right pin pairs.
 NEMA_CONTACTS: tuple[tuple[str, str, str], ...] = (

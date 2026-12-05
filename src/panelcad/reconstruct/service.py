@@ -2251,7 +2251,7 @@ def synthesize_reconstruct_schematic(session: Any, sheet_id: str | None = None) 
     rungs = _layout_control_ladder_sheet(session, store, asbuilt)
     try:
         session.update_cross_references()
-    except Exception:  # noqa: BLE001
+    except Exception:
         pass
 
     total_wires = len(asbuilt.wires) + (len(power_sheet.wires) if power_sheet is not None else 0)

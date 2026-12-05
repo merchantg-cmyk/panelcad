@@ -8,8 +8,7 @@ from pathlib import Path
 import pytest
 
 from panelcad.api.session import Session
-from panelcad.core.checks import run_checks, structural_findings
-from panelcad.core.ladder import is_rail_ref, rail_names
+from panelcad.core.checks import structural_findings
 from panelcad.core.models import (
     Cable,
     Component,

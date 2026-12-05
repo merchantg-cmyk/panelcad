@@ -493,7 +493,7 @@ class IoWizard(QDialog):
         if index == 2:
             try:
                 self.generate()
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 QMessageBox.warning(self, "PLC I/O sheets", str(exc))
                 return
             self._paint_preview()

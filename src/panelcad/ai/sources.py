@@ -84,7 +84,7 @@ def verify_citations(items: list[dict[str, str]], fetch: Fetch, timeout: float) 
         if url not in cache:
             try:
                 cache[url] = fetch(url, timeout=timeout)
-            except Exception:  # noqa: BLE001 — the proposal stays unverified
+            except Exception:
                 cache[url] = None
         checked.append(_mark(item, cache[url]))
     return checked
@@ -137,7 +137,7 @@ def _mark(item: dict[str, str], result: tuple[Any, Any] | None) -> dict[str, str
 def _dimension_in_text(value: str, text: str) -> bool:
     try:
         target = Decimal(str(value).replace(",", "."))
-    except Exception:  # noqa: BLE001
+    except Exception:
         return False
     for match in _MM.finditer(text):
         if _same(target, _decimal(match.group(1))):
@@ -193,7 +193,7 @@ def _decimal(text: str | None) -> Decimal | None:
         return None
     try:
         return Decimal(text.replace(",", "."))
-    except Exception:  # noqa: BLE001
+    except Exception:
         return None
 
 
@@ -203,7 +203,7 @@ def _pdf_text(body: bytes) -> str:
 
         reader = PdfReader(io.BytesIO(body))
         return "\n".join(page.extract_text() or "" for page in reader.pages)
-    except Exception:  # noqa: BLE001 — an unreadable PDF is not a citation
+    except Exception:
         return ""
 
 

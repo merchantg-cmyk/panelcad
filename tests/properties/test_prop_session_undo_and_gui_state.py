@@ -6,7 +6,6 @@ Covers BUG-075 through BUG-085 from the PanelCAD bug catalog.
 from __future__ import annotations
 
 import gc
-import hashlib
 import inspect
 import json
 import os
@@ -15,14 +14,12 @@ import threading
 import time
 import zipfile
 from contextlib import contextmanager
-from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 import pytest
 from hypothesis import assume, given, settings
 from hypothesis import strategies as st
-from pypdf import PdfReader
 from typer.testing import CliRunner
 
 from panelcad.api.session import LayoutNotReadyError, Session
@@ -31,15 +28,11 @@ from panelcad.core.models import Enclosure, Rail, WireTray
 from panelcad.core.primitives import Primitive
 from panelcad.core.troubleshoot import (
     citation_errors,
-    likely_causes,
     prose_violations,
 )
 from panelcad.diag.crash import (
     RECOVERY_KEEP_DAYS,
     RECOVERY_KEEP_NEWEST,
-    UncleanExit,
-    abandon_session,
-    acknowledge_unclean,
     begin_session,
     current_lock_path,
     mark_clean_exit,
@@ -102,13 +95,13 @@ def _close_widget(app, widget: Any) -> None:
         runner = getattr(widget, "_check_runner", None)
         if runner is not None:
             runner.stop()
-    except Exception:  # noqa: BLE001
+    except Exception:
         pass
     try:
         release = getattr(widget, "release_scenes", None)
         if callable(release):
             release()
-    except Exception:  # noqa: BLE001
+    except Exception:
         pass
     try:
         widget.close()
@@ -378,7 +371,7 @@ def test_prop_worker_thread_font_fallback_gc_pause_and_error_recovery(
     def _run_font() -> None:
         try:
             worker_out.append(qt_painter.text_advance_mm(text, size_mm, bold=bold))
-        except BaseException as exc:  # noqa: BLE001
+        except BaseException as exc:
             worker_err.append(exc)
 
     qt_painter.QFontMetricsF = _ForbiddenFM  # type: ignore[misc]
@@ -700,7 +693,6 @@ def test_prop_sheet_position_sync_lru_cache_invalidation_and_window_free(
 
     from panelcad import theme
     from panelcad.gui import guidance
-    from panelcad.gui.canvas import ComponentItem
     from panelcad.gui.main_window import MainWindow
     from panelcad.render.images import cached_qimage, clear_image_cache, image_cache_bytes
 

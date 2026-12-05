@@ -1179,11 +1179,11 @@ class SchematicView(QGraphicsView):
         self.session.begin_edit(name)
         self._gesture_edit = True
 
-    def focusOutEvent(self, event) -> None:  # noqa: N802
+    def focusOutEvent(self, event) -> None:
         self._close_open_gesture()
         super().focusOutEvent(event)
 
-    def viewportEvent(self, event) -> bool:  # noqa: N802
+    def viewportEvent(self, event) -> bool:
         if event.type() in (QEvent.Type.UngrabMouse, QEvent.Type.FocusOut):
             self._close_open_gesture()
         return super().viewportEvent(event)
@@ -2497,7 +2497,7 @@ class SchematicView(QGraphicsView):
         super().mousePressEvent(press)
         super().mouseMoveEvent(event)
 
-    def mousePressEvent(self, event) -> None:  # noqa: N802
+    def mousePressEvent(self, event) -> None:
         self._moved_since_press = False
         self._dragged_ids.clear()
         if event.button() == Qt.MouseButton.MiddleButton:
@@ -2665,7 +2665,7 @@ class SchematicView(QGraphicsView):
         event.accept()
         return
 
-    def mouseMoveEvent(self, event) -> None:  # noqa: N802
+    def mouseMoveEvent(self, event) -> None:
         if not event.buttons():
             self._set_wire_hover(self._hover_wire_at(event.position()))
         if event.buttons() & Qt.MouseButton.MiddleButton:
@@ -2751,7 +2751,7 @@ class SchematicView(QGraphicsView):
             self._update_wire_preview(scene_pos, pin, snap_at)
         super().mouseMoveEvent(event)
 
-    def mouseReleaseEvent(self, event) -> None:  # noqa: N802
+    def mouseReleaseEvent(self, event) -> None:
         if (
             event.button() == Qt.MouseButton.LeftButton
             and self._gesture_edit
@@ -2908,23 +2908,23 @@ class SchematicView(QGraphicsView):
         # The commit wrote the model; the picture has to follow it.
         self._resync_items_from_model()
 
-    def leaveEvent(self, event) -> None:  # noqa: N802
+    def leaveEvent(self, event) -> None:
         self._clear_wire_hover()
         super().leaveEvent(event)
 
-    def dragEnterEvent(self, event) -> None:  # noqa: N802
+    def dragEnterEvent(self, event) -> None:
         if _library_id_from_mime(event.mimeData()) or _bom_from_mime(event.mimeData()):
             event.acceptProposedAction()
         else:
             event.ignore()
 
-    def dragMoveEvent(self, event) -> None:  # noqa: N802
+    def dragMoveEvent(self, event) -> None:
         if _library_id_from_mime(event.mimeData()) or _bom_from_mime(event.mimeData()):
             event.acceptProposedAction()
         else:
             event.ignore()
 
-    def dropEvent(self, event) -> None:  # noqa: N802
+    def dropEvent(self, event) -> None:
         scene_pos = self.mapToScene(event.position().toPoint())
         bom = _bom_from_mime(event.mimeData())
         if bom and bom.get("library_id"):
@@ -3076,7 +3076,7 @@ class SchematicView(QGraphicsView):
         self.project_changed.emit()
         self.status.emit(self._status_text())
 
-    def wheelEvent(self, event) -> None:  # noqa: N802
+    def wheelEvent(self, event) -> None:
         factor = 1.15 if event.angleDelta().y() > 0 else 1 / 1.15
         self.zoom_by(factor)
 
@@ -3094,7 +3094,7 @@ class SchematicView(QGraphicsView):
         true = float(self.transform().m11()) * (25.4 / dpi)
         return max(1, int(round(true * 100)))
 
-    def paintEvent(self, event) -> None:  # noqa: N802
+    def paintEvent(self, event) -> None:
         from panelcad.theme import canvas_hex, push_screen_ink, reset_screen_ink
 
         self._problems_marks = _problems_tab_current(self)
@@ -3302,7 +3302,7 @@ class SchematicView(QGraphicsView):
             return
         self.fit_drawing()
 
-    def resizeEvent(self, event) -> None:  # noqa: N802
+    def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
         if getattr(self, "_user_zoomed", True):
             return
@@ -3494,7 +3494,7 @@ class SchematicView(QGraphicsView):
         self.setCursor(Qt.CursorShape.CrossCursor)
         self.status.emit("hover a terminal or a rail, then click or drag to the next one")
 
-    def keyPressEvent(self, event) -> None:  # noqa: N802
+    def keyPressEvent(self, event) -> None:
         if event.key() == Qt.Key.Key_Escape:
             self._left_empty_press = False
             self._left_select_drag = False
@@ -3546,7 +3546,7 @@ class SchematicView(QGraphicsView):
             self.status.emit(f"moved {refs}")
         return True
 
-    def mouseDoubleClickEvent(self, event) -> None:  # noqa: N802
+    def mouseDoubleClickEvent(self, event) -> None:
         pin = None if is_layout_sheet(self.session.sheet()) else self._pin_at(event.position())
         wire = None if pin is not None else self._wire_at(event.position())
         device = None if pin is not None or wire is not None else self._device_at(event.position())
@@ -3560,7 +3560,7 @@ class SchematicView(QGraphicsView):
             return
         super().mouseDoubleClickEvent(event)
 
-    def contextMenuEvent(self, event) -> None:  # noqa: N802
+    def contextMenuEvent(self, event) -> None:
         if self._wire_end_drag is not None:
             self._cancel_wire_end_drag()
         if self._corner_wire is not None or self._pull_wire is not None:

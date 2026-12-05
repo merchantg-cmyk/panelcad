@@ -27,10 +27,10 @@ class OptionScroll(QScrollArea):
     are never pushed off a short screen.
     """
 
-    def minimumSizeHint(self) -> QSize:  # noqa: N802
+    def minimumSizeHint(self) -> QSize:
         return QSize(240, 120)
 
-    def sizeHint(self) -> QSize:  # noqa: N802
+    def sizeHint(self) -> QSize:
         widget = self.widget()
         if widget is None:
             return QSize(460, 480)

@@ -461,14 +461,14 @@ def elementary_layout_issues(session: Session, sheet: Sheet) -> list[str]:
         routes: dict[str, Any] | None
         try:
             routes = route_sheet_wires(sheet, catalog, project=session.project)
-        except Exception:  # noqa: BLE001
+        except Exception:
             routes = None
         raw_tags: dict[str, Any] | None
         try:
             raw_tags = place_device_tags(
                 sheet, catalog, ladder=ladder, project=session.project, sheet_no=1
             )
-        except Exception:  # noqa: BLE001
+        except Exception:
             raw_tags = None
 
         issues: list[str] = []
@@ -1933,7 +1933,7 @@ def _bad_routes(
     if routes is _UNSET:
         try:
             routes = route_sheet_wires(sheet, catalog, project=session.project)
-        except Exception:  # noqa: BLE001
+        except Exception:
             return [f"{sheet.id}: ladder wires could not be routed"]
     elif routes is None:
         return [f"{sheet.id}: ladder wires could not be routed"]
@@ -2272,7 +2272,7 @@ def _stacked_notes(session: Session, sheet: Sheet, *, ladder: bool | None = None
             ladder=ladder,
             sheet_no=1,
         )
-    except Exception:  # noqa: BLE001
+    except Exception:
         return []
     notes = [(name, box) for name, box in boxes if name.startswith("wire:") or name.startswith("xref:")]
     for i, (a_name, a) in enumerate(notes):
@@ -2320,7 +2320,7 @@ def _device_tags_clear_bodies(
             )
             if raw_layouts:
                 layout_sets.append(dict(raw_layouts))
-        except Exception:  # noqa: BLE001
+        except Exception:
             pass
     elif raw_tags:
         layout_sets.append(dict(raw_tags))
@@ -2336,7 +2336,7 @@ def _device_tags_clear_bodies(
         )
         if resolved_layouts:
             layout_sets.append(resolved_layouts)
-    except Exception:  # noqa: BLE001
+    except Exception:
         pass
     if not layout_sets:
         return []
@@ -2465,7 +2465,7 @@ def _wires_cross_device_labels(
                 project=session.project,
                 sheet_no=1,
             )
-        except Exception:  # noqa: BLE001
+        except Exception:
             return []
     elif raw_tags is None:
         return []
@@ -2474,7 +2474,7 @@ def _wires_cross_device_labels(
     if routes is _UNSET:
         try:
             routes = route_sheet_wires(sheet, catalog, project=session.project)
-        except Exception:  # noqa: BLE001
+        except Exception:
             return []
     elif routes is None:
         return []
@@ -2685,7 +2685,7 @@ def _terminal_gate(
     if raw_tags is _UNSET:
         try:
             tags = place_device_tags(sheet, catalog, ladder=True, project=session.project, sheet_no=1)
-        except Exception:  # noqa: BLE001
+        except Exception:
             tags = {}
     elif raw_tags is None:
         tags = {}

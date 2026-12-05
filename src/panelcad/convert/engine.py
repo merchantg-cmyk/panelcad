@@ -1073,7 +1073,7 @@ def _tidy_power_sheet(session: Any, sheet: Any) -> None:
     for c in power_comps:
         try:
             boxes.append((c, component_obstacle(sheet, session.catalog, c, pad=0.0)))
-        except Exception:  # noqa: BLE001
+        except Exception:
             return
     has_overlap = any(
         boxes_overlap(ba, bb, pad=-0.5)
@@ -1097,7 +1097,7 @@ def _tidy_power_sheet(session: Any, sheet: Any) -> None:
             if p.side in {"top", "bottom"}
         ]
         anchor_mid_x = (min(anchor_pxs) + max(anchor_pxs)) * 0.5 if anchor_pxs else float(anchor_comp.x) + 20.0
-    except Exception:  # noqa: BLE001
+    except Exception:
         anchor_mid_x = float(anchor_comp.x) + 20.0
 
     _wx, wy, _ww, _wh = working_rect(sheet)
@@ -1120,7 +1120,7 @@ def _tidy_power_sheet(session: Any, sheet: Any) -> None:
             if local_xs:
                 local_mid = (min(local_xs) + max(local_xs)) * 0.5
                 comp.x = round(anchor_mid_x - local_mid, 1)
-        except Exception:  # noqa: BLE001
+        except Exception:
             pass
         cur_y += h + gap
 
@@ -2451,7 +2451,7 @@ def _stamp_working(session: Any, ws: dict[str, Any]) -> None:
     ws["working_project"] = session.project.model_dump(mode="json")
     try:
         object.__setattr__(session.project, "_conversion_workspace", ws)
-    except Exception:  # noqa: BLE001
+    except Exception:
         pass
 
 

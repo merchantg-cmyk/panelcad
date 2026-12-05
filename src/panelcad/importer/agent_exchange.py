@@ -375,7 +375,7 @@ def _lines_from_dxf(path: Path, height_mm: float) -> list[dict[str, Any]]:
         return []
     try:
         doc = ezdxf.readfile(str(path))
-    except Exception:  # noqa: BLE001 — an unreadable DXF still preps; lines stay empty
+    except Exception:
         return []
     lines: list[dict[str, Any]] = []
 
@@ -420,7 +420,7 @@ def _ocr_tokens(image_path: Path, width_mm: float, height_mm: float) -> tuple[li
             import pytesseract
 
             data = image_to_data(image, output_type=pytesseract.Output.DICT)
-    except Exception:  # noqa: BLE001 — a missing tesseract binary is "no OCR", not a failed prep
+    except Exception:
         return [], "unavailable"
     px_w = max(1, int(image.width))
     px_h = max(1, int(image.height))

@@ -15,10 +15,10 @@ import pytest
 
 pytest.importorskip("PySide6")
 
-from PySide6.QtWidgets import QApplication  # noqa: E402
+from PySide6.QtWidgets import QApplication
 
-from panelcad.api.session import Session  # noqa: E402
-from panelcad.gui import problems  # noqa: E402
+from panelcad.api.session import Session
+from panelcad.gui import problems
 
 
 @pytest.fixture(autouse=True)
