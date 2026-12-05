@@ -601,6 +601,46 @@ def confirm_generic_layout(monkeypatch):
     patch_layout_place_confirms(monkeypatch)
 
 
+def _scan_ladder_images_ready(root: Path, sources, variants) -> bool:
+    if not (root / "manifest.json").is_file():
+        return False
+    for source in sources:
+        if not (root / "truth" / f"{source['id']}.json").is_file():
+            return False
+        folder = root / source["id"]
+        for variant in variants:
+            name = variant["id"]
+            if not (folder / f"{name}.png").is_file() and not (folder / f"{name}.jpg").is_file():
+                return False
+    return True
+
+
+def _ensure_scan_ladder_fixtures() -> None:
+    """Rasterize the demo ladder when the generated scans are not on disk.
+
+    ``scripts/scan_ladder.py generate`` writes truth JSON, the manifest, and
+    the page images. Those stay out of git. The small reply recordings next
+    to them are committed and are not rewritten here.
+    """
+
+    import importlib.util
+
+    root = Path(__file__).resolve().parent / "fixtures" / "scan_ladder"
+    script = Path(__file__).resolve().parents[1] / "scripts" / "scan_ladder.py"
+    spec = importlib.util.spec_from_file_location("panelcad_scan_ladder_generate", script)
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"cannot load {script}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    if _scan_ladder_images_ready(root, module.SOURCES, module.VARIANTS):
+        return
+    module.generate()
+
+
+def pytest_sessionstart(session):
+    _ensure_scan_ladder_fixtures()
+
+
 def pytest_configure(config):
     config.addinivalue_line(
         "markers",

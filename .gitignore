@@ -38,3 +38,13 @@ customer/
 *.pcad.yaml.bak
 ~$*
 
+# Demo scan rasters from scripts/scan_ladder.py generate. Reply JSON stays.
+tests/fixtures/scan_ladder/manifest.json
+tests/fixtures/scan_ladder/scorecard.csv
+tests/fixtures/scan_ladder/scorecard.md
+tests/fixtures/scan_ladder/scores-*.json
+tests/fixtures/scan_ladder/truth/
+tests/fixtures/scan_ladder/schematic/
+tests/fixtures/scan_ladder/panel/
+tests/fixtures/scan_ladder/terminal/
+

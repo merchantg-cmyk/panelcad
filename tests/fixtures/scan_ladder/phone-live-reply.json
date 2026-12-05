@@ -1,0 +1,128 @@
+{
+  "gaps": [
+    {
+      "id": "suspect_tag:elementary:ES1",
+      "kind": "suspect_tag",
+      "tag": "ES1",
+      "reason": "low confidence"
+    },
+    {
+      "id": "suspect_tag:elementary:PB2",
+      "kind": "suspect_tag",
+      "tag": "PB2",
+      "reason": "low confidence"
+    },
+    {
+      "id": "suspect_tag:elementary:PB1",
+      "kind": "suspect_tag",
+      "tag": "PB1",
+      "reason": "low confidence"
+    },
+    {
+      "id": "suspect_tag:elementary:CR1-13",
+      "kind": "suspect_tag",
+      "tag": "CR1-13",
+      "reason": "low confidence"
+    },
+    {
+      "id": "suspect_tag:elementary:X1-1",
+      "kind": "suspect_tag",
+      "tag": "X1-1",
+      "reason": "low confidence"
+    },
+    {
+      "id": "suspect_tag:elementary:X1-2",
+      "kind": "suspect_tag",
+      "tag": "X1-2",
+      "reason": "low confidence"
+    },
+    {
+      "id": "suspect_tag:elementary:X1-3",
+      "kind": "suspect_tag",
+      "tag": "X1-3",
+      "reason": "low confidence"
+    },
+    {
+      "id": "suspect_tag:elementary:X1-4",
+      "kind": "suspect_tag",
+      "tag": "X1-4",
+      "reason": "low confidence"
+    },
+    {
+      "id": "suspect_tag:elementary:M1-13",
+      "kind": "suspect_tag",
+      "tag": "M1-13",
+      "reason": "low confidence"
+    },
+    {
+      "id": "suspect_tag:elementary:M1-23",
+      "kind": "suspect_tag",
+      "tag": "M1-23",
+      "reason": "low confidence"
+    }
+  ],
+  "reply": {
+    "devices": [
+      {
+        "tag": "ES1",
+        "library_id": "nema.operators.estop",
+        "confidence": 0.2,
+        "unreadable": true
+      },
+      {
+        "tag": "PB2",
+        "library_id": "nema.operators.pb_nc",
+        "confidence": 0.2,
+        "unreadable": true
+      },
+      {
+        "tag": "PB1",
+        "library_id": "nema.operators.pb_no",
+        "confidence": 0.2,
+        "unreadable": true
+      },
+      {
+        "tag": "CR1-13",
+        "library_id": "nema.contactors.aux_no",
+        "confidence": 0.2,
+        "unreadable": true
+      },
+      {
+        "tag": "X1-1",
+        "library_id": "nema.terminals.feed_through",
+        "confidence": 0.2,
+        "unreadable": true
+      },
+      {
+        "tag": "X1-2",
+        "library_id": "nema.terminals.feed_through",
+        "confidence": 0.2,
+        "unreadable": true
+      },
+      {
+        "tag": "X1-3",
+        "library_id": "nema.terminals.feed_through",
+        "confidence": 0.2,
+        "unreadable": true
+      },
+      {
+        "tag": "X1-4",
+        "library_id": "nema.terminals.feed_through",
+        "confidence": 0.2,
+        "unreadable": true
+      },
+      {
+        "tag": "M1-13",
+        "library_id": "nema.contactors.aux_no",
+        "confidence": 0.2,
+        "unreadable": true
+      },
+      {
+        "tag": "M1-23",
+        "library_id": "nema.contactors.aux_no",
+        "confidence": 0.2,
+        "unreadable": true
+      }
+    ]
+  }
+}
