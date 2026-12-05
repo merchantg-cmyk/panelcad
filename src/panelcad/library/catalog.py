@@ -7,6 +7,7 @@ from typing import Any
 import yaml
 
 from panelcad.core.block import parse_attributes
+from panelcad.core.cache import FingerprintCache
 from panelcad.core.models import Device, PinDef
 from panelcad.core.primitives import Primitive, expand_draw_item, land_leads_on_circle
 from panelcad.library import yaml_load as _lib_yaml
@@ -453,7 +454,7 @@ def device_to_raw(device: Device) -> dict[str, Any]:
     return raw
 
 
-_CATALOG_CACHE: dict[tuple, Catalog] = {}
+_CATALOG_CACHE = FingerprintCache(name="device-catalog")
 _CATALOG_CACHE_MAX = 4
 
 

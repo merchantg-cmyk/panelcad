@@ -13,6 +13,8 @@ import shutil
 import threading
 from pathlib import Path
 
+from panelcad.core.cache import FingerprintCache
+
 # src/panelcad/ocr/this_file.py -> repository or install root.
 _INSTALL_ROOT = Path(__file__).resolve().parents[3]
 _RUNTIME_REL = Path("resources") / "ocr" / "tesseract"
@@ -179,7 +181,7 @@ _ORIG_BUNDLED_RUNTIME_DIR = bundled_runtime_dir
 _ORIG_BUNDLED_EXECUTABLE = bundled_executable
 _ORIG_EXISTING = _existing
 _ORIG_SYSTEM_TESSERACT_CANDIDATES = _system_tesseract_candidates
-_WHICH_CACHE: dict[tuple[str, tuple[tuple[str, int], ...]], str] = {}
+_WHICH_CACHE = FingerprintCache(name="tesseract-which")
 
 
 def _can_use_find_cache() -> bool:
