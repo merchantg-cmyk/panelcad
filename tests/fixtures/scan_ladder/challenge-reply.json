@@ -1,0 +1,11 @@
+{
+  "challenges": [
+    {
+      "gap": "self_wire:page-001:placeholder",
+      "target": "placeholder",
+      "reason": "The scan shows no such conductor.",
+      "evidence": "The two pins do not meet on the scan.",
+      "confidence": 0.92
+    }
+  ]
+}

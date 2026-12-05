@@ -6,17 +6,22 @@ GE sheet 9C stays on the existing gate
 
 from __future__ import annotations
 
+import importlib.util
 import json
-import sys
 from pathlib import Path
 
 import pytest
 from PIL import Image
 
-_TESTS = str(Path(__file__).resolve().parent)
-if _TESTS not in sys.path:
-    sys.path.insert(0, _TESTS)
-from test_importer import _font
+# Load the sibling helper by path. Putting tests/ on sys.path makes
+# ``import tests`` fail for every module collected after this one.
+_importer_path = Path(__file__).resolve().parent / "test_importer.py"
+_importer_spec = importlib.util.spec_from_file_location("panelcad_test_importer_font", _importer_path)
+if _importer_spec is None or _importer_spec.loader is None:
+    raise RuntimeError(f"cannot load {_importer_path}")
+_importer_mod = importlib.util.module_from_spec(_importer_spec)
+_importer_spec.loader.exec_module(_importer_mod)
+_font = _importer_mod._font
 
 _FREEFORM = (
     "FU1-7",
