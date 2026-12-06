@@ -16,5 +16,8 @@ if (-not $py) {
 if (-not $py) { throw "python.exe not found. Create a venv first (scripts\setup.ps1)." }
 
 Write-Host "Using $py"
+Write-Host "ruff TID251"
+& $py -m ruff check --select TID251
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 & $py -m pytest -q @args
 exit $LASTEXITCODE

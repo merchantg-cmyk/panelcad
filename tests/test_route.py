@@ -607,6 +607,26 @@ def test_net_rails_no_bottom_wrap_and_clamped_supply_on_sample_catalog():
     assert _on_title_block(session.project, session.catalog) == []
 
 
+def test_raw_sample_catalog_return_does_not_cross_above_the_supply():
+    """The uncleaned catalog print keeps H1's return in the symbol band, not the top margin."""
+
+    from pathlib import Path
+
+    from panelcad.render.wiring import clear_route_cache, route_sheet_wires, wire_ends
+
+    session = Session.open(Path(__file__).resolve().parents[1] / "examples" / "sample_catalog.pcad.yaml")
+    control = session.project.sheet("control")
+    clear_route_cache()
+    routes = route_sheet_wires(control, session.catalog, project=session.project)
+    wire = next(item for item in control.wires if item.id == "w10")
+    w10 = routes[wire.id]
+    supply_top = control.component("G1").y
+    assert min(p.y for p in w10) >= supply_top - 0.5, w10
+    ax, ay, _as, bx, by, _bs = wire_ends(control, session.catalog, wire, session.project)
+    assert abs(w10[0].x - ax) <= 1e-6 and abs(w10[0].y - ay) <= 1e-6
+    assert abs(w10[-1].x - bx) <= 1e-6 and abs(w10[-1].y - by) <= 1e-6
+
+
 def test_net_rail_rendering_emits_headers_in_svg():
     """SVG rendering emits painted 24V/0V net rail headers on cleaned signal-flow sheets."""
 

@@ -17,6 +17,7 @@ import cv2
 import numpy as np
 from PIL import Image
 
+from panelcad.core.cache import FingerprintCache
 from panelcad.core.geometry import rotate_point
 from panelcad.importer.models import CONVENTIONAL_WIRES
 from panelcad.importer.read import (
@@ -2009,7 +2010,7 @@ def _score_template(
     return float(window[iy, ix]) / total, px / ppm, py / ppm
 
 
-_TEMPLATE_CACHE: dict[tuple[Any, ...], np.ndarray | None] = {}
+_TEMPLATE_CACHE = FingerprintCache(name="symbol-template")
 
 
 def _prim_template_sig(prim: Any) -> Any:

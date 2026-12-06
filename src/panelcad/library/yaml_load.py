@@ -14,6 +14,8 @@ from typing import Any
 
 import yaml
 
+from panelcad.core.cache import FingerprintCache
+
 try:
     _Loader: Any = yaml.CSafeLoader
 except AttributeError:  # PyYAML built without libyaml
@@ -39,7 +41,7 @@ def loader_name() -> str:
     return _Loader.__name__
 
 
-_FILE_CACHE: dict[tuple[str, int, int, int, int], Any] = {}
+_FILE_CACHE = FingerprintCache(name="yaml-file")
 _FILE_CACHE_MAX = 128
 
 
