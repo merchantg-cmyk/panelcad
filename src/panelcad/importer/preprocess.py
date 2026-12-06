@@ -247,6 +247,25 @@ def _detect_paper_sheet_quad(gray: np.ndarray) -> tuple[np.ndarray, dict[str, fl
     return best_quad, best_metrics
 
 
+def _outer_rule(
+    lines: list[tuple[float, float, tuple[float, float, float, float]]],
+    *,
+    outward,
+) -> tuple[float, float, float, float]:
+    """The border segment: nearly as long as the longest, and farthest out.
+
+    ``outward`` is ``min`` for the top and left bands and ``max`` for the
+    bottom and right. A short title-block rule never outranks the frame. A
+    long interior rail does not outrank a border that is still most of that
+    length.
+    """
+
+    longest = max(item[0] for item in lines)
+    floor = longest * 0.45
+    pool = [item for item in lines if item[0] >= floor] or lines
+    return outward(pool, key=lambda item: item[1])[2]
+
+
 def _detect_border_frame_quad(gray: np.ndarray) -> tuple[np.ndarray, dict[str, float]] | None:
     h, w = gray.shape[:2]
     scale = min(1.0, 1200.0 / float(max(h, w)))
@@ -295,14 +314,11 @@ def _detect_border_frame_quad(gray: np.ndarray) -> tuple[np.ndarray, dict[str, f
     if lines is None:
         return None
 
-    top_lines: list[tuple[float, tuple[float, float, float, float]]] = []
-    bottom_lines: list[tuple[float, tuple[float, float, float, float]]] = []
-    left_lines: list[tuple[float, tuple[float, float, float, float]]] = []
-    right_lines: list[tuple[float, tuple[float, float, float, float]]] = []
+    top_lines: list[tuple[float, float, tuple[float, float, float, float]]] = []
+    bottom_lines: list[tuple[float, float, tuple[float, float, float, float]]] = []
+    left_lines: list[tuple[float, float, tuple[float, float, float, float]]] = []
+    right_lines: list[tuple[float, float, tuple[float, float, float, float]]] = []
 
-    # Length picks the ruled edge. Position only breaks a near tie: a
-    # title-block glyph must not move the frame by a whole title block.
-    pos = 0.05
     for raw in lines.reshape(-1, 4):
         x1, y1, x2, y2 = [float(v) / float(scale) for v in raw]
         length = math.hypot(x2 - x1, y2 - y1)
@@ -310,23 +326,27 @@ def _detect_border_frame_quad(gray: np.ndarray) -> tuple[np.ndarray, dict[str, f
         if abs(ang) <= 25.0 or abs(abs(ang) - 180.0) <= 25.0:
             ymid = 0.5 * (y1 + y2)
             if ymid < h * 0.32:
-                top_lines.append((length - ymid * pos, (x1, y1, x2, y2)))
+                top_lines.append((length, ymid, (x1, y1, x2, y2)))
             elif ymid > h * 0.68:
-                bottom_lines.append((length + ymid * pos, (x1, y1, x2, y2)))
+                bottom_lines.append((length, ymid, (x1, y1, x2, y2)))
         elif 65.0 <= abs(ang) <= 115.0:
             xmid = 0.5 * (x1 + x2)
             if xmid < w * 0.32:
-                left_lines.append((length - xmid * pos, (x1, y1, x2, y2)))
+                left_lines.append((length, xmid, (x1, y1, x2, y2)))
             elif xmid > w * 0.68:
-                right_lines.append((length + xmid * pos, (x1, y1, x2, y2)))
+                right_lines.append((length, xmid, (x1, y1, x2, y2)))
 
     if not (top_lines and bottom_lines and left_lines and right_lines):
         return None
 
-    top_l = max(top_lines, key=lambda item: item[0])[1]
-    bottom_l = max(bottom_lines, key=lambda item: item[0])[1]
-    left_l = max(left_lines, key=lambda item: item[0])[1]
-    right_l = max(right_lines, key=lambda item: item[0])[1]
+    # The sheet edge is the outer rule, not the longest ink in that band.
+    # A net rail is longer than a skewed border segment, and a title-block
+    # rule is shorter than the frame, so a line has to be nearly as long as
+    # the longest in the band before its position can win.
+    top_l = _outer_rule(top_lines, outward=min)
+    bottom_l = _outer_rule(bottom_lines, outward=max)
+    left_l = _outer_rule(left_lines, outward=min)
+    right_l = _outer_rule(right_lines, outward=max)
 
     tl = _line_intersection(top_l, left_l)
     tr = _line_intersection(top_l, right_l)

@@ -682,9 +682,17 @@ def choose_quarter(scores: list[float], glyph: int | None) -> int | None:
             return glyph
     weakest = min(values)
     # All four quarters read, and the low one is not a tie. It sits one
-    # turn clockwise of upright.
+    # turn clockwise of upright. A near tie between the two side quarters is
+    # not that compass: electrical OCR reads a line and its reverse, so an
+    # upright ladder's side scores differ by only a little. With no letter
+    # shape, that dip must not turn the page over. A real miss is much
+    # weaker than the quarter opposite it.
     if weakest / strongest >= 0.36:
-        return (values.index(weakest) + 1) % 4
+        weak_at = values.index(weakest)
+        opposite = values[(weak_at + 2) % 4]
+        side_dip = opposite > 0.0 and weakest / opposite > 0.80
+        if not (glyph not in {0, 1, 2, 3} and side_dip):
+            return (weak_at + 1) % 4
     if glyph in {0, 1, 2, 3} and values[glyph] >= 80.0:
         return glyph
     if values[0] >= 80.0 and values[2] >= 80.0 and max(values[1], values[3]) < min(values[0], values[2]):

@@ -3729,6 +3729,13 @@ def test_recorded_scores_keep_quarter_turns_and_upright_pages() -> None:
     assert choose_quarter([200.0, 10.0, 220.0, 10.0], 2) == 2
     # Upright page whose upside-down pass also scores. Stay.
     assert choose_quarter([280.0, 10.0, 200.0, 10.0], 0) == 0
+    # Upright ladder, no letter shape. The reverse outscores the page and the
+    # two side quarters are close, so the weak-side compass must not flip it.
+    # The same compass still corrects a real 180° whose weak side is distinct
+    # (the recorded dpi_150 turn=2 vector).
+    assert choose_quarter([3252.2, 2146.8, 3981.0, 2418.0], None) == 0
+    assert choose_quarter([3382.7, 2445.3, 3356.7, 2667.4], None) == 0
+    assert choose_quarter([3264.0, 1465.0, 2991.0, 2596.0], None) == 2
 
 
 def test_choose_quarter_tie_break_keeps_upright_terminals_and_panel_faded_symmetric() -> None:
