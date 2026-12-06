@@ -37,6 +37,14 @@ On Windows, `scripts\check.ps1`. Both set `QT_QPA_PLATFORM=offscreen`.
 examples are not part of a public tree. Tests that need them skip when the
 files are absent.
 
+## Caches
+
+| Rule | What it stops | Enforced by |
+| --- | --- | --- |
+| `panelcad.core.cache` (`memo`, `FingerprintCache`) and ruff `TID251` | A new `functools.lru_cache` or `functools.cache`. Those caches are not in `clear_all_caches()` and key on the arguments as given, which went stale when the key was an object id. Use `memo` or `FingerprintCache`. The key is a content fingerprint. | `./scripts/check` (`ruff check --select TID251`) and CI |
+
+Existing `lru_cache` modules are named in `pyproject.toml` under `per-file-ignores` until they move.
+
 ## AI keys
 
 Use your own key. `PANELCAD_AI_API_KEY`, `PANELCAD_AI_PROVIDER`, and
