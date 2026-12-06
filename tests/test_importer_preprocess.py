@@ -14,6 +14,7 @@ from panelcad.examples.dol import build_dol
 from panelcad.importer.ingest import _ingest_image, rasterize_pdf, resolve_sheet_size_mm
 from panelcad.importer.preprocess import (
     PreparedScan,
+    _detect_border_frame_quad,
     detect_sheet_quad,
     is_default_camera_dpi,
     normalize_camera_dpi,
@@ -143,6 +144,24 @@ def test_four_corner_perspective_rectification_and_fallback():
     # Rectified sheet should be overwhelmingly white paper, with desk surround removed
     rect_gray = np.asarray(rect2.convert("L"))
     assert float(np.mean(rect_gray > 200)) > 0.90
+
+
+def test_border_quad_keeps_the_outer_frame_when_an_interior_rail_is_longer():
+    """A long rung above the border must not be taken as the sheet edge.
+
+    A 1-2° skew breaks the outer rule into a slightly shorter segment than a
+    net rail. The frame corner stays on the border.
+    """
+
+    img = Image.new("RGB", (1600, 1100), (255, 255, 255))
+    draw = ImageDraw.Draw(img)
+    draw.polygon([(40, 50), (1560, 30), (1575, 1060), (30, 1075)], outline=(0, 0, 0), width=4)
+    draw.line((50, 820, 1555, 800), fill=(0, 0, 0), width=4)
+    gray = cv2.cvtColor(np.asarray(img, dtype=np.uint8), cv2.COLOR_RGB2GRAY)
+    found = _detect_border_frame_quad(gray)
+    assert found is not None
+    quad, _metrics = found
+    assert max(float(point[1]) for point in quad) > 1000
 
 
 def test_border_frame_perspective_rectification_on_white_background():
