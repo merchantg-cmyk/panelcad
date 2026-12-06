@@ -10,6 +10,9 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
+from panelcad.core.cache import FingerprintCache
+from panelcad.ocr.tesseract_runtime import install_root
+
 # Directory names of the published ONNX exports. The reader asks PaddleOCR
 # for the names without the ``_onnx`` suffix and passes these folders as
 # ``model_dir``, so the pipeline does not fetch them.
@@ -46,19 +49,15 @@ def _complete(root: Path) -> bool:
     return True
 
 
-_DEFAULT_ROOT_CACHE: tuple[str, Path | None] | None = None
+_DEFAULT_ROOT_CACHE = FingerprintCache(name="ocr-default-models-root", maxsize=1)
 
 
 def _default_models_root() -> Path | None:
-    global _DEFAULT_ROOT_CACHE
-    raw = str(__file__)
-    cached = _DEFAULT_ROOT_CACHE
-    if cached is not None and cached[0] == raw:
-        return cached[1]
-    here = Path(raw).resolve()
-    # src/panelcad/ocr/weights.py -> checkout or %USERPROFILE%\\PanelCAD
-    root = here.parents[3] / "resources" / "ocr" / "electrical" / "models" if len(here.parents) > 3 else None
-    _DEFAULT_ROOT_CACHE = (raw, root)
+    root_key = str(install_root())
+    if root_key in _DEFAULT_ROOT_CACHE:
+        return _DEFAULT_ROOT_CACHE[root_key]
+    root = install_root() / "resources" / "ocr" / "electrical" / "models"
+    _DEFAULT_ROOT_CACHE[root_key] = root
     return root
 
 

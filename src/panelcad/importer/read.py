@@ -4,10 +4,10 @@ from __future__ import annotations
 
 import math
 import re
-import weakref
 from pathlib import Path
 from typing import Any, NamedTuple
 
+from panelcad.core.cache import FingerprintCache
 from panelcad.importer.models import CONVENTIONAL_WIRES, FURNITURE
 
 PT_TO_MM = 25.4 / 72.0
@@ -664,20 +664,29 @@ _CONTACT_CATEGORIES = (
 )
 
 
-_PREFIX_CONTACTS_CACHE: dict[int, tuple[weakref.ref[Any], Any, dict[str, bool]]] = {}
 _PREFIX_CONTACTS_CACHE_MAX = 64
+_PREFIX_CONTACTS_CACHE: FingerprintCache[dict[str, bool]] = FingerprintCache(
+    name="prefix-contacts", maxsize=_PREFIX_CONTACTS_CACHE_MAX
+)
 
 
-def _devices_cache_stamp(devices: Any) -> Any:
+def _devices_fingerprint(devices: Any) -> tuple | None:
     if devices is None:
-        return None
-    version = getattr(devices, "_version", None)
-    if version is not None:
-        return ("v", version, len(devices))
+        return ("none",)
     try:
-        return ("i", tuple((k, id(v)) for k, v in devices.items()))
-    except Exception:
-        return ("n", len(devices))
+        rows = []
+        for key, device in devices.items():
+            rows.append(
+                (
+                    str(key),
+                    str(getattr(device, "ref_prefix", "") or "").upper(),
+                    str(getattr(device, "category", "") or "").lower(),
+                    str(getattr(device, "library_id", "") or "").lower(),
+                )
+            )
+        return tuple(rows)
+    except (AttributeError, TypeError):
+        return None
 
 
 def _build_prefix_contacts_map(catalog: Any) -> dict[str, bool]:
@@ -706,26 +715,13 @@ def _prefix_owns_contacts(prefix: str, catalog: Any) -> bool | None:
     when the catalog has no device with that prefix.
     """
 
-    cat_id = id(catalog)
     devices = getattr(catalog, "devices", None)
-    stamp = _devices_cache_stamp(devices)
-    entry = _PREFIX_CONTACTS_CACHE.get(cat_id)
-    if entry is not None:
-        ref, cached_stamp, prefix_map = entry
-        if ref() is catalog and cached_stamp == stamp:
-            return prefix_map.get(prefix)
+    fingerprint = _devices_fingerprint(devices)
+    if fingerprint is not None and fingerprint in _PREFIX_CONTACTS_CACHE:
+        return _PREFIX_CONTACTS_CACHE[fingerprint].get(prefix)
     prefix_map = _build_prefix_contacts_map(catalog)
-    try:
-        ref = weakref.ref(catalog)
-    except TypeError:
-        return prefix_map.get(prefix)
-    if len(_PREFIX_CONTACTS_CACHE) >= _PREFIX_CONTACTS_CACHE_MAX:
-        dead = [key for key, (old_ref, _, _) in _PREFIX_CONTACTS_CACHE.items() if old_ref() is None]
-        for key in dead:
-            _PREFIX_CONTACTS_CACHE.pop(key, None)
-        while len(_PREFIX_CONTACTS_CACHE) >= _PREFIX_CONTACTS_CACHE_MAX:
-            _PREFIX_CONTACTS_CACHE.pop(next(iter(_PREFIX_CONTACTS_CACHE)))
-    _PREFIX_CONTACTS_CACHE[cat_id] = (ref, stamp, prefix_map)
+    if fingerprint is not None:
+        _PREFIX_CONTACTS_CACHE[fingerprint] = prefix_map
     return prefix_map.get(prefix)
 
 

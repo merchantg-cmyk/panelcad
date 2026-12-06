@@ -7,9 +7,11 @@ import gc
 from pathlib import Path
 
 import numpy as np
+import pytest
 from PIL import Image, ImageDraw
 
 from panelcad.api.session import Session
+from panelcad.core.cache import clear_all_caches, memo, registered_caches
 from panelcad.core.checks import _sizing_options
 from panelcad.core.models import Component, Project, Sheet
 from panelcad.importer import raster, read as imp_read
@@ -277,11 +279,16 @@ def test_prefix_contacts_cache_invalidates_on_replace_and_stays_bounded() -> Non
     cat.devices[target.library_id] = target.model_copy(update={"category": "switching.aux_contact"})
     assert imp_read._prefix_owns_contacts(pref, cat) is True
 
-    # Bound check with > 80 simultaneously live Catalog instances.
-    live_cats = [cat_mod.Catalog() for _ in range(80)]
-    for c in live_cats:
-        imp_read._prefix_owns_contacts("K", c)
+    for n in range(80):
+        cat = cat_mod.Catalog()
+        cat.devices[f"probe-{n}"] = type(
+            "Dev",
+            (),
+            {"ref_prefix": "K", "category": "motor", "library_id": f"probe-{n}"},
+        )()
+        imp_read._prefix_owns_contacts("K", cat)
     assert len(imp_read._PREFIX_CONTACTS_CACHE) <= imp_read._PREFIX_CONTACTS_CACHE_MAX
+    assert len(imp_read._PREFIX_CONTACTS_CACHE) == imp_read._PREFIX_CONTACTS_CACHE_MAX
 
 
 def test_enclosure_sizing_options_respects_cache_clear(tmp_path: Path, monkeypatch) -> None:
@@ -330,3 +337,33 @@ def test_lazy_module_exports_resolve_cleanly() -> None:
             pass
         else:
             raise AssertionError(f"{mod.__name__} failed to raise AttributeError")
+
+
+@pytest.mark.parametrize("cache", registered_caches(), ids=lambda cache: cache.name)
+def test_registered_cache_misses_a_new_fingerprint_and_clears(cache) -> None:
+    probe = ("panelcad-registry-probe", cache.name)
+    other = ("panelcad-registry-probe-other", cache.name)
+    try:
+        cache[probe] = "stale"
+        assert other not in cache
+        assert cache[probe] == "stale"
+        clear_all_caches()
+        assert probe not in cache
+    finally:
+        clear_all_caches()
+
+
+def test_memo_recomputes_after_clear_all_caches() -> None:
+    calls: list[tuple[int, int]] = []
+
+    @memo(name="probe-memo")
+    def add(left: int, right: int) -> int:
+        calls.append((left, right))
+        return left + right
+
+    assert add(1, 2) == 3
+    assert add(1, 2) == 3
+    assert calls == [(1, 2)]
+    clear_all_caches()
+    assert add(1, 2) == 3
+    assert calls == [(1, 2), (1, 2)]
