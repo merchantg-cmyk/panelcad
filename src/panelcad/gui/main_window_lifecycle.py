@@ -73,7 +73,7 @@ class MainWindowLifecycleMixin:
         def target() -> None:
             try:
                 outcome["result"] = work(cancel_event.is_set)
-            except Exception as exc:  # noqa: BLE001 — shown in the dialog's caller
+            except Exception as exc:
                 outcome["error"] = exc
 
         thread = threading.Thread(target=target, name="panelcad-update", daemon=True)
@@ -332,7 +332,7 @@ class MainWindowLifecycleMixin:
                 return
         try:
             result = self.session.run_prompt(raw)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             self.session.emit("say", str(exc), status="error", error=str(exc))
             self._status(f"prompt failed: {exc}")
             return
@@ -495,7 +495,7 @@ class MainWindowLifecycleMixin:
                 try:
                     self.session.save()
                     self._remember_saved_project()
-                except Exception:  # noqa: BLE001
+                except Exception:
                     pass
                 self._note_yaml_mtime()
             self._ai_idle_ticks = 0
@@ -541,7 +541,7 @@ class MainWindowLifecycleMixin:
                 self.canvas.drop_open_gesture()
             try:
                 opened = Session.open(path)
-            except Exception:  # noqa: BLE001
+            except Exception:
                 return
             self.session = opened
             self._reattach()
@@ -560,11 +560,11 @@ class MainWindowLifecycleMixin:
         if old is not None and old is not value:
             try:
                 old.release_share_lock()
-            except Exception:  # noqa: BLE001
+            except Exception:
                 pass
         try:
             from panelcad.diag.crash import set_recovery_session
 
             set_recovery_session(value)
-        except Exception:  # noqa: BLE001
+        except Exception:
             return

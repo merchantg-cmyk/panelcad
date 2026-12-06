@@ -39,5 +39,5 @@ jobs:
       - name: Install PanelCAD
         run: python -m pip install -e ".[dev]"
 
-      - name: ruff TID251 and pytest (headless)
+      - name: ruff and pytest (headless)
         run: bash scripts/check

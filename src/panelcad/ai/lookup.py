@@ -65,7 +65,7 @@ class DatasheetLookupClient:
         )
         try:
             text = self._complete(prompt)
-        except Exception as exc:  # noqa: BLE001 — offer manual entry, do not log the key
+        except Exception as exc:
             log.warning("datasheet lookup failed: %s", type(exc).__name__)
             return {
                 "error": "Datasheet lookup failed. Enter dimensions from the datasheet.",

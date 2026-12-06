@@ -123,17 +123,17 @@ class _WrapLabel(QLabel):
         self.setMinimumWidth(0)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
 
-    def hasHeightForWidth(self) -> bool:  # noqa: N802
+    def hasHeightForWidth(self) -> bool:
         return True
 
-    def heightForWidth(self, width: int) -> int:  # noqa: N802
+    def heightForWidth(self, width: int) -> int:
         return _wrapped_text_height(self, width)
 
-    def sizeHint(self) -> QSize:  # noqa: N802
+    def sizeHint(self) -> QSize:
         width = self.width() if self.width() > 20 else 160
         return QSize(width, self.heightForWidth(width))
 
-    def resizeEvent(self, event) -> None:  # noqa: N802
+    def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
         needed = self.heightForWidth(max(20, self.width()))
         if self.minimumHeight() != needed:
@@ -171,17 +171,17 @@ class _WrapHost(QWidget):
 
         self._label.mousePressEvent = _toggle  # type: ignore[method-assign]
 
-    def hasHeightForWidth(self) -> bool:  # noqa: N802
+    def hasHeightForWidth(self) -> bool:
         return True
 
-    def heightForWidth(self, width: int) -> int:  # noqa: N802
+    def heightForWidth(self, width: int) -> int:
         box_w = self._box.sizeHint().width()
         label_w = max(20, int(width) - box_w - self._row.spacing())
         flags = int(Qt.TextFlag.TextWordWrap)
         text_h = self._label.fontMetrics().boundingRect(0, 0, label_w, 4000, flags, self._label.text()).height()
         return max(self._box.sizeHint().height(), text_h) + 6
 
-    def resizeEvent(self, event) -> None:  # noqa: N802
+    def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
         needed = self.heightForWidth(max(20, self.width()))
         if self.minimumHeight() != needed:
@@ -201,7 +201,7 @@ class LibraryTree(QTreeWidget):
 
     device_dragged = Signal(str)
 
-    def startDrag(self, supportedActions) -> None:  # noqa: N802
+    def startDrag(self, supportedActions) -> None:
         item = self.currentItem()
         if item is None:
             return
@@ -390,7 +390,7 @@ class PropertiesDock(QWidget):
         layout.addWidget(self.list)
         layout.addStretch()
 
-    def resizeEvent(self, event) -> None:  # noqa: N802
+    def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
         for name in ("cutoutUnknownRow", "cutoutIncludeKeyRow", "cutoutPitchSwapRow"):
             host = self.findChild(QWidget, name)
@@ -401,11 +401,11 @@ class PropertiesDock(QWidget):
                 host.setMinimumHeight(needed)
                 host.updateGeometry()
 
-    def minimumSizeHint(self) -> QSize:  # noqa: N802
+    def minimumSizeHint(self) -> QSize:
         hint = super().minimumSizeHint()
         return QSize(0, hint.height())
 
-    def sizeHint(self) -> QSize:  # noqa: N802
+    def sizeHint(self) -> QSize:
         hint = super().sizeHint()
         return QSize(min(hint.width(), 220), hint.height())
 

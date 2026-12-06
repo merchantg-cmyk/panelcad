@@ -15,13 +15,14 @@ from panelcad.core.panel_wiring import (
     get_walkthrough_step,
 )
 from panelcad.library.catalog import Catalog
+from panelcad.render.painter import Painter
 from panelcad.render.titleblock import MARGIN, TITLE_H, ZONE
 
 def usable_rect(sheet_or_page):
     page = getattr(sheet_or_page, 'page', sheet_or_page)
     pw, ph = page.dimensions()
     return (MARGIN + ZONE, MARGIN + ZONE, pw - 2 * MARGIN - 2 * ZONE, ph - 2 * MARGIN - ZONE - TITLE_H)
-from panelcad.render.painter import Painter
+
 
 _WIRE_COLOR_HEX: dict[str, str] = {
     "BK": "#1e293b",

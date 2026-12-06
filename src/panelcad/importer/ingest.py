@@ -54,7 +54,7 @@ def pdf_page_is_scan(page: Any) -> bool:
         return False
     try:
         infos = list(page.get_image_info() or [])
-    except Exception:  # noqa: BLE001 — a page we cannot inspect is not treated as a scan
+    except Exception:
         infos = []
     boxes: list[tuple[float, float, float, float]] = []
     largest = 0.0
@@ -87,7 +87,7 @@ def _words_outside_images(page: Any, boxes: list[tuple[float, float, float, floa
 
     try:
         words = list(page.get_text("words") or [])
-    except Exception:  # noqa: BLE001
+    except Exception:
         return False
     found = 0
     for word in words:
@@ -116,7 +116,7 @@ def open_print_pdf(path: Path | str) -> Any:
     file = Path(path)
     try:
         doc = pymupdf.open(str(file))
-    except Exception as exc:  # noqa: BLE001 — pymupdf names the library, not the problem
+    except Exception as exc:
         raise ValueError(plain_print_error(exc, file)) from None
     if getattr(doc, "needs_pass", False) or (
         getattr(doc, "is_encrypted", False) and getattr(doc, "needs_pass", True)
@@ -225,7 +225,7 @@ def _ingest_pdf(
             page_obj = doc[offset]
             try:
                 tokens, meta = tokens_from_page(page_obj)
-            except Exception as exc:  # noqa: BLE001 — the open already passed; this is a bad page
+            except Exception as exc:
                 raise ValueError(plain_print_error(exc, path)) from None
             if pdf_page_is_scan(doc[offset]):
                 # A scanner text layer is not the drawing. Local OCR reads the image.
@@ -285,7 +285,7 @@ def _native_scan_dpi(page: Any, preview_dpi: int) -> int:
     infos: list[Any] = []
     try:
         infos = list(page.get_image_info() or [])
-    except Exception:  # noqa: BLE001 — a page without images stays at the preview DPI
+    except Exception:
         infos = []
     for info in infos:
         if not isinstance(info, dict):
@@ -325,7 +325,7 @@ def release_pixmap(pix: Any) -> None:
     if callable(closer):
         try:
             closer()
-        except Exception:  # noqa: BLE001 — dropping the reference still frees it
+        except Exception:
             pass
 
 
@@ -349,7 +349,7 @@ def _ingest_dxf(path: Path, workspace: Workspace, *, index: int) -> list[dict[st
     records: list[dict[str, Any]] = []
     try:
         found = dxf_pages(path)
-    except Exception as exc:  # noqa: BLE001 — ezdxf names the library, not the problem
+    except Exception as exc:
         raise ValueError("This file could not be read as a DXF.") from exc
     for offset, page in enumerate(found):
         page_index = index + offset
@@ -549,7 +549,7 @@ def _image_dpi(image: Image.Image) -> tuple[float, float] | None:
                     ydpi *= 2.54
                 if xdpi >= 72 and ydpi >= 72:
                     return xdpi, ydpi
-    except Exception:  # noqa: BLE001
+    except Exception:
         pass
     return None
 

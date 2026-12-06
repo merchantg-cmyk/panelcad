@@ -304,7 +304,7 @@ class CircuitBuilderDialog(QDialog):
         self.starter.currentIndexChanged.connect(self._sync_enabled)
         self._sync_enabled()
 
-    def showEvent(self, event) -> None:  # noqa: ANN001, N802
+    def showEvent(self, event) -> None:
         super().showEvent(event)
         fit_when_shown(self)
 

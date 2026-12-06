@@ -45,6 +45,11 @@ from panelcad.render.painter import (
     draw_control_coil,
 )
 from panelcad.render.qt_painter import QtPainter, draw_world_text as _default_draw_world_text
+from panelcad.render.titleblock import (
+    draw_sheet_chrome,
+    draw_title_block_only,
+    title_block_rect,
+)
 
 
 def draw_world_text(*args, **kwargs):
@@ -56,11 +61,6 @@ def draw_world_text(*args, **kwargs):
     if fn is not None and fn is not draw_world_text:
         return fn(*args, **kwargs)
     return _default_draw_world_text(*args, **kwargs)
-from panelcad.render.titleblock import (
-    draw_sheet_chrome,
-    draw_title_block_only,
-    title_block_rect,
-)
 
 
 _SCHEMATIC_VIEW_CLS: type | None = None
@@ -389,12 +389,12 @@ class PinItem(QGraphicsItem):
         if self._hot or wiring or not self._locked:
             draw_world_text(painter, r + 1.3, -0.3, self.display_label, 2.3, align="start")
 
-    def hoverEnterEvent(self, event) -> None:  # noqa: N802
+    def hoverEnterEvent(self, event) -> None:
         self._hot = True
         self.update()
         super().hoverEnterEvent(event)
 
-    def hoverLeaveEvent(self, event) -> None:  # noqa: N802
+    def hoverLeaveEvent(self, event) -> None:
         self._hot = False
         self.update()
         super().hoverLeaveEvent(event)
@@ -419,16 +419,16 @@ class ResizeHandle(QGraphicsRectItem):
         if isinstance(parent, ComponentItem):
             self.setPos(parent._w, parent._h)
 
-    def mousePressEvent(self, event) -> None:  # noqa: N802
+    def mousePressEvent(self, event) -> None:
         event.accept()
 
-    def mouseMoveEvent(self, event) -> None:  # noqa: N802
+    def mouseMoveEvent(self, event) -> None:
         parent = self.parentItem()
         if isinstance(parent, ComponentItem):
             parent.resize_to_local(self.mapToParent(event.pos()))
         event.accept()
 
-    def mouseReleaseEvent(self, event) -> None:  # noqa: N802
+    def mouseReleaseEvent(self, event) -> None:
         parent = self.parentItem()
         if isinstance(parent, ComponentItem):
             parent.commit_scale()
@@ -573,7 +573,7 @@ class ComponentItem(QGraphicsItem):
         try:
             sheet = view.session.sheet()
             return view.session.project, sheet.component(self.component_id)
-        except Exception:  # noqa: BLE001
+        except Exception:
             return None, None
 
     def _shown_tag(self) -> str:
@@ -1342,7 +1342,7 @@ class WireItem(QGraphicsPathItem):
                 self.setZValue(19 if self._hovered else 18)
         return super().itemChange(change, value)
 
-    def mousePressEvent(self, event) -> None:  # noqa: N802
+    def mousePressEvent(self, event) -> None:
         # Consume so Qt does not fall through to rubber-band or a device under the wire.
         event.accept()
 
@@ -1438,7 +1438,7 @@ class WireHandleItem(QGraphicsItem):
             painter.setPen(QPen(_qc("highlight_edge"), 0.35))
             painter.drawRect(QRectF(-r, -r, r * 2.0, r * 2.0))
 
-    def hoverEnterEvent(self, event) -> None:  # noqa: N802
+    def hoverEnterEvent(self, event) -> None:
         self._hovered = True
         pin = self._unlocked_pin_item()
         if pin is not None:
@@ -1451,7 +1451,7 @@ class WireHandleItem(QGraphicsItem):
         self.update()
         super().hoverEnterEvent(event)
 
-    def hoverLeaveEvent(self, event) -> None:  # noqa: N802
+    def hoverLeaveEvent(self, event) -> None:
         self._hovered = False
         pin = self._unlocked_pin_item()
         if pin is not None:
@@ -1464,7 +1464,7 @@ class WireHandleItem(QGraphicsItem):
         self.update()
         super().hoverLeaveEvent(event)
 
-    def mousePressEvent(self, event) -> None:  # noqa: N802
+    def mousePressEvent(self, event) -> None:
         event.accept()
 
 
@@ -1848,7 +1848,7 @@ class LogoSlotItem(QGraphicsRectItem):
         self.setToolTip("Click to insert company logo")
         self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsSelectable, False)
 
-    def mousePressEvent(self, event) -> None:  # noqa: N802
+    def mousePressEvent(self, event) -> None:
         if event.button() == Qt.MouseButton.LeftButton:
             self._on_click()
             event.accept()
@@ -2183,7 +2183,7 @@ class FindingMarker(QGraphicsItem):
             painter.setFont(small)
             painter.drawText(QRectF(4.2, -2.4, 6.0, 5.0), Qt.AlignmentFlag.AlignCenter, str(self.count))
 
-    def mousePressEvent(self, event) -> None:  # noqa: N802
+    def mousePressEvent(self, event) -> None:
         view = self.scene().views()[0] if self.scene() and self.scene().views() else None
         if _is_schematic_view(view):
             view.finding_clicked.emit(self.row)
@@ -2234,7 +2234,7 @@ class XrefLabelItem(QGraphicsItem):
 
         draw_annotation(QtPainter(painter), self.ann, 0.0, 0.0, self._align)
 
-    def mousePressEvent(self, event) -> None:  # noqa: N802
+    def mousePressEvent(self, event) -> None:
         view = self.scene().views()[0] if self.scene() and self.scene().views() else None
         if _is_schematic_view(view):
             view.finding_clicked.emit(self.row)

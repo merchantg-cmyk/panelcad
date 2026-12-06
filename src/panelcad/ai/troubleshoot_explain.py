@@ -124,7 +124,7 @@ def explain_guide(
         text = _complete(config, prompt, transport=transport, timeout=timeout, cancel=cancel)
     except _ExplainCancelled:
         return {"ok": False, "text": "", "reason": "", "cancelled": True}
-    except Exception as exc:  # noqa: BLE001 — never log the key
+    except Exception as exc:
         log.warning("troubleshoot explain failed: %s", type(exc).__name__)
         return {
             "ok": False,
@@ -276,7 +276,7 @@ def _read_response(
                     resp.close()
                 except Exception:
                     pass
-        except Exception as exc:  # noqa: BLE001 — mapped below; the key is not logged
+        except Exception as exc:
             if cancel.cancelled():
                 box["cancelled"] = True
             else:

@@ -953,7 +953,7 @@ def _reflow_rungs(sheet: Sheet, catalog: Catalog) -> int | None:
     wires = [wire.model_copy(deep=True) for wire in sheet.wires]
     try:
         moved = reflow_existing_rungs(sheet, catalog)
-    except Exception:  # noqa: BLE001
+    except Exception:
         # A symbol with no pins (notes, a title strip) breaks the reflow. Undo
         # any partial move and let the older arrange path handle the page.
         for comp, x, y in saved:
@@ -1165,7 +1165,7 @@ def _split_over_dense(session: Session, sheet_id: str) -> list[str]:
     _restore_project(session, saved.model_copy(deep=True))
     try:
         result = session.split_sheet(sheet_id, apply=True)
-    except Exception:  # noqa: BLE001
+    except Exception:
         # A page the splitter cannot handle (no ladder rails to feed, for
         # example) is tidied as one page. Inside Cleanup's undo step a failed
         # split is not rolled back for us, so put the project back here.
@@ -1662,7 +1662,7 @@ def _guarded_cleanup(session: Session, sheet_id: str) -> dict[str, Any]:
                 seated = seat_outputs_at_rail(session, page) if _seats_outputs(session, page) else 0
                 moved += open_mirror_room(session, page)
                 result = {**idle, "unstacked": moved, "seated": seated}
-        except Exception:  # noqa: BLE001
+        except Exception:
             # A page this tidy cannot read (a symbol with no pins, a rung the
             # reflow does not recognise) just loses that candidate.
             continue

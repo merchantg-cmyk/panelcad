@@ -100,7 +100,7 @@ def run_prompt(session, text: str) -> dict[str, Any]:
                 wire = session.set_wire_label(frm=a, to=b, label=caption, sheet_id=sheet.id)
             else:
                 wire = session.set_wire_label(wire_id=a, label=caption, sheet_id=sheet.id)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             session.emit("say", f"could not label wire: {exc}", status="error", error=str(exc))
             return {"ok": False, "error": str(exc), "did": done}
         done.append(f"labeled {wire.id} [{wire.caption()}]")
@@ -118,7 +118,7 @@ def run_prompt(session, text: str) -> dict[str, Any]:
         session.set_active_sheet(sheet.id)
         try:
             comp = session.set_pins_locked(ref, locked=(action == "lock"), sheet_id=sheet.id)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             session.emit("say", f"could not {action} pins on {ref}: {exc}", status="error", error=str(exc))
             return {"ok": False, "error": str(exc), "did": done}
         done.append(f"{'locked' if comp.pins_locked else 'unlocked'} pins on {comp.id}")
@@ -136,7 +136,7 @@ def run_prompt(session, text: str) -> dict[str, Any]:
         session.set_active_sheet(sheet.id)
         try:
             session.reset_pins(ref, sheet_id=sheet.id)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             session.emit("say", f"could not reset pins on {ref}: {exc}", status="error", error=str(exc))
             return {"ok": False, "error": str(exc), "did": done}
         done.append(f"reset pins on {ref}")
@@ -150,7 +150,7 @@ def run_prompt(session, text: str) -> dict[str, Any]:
         session.set_active_sheet(sheet.id)
         try:
             session.delete_component(ref, sheet_id=sheet.id)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             session.emit("say", f"could not delete {ref}: {exc}", status="error", error=str(exc))
             return {"ok": False, "error": str(exc), "did": done}
         done.append(f"deleted {ref}")
@@ -168,7 +168,7 @@ def run_prompt(session, text: str) -> dict[str, Any]:
         frm, to = wire.group(1), wire.group(2)
         try:
             w = session.wire(frm, to, sheet_id=sheet.id)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             session.emit("say", f"could not wire {frm} → {to}: {exc}", status="error", error=str(exc))
             return {"ok": False, "error": str(exc), "did": done}
         done.append(f"wired {w.frm} → {w.to}")
@@ -210,7 +210,7 @@ def run_prompt(session, text: str) -> dict[str, Any]:
                 try:
                     session.wire(src, dest, net="LAN", sheet_id=sheet.id)
                     done.append(f"wired {src} → {dest}")
-                except Exception:  # noqa: BLE001
+                except Exception:
                     unused.insert(0, src.split(".", 1)[1])
         session.emit("say", "; ".join(done), status="working")
         return {"ok": True, "did": done, "ref": comp.id, "sheet": sheet.id}

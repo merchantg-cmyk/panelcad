@@ -79,7 +79,7 @@ def configure_logging(
 def pyside_version() -> str:
     try:
         import PySide6
-    except Exception:  # noqa: BLE001
+    except Exception:
         return ""
     return str(getattr(PySide6, "__version__", "") or "")
 
@@ -112,7 +112,7 @@ def log_event(kind: str, message: str = "", *, level: int | None = None) -> None
             level = logging.INFO
     try:
         _logger().log(level, "%s %s", kind, text)
-    except Exception:  # noqa: BLE001
+    except Exception:
         return
 
 

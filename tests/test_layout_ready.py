@@ -14,6 +14,7 @@ from panelcad.core.enclosure import collect_parts, recommend_enclosure
 from panelcad.core.layout import footprint_size, pack_din
 from panelcad.core.models import Component, Device, Rail
 from panelcad.examples.dol import build_dol
+from panelcad.io.bom import instance_rows
 from panelcad.library.panel import (
     GENERIC_BY_CATEGORY,
     LayoutNotReadyError,
@@ -26,6 +27,9 @@ from panelcad.library.panel import (
     occupies_panel_layout,
     require_explicit_envelope,
 )
+from panelcad.reconstruct.fixtures import write_backpanel_photo
+from panelcad.reconstruct.vision import FakeVision
+from PySide6.QtWidgets import QApplication
 from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart, ToolCallPart
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
@@ -1862,16 +1866,6 @@ def test_library_catalog_part_with_wrong_depth_is_not_ready():
     assert not is_layout_ready(device, s.sheet().component("A1"))
     s.set_component_properties("A1", {"depth_mm": device.panel.depth_mm})
     assert is_layout_ready(device, s.sheet().component("A1"))
-
-
-from panelcad import Session
-from panelcad.cli.agent import Agent
-from panelcad.core.checks import run_checks
-from panelcad.io.bom import instance_rows
-from panelcad.library.panel import is_layout_ready
-from panelcad.reconstruct.fixtures import write_backpanel_photo
-from panelcad.reconstruct.vision import FakeVision
-from PySide6.QtWidgets import QApplication
 
 
 def _app() -> QApplication:

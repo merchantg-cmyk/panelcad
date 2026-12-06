@@ -68,7 +68,7 @@ def _rejecting(cls):
     class Probe(cls):
         opened: list = []
 
-        def exec(self):  # noqa: A003
+        def exec(self):
             type(self).opened.append(self)
             return QDialog.DialogCode.Rejected
 

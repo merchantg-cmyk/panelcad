@@ -355,7 +355,7 @@ class LibraryEditor(QDialog):
             if started and missing:
                 raise ValueError("Place the required attribute: " + ", ".join(missing))
             result = self.session.save_library_device(spec)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             QMessageBox.warning(self, "Symbol Builder", str(exc))
             return
         QMessageBox.information(

@@ -767,7 +767,7 @@ def field_kind(device: Any, comp: Any) -> str | None:
         from panelcad.library.panel import effective_footprint
 
         mount = str(effective_footprint(device, comp).mount or "")
-    except Exception:  # noqa: BLE001
+    except Exception:
         mount = ""
     explicit = loc == "field" or flag in {"1", "true", "yes", "field"} or mount == "field" or bool(station)
     if signal in {"analog", "4-20", "4-20ma", "ma", "instrument"} or cat.startswith("instrument"):

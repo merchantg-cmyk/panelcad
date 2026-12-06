@@ -108,7 +108,7 @@ class SymbolCanvas(QWidget):
         h = max(self.height(), 40)
         self.scale_px = max(4.0, min((w - 24) / max(self.sym_w, 1), (h - 24) / max(self.sym_h, 1)))
 
-    def resizeEvent(self, event) -> None:  # noqa: N802
+    def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
         self._fit()
 
@@ -124,7 +124,7 @@ class SymbolCanvas(QWidget):
         y = (pos.y() - oy) / self.scale_px
         return (self.model._s(x), self.model._s(y))
 
-    def paintEvent(self, event) -> None:  # noqa: N802
+    def paintEvent(self, event) -> None:
         from panelcad.theme import canvas_hex, push_screen_ink, reset_screen_ink
 
         token = push_screen_ink(canvas_hex("ink"))
@@ -256,7 +256,7 @@ class SymbolCanvas(QWidget):
             raw = item["text"]
             p.drawText(QPointF(float(raw[0]), float(raw[1])), str(raw[2]))
 
-    def mousePressEvent(self, event: QMouseEvent) -> None:  # noqa: N802
+    def mousePressEvent(self, event: QMouseEvent) -> None:
         self.setFocus()
         mm = self.to_mm(event.position())
         if event.button() == Qt.MouseButton.RightButton:
@@ -348,7 +348,7 @@ class SymbolCanvas(QWidget):
         self._cur = mm
         self.update()
 
-    def mouseMoveEvent(self, event: QMouseEvent) -> None:  # noqa: N802
+    def mouseMoveEvent(self, event: QMouseEvent) -> None:
         self._cur = self.to_mm(event.position())
         if self.tool == "select" and self._press is not None and event.buttons() & Qt.MouseButton.LeftButton:
             dx = self._cur[0] - self._press[0]
@@ -361,7 +361,7 @@ class SymbolCanvas(QWidget):
                 self._drag_attr(dx, dy)
         self.update()
 
-    def mouseReleaseEvent(self, event: QMouseEvent) -> None:  # noqa: N802
+    def mouseReleaseEvent(self, event: QMouseEvent) -> None:
         if event.button() != Qt.MouseButton.LeftButton or self._press is None:
             return
         a, b = self._press, self.to_mm(event.position())
@@ -394,14 +394,14 @@ class SymbolCanvas(QWidget):
         self.draw_changed.emit()
         self.update()
 
-    def mouseDoubleClickEvent(self, event: QMouseEvent) -> None:  # noqa: N802
+    def mouseDoubleClickEvent(self, event: QMouseEvent) -> None:
         if self.tool == "poly" and self._poly:
             self.model.add_polyline(self._poly)
             self._poly = []
             self.draw_changed.emit()
             self.update()
 
-    def keyPressEvent(self, event: QKeyEvent) -> None:  # noqa: N802
+    def keyPressEvent(self, event: QKeyEvent) -> None:
         if event.key() in (Qt.Key.Key_Delete, Qt.Key.Key_Backspace) and self.selected_attr is not None:
             del self.attributes[self.selected_attr]
             self.selected_attr = None

@@ -95,7 +95,7 @@ def _configured_secrets() -> list[str]:
 
         embedded = default_webhook_url().strip()
         embedded_bot = default_bot_token().strip()
-    except Exception:  # noqa: BLE001 — redaction must not raise
+    except Exception:
         embedded = ""
         embedded_bot = ""
     if len(embedded) >= 8:

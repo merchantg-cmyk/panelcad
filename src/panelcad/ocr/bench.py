@@ -175,7 +175,7 @@ def _run_tesseract(samples: list[OcrSample], *, rotations: tuple[int, ...]) -> d
 
     try:
         return _score(name, samples, read, available=True, reason="")
-    except Exception as exc:  # noqa: BLE001 — a baseline that cannot start is a recorded skip
+    except Exception as exc:
         return _score(name, samples, None, available=False, reason=f"{type(exc).__name__}: {exc}")
 
 
@@ -191,7 +191,7 @@ def _run_paddle(samples: list[OcrSample]) -> dict[str, Any]:
     _quiet_paddle()
     try:
         from paddleocr import PaddleOCR
-    except Exception as exc:  # noqa: BLE001 — missing optional baseline
+    except Exception as exc:
         return _score(
             "paddle",
             samples,
@@ -201,7 +201,7 @@ def _run_paddle(samples: list[OcrSample]) -> dict[str, Any]:
         )
     try:
         reader = _paddle_reader(PaddleOCR)
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         return _score("paddle", samples, None, available=False, reason=f"{type(exc).__name__}: {exc}")
 
     def read(sample: OcrSample) -> list[str]:
@@ -209,7 +209,7 @@ def _run_paddle(samples: list[OcrSample]) -> dict[str, Any]:
 
     try:
         scored = _score("paddle", samples, read, available=True, reason="")
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         scored = _score("paddle", samples, None, available=False, reason=f"{type(exc).__name__}: {exc}")
     scored["cpu_path"] = "FLAGS_use_mkldnn=0; PaddleOCR(lang='en', enable_mkldnn=False, device='cpu')"
     return scored
@@ -234,7 +234,7 @@ def _paddle_reader(cls: Any) -> Any:
     for kwargs in attempts:
         try:
             return cls(**kwargs)
-        except Exception as exc:  # noqa: BLE001 — try the next constructor the installed version accepts
+        except Exception as exc:
             last = f"{type(exc).__name__}: {exc}"
     raise RuntimeError(last)
 
@@ -323,7 +323,7 @@ def _score(
         try:
             emitted = [str(item) for item in read(sample)]
             error = ""
-        except Exception as exc:  # noqa: BLE001 — one sample must not erase the rest
+        except Exception as exc:
             emitted = []
             error = f"{type(exc).__name__}: {exc}"
         elapsed = time.perf_counter() - t0
@@ -427,7 +427,7 @@ def _dir_bytes(path: Path) -> int | None:
 def _package_dir(module_name: str) -> Path | None:
     try:
         module = __import__(module_name)
-    except Exception:  # noqa: BLE001 — a missing baseline has no directory to measure
+    except Exception:
         return None
     file = getattr(module, "__file__", None)
     if not file:
@@ -814,7 +814,7 @@ def _scan_tesseract(images: list[tuple[str, str, Path, dict[str, Any], Any]]) ->
             data = pytesseract.image_to_data(image, output_type=pytesseract.Output.DICT, config="--psm 11")
             texts = [str(item) for item in (data.get("text") or []) if str(item).strip()]
             error = ""
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             texts = []
             error = f"{type(exc).__name__}: {exc}"
         row = _scan_row(texts, truth, time.perf_counter() - started)
@@ -831,7 +831,7 @@ def _scan_paddle(images: list[tuple[str, str, Path, dict[str, Any], Any]]) -> di
         from paddleocr import PaddleOCR
 
         reader = _paddle_reader(PaddleOCR)
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         note = f"{type(exc).__name__}: {exc}"
         for source, variant, _path, _truth, _image in images:
             found[(source, variant)] = {"devices": None, "wire_numbers": None, "texts": None, "seconds": None, "note": note}
@@ -841,7 +841,7 @@ def _scan_paddle(images: list[tuple[str, str, Path, dict[str, Any], Any]]) -> di
         try:
             texts = _paddle_texts(reader, image)
             error = ""
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             texts = []
             error = f"{type(exc).__name__}: {exc}"
         row = _scan_row(texts, truth, time.perf_counter() - started)

@@ -2970,7 +2970,7 @@ class _CaptureHTTPHandler(BaseHTTPRequestHandler):
     workspace: CaptureWorkspace
     server_port: int = 8788
 
-    def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+    def log_message(self, format: str, *args: Any) -> None:
         return
 
     def _check_auth(self, query: dict[str, list[str]]) -> bool:
@@ -3039,7 +3039,7 @@ class _CaptureHTTPHandler(BaseHTTPRequestHandler):
                 pass
         return {}, []
 
-    def do_GET(self) -> None:  # noqa: N802
+    def do_GET(self) -> None:
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path.rstrip("/") or "/"
         query = urllib.parse.parse_qs(parsed.query)
@@ -3172,7 +3172,7 @@ class _CaptureHTTPHandler(BaseHTTPRequestHandler):
 
         self._send_json(404, {"error": f"Not found: {path}"})
 
-    def do_POST(self) -> None:  # noqa: N802
+    def do_POST(self) -> None:
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path.rstrip("/") or "/"
         query = urllib.parse.parse_qs(parsed.query)

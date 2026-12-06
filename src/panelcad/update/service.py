@@ -59,7 +59,7 @@ def _log_update(action: str, path: object = None) -> None:
         from panelcad.diag.log import log_io
 
         log_io(action, path)
-    except Exception:  # noqa: BLE001 — logging must not stop an update
+    except Exception:
         return
 
 

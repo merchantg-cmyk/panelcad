@@ -2785,7 +2785,7 @@ def _props(placed: Placed) -> dict[str, Any]:
 def _location(graph: Graph, placed: Placed) -> dict[str, str]:
     try:
         loc = component_location(graph.project, placed.sheet, placed.comp, placed.device)
-    except Exception:  # noqa: BLE001 — a missing zone still returns the sheet
+    except Exception:
         return {"page": "", "zone": "", "page_zone": "", "line": ""}
     return {
         "page": str(loc.sheet_no),

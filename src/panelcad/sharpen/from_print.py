@@ -1997,7 +1997,7 @@ def read_pdf_pages_text(pdf: Path, pages: list[int]) -> dict[int, str]:
             continue
         try:
             sel = doc.getAllText(page - 1)
-        except Exception:  # noqa: BLE001
+        except Exception:
             out[page] = ""
             continue
         if sel is None or not sel.isValid():
@@ -2205,7 +2205,7 @@ def _pins_for_library(library_id: str) -> list[str]:
         return list(cached)
     try:
         info = Session.create("tmp").inspect_device(library_id)
-    except Exception:  # noqa: BLE001
+    except Exception:
         _PIN_CACHE[library_id] = []
         return []
     pins = info.get("pins") or []

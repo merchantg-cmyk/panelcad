@@ -15,10 +15,10 @@ from panelcad.core.layout import (
     footprint_size,
     is_layout_sheet,
 )
-
-display_footprint_size = footprint_size
 from panelcad.core.models import Device, Project, Sheet, WireTray
 from panelcad.library.catalog import Catalog
+
+display_footprint_size = footprint_size
 
 INCH_MM = 25.4
 DEFAULT_Z_DROP_MM = 42.0

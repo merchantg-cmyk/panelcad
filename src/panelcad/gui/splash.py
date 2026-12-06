@@ -155,7 +155,7 @@ def _windows_app_id() -> None:
         import ctypes
 
         ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("PanelCAD.Application")
-    except Exception:  # noqa: BLE001 — the window icon still applies
+    except Exception:
         return
 
 
@@ -211,7 +211,7 @@ def _theme_is_dark(app) -> bool:
         from panelcad.settings import peek
 
         theme = str(peek().get("theme") or "light").strip().lower()
-    except Exception:  # noqa: BLE001 — splash still paints with the light card
+    except Exception:
         theme = "light"
     if theme == "dark":
         return True
@@ -221,7 +221,7 @@ def _theme_is_dark(app) -> bool:
 
     try:
         return app.styleHints().colorScheme() == Qt.ColorScheme.Dark
-    except Exception:  # noqa: BLE001
+    except Exception:
         return False
 
 
@@ -290,7 +290,7 @@ def _splash_screen_type():
         is mapped. Offscreen never reports that. ``finish()`` is unchanged.
         """
 
-        def event(self, event):  # noqa: N802
+        def event(self, event):
             offscreen = os.environ.get("QT_QPA_PLATFORM", "").strip().lower() == "offscreen"
             if event.type() == QEvent.Type.Show and offscreen:
                 return QWidget.event(self, event)
@@ -414,7 +414,7 @@ def finish_splash(window) -> None:
     _drop_stays_on_top(splash)
     try:
         splash.finish(window)
-    except Exception as exc:  # noqa: BLE001 — still close the card on the way out
+    except Exception as exc:
         del exc
     try:
         if splash.isVisible():
@@ -458,7 +458,7 @@ def close_splash(*, flush: bool = True) -> None:
     if app is not None:
         try:
             app.processEvents()
-        except Exception:  # noqa: BLE001
+        except Exception:
             return
 
 
@@ -511,7 +511,7 @@ def _center_dialog(dialog) -> None:
         from panelcad.gui.screen_fit import fit_dialog_to_work_area
 
         fit_dialog_to_work_area(dialog)
-    except Exception:  # noqa: BLE001 — the dialog still has to open
+    except Exception:
         return
 
 
@@ -581,7 +581,7 @@ def _dialog_guard_type():
             super().__init__(parent)
             self._depth = 0
 
-        def eventFilter(self, watched, event) -> bool:  # noqa: N802
+        def eventFilter(self, watched, event) -> bool:
             if _splash is None or self._depth:
                 return False
             if not _is_dialog(watched):

@@ -41,6 +41,12 @@ from panelcad.importer.read import (
 from panelcad.importer.symbols import PREFIX_CONFIDENCE, shape_class, tag_prefix
 from panelcad.importer.tesseract_runtime import configure_tesseract
 from panelcad.importer.tesseract_runtime import find_tesseract as find_tesseract
+from panelcad.ocr.tesseract_runtime import (
+    TESSDATA_MESSAGE as TESSDATA_MESSAGE,
+    TESSERACT_MESSAGE,
+    TesseractMissing,
+    _reraise_tesseract,
+)
 
 # A template hit at this ink fraction is a symbol. Below it, the tag letters
 # are only a prefix guess. OCR keeps this bar.
@@ -59,12 +65,6 @@ INFERRED_CONFIDENCE = 0.55
 # A 1–2 digit terminal label lives inside the symbol, next to the pin.
 TERMINAL_MARGIN_MM = 6.0
 TERMINAL_PIN_MM = 8.0
-from panelcad.ocr.tesseract_runtime import (
-    TESSDATA_MESSAGE,
-    TESSERACT_MESSAGE,
-    TesseractMissing,
-    _reraise_tesseract,
-)
 
 # A label may sit a few millimetres past a short conductor. Farther than this
 # is the next wire's endpoint, not this segment.
@@ -469,7 +469,7 @@ def _refine_item(
     work = {"id": f"refine-{kind}", "kind": "tile", "image": str(path), "page_mm": {"x": 0, "y": 0, "w": 40, "h": 40}}
     try:
         data = backend.extract(work)
-    except Exception:  # noqa: BLE001 — a model miss leaves the raster read
+    except Exception:
         return
     if not isinstance(data, dict):
         return
@@ -719,7 +719,7 @@ def _ocr_tokens(
         tokens.extend(_ruled_numbers(gray, ink, ppm, tokens, pytesseract, catalog=catalog))
     except TesseractMissing:
         raise
-    except Exception as exc:  # noqa: BLE001 — missing binary is a clear message, other OCR errors propagate
+    except Exception as exc:
         _reraise_tesseract(exc)
         raise
     return _dedupe_tokens(tokens, width_mm, height_mm)
@@ -1291,7 +1291,7 @@ def _tesseract_words(image: np.ndarray, psm: int) -> list[_OcrToken]:
         data = image_to_data(image, output_type=output_type, config=f"--psm {psm}")
     except TesseractMissing:
         raise
-    except Exception as exc:  # noqa: BLE001 — a missing binary is TesseractMissing
+    except Exception as exc:
         _reraise_tesseract(exc)
         raise
     words: list[_OcrToken] = []
@@ -1662,7 +1662,7 @@ def _title_tokens(rgb: np.ndarray, ppm: float, width_mm: float, height_mm: float
         return _read_title_cells(rgb, ppm, width_mm, height_mm)
     except TesseractMissing:
         raise
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         _reraise_tesseract(exc)
         raise
 
@@ -2404,7 +2404,7 @@ def _sibling_terminal_captions(
                     output_type=pytesseract.Output.DICT,
                     config="--psm 6 -c tessedit_char_whitelist=ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-",
                 )
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 _reraise_tesseract(exc)
                 return
             texts = data.get("text") or []
@@ -2622,7 +2622,7 @@ def _read_fuse_tag_near(
     engine = None
     try:
         engine = get_engine()
-    except Exception:  # noqa: BLE001
+    except Exception:
         engine = None
     for left, top, right, bot in windows:
         x0 = max(0, int(round(left * ppm)))
@@ -2643,7 +2643,7 @@ def _read_fuse_tag_near(
                     whitelist=whitelist,
                     rotations=(0,),
                 )
-            except Exception:  # noqa: BLE001
+            except Exception:
                 spans = []
             for span in spans:
                 hit = accept(str(getattr(span, "text", "") or ""))
@@ -2657,7 +2657,7 @@ def _read_fuse_tag_near(
                     image,
                     config=f"--psm 7 -c tessedit_char_whitelist={whitelist}",
                 )
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 _reraise_tesseract(exc)
                 return ""
             hit = accept(heard)
@@ -2948,7 +2948,7 @@ def _read_coil_tag(
                     image,
                     config=f"--psm 7 -c tessedit_char_whitelist={whitelist}",
                 )
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 _reraise_tesseract(exc)
                 return ""
             tag = _fix_token(str(heard or "").strip(), catalog=catalog)

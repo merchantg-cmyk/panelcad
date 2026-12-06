@@ -334,7 +334,7 @@ def test_print_package_without_pypdf_still_writes_pdf(tmp_path: Path, caplog):
     dest = tmp_path / "no_outline.pdf"
 
     class _BlockPypdf:
-        def find_spec(self, name, path, target=None):  # noqa: ARG002
+        def find_spec(self, name, path, target=None):
             if name == "pypdf" or name.startswith("pypdf."):
                 raise ModuleNotFoundError("No module named 'pypdf'")
             return None

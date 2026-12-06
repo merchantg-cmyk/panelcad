@@ -16,17 +16,16 @@ from hypothesis import strategies as st
 
 from panelcad.api.session import Session
 from panelcad.core.checks import _end_voltage, run_checks
-from panelcad.core.cleanup import OUTPUT_RAIL_GAP, seat_outputs_at_rail
+from panelcad.core.cleanup import OUTPUT_RAIL_GAP
 from panelcad.core.elementary_layout import (
-    _crosses_own_body,
     _pin_named,
     elementary_layout_issues,
     issue_elementary,
     layout_elementary,
 )
 from panelcad.core.geometry import Point
-from panelcad.core.ink import TAG_DY, TAG_SIZE, TEXT_ASCENT, symbol_ink_box, text_box
-from panelcad.core.ladder import endpoint_is_rail, is_ladder_sheet, rail_geometry, rail_xs
+from panelcad.core.ink import symbol_ink_box, text_box
+from panelcad.core.ladder import endpoint_is_rail, rail_geometry, rail_xs
 from panelcad.core.models import Component, Device, Enclosure, PinDef, Project, Rail, Sheet, Wire
 from panelcad.core.panel_wiring import (
     PanelWireRoute,
@@ -40,20 +39,19 @@ from panelcad.core.primitives import Primitive
 from panelcad.core.route import (
     STUB,
     _clean_ortho_points,
-    coincident_run_length,
     move_wire_corner,
     nearest_corner,
     nearest_run,
     path_hits_obstacles,
     set_run_channel,
 )
-from panelcad.core.sheet_quality import CROSSING_ALLOWANCE, PRIMARY, sheet_quality
+from panelcad.core.sheet_quality import CROSSING_ALLOWANCE, sheet_quality
 from panelcad.core.wire_numbering import _end_key, wire_networks
 from panelcad.importer.cleanup import remaining_gaps
 from panelcad.importer.ladder_synth import check_converted_sheet_layout
 from panelcad.render.io_ladder import io_bus_xs, io_card_size
 from panelcad.render.junctions import junction_points
-from panelcad.render.label_avoid import _hand_io_cards, covered_labels, resolve_labels
+from panelcad.render.label_avoid import _hand_io_cards, resolve_labels
 from panelcad.render.painter import draw_device
 from panelcad.render.phase_ink import line_side_callouts
 from panelcad.render.sheet import iter_wire_points, pin_world
@@ -64,7 +62,7 @@ from panelcad.render.sheet_labels import (
 )
 from panelcad.render.svg import SvgPainter, sheet_to_svg
 from panelcad.render.titleblock import working_rect
-from panelcad.render.wire_labels import boxes_overlap, mark_box, place_wire_marks
+from panelcad.render.wire_labels import boxes_overlap, mark_box
 from panelcad.render.wiring import (
     _body_interior,
     _conductor_key,

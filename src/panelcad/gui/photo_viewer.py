@@ -209,7 +209,7 @@ class PhotoView(QLabel):
                 return str(b.get("item_id") or "")
         return None
 
-    def mousePressEvent(self, event) -> None:  # noqa: N802
+    def mousePressEvent(self, event) -> None:
         if event.button() == Qt.MouseButton.LeftButton:
             pt = self._widget_to_photo_px(event.position())
             if pt is not None:
@@ -232,7 +232,7 @@ class PhotoView(QLabel):
                     return
         super().mousePressEvent(event)
 
-    def mouseMoveEvent(self, event) -> None:  # noqa: N802
+    def mouseMoveEvent(self, event) -> None:
         if self._draw_missed_mode and (self._drag_start_px is not None or self._first_corner_px is not None):
             pt = self._widget_to_photo_px(event.position())
             if pt is not None:
@@ -241,7 +241,7 @@ class PhotoView(QLabel):
                 return
         super().mouseMoveEvent(event)
 
-    def mouseReleaseEvent(self, event) -> None:  # noqa: N802
+    def mouseReleaseEvent(self, event) -> None:
         if (
             self._draw_missed_mode
             and event.button() == Qt.MouseButton.LeftButton
@@ -278,7 +278,7 @@ class PhotoView(QLabel):
                 return
         super().mouseReleaseEvent(event)
 
-    def paintEvent(self, event) -> None:  # noqa: N802
+    def paintEvent(self, event) -> None:
         super().paintEvent(event)
         if self._pix.isNull():
             return

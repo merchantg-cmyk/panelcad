@@ -85,13 +85,13 @@ class ScalePhotoView(QWidget):
         if self._on_click is not None:
             self._on_click(float(x), float(y))
 
-    def mousePressEvent(self, event: QMouseEvent) -> None:  # noqa: N802
+    def mousePressEvent(self, event: QMouseEvent) -> None:
         mapped = self._from_widget(float(event.position().x()), float(event.position().y()))
         if mapped is not None:
             self.mark_photo(*mapped)
         super().mousePressEvent(event)
 
-    def paintEvent(self, event) -> None:  # noqa: N802
+    def paintEvent(self, event) -> None:
         super().paintEvent(event)
         painter = QPainter(self)
         if self._pix.isNull():
@@ -1255,14 +1255,14 @@ class ReconstructWizard(QDialog):
             return True
         return len(self.session._redo) != len(self._snap_redo)
 
-    def keyPressEvent(self, event) -> None:  # noqa: N802
+    def keyPressEvent(self, event) -> None:
         if event.key() == Qt.Key.Key_Escape and not event.isAutoRepeat():
             self._cancel()
             event.accept()
             return
         super().keyPressEvent(event)
 
-    def closeEvent(self, event) -> None:  # noqa: N802
+    def closeEvent(self, event) -> None:
         if self._accepting or int(self.result()) == int(QDialog.DialogCode.Accepted):
             event.accept()
             return
@@ -1279,7 +1279,7 @@ class ReconstructWizard(QDialog):
             self._in_reject = False
         event.accept()
 
-    def reject(self) -> None:  # noqa: N802
+    def reject(self) -> None:
         from panelcad.core.models import Project
 
         restored = Project.model_validate(self._snap_project)
@@ -1589,4 +1589,4 @@ def _xy(text: str) -> tuple[float, float]:
 
 
 # Used by tests that construct the dialog without showing it.
-QDialogButtonBox  # noqa: B018
+QDialogButtonBox

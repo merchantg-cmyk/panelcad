@@ -106,14 +106,14 @@ def read_print(image: np.ndarray) -> list[OcrSpan] | None:
         for limit in limits:
             spans.extend(_predict(_page(), image, limit))
         _LAST_ERROR = ""
-    except Exception as exc:  # noqa: BLE001 — degrade gracefully to glyph fallback with diagnostic log
+    except Exception as exc:
         _LAST_ERROR = f"{type(exc).__name__}: {exc}"
         log.warning("electrical PP-OCR page read failed (falling back): %s", _LAST_ERROR)
         return None
     for origin, crop, scale in _fine_crops(image):
         try:
             detail = _predict(_detail(), crop, 2000)
-        except Exception as exc:  # noqa: BLE001 — keep page-level spans if one fine crop fails
+        except Exception as exc:
             log.warning("electrical PP-OCR fine-crop read failed at %s: %s: %s", origin, type(exc).__name__, exc)
             continue
         for span in detail:

@@ -6,6 +6,8 @@ import pytest
 
 from panelcad import Session
 from panelcad.core.layout import footprint_size, heading_rect, legend_plate_rect, rects_overlap, tray_aabb
+from panelcad.io.bom import grouped_rows, instance_rows
+from panelcad.library.parts import CatalogPart, PartsCatalog
 from tests.support import confirm_layout_occupants
 
 
@@ -22,8 +24,6 @@ def _confirm_before_circuit_pack(monkeypatch):
         return orig(session, parts, **kwargs)
 
     monkeypatch.setattr(circuit_layout, "pack_circuit_layouts", _pack)
-from panelcad.io.bom import grouped_rows, instance_rows
-from panelcad.library.parts import CatalogPart, PartsCatalog
 
 
 def _iec(name: str) -> Session:

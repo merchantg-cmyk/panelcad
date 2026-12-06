@@ -16,6 +16,7 @@ fi
 
 echo "Using $PY"
 "$PY" -c "import pytest, PySide6, ruff" >/dev/null
-echo "ruff TID251"
-"$PY" -m ruff check --select TID251
+echo "ruff"
+"$PY" -m ruff check
+echo "pytest"
 exec "$PY" -m pytest -q "$@"

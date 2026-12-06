@@ -199,7 +199,7 @@ def sheet_thumbnail(
                         2,
                         2,
                     )
-                except Exception:  # noqa: BLE001
+                except Exception:
                     painter.drawRoundedRect(
                         int(round(comp.x - 6.0)),
                         int(round(comp.y - 6.0)),
@@ -210,7 +210,7 @@ def sheet_thumbnail(
                     )
         painter.end()
         return QPixmap.fromImage(image)
-    except Exception:  # noqa: BLE001
+    except Exception:
         return None
 
 
@@ -244,7 +244,7 @@ class CompareDialog(QDialog):
         if self.before is None and self._ws_data.get("source_project"):
             try:
                 self.before = Project.model_validate(self._ws_data["source_project"])
-            except Exception:  # noqa: BLE001
+            except Exception:
                 self.before = None
 
         self.setObjectName("convert-compare")
@@ -368,7 +368,7 @@ class CompareDialog(QDialog):
             try:
                 from panelcad.convert.engine import _public
                 pub = _public(ws)
-            except Exception:  # noqa: BLE001
+            except Exception:
                 pub = {}
         cs_props = dict(self.after.properties.get("convert_standard") or {})
         tag_map = dict(
@@ -403,7 +403,7 @@ class CompareDialog(QDialog):
             try:
                 from panelcad.convert.engine import _public
                 pub_decs = list(_public(ws).get("decisions") or [])
-            except Exception:  # noqa: BLE001
+            except Exception:
                 pub_decs = []
         raw = list(ws.get("decisions") or []) + list(pub_decs) + list(self._result.get("decisions") or []) + list(self.after.properties.get("last_conversion_decisions") or [])
         out: list[dict[str, Any]] = []
@@ -515,7 +515,7 @@ class CompareDialog(QDialog):
                     pin_rewrites=pin_rewrites,
                     rail_map=rail_map,
                 )
-            except Exception:  # noqa: BLE001
+            except Exception:
                 netlist_ok = bool(self._result.get("same_netlist", True))
             try:
                 ft_report = check_connections(
@@ -527,7 +527,7 @@ class CompareDialog(QDialog):
                     rail_map=rail_map,
                 )
                 from_to_ok = bool(ft_report.get("ok", True))
-            except Exception:  # noqa: BLE001
+            except Exception:
                 from_to_ok = bool((self._result.get("connection_check") or self._result.get("from_to_check") or {}).get("ok", True))
         else:
             netlist_ok = bool(self._result.get("same_netlist", True))
@@ -603,7 +603,7 @@ class CompareDialog(QDialog):
                     pin_rewrites=pin_rewrites,
                     rail_map=rail_map,
                 )
-            except Exception:  # noqa: BLE001
+            except Exception:
                 rows = []
         if not rows:
             ft_check = dict(self._result.get("from_to_check") or self._ws_data.get("from_to_check") or {})
@@ -844,7 +844,7 @@ class _SheetThumb(QFrame):
         layout.addWidget(caption_label)
         layout.addWidget(image)
 
-    def mouseReleaseEvent(self, event) -> None:  # noqa: N802
+    def mouseReleaseEvent(self, event) -> None:
         if event.button() == Qt.MouseButton.LeftButton and self._sheet_id:
             self._owner.open_compare(self._sheet_id)
         super().mouseReleaseEvent(event)
@@ -1059,7 +1059,7 @@ class ConvertDialog(QDialog):
     def _on_convert(self) -> None:
         try:
             self.perform()
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             QMessageBox.warning(self, "Convert drawing standard", str(exc))
 
     def conversion_mode(self) -> str:
@@ -1100,7 +1100,7 @@ class ConvertDialog(QDialog):
         if name:
             try:
                 self.load_imported_print(name)
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 QMessageBox.warning(self, "Import IEC PDF / scan", str(exc))
 
     def load_imported_print(
@@ -1347,7 +1347,7 @@ class ConvertDialog(QDialog):
     def _rerun(self, chunk_id: str) -> None:
         try:
             result = self.session.convert_standard_rerun(chunk_id, self._workspace or None)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             QMessageBox.warning(self, "Convert drawing standard", str(exc))
             return
         self.show_review(result)
@@ -1356,7 +1356,7 @@ class ConvertDialog(QDialog):
     def _revert(self, chunk_id: str) -> None:
         try:
             result = self.session.convert_standard_revert(chunk_id, self._workspace or None)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             QMessageBox.warning(self, "Convert drawing standard", str(exc))
             return
         self.show_review(result)
@@ -1377,7 +1377,7 @@ def _load_workspace_data(workspace: str) -> dict[str, Any]:
         return {}
     try:
         return dict(json.loads(path.read_text(encoding="utf-8")))
-    except Exception:  # noqa: BLE001
+    except Exception:
         return {}
 
 
@@ -1387,5 +1387,5 @@ def _load_source(workspace: str) -> Project | None:
         return None
     try:
         return Project.model_validate(data["source_project"])
-    except Exception:  # noqa: BLE001
+    except Exception:
         return None

@@ -114,11 +114,11 @@ class _ImportThread(QThread):
             if not status.get("pending"):
                 self.built = self.job.build()
             self.ready.emit()
-        except Exception as exc:  # noqa: BLE001 — the wizard shows the message, not a traceback
+        except Exception as exc:
             self.failed.emit(str(exc))
 
 
-from panelcad.importer.vision_config import (
+from panelcad.importer.vision_config import (  # noqa: E402
     DEFAULT_WORKERS,
     MAX_WORKERS,
     OLLAMA_WORKERS,
@@ -392,7 +392,7 @@ class ImportWizard(QDialog):
             Qt.ArrowType.DownArrow if open_ else Qt.ArrowType.RightArrow
         )
 
-    def showEvent(self, event) -> None:  # noqa: N802
+    def showEvent(self, event) -> None:
         super().showEvent(event)
         from panelcad.gui.screen_fit import fit_when_shown
 
@@ -503,7 +503,7 @@ class ImportWizard(QDialog):
         if self.job is not None:
             try:
                 items = list(self.job.review_items() or [])
-            except Exception:  # noqa: BLE001 — a failed file has no review to open
+            except Exception:
                 items = []
         if items:
             self.review_btn.setEnabled(True)
@@ -741,7 +741,7 @@ class ImportWizard(QDialog):
                 vision=settings,
                 transport=self.transport,
             )
-        except Exception as exc:  # noqa: BLE001 — the wizard shows the failure
+        except Exception as exc:
             self.log.setPlainText(str(exc))
             self._running = False
             self.run_btn.setEnabled(True)
@@ -807,7 +807,7 @@ class ImportWizard(QDialog):
             return
         self._thread = None  # the thread frees itself in ``_release``
 
-    def closeEvent(self, event) -> None:  # noqa: N802
+    def closeEvent(self, event) -> None:
         self._closing = True
         self.cancel_import()
         # Release a worker parked on the cost question so the wait below ends.

@@ -242,13 +242,13 @@ def _importer_backend() -> VisionBackend | None:
         def __init__(self) -> None:
             try:
                 self.inner = ConfiguredVision()
-            except Exception:  # noqa: BLE001
+            except Exception:
                 self.inner = ImpFake()
 
         def available(self) -> bool:
             try:
                 return bool(self.inner.available())
-            except Exception:  # noqa: BLE001
+            except Exception:
                 return False
 
         def extract(self, work: dict[str, Any]) -> dict[str, Any]:
@@ -256,7 +256,7 @@ def _importer_backend() -> VisionBackend | None:
             payload.setdefault("kind", PANEL_PHOTO_KIND)
             try:
                 raw = self.inner.extract(payload)
-            except Exception:  # noqa: BLE001
+            except Exception:
                 return empty_photo_extract(unreadable=True)
             return normalize_photo_extract(raw if isinstance(raw, dict) else None)
 
