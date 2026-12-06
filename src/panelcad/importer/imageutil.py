@@ -358,6 +358,43 @@ def _apply_quarter_turns(image: Image.Image, quarter: int) -> tuple[Image.Image,
     return image.transpose(transpose), turns
 
 
+def _settle_opposite_near_tie(
+    scores: list[float],
+    glyph: int | None,
+    quarter: int | None,
+    image: Image.Image,
+) -> int | None:
+    """Break a 180° coin flip with the title block when letter shape is absent.
+
+    Electrical OCR reads a line and its reverse, so the two weak quarters
+    often differ by only a little. The weak-side compass then turns an
+    upright ladder over, or picks the upside-down end of a 90° page. Bottom
+    ink is the title block. It may choose only the upright end of the axis
+    that actually read.
+    """
+
+    if quarter not in {0, 1, 2, 3} or glyph in {0, 1, 2, 3} or len(scores) != 4:
+        return quarter
+    values = [float(score) for score in scores]
+    strongest = max(values)
+    if strongest < 80.0:
+        return quarter
+    weakest = min(values)
+    if weakest / strongest < 0.36:
+        return quarter
+    weak_at = values.index(weakest)
+    opposite = values[(weak_at + 2) % 4]
+    if opposite <= 0.0 or weakest / opposite <= 0.80:
+        return quarter
+    upright_max = max(values[0], values[2])
+    side_max = max(values[1], values[3])
+    dominant = (0, 2) if upright_max >= side_max else (1, 3)
+    _image, ink_q = _ink_rotate(image)
+    if ink_q in dominant and values[ink_q] >= 80.0:
+        return ink_q
+    return quarter
+
+
 def auto_rotate(image: Image.Image, *, large_format: bool | None = None) -> tuple[Image.Image, int]:
     """Put the page upright. Returns quarter turns applied (each is 90° CCW).
 
@@ -384,7 +421,7 @@ def auto_rotate(image: Image.Image, *, large_format: bool | None = None) -> tupl
     # whose BOX thumbnail looks blank.
     scores = _text_scores(probe_source, horizontal_only=True) if large_format else _text_scores(probe_source)
     glyph = _glyph_quarter(probe_source)
-    quarter = choose_quarter(scores, glyph)
+    quarter = _settle_opposite_near_tie(scores, glyph, choose_quarter(scores, glyph), probe_source)
     if large_format and len(scores) == 4 and quarter in {0, 1, 2, 3}:
         # When horizontal-only filtering drops sideways scores near zero on a
         # large-format sheet, opposite quarters (0 vs 180 or 90 vs 270) can
@@ -403,7 +440,9 @@ def auto_rotate(image: Image.Image, *, large_format: bool | None = None) -> tupl
         # a deskewed 3600 px probe before falling back to border ink heuristics.
         probe_img, _ = deskew(probe_source)
         retry_scores = _text_scores(probe_img, target_long=3600, horizontal_only=True)
-        quarter = choose_quarter(retry_scores, glyph)
+        quarter = _settle_opposite_near_tie(
+            retry_scores, glyph, choose_quarter(retry_scores, glyph), probe_img
+        )
     if quarter is not None:
         return _apply_quarter_turns(image, quarter)
     titled = _decisive_title(probe_source)
@@ -682,17 +721,9 @@ def choose_quarter(scores: list[float], glyph: int | None) -> int | None:
             return glyph
     weakest = min(values)
     # All four quarters read, and the low one is not a tie. It sits one
-    # turn clockwise of upright. A near tie between the two side quarters is
-    # not that compass: electrical OCR reads a line and its reverse, so an
-    # upright ladder's side scores differ by only a little. With no letter
-    # shape, that dip must not turn the page over. A real miss is much
-    # weaker than the quarter opposite it.
+    # turn clockwise of upright.
     if weakest / strongest >= 0.36:
-        weak_at = values.index(weakest)
-        opposite = values[(weak_at + 2) % 4]
-        side_dip = opposite > 0.0 and weakest / opposite > 0.80
-        if not (glyph not in {0, 1, 2, 3} and side_dip):
-            return (weak_at + 1) % 4
+        return (values.index(weakest) + 1) % 4
     if glyph in {0, 1, 2, 3} and values[glyph] >= 80.0:
         return glyph
     if values[0] >= 80.0 and values[2] >= 80.0 and max(values[1], values[3]) < min(values[0], values[2]):

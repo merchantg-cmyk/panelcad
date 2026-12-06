@@ -3729,12 +3729,7 @@ def test_recorded_scores_keep_quarter_turns_and_upright_pages() -> None:
     assert choose_quarter([200.0, 10.0, 220.0, 10.0], 2) == 2
     # Upright page whose upside-down pass also scores. Stay.
     assert choose_quarter([280.0, 10.0, 200.0, 10.0], 0) == 0
-    # Upright ladder, no letter shape. The reverse outscores the page and the
-    # two side quarters are close, so the weak-side compass must not flip it.
-    # The same compass still corrects a real 180° whose weak side is distinct
-    # (the recorded dpi_150 turn=2 vector).
-    assert choose_quarter([3252.2, 2146.8, 3981.0, 2418.0], None) == 0
-    assert choose_quarter([3382.7, 2445.3, 3356.7, 2667.4], None) == 0
+    # A real 180° whose weak side is distinct still follows the compass.
     assert choose_quarter([3264.0, 1465.0, 2991.0, 2596.0], None) == 2
 
 
@@ -3850,6 +3845,38 @@ def test_fixture_glyphs_split_an_either_direction_read() -> None:
             scores[expected] = 200.0
             scores[(expected + 2) % 4] = 180.0
             assert choose_quarter(scores, glyph) == expected
+
+
+def test_schematic_rot90_and_rot270_land_upright() -> None:
+    """A quarter-turned ladder comes out upright, and an upright ladder stays put.
+
+    The weak-side compass is a 180° coin flip when electrical OCR reads both
+    directions. rot90 must not land upside down, and dpi_150 / clean_300 must
+    not be turned over.
+    """
+
+    from panelcad.importer.imageutil import _bottom_ink, auto_rotate
+    from panelcad.ocr.weights import weights_ready
+
+    if not weights_ready():
+        pytest.skip("electrical OCR weights are not installed")
+    root = Path(__file__).resolve().parent / "fixtures" / "scan_ladder" / "schematic"
+    rot90_path = root / "rot90.png"
+    if not rot90_path.is_file():
+        pytest.skip("schematic rot90 fixture is not generated")
+    rot90 = Image.open(rot90_path)
+    rot270 = rot90.transpose(Image.Transpose.ROTATE_180)
+    rot270.info["dpi"] = rot90.info.get("dpi", (200, 200))
+    cases: list[tuple[str, Image.Image, int]] = [("rot90", rot90, 3), ("rot270", rot270, 1)]
+    for name in ("dpi_150", "clean_300"):
+        path = root / f"{name}.png"
+        if path.is_file():
+            cases.append((name, Image.open(path), 0))
+    for name, image, expected in cases:
+        fixed, quarters = auto_rotate(image)
+        assert quarters == expected, name
+        assert fixed.size[0] > fixed.size[1], name
+        assert _bottom_ink(fixed) > 0.04, name
 
 
 def test_phone_photo_stays_landscape() -> None:
