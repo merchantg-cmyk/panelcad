@@ -1466,6 +1466,7 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
         file_menu.addAction(self._act("Export BOM grouped…", None, self.export_bom_grouped))
         file_menu.addAction(self._act("Export wire list…", None, self.export_wires))
         export_menu = file_menu.addMenu("&Export")
+        export_menu.addAction(self._act("Wire Labels…", None, self.export_wire_labels))
         export_menu.addAction(self._act("Wire Markers…", None, self.export_wire_markers))
         export_menu.addAction(self._act("PLC Tags…", None, self.export_plc_tags))
         file_menu.addSeparator()
@@ -3666,6 +3667,33 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
         )
         if result.get("confidence") == "unverified":
             QMessageBox.information(self, "Wire markers", str(result.get("note") or ""))
+
+    def export_wire_labels(self) -> None:
+        from panelcad.gui.wire_label_dialog import WireLabelDialog
+
+        dialog = WireLabelDialog(self, suggested="wire_labels.csv")
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        vals = dialog.values()
+        try:
+            result = self.session.export_wire_labels(
+                str(vals["path"]),
+                fmt=str(vals["format"]),
+                target=str(vals["target"]),
+                preset=str(vals["preset"]),
+                per_end=bool(vals["per_end"]),
+                include_from_to=bool(vals["include_from_to"]),
+                copies=int(vals["copies"]),
+                sort=bool(vals["sort"]),
+                dedupe=bool(vals["dedupe"]),
+            )
+        except ValueError as exc:
+            QMessageBox.warning(self, "Wire labels", str(exc))
+            return
+        self._status(
+            f"wire labels {result['path']}  {result['physical']}  {result['format']}  "
+            f"flagged {result['flagged']}"
+        )
 
     def edit_wire_spec(self, wire_id: str) -> None:
         from panelcad.gui.wire_dialogs import WireSpecDialog
