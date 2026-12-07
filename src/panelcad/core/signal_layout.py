@@ -19,7 +19,7 @@ from typing import Any
 from panelcad.core.layout import is_generated_io_sheet, is_io_sheet, is_layout_sheet
 from panelcad.core.models import Component, Device, PinDef, Sheet
 from panelcad.core.pin_geometry import parse_pin_ref
-from panelcad.core.route import GRID, Rect, component_aabb
+from panelcad.core.route import GRID
 from panelcad.library.catalog import Catalog
 from panelcad.render.titleblock import title_block_rect, working_rect
 
@@ -1089,6 +1089,20 @@ def _arrange_layered_sheet(
             for c in all_placed:
                 c.y += dy
 
+    _seat_direct_rungs(
+        sheet,
+        catalog,
+        comp_by_id,
+        dev_by_id,
+        sizes,
+        anchor_ids,
+        directed,
+        wx,
+        wy,
+        ww,
+        y_bot_max,
+    )
+
     for w in sheet.wires:
         w.points = []
 
@@ -1150,6 +1164,255 @@ def align_phase_pins_x(sheet: Sheet, catalog: Catalog) -> int:
         for w in sheet.wires:
             w.points = []
     return moved
+
+
+def _seat_direct_rungs(
+    sheet: Sheet,
+    catalog: Catalog,
+    comp_by_id: dict[str, Component],
+    dev_by_id: dict[str, Device],
+    sizes: dict[str, tuple[float, float]],
+    anchor_ids: set[str],
+    directed: list[tuple[str, str, str, str, str]],
+    wx: float,
+    wy: float,
+    ww: float,
+    y_bot_max: float,
+) -> None:
+    """Put a load on the horizontal rung of the pin that feeds it.
+
+    A tall sibling stacked in the same column must not force that wire down
+    around the sibling when the load can sit on its own pin line and the
+    sibling can slide right, still on its own rung.
+    """
+
+    # Wide enough that a sibling's return can drop in the gutter beside the
+    # load instead of being squeezed into a crossing or off the return rail.
+    gap = 10.0
+    pad = 0.8
+    x_lo = wx + 6.0
+    x_hi = wx + ww - 6.0
+    y_lo = wy + 8.0
+
+    def _box(cid: str) -> tuple[float, float, float, float]:
+        comp = comp_by_id[cid]
+        width, height = sizes[cid]
+        left = _box_left(comp, width)
+        return (left, comp.y, left + width, comp.y + height)
+
+    def _overlap(a: tuple[float, float, float, float], b: tuple[float, float, float, float], gutter: float) -> bool:
+        return not (a[2] + gutter <= b[0] or b[2] + gutter <= a[0] or a[3] + gutter <= b[1] or b[3] + gutter <= a[1])
+
+    def _h_hits(x0: float, x1: float, y: float, box: tuple[float, float, float, float]) -> bool:
+        lo, hi = (x0, x1) if x0 <= x1 else (x1, x0)
+        if hi - lo < 0.5:
+            return False
+        return not (hi <= box[0] - pad or lo >= box[2] + pad or y < box[1] - pad or y > box[3] + pad)
+
+    def _pin(cid: str, pid: str) -> tuple[float, float, tuple[float, float, str]] | None:
+        comp = comp_by_id[cid]
+        off = _pin_local_offset(sheet, catalog, comp, pid)
+        if off is None:
+            return None
+        left = _box_left(comp, sizes[cid][0])
+        return (left + off[0], comp.y + off[1], off)
+
+    feeds: dict[str, tuple[str, str, str]] = {}
+    for src, sp, dst, dp, _net in directed:
+        if dst in anchor_ids or dst not in comp_by_id or src not in comp_by_id:
+            continue
+        prev = feeds.get(dst)
+        if prev is None or (src in anchor_ids and prev[0] not in anchor_ids):
+            feeds[dst] = (src, sp, dp)
+
+    todo: list[tuple[float, str, str, str, str]] = []
+    for dst, (src, sp, dp) in feeds.items():
+        src_pin = _pin(src, sp)
+        dst_pin = _pin(dst, dp)
+        if src_pin is None or dst_pin is None:
+            continue
+        delta = abs(dst_pin[1] - src_pin[1])
+        if delta <= 2.0:
+            continue
+        todo.append((delta, dst, src, sp, dp))
+    todo.sort(reverse=True)
+    if not todo:
+        return
+
+    from panelcad.core.sheet_quality import sheet_quality
+    from panelcad.render.wiring import clear_route_cache, route_sheet_wires
+
+    def _quality() -> dict[str, int]:
+        clear_route_cache()
+        return sheet_quality(sheet, catalog)
+
+    def _feed_yspan(src_id: str, src_pid: str, dst_id: str, dst_pid: str) -> float:
+        clear_route_cache()
+        routes = route_sheet_wires(sheet, catalog)
+        ends = {f"{src_id}.{src_pid}", f"{dst_id}.{dst_pid}"}
+        for wire in sheet.wires:
+            if {str(wire.frm), str(wire.to)} != ends:
+                continue
+            pts = routes.get(wire.id) or []
+            if len(pts) < 2:
+                return 999.0
+            return max(p.y for p in pts) - min(p.y for p in pts)
+        return 999.0
+
+    before_q = _quality()
+
+    for _delta, dst, src, sp, dp in todo:
+        src_pin = _pin(src, sp)
+        dst_pin = _pin(dst, dp)
+        if src_pin is None or dst_pin is None or abs(dst_pin[1] - src_pin[1]) <= 2.0:
+            continue
+        src_x, src_y, src_off = src_pin
+        _dst_x, _dst_y, dst_off = dst_pin
+        if src_off[2] not in ("left", "right"):
+            continue
+        ideal_y = src_y - dst_off[1]
+        width, height = sizes[dst]
+        pin_dx = dst_off[0]
+        going_right = src_off[2] == "right"
+        pin_xs: list[float] = []
+        # Leave the pin dots and a short net mark on the rung. END_KEEP is the
+        # clearance wire_labels keeps off each end; the mark is six characters
+        # at the printed size.
+        from panelcad.render.wire_labels import END_KEEP, MARK_SIZE, _text_w
+
+        lead = END_KEEP * 2.0 + _text_w("000000", MARK_SIZE)
+        if going_right:
+            x = src_x + lead
+            limit = x_hi - (width - pin_dx)
+            while x < limit:
+                pin_xs.append(x)
+                x += GRID
+        else:
+            x = src_x - lead
+            limit = x_lo + pin_dx
+            while x > limit:
+                pin_xs.append(x)
+                x -= GRID
+
+        def _try(pin_x: float) -> dict[str, float] | None:
+            box_left = pin_x - pin_dx
+            new_box = (box_left, ideal_y, box_left + width, ideal_y + height)
+            if new_box[0] < x_lo or new_box[2] > x_hi or new_box[1] < y_lo or new_box[3] > y_bot_max:
+                return None
+            boxes = {cid: _box(cid) for cid in comp_by_id if cid != dst}
+            boxes[dst] = new_box
+
+            def _blocked(x0: float, x1: float, y: float, ignore: set[str]) -> list[str]:
+                return [cid for cid, box in boxes.items() if cid not in ignore and _h_hits(x0, x1, y, box)]
+
+            blockers = _blocked(src_x, pin_x, src_y, {src, dst})
+            for cid, box in boxes.items():
+                if cid != dst and _overlap(new_box, box, gap) and cid not in blockers:
+                    blockers.append(cid)
+            if not going_right:
+                return None
+            movable: list[str] = []
+            for cid in blockers:
+                if cid in anchor_ids or cid == src or _is_power_source(dev_by_id[cid]):
+                    return None
+                feed = feeds.get(cid)
+                if feed is None:
+                    return None
+                feed_src = _pin(feed[0], feed[1])
+                feed_dst = _pin(cid, feed[2])
+                if feed_src is None or feed_dst is None or abs(feed_src[1] - feed_dst[1]) > 2.0:
+                    return None
+                movable.append(cid)
+            movable.sort(key=lambda cid: boxes[cid][0])
+            cursor = new_box[2] + gap
+            shifts: dict[str, float] = {dst: box_left}
+            for cid in movable:
+                box = boxes[cid]
+                body_w = box[2] - box[0]
+                left = max(box[0], cursor)
+                moved_box = (left, box[1], left + body_w, box[3])
+                if moved_box[2] > x_hi:
+                    return None
+                boxes[cid] = moved_box
+                shifts[cid] = left
+                feed = feeds[cid]
+                feed_src = _pin(feed[0], feed[1])
+                feed_dst = _pin(cid, feed[2])
+                old_left = _box(cid)[0]
+                new_pin_x = left + (feed_dst[0] - old_left)
+                if feed_src is None or feed_dst is None:
+                    return None
+                if _blocked(feed_src[0], new_pin_x, feed_src[1], {feed[0], cid}):
+                    return None
+                cursor = moved_box[2] + gap
+            for cid, box in boxes.items():
+                if cid != dst and _overlap(new_box, box, gap - 0.1):
+                    return None
+            for cid in movable:
+                for other, box in boxes.items():
+                    if other != cid and _overlap(boxes[cid], box, gap - 0.1):
+                        return None
+            if _blocked(src_x, pin_x, src_y, {src, dst}):
+                return None
+            return shifts
+
+        saved = {cid: (comp.x, comp.y) for cid, comp in comp_by_id.items()}
+        seated = False
+        for pin_x in pin_xs:
+            chosen = _try(pin_x)
+            if chosen is None:
+                continue
+            for cid, left in chosen.items():
+                comp = comp_by_id[cid]
+                _set_box_left(comp, left, sizes[cid][0])
+                if cid == dst:
+                    comp.y = ideal_y
+            quality = _quality()
+            straight = _feed_yspan(src, sp, dst, dp) <= 1.0
+            if (
+                straight
+                and quality["through"] <= before_q["through"]
+                and quality["overlaps"] <= before_q["overlaps"]
+                and quality["crossings"] <= before_q["crossings"]
+            ):
+                before_q = quality
+                seated = True
+                break
+            for cid, (old_x, old_y) in saved.items():
+                comp_by_id[cid].x = old_x
+                comp_by_id[cid].y = old_y
+        if not seated:
+            continue
+
+
+def _issue_signal_project(project: Any, catalog: Catalog) -> int:
+    """Seat signal sheets on ``project``. Connections are not rewritten."""
+
+    moved = 0
+    for sheet in project.sheets:
+        if is_compact_io_signal_sheet(sheet, catalog):
+            moved += int(arrange_io_signal_flow(sheet, catalog).get("moved") or 0)
+        elif is_signal_flow_sheet(sheet, catalog):
+            moved += arrange_signal_flow(sheet, catalog)
+    return moved
+
+
+def issue_signal_sheets(session: Any) -> int:
+    """Seat signal-flow and compact I/O sheets on this session.
+
+    Same placement cleanup already uses. A sheet that is already on its rungs
+    does not move.
+    """
+
+    return _issue_signal_project(session.project, session.catalog)
+
+
+def seated_project(project: Any, catalog: Catalog) -> Any:
+    """A copy with signal sheets seated for the page. ``project`` stays put."""
+
+    printed = project.model_copy(deep=True)
+    _issue_signal_project(printed, catalog)
+    return printed
 
 
 def arrange_signal_flow(sheet: Sheet, catalog: Catalog) -> int:

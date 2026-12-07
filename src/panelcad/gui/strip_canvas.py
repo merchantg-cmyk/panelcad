@@ -26,7 +26,7 @@ class StripSceneItem(QGraphicsItem):
         bounds = scene.get("bounds") or (0.0, 0.0, 40.0, 40.0)
         self._rect = QRectF(float(bounds[0]), float(bounds[1]), float(bounds[2]), float(bounds[3]))
 
-    def boundingRect(self) -> QRectF:  # noqa: N802
+    def boundingRect(self) -> QRectF:
         return self._rect
 
     def paint(self, painter: QPainter, option: QStyleOptionGraphicsItem, widget: QWidget | None = None) -> None:
@@ -62,7 +62,7 @@ class StripBlockItem(QGraphicsItem):
             bits.append(f"jumper {block['jumper']}")
         self.setToolTip("  ·  ".join(bit for bit in bits if bit))
 
-    def boundingRect(self) -> QRectF:  # noqa: N802
+    def boundingRect(self) -> QRectF:
         return QRectF(-0.4, -0.4, self.w + 0.8, self.h + 0.8)
 
     def paint(self, painter: QPainter, option: QStyleOptionGraphicsItem, widget: QWidget | None = None) -> None:
@@ -102,7 +102,7 @@ class StripJumperItem(QGraphicsItem):
             bits.append("–".join(str(ref) for ref in jumper["refs"]))
         self.setToolTip("  ·  ".join(bit for bit in bits if bit))
 
-    def boundingRect(self) -> QRectF:  # noqa: N802
+    def boundingRect(self) -> QRectF:
         return self._rect
 
     def paint(self, painter: QPainter, option: QStyleOptionGraphicsItem, widget: QWidget | None = None) -> None:

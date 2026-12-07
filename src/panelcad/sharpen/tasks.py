@@ -113,7 +113,7 @@ def _check_place_terminal(turns: list[dict[str, Any]], job: Path) -> tuple[bool,
     sheet = session.sheet("io")
     try:
         x20 = sheet.component("X20")
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         if _place_landed(turns):
             return False, f"X20 was placed in the session but not saved to disk ({exc})"
         return False, f"X20 not on io sheet: {exc}"

@@ -850,7 +850,7 @@ def _extract_from_panelcad_project(
             try:
                 dev_def = catalog.get(raw_lib or comp.library_id)
                 pin_ids = [p.id for p in dev_def.pins]
-            except Exception:  # noqa: BLE001
+            except Exception:
                 pin_ids = []
             conf = float(comp.properties.get("confidence", 1.0) or 1.0)
             needs_rev = bool(comp.properties.get("needs_review", False)) or conf < confidence_threshold
@@ -988,7 +988,7 @@ def _extract_from_pypdf_text(
                 confidence_threshold=confidence_threshold,
                 preserve_source_project=True,
             )
-        except Exception:  # noqa: BLE001
+        except Exception:
             pass
     for meta_key in ("/Subject", "/Keywords", "/Producer", "/CustomFromTo"):
         raw_meta = meta.get(meta_key) if hasattr(meta, "get") else None
@@ -1012,7 +1012,7 @@ def _extract_from_pypdf_text(
                     )
                     draft.refresh_decisions()
                     return draft
-            except Exception:  # noqa: BLE001
+            except Exception:
                 pass
 
     sheets_meta: list[dict[str, Any]] = []
@@ -1123,7 +1123,7 @@ def _call_vision_backend(
             res = vision_backend.extract("from_to", path, {"path": str(path)})
             if isinstance(res, dict) and any(k in res for k in ("devices", "from_to", "from_to_rows", "wires", "pages")):
                 return dict(res)
-        except Exception:  # noqa: BLE001
+        except Exception:
             pass
     return None
 
@@ -1260,7 +1260,7 @@ def import_iec_print_to_from_to(
                     )
                     if draft.devices or draft.from_to_rows:
                         return draft
-        except Exception:  # noqa: BLE001
+        except Exception:
             pass
 
         if pypdf_draft is not None:
@@ -1301,7 +1301,7 @@ def import_iec_print_to_from_to(
                             )
                         )
                 return draft
-    except Exception:  # noqa: BLE001
+    except Exception:
         pass
 
     return ImportedIECPrintDraft(
@@ -1685,7 +1685,7 @@ def _resolve_component_pin(
     overrides: dict[str, str] = {}
     try:
         dev = catalog.get(library_id)
-    except Exception:  # noqa: BLE001
+    except Exception:
         return (pin or "1", overrides)
 
     valid_ids = [p.id for p in dev.pins]
@@ -2143,7 +2143,7 @@ def build_iec_project_from_imported_from_to(
                 try:
                     dev_def = cat.get(comp.library_id)
                     first_pin = dev_def.pins[0].id if dev_def.pins else ""
-                except Exception:  # noqa: BLE001
+                except Exception:
                     first_pin = ""
                 if first_pin and first_pin not in used_pins.get(ctag, set()):
                     ctrl_sheet.wires.append(
@@ -2162,7 +2162,7 @@ def build_iec_project_from_imported_from_to(
                 try:
                     dev_def = cat.get(comp.library_id)
                     last_pin = dev_def.pins[-1].id if dev_def.pins else ""
-                except Exception:  # noqa: BLE001
+                except Exception:
                     last_pin = ""
                 if last_pin and last_pin not in used_pins.get(ltag, set()):
                     ctrl_sheet.wires.append(
@@ -2365,7 +2365,7 @@ def convert_imported_iec_print(
     return out_dict
 
 
-from panelcad.importer.ladder_synth import (
+from panelcad.importer.ladder_synth import (  # noqa: E402
     ImportDeviceEntry,
     ImportFromToRow,
     ImportFromToSchedule,

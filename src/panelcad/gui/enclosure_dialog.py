@@ -37,7 +37,7 @@ class ArrangementPreview(QWidget):
         self._items = list(items)
         self.update()
 
-    def paintEvent(self, event) -> None:  # noqa: ANN001
+    def paintEvent(self, event) -> None:
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         from panelcad.gui.theme import canvas_qcolor
@@ -238,7 +238,7 @@ class SizeEnclosureDialog(QDialog):
         self.tmax.valueChanged.connect(self.recalculate)
         self.recalculate()
 
-    def showEvent(self, event) -> None:  # noqa: ANN001, N802
+    def showEvent(self, event) -> None:
         super().showEvent(event)
         fit_when_shown(self)
 
@@ -294,7 +294,7 @@ class SizeEnclosureDialog(QDialog):
         self._show(rec)
         return rec
 
-    def _clicked(self, button) -> None:  # noqa: ANN001
+    def _clicked(self, button) -> None:
         role = self._buttons.buttonRole(button)
         if role == QDialogButtonBox.ButtonRole.ApplyRole:
             self.apply_recommendation()

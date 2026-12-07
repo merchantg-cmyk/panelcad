@@ -284,7 +284,7 @@ def dispatch_send(
 def _invoke_reporter(reporter: Reporter, summary: str, zip_path: Path | None) -> SendResult:
     try:
         return reporter.send(summary, zip_path)
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         return SendResult(ok=False, reporter=getattr(reporter, "name", "reporter"), error=str(exc))
 
 
@@ -308,7 +308,7 @@ class WebhookReporter:
                 headers={"Content-Type": "application/json; charset=utf-8"},
                 body=body,
             )
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             return SendResult(ok=False, reporter=self.name, error=redact_secrets(str(exc)))
         if status < 200 or status >= 300:
             return SendResult(ok=False, reporter=self.name, error=f"webhook HTTP {status}")
@@ -396,7 +396,7 @@ class SlackBotReporter:
                 headers=self._headers("application/x-www-form-urlencoded"),
                 body=body,
             )
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             return SendResult(ok=False, reporter=self.name, error=redact_text(str(exc)))
         payload = _json_obj(raw)
         if status < 200 or status >= 300 or not payload.get("ok"):
@@ -419,7 +419,7 @@ class SlackBotReporter:
                 headers={"Content-Type": "application/octet-stream"},
                 body=data,
             )
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             return SendResult(ok=False, reporter=self.name, error=redact_text(str(exc)))
         if status < 200 or status >= 300:
             return SendResult(ok=False, reporter=self.name, error=f"upload HTTP {status}")
@@ -441,7 +441,7 @@ class SlackBotReporter:
                 headers=self._headers("application/json; charset=utf-8"),
                 body=body,
             )
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             return SendResult(ok=False, reporter=self.name, error=redact_text(str(exc)))
         payload = _json_obj(raw)
         if status < 200 or status >= 300 or not payload.get("ok"):
@@ -474,7 +474,7 @@ class SlackBotReporter:
                 headers=self._headers("application/json; charset=utf-8"),
                 body=body,
             )
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             return SendResult(ok=False, reporter=self.name, error=redact_text(str(exc)))
         parsed = _json_obj(raw)
         if status < 200 or status >= 300 or not parsed.get("ok"):

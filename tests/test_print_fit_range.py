@@ -238,7 +238,7 @@ def test_print_dialog_initial_size_covers_content_and_fits_screen(monkeypatch) -
     class _PrintStandIn(QDialog):
         """Tall options form that mimics an expanded QPrintDialog sizeHint."""
 
-        def sizeHint(self) -> QSize:  # noqa: N802
+        def sizeHint(self) -> QSize:
             return QSize(560, 480)
 
     apply_stylesheet()

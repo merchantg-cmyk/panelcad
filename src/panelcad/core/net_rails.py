@@ -516,11 +516,29 @@ def plan_net_rails(
             ret_x_cands.append(cand)
         ret_x_cands.append(_snap_down(x_max_page - 7.5))
 
-        # Top header Y: straight out of PSU.minus when clear; otherwise above intervening obstacles.
+        # Straight out of the source pin first, then a gap between symbols
+        # (the load's own rung). A channel above every symbol is only the last
+        # resort — that path reads as a wire over the top of the sheet.
         y_top_cands = []
         if rs_side == "right":
             y_top_cands.append(rsy)
         min_all_top = min((b[1] for b in wired_boxes), default=wy + 20.0)
+        gap_ys: list[float] = []
+        for box in wired_boxes:
+            for pad in (4.5, 7.5, 5.0, 10.0, 12.5):
+                below = _snap_up(box[3] + pad)
+                above = _snap_down(box[1] - pad)
+                # Keep the rung at or below the highest symbol, not in the margin.
+                if y_min_page <= below <= y_max_page and below >= min_all_top - 0.5:
+                    gap_ys.append(below)
+                if y_min_page <= above <= y_max_page and above >= min_all_top - 0.5:
+                    gap_ys.append(above)
+        # Prefer a rung above the source pin that still sits in the symbol band
+        # (the exit leaves upward, with no stub hairpin) before a rung below it.
+        # Both stay at or below the highest symbol; the margin above the sheet
+        # is only the fallback after these.
+        gap_ys.sort(key=lambda y: (0 if y <= rsy + 0.5 else 1, abs(y - rsy), y))
+        y_top_cands.extend(gap_ys)
         for off in (7.5, 10.0, 5.0, 12.5, 15.0):
             y_top_cands.append(_snap_down(min_all_top - off))
         for yv in (20.0, 22.5, 17.5):

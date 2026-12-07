@@ -389,7 +389,7 @@ def _result(
     rows = questions_for(session, pages=pages, write_crops=False)
     try:
         problems = session.design_checks()
-    except Exception:  # noqa: BLE001 — headless hosts may lack Qt display libs
+    except Exception:
         problems = []
     body: dict[str, Any] = {
         "ok": applied,
@@ -476,7 +476,7 @@ def _append_rev_description(session: Session, summary: str) -> None:
         return
     try:
         rev = session.project.revision_control
-    except Exception:  # noqa: BLE001
+    except Exception:
         return
     if rev is None:
         return
@@ -489,7 +489,7 @@ def _append_rev_description(session: Session, summary: str) -> None:
         line = summary if not desc else (desc if summary in desc else f"{desc}\n{summary}")
         try:
             rev.description = line
-        except Exception:  # noqa: BLE001
+        except Exception:
             pass
         return
     desc = str(getattr(current, "description", "") or "")
@@ -497,7 +497,7 @@ def _append_rev_description(session: Session, summary: str) -> None:
         return
     try:
         current.description = summary if not desc else f"{desc}\n{summary}"
-    except Exception:  # noqa: BLE001
+    except Exception:
         pass
 
 
@@ -2668,7 +2668,7 @@ def _resolve_unread_tag(session: Session, sheet_id: str, tag: str) -> dict[str, 
             new_to = f"{tag}{to[len(old):]}" if to == old or to.startswith(old + ".") else to
             try:
                 session.wire(new_frm, new_to, number=number or None, sheet_id=sheet_id or None)
-            except Exception:  # noqa: BLE001
+            except Exception:
                 continue
         return {"replaced": old, "tag": tag, "library_id": library_id}
     if not _rename_tag(session, old, tag, library_id or ""):
@@ -2738,7 +2738,7 @@ def _sheet_crop(session: Session, gap: dict[str, Any], row: dict[str, Any]) -> s
 
     try:
         from panelcad.importer.preview import attach_rebuilt_previews
-    except Exception:  # noqa: BLE001
+    except Exception:
         return ""
     payload = dict(getattr(session.project, "properties", {}).get("print_import") or {})
     dest_root = Path(str(payload.get("prep_dir") or ""))
@@ -2777,6 +2777,6 @@ def _sheet_crop(session: Session, gap: dict[str, Any], row: dict[str, Any]) -> s
                 item["text"] = ""
     try:
         attach_rebuilt_previews(session, [item], dest_root)
-    except Exception:  # noqa: BLE001
+    except Exception:
         return ""
     return str(item.get("rebuilt") or "")

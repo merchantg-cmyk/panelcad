@@ -11,6 +11,7 @@ from urllib.parse import urlparse
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from panelcad.core.cache import FingerprintCache
 from panelcad.library import yaml_load as _lib_yaml
 from panelcad.library.paths import builtin_library_dir, parts_overlay_dirs
 
@@ -1003,7 +1004,7 @@ def _fast_clone_part(part: CatalogPart) -> CatalogPart:
     )
 
 
-_PARTS_CACHE: dict[tuple, PartsCatalog] = {}
+_PARTS_CACHE = FingerprintCache(name="parts-catalog")
 _PARTS_CACHE_MAX = 4
 
 

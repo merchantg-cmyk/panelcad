@@ -317,7 +317,7 @@ def export_package_report(
             if isinstance(print_result, dict) and "path" in print_result:
                 print_result["path"] = str(pdf_path)
             wrote("print.pdf")
-        except Exception as exc:  # noqa: BLE001 - reported, never swallowed
+        except Exception as exc:
             message = f"print.pdf was not written: {exc}"
             log.warning("export package %s: %s", root, message)
             warnings.append(message)
@@ -532,7 +532,7 @@ def import_wires(session: Any, path: Path | str) -> dict[str, Any]:
                 cable=norm.get("cable") or None,
             )
             added.append(w.id)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             errors.append(f"{frm}->{to}: {exc}")
     return {"added": added, "skipped": skipped, "errors": errors}
 

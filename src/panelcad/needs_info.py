@@ -117,7 +117,7 @@ def default_lookup_client() -> Any | None:
         from panelcad.ai.lookup import DatasheetLookupClient
 
         return DatasheetLookupClient(load_ai_lookup())
-    except Exception:  # noqa: BLE001 — a missing account is the off state
+    except Exception:
         return None
 
 
@@ -411,7 +411,7 @@ def lookup_part(
             part_number=str(props.get("part_number") or props.get("catalog") or ""),
             description=str(props.get("description") or ""),
         )
-    except Exception:  # noqa: BLE001 — the part stays needs-info
+    except Exception:
         return {
             "ok": False,
             "applied": False,
@@ -1155,7 +1155,7 @@ def _parse_mm(value: Any) -> str | None:
 
         if number > float(max_confirmed_envelope_mm()):
             return None
-    except Exception:  # noqa: BLE001
+    except Exception:
         return None
     return text
 

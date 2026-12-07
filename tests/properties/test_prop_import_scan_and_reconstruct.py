@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import logging
 import math
 import re
 import tempfile
@@ -12,7 +11,6 @@ from typing import Any
 import cv2
 import ezdxf
 import numpy as np
-import pymupdf
 import pytest
 from hypothesis import assume, example, given, settings
 from hypothesis import strategies as st
@@ -28,7 +26,7 @@ from panelcad.convert import (
     extract_import_from_to,
     synthesize_imported_ladder,
 )
-from panelcad.core.models import Component, Project, Sheet, Wire
+from panelcad.core.models import Project
 from panelcad.examples.xref_demo import build_iec_mirror
 from panelcad.importer.agent_questions import questions_for
 from panelcad.importer.build import build_session
@@ -66,7 +64,6 @@ from panelcad.importer.raster import (
     _pin_links,
     _preferred_fuse_pin_for_transformer,
 )
-from panelcad.importer import raster as raster_mod
 from panelcad.importer import scan_dispatch, tesseract_runtime
 from panelcad.importer.read import (
     SheetGlyph,
@@ -75,7 +72,6 @@ from panelcad.importer.read import (
     iec_product_tag,
     is_device_tag,
     is_wire_label,
-    label_tokens,
     read_title_block,
     sheet_fields_from_text,
     sheet_from_glyphs,

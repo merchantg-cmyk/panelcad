@@ -46,7 +46,7 @@ def enable_pytest_faulthandler() -> None:
     path = fault_log_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     if _FAULT_FILE is None or _FAULT_FILE.closed:
-        _FAULT_FILE = open(path, "ab", buffering=0)  # noqa: SIM115 — kept for the process
+        _FAULT_FILE = open(path, "ab", buffering=0)
     try:
         faulthandler.enable(file=_FAULT_FILE, all_threads=True)
     except (OSError, RuntimeError, ValueError):
@@ -77,7 +77,7 @@ def _gc_diag(line: str) -> None:
         return
     try:
         if _GC_DIAG_FILE is None:
-            _GC_DIAG_FILE = open(_GC_DIAG, "a", buffering=1, encoding="utf-8")  # noqa: SIM115
+            _GC_DIAG_FILE = open(_GC_DIAG, "a", buffering=1, encoding="utf-8")
         _GC_DIAG_FILE.write(line + "\n")
         _GC_DIAG_FILE.flush()
         os.fsync(_GC_DIAG_FILE.fileno())
@@ -95,7 +95,7 @@ def _flush_deferred_deletes() -> None:
         if qtcore.QCoreApplication.instance() is None:
             return
         qtcore.QCoreApplication.sendPostedEvents(None, int(qtcore.QEvent.Type.DeferredDelete))
-    except Exception:  # noqa: BLE001
+    except Exception:
         pass
 
 
@@ -115,7 +115,7 @@ def _gc_garbage_summary() -> str:
 
     try:
         import shiboken6
-    except Exception:  # noqa: BLE001 — no Qt in this run
+    except Exception:
         shiboken6 = None
     old_debug = gc.get_debug()
     gc.set_debug(old_debug | gc.DEBUG_SAVEALL)
@@ -170,7 +170,7 @@ def _gc_garbage_summary() -> str:
             line += " other[" + "; ".join(other[:20])
             line += (f" +{len(other) - 20} more" if len(other) > 20 else "") + "]"
         return line
-    except Exception as exc:  # noqa: BLE001 — diagnostics must not raise
+    except Exception as exc:
         return f"garbage n={len(garbage)} summary-error={type(exc).__name__}"
     finally:
         del garbage
@@ -255,7 +255,7 @@ def _qt_instances(cls: type) -> list:
         try:
             if isinstance(obj, cls):
                 found.append(obj)
-        except Exception:  # noqa: BLE001 — a half-destroyed wrapper is not live
+        except Exception:
             continue
     return found
 
@@ -295,7 +295,7 @@ def release_qt_for_exit() -> None:
     try:
         from PySide6.QtCore import QCoreApplication, QEvent, QThread, QThreadPool, QTimer
         from PySide6.QtWidgets import QApplication
-    except Exception:  # noqa: BLE001 — Qt is optional for a non-GUI run
+    except Exception:
         return
     app = QApplication.instance()
     if app is None:
@@ -303,7 +303,7 @@ def release_qt_for_exit() -> None:
     for timer in _qt_instances(QTimer):
         try:
             timer.stop()
-        except Exception:  # noqa: BLE001
+        except Exception:
             continue
     current = QThread.currentThread()
     for thread in _qt_instances(QThread):
@@ -313,13 +313,13 @@ def release_qt_for_exit() -> None:
             thread.requestInterruption()
             thread.quit()
             thread.wait(2000)
-        except Exception:  # noqa: BLE001
+        except Exception:
             continue
     try:
         pool = QThreadPool.globalInstance()
         if pool.activeThreadCount():
             pool.waitForDone(2000)
-    except Exception:  # noqa: BLE001
+    except Exception:
         pass
     for thread in threading.enumerate():
         if thread is threading.current_thread():
@@ -337,28 +337,28 @@ def release_qt_for_exit() -> None:
             if hasattr(widget, "_accepting"):
                 widget._accepting = True
             widget.close()
-        except Exception:  # noqa: BLE001
+        except Exception:
             pass
         try:
             widget.deleteLater()
-        except Exception:  # noqa: BLE001
+        except Exception:
             pass
     for _ in range(8):
         try:
             app.processEvents()
-        except Exception:  # noqa: BLE001
+        except Exception:
             break
     # processEvents leaves DeferredDelete queued. Deliver it or the widgets
     # are still alive when the interpreter finishes.
     try:
         QCoreApplication.sendPostedEvents(None, int(QEvent.Type.DeferredDelete))
         app.processEvents()
-    except Exception:  # noqa: BLE001
+    except Exception:
         pass
     gc.collect()
     try:
         app.processEvents()
-    except Exception:  # noqa: BLE001
+    except Exception:
         pass
 
 
@@ -376,7 +376,7 @@ def pytest_sessionfinish(session, exitstatus):
     enable_pytest_faulthandler()
     try:
         release_qt_for_exit()
-    except Exception:  # noqa: BLE001 — a Python error here must not hide the suite
+    except Exception:
         traceback.print_exc()
     return result
 
@@ -691,7 +691,7 @@ def _tests_do_not_block_on_dialogs(monkeypatch):
             QInputDialog,
             QMessageBox,
         )
-    except Exception:  # noqa: BLE001 — a non-GUI run has nothing to dismiss
+    except Exception:
         yield
         return
 
@@ -713,19 +713,19 @@ def _tests_do_not_block_on_dialogs(monkeypatch):
                 try:
                     if isinstance(widget, kinds) and widget.isVisible():
                         widget.reject()
-                except Exception:  # noqa: BLE001 — a dying wrapper is already gone
+                except Exception:
                     continue
 
         if QApplication.instance() is not None:
             try:
                 QTimer.singleShot(8000, dismiss)
-            except Exception:  # noqa: BLE001 — no event loop yet, so nothing is modal
+            except Exception:
                 pass
         return token
 
     real_exec = QDialog.exec
 
-    def guarded_exec(self, *args, **kwargs):  # noqa: ANN001
+    def guarded_exec(self, *args, **kwargs):
         token = arm(QDialog)
         try:
             return real_exec(self, *args, **kwargs)
@@ -740,7 +740,7 @@ def _tests_do_not_block_on_dialogs(monkeypatch):
     def wrap_static(cls: type, name: str, kinds: type) -> None:
         real = getattr(cls, name)
 
-        def wrapped(*args, **kwargs):  # noqa: ANN002
+        def wrapped(*args, **kwargs):
             token = arm(kinds)
             try:
                 return real(*args, **kwargs)

@@ -58,7 +58,7 @@ def grab_png(widget: QWidget | None) -> bytes | None:
         data = bytes(buf.data())
         buf.close()
         return data or None
-    except Exception:  # noqa: BLE001
+    except Exception:
         return None
 
 
@@ -441,7 +441,7 @@ class BugReportDialog(QDialog):
                 include_log=self.log_box.isChecked(),
                 include_system=self.sys_box.isChecked(),
             )
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             QMessageBox.warning(self, "Report a bug", str(exc))
             return
         path = str(result.get("path") or "")
@@ -558,7 +558,7 @@ class CrashDialog(QDialog):
                 traceback=str(detail.get("traceback") or ""),
                 crash_id=str(detail.get("id") or self._record.get("id") or ""),
             )
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             QMessageBox.warning(self, "PanelCAD hit an error", str(exc))
             return
         QMessageBox.information(
@@ -690,7 +690,7 @@ class RecoveryDialog(QDialog):
                 traceback=traceback,
                 crash_id=crash_id,
             )
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             QMessageBox.warning(self, "PanelCAD", str(exc))
             return
         ok, text = _send_notice(result)

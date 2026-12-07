@@ -170,7 +170,7 @@ def peek_layout_page_kind(image: Image.Image, width_mm: float, height_mm: float)
                 raise
             log.warning("peek_layout_page_kind: Tesseract missing during title peek")
             return ""
-        except Exception as exc:  # noqa: BLE001 — a title miss leaves the electrical reader
+        except Exception as exc:
             log.warning("peek_layout_page_kind failed: %s: %s", type(exc).__name__, exc)
             return ""
     if scope == "electrical" and ppocr.last_error():

@@ -33,7 +33,6 @@ from shiboken6 import isValid
 
 if TYPE_CHECKING:
     from panelcad.api.session import Session
-    from panelcad.gui.canvas import ComponentItem
 
 
 NARROW_WINDOW_PX = 1280
@@ -45,7 +44,7 @@ class _DockSeparatorStyle(QProxyStyle):
 
     EXTENT = 8
 
-    def pixelMetric(self, metric, option=None, widget=None):  # noqa: N802
+    def pixelMetric(self, metric, option=None, widget=None):
         if metric == QStyle.PixelMetric.PM_DockWidgetSeparatorExtent:
             return self.EXTENT
         return super().pixelMetric(metric, option, widget)
@@ -99,11 +98,11 @@ class _ToolDock(QDockWidget):
         self.setMaximumSize(16777215, 16777215)
         self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
 
-    def minimumSizeHint(self) -> QSize:  # noqa: N802
+    def minimumSizeHint(self) -> QSize:
         # QMainWindow sizes the splitter from this, not from the form inside.
         return QSize(self.FLOOR)
 
-    def setWidget(self, widget: QWidget | None) -> None:  # noqa: N802
+    def setWidget(self, widget: QWidget | None) -> None:
         if widget is not None:
             _release_dock_contents(widget)
         super().setWidget(widget)
@@ -288,7 +287,7 @@ class _InspectorWidth(QObject):
         self._scroll = scroll
         self._body = body
 
-    def eventFilter(self, watched, event) -> bool:  # noqa: N802
+    def eventFilter(self, watched, event) -> bool:
         if event.type() == QEvent.Type.Resize:
             width = self._scroll.viewport().width()
             if width > 0:
@@ -310,7 +309,7 @@ def about_text(version: str) -> str:
     )
 
 
-from panelcad.gui.main_window_lifecycle import MainWindowLifecycleMixin
+from panelcad.gui.main_window_lifecycle import MainWindowLifecycleMixin  # noqa: E402
 
 
 class MainWindow(MainWindowLifecycleMixin, QMainWindow):
@@ -959,7 +958,7 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
 
         try:
             from shiboken6 import isValid
-        except Exception:  # noqa: BLE001
+        except Exception:
             isValid = None  # type: ignore[assignment]
         if isValid is not None and not isValid(self):
             from panelcad.theme import unsubscribe
@@ -1041,7 +1040,7 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
             from panelcad.api.session import Session
 
             opened = Session.open(path)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             from panelcad.io.yaml_format import describe_open_error
 
             QMessageBox.critical(self, "Open failed", describe_open_error(exc, path))
@@ -1085,7 +1084,7 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
 
         try:
             presence = project_presence(path)
-        except Exception:  # noqa: BLE001 — the menu must not dump a stack
+        except Exception:
             presence = "unavailable"
         if presence == "missing":
             self._missing_recent(path)
@@ -1109,7 +1108,7 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
             box.setEscapeButton(close)
             box.exec()
             dropped = box.clickedButton() is remove
-        except Exception:  # noqa: BLE001 — a dialog failure is still a plain status line
+        except Exception:
             self.statusBar().showMessage(f"Can't find {name}.")
             return
         if not dropped:
@@ -1147,7 +1146,7 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
             return f"could not save settings: {exc}"
         return ""
 
-    def closeEvent(self, event) -> None:  # noqa: N802
+    def closeEvent(self, event) -> None:
         from panelcad.diag.crash import mark_clean_exit
         from panelcad.theme import unsubscribe
 
@@ -1155,11 +1154,11 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
         # the editor layout the next project is supposed to restore.
         try:
             self._share_timer.stop()
-        except Exception:  # noqa: BLE001
+        except Exception:
             pass
         try:
             self.session.release_share_lock()
-        except Exception:  # noqa: BLE001
+        except Exception:
             pass
         self._pause_tour_on_close()
         if not self._on_start_page():
@@ -1760,7 +1759,7 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
             "Quote, Next steps, Print review, and AI restored"
         )
 
-    def restoreState(self, state, version: int = 0) -> bool:  # noqa: N802
+    def restoreState(self, state, version: int = 0) -> bool:
         restored = super().restoreState(state, version)
         # A saved layout remembers sizes. It must not put the minimums back.
         self._unlock_tool_docks()
@@ -1918,7 +1917,7 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
             # One height for the shared bottom tab. Listing every tab splits them.
             self.resizeDocks([self.bom_wrap], [120], Qt.Orientation.Vertical)
 
-    def resizeEvent(self, event) -> None:  # noqa: N802
+    def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
         if getattr(self, "lib_wrap", None) is None:
             return
@@ -2044,7 +2043,7 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
         finally:
             self._applying_docks = False
 
-    def childEvent(self, event) -> None:  # noqa: N802
+    def childEvent(self, event) -> None:
         super().childEvent(event)
         if getattr(self, "_closing", True):
             return
@@ -2052,7 +2051,7 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
         if event.added() and _qt_alive(child) and isinstance(child, QTabBar):
             self._watch_dock_tab_bar(child)
 
-    def event(self, event) -> bool:  # noqa: N802
+    def event(self, event) -> bool:
         layout = (
             event.type() == QEvent.Type.LayoutRequest
             and self.isVisible()
@@ -2132,7 +2131,7 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
                 return False
         return True
 
-    def eventFilter(self, watched, event) -> bool:  # noqa: N802
+    def eventFilter(self, watched, event) -> bool:
         """Queue a dock-tab cleanup. Do not walk or hide from inside the event.
 
         Help > Check for updates runs a modal progress dialog. Accepting it
@@ -2346,7 +2345,7 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
                 enclosure_id=values["enclosure_id"],
                 system=values["system"],
             )
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             QMessageBox.warning(self, "Panel", str(exc))
             return
         self.sheet_bar.refresh()
@@ -2359,7 +2358,7 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
         before = self.session.active_sheet_id
         try:
             result = self.session.set_active_panel(panel_id)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             QMessageBox.warning(self, "Panel", str(exc))
             self.sheet_bar.refresh()
             return
@@ -2845,7 +2844,7 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
             return
         try:
             result = self.session.assign_part(ref, part.catalog, manufacturer=part.manufacturer)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             QMessageBox.warning(self, "Catalog part", str(exc))
             return
         self.canvas.reload()
@@ -2862,7 +2861,7 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
 
         try:
             result = confirm_envelope_dialog(self, self.session, ref)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             QMessageBox.warning(self, "Confirm envelope", str(exc))
             return
         if result is None:
@@ -3003,7 +3002,7 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
             return
         try:
             self.session.set_logo(path)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             QMessageBox.critical(self, "Logo failed", str(exc))
             return
         self.canvas.refresh_frame()
@@ -3222,7 +3221,7 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
             from panelcad.api.session import Session
 
             opened = Session.open(path)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             from panelcad.io.yaml_format import describe_open_error
 
             QMessageBox.critical(self, "Refresh failed", describe_open_error(exc, path))
@@ -3257,7 +3256,7 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
         if choice == "takeover":
             try:
                 opened.take_over_lock()
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 QMessageBox.critical(self, "Take over", str(exc))
                 return False
         return True
@@ -3268,7 +3267,7 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
             return
         try:
             session.heartbeat_share_lock()
-        except Exception:  # noqa: BLE001
+        except Exception:
             return
         self.setWindowTitle(self._title())
         self._refresh_status_widgets()
@@ -3289,13 +3288,17 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
             path += ".dxf"
         try:
             self.session.export_dxf(path)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             QMessageBox.critical(self, "DXF failed", str(exc))
             return
         self._status(f"exported {path}")
 
     def print_sheet(self) -> None:
         self.canvas.sync_positions()
+        from panelcad.core.signal_layout import seated_project
+
+        # Seat a copy. File > Print must not move devices the user can still Save.
+        printed = seated_project(self.session.project, self.session.catalog)
         from PySide6.QtGui import QAction
         from PySide6.QtPrintSupport import QPrintDialog, QPrintPreviewDialog, QPrinter
 
@@ -3308,13 +3311,13 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
         )
 
         printer = QPrinter(QPrinter.PrinterMode.HighResolution)
-        n = len(self.session.project.sheets)
+        n = len(printed.sheets)
         current = self.session.sheet_index() + 1
         configure_sheet_printer(printer, n, current_page=current)
         # Preview locks its page buffer from the printer before paintRequested.
         # Set landscape/portrait from the first sheet up front so the buffer
         # matches; otherwise fit math and the bitmap disagree and the sheet clips.
-        first = self.session.project.sheets[0]
+        first = printed.sheets[0]
         fw, fh = first.page.dimensions()
         apply_sheet_orientation(printer, fw, fh)
 
@@ -3323,7 +3326,7 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
             # Honor PageRange / CurrentPage from the print dialog.
             paint_project_on_device(
                 device,
-                self.session.project,
+                printed,
                 self.session.catalog,
                 base_dir=self.session.path.parent if self.session.path else None,
                 fit_to_page=True,
@@ -3388,7 +3391,7 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
                 path += ".pdf"
             try:
                 self.session.export_pdf(path)
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 QMessageBox.critical(self, "PDF failed", str(exc))
                 return
             self.canvas.refresh_frame()
@@ -3436,7 +3439,7 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
                 sections=requested,
                 sheet_ids=opts.get("sheet_ids"),  # type: ignore[arg-type]
             )
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             QMessageBox.critical(self, "Print package failed", str(exc))
             return
         self.canvas.refresh_frame()
@@ -3449,7 +3452,7 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
             self, "Print package written", f"{result['path']}\n\n{describe_result(result, requested)}"
         )
 
-    def showEvent(self, event) -> None:  # noqa: N802
+    def showEvent(self, event) -> None:
         super().showEvent(event)
         if not self._fitted_once:
             self._fitted_once = True
@@ -3507,7 +3510,7 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
         self.canvas.sync_positions()
         try:
             result = self.session.import_bom(path, place_missing=True)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             QMessageBox.critical(self, "BOM import failed", str(exc))
             return
         self.canvas.reload()
@@ -3837,7 +3840,7 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
                 sections=requested,
                 sheet_ids=opts.get("sheet_ids"),  # type: ignore[arg-type]
             )
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             QMessageBox.critical(self, "Export failed", str(exc))
             return
         path = report["path"]
@@ -4192,7 +4195,7 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
 
         try:
             sheet = self.session.sheet()
-        except Exception:  # noqa: BLE001
+        except Exception:
             self._sheet_empty.set_state("", ())
             return
         message, buttons = empty_sheet_copy(
@@ -4285,7 +4288,7 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
             return
         try:
             result = apply_import_fix(self.session, path, advice)
-        except Exception as failed:  # noqa: BLE001
+        except Exception as failed:
             QMessageBox.critical(self, "Import failed", str(failed))
             return
         self._finish_import_result(result)
@@ -4327,7 +4330,7 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
         try:
             if hasattr(job, "from_to_schedule"):
                 self.import_review.set_from_to_schedule(job.from_to_schedule())
-        except Exception:  # noqa: BLE001
+        except Exception:
             pass
         self._refresh_leftover_questions()
 
@@ -4338,7 +4341,7 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
             return
         try:
             job.decide(item_id, action, text or None)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             self._status(str(exc))
             return
         self._show_import_review(job)
@@ -4350,7 +4353,7 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
             return
         try:
             job.rerun(tile_id=tile_id or None, page_id=page_id or None)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             self._status(str(exc))
             return
         self._show_import_review(job)
@@ -4365,7 +4368,7 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
                 apply_import_from_to_edits(job, from_to_rows=rows, catalog=self.session.catalog)
             elif self.session is not None:
                 apply_import_from_to_edits(self.session, from_to_rows=rows, catalog=self.session.catalog)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             self._status(str(exc))
             return
         self._status("updated From-To wire schedule")
@@ -4398,7 +4401,7 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
                     if isinstance(pi.get("from_to_schedule"), dict):
                         self.import_review.set_from_to_schedule(pi["from_to_schedule"])
                     self._refresh_leftover_questions()
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             self._status(str(exc))
             return
         self._status("rebuilt clean ladder")
@@ -4411,7 +4414,7 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
             return
         try:
             rows = leftover.questions_for(self.session)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             self.import_review.set_leftover_questions([], status=str(exc))
             return
         self.import_review.set_leftover_questions(rows, status=status)
@@ -4424,13 +4427,13 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
             return
         try:
             result = leftover.apply_answer(self.session, question_id, value)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             self._status(str(exc))
             return
         if self.session.path:
             try:
                 self.session.save(self.session.path)
-            except Exception:  # noqa: BLE001
+            except Exception:
                 pass
         self.canvas.reload()
         self.bom.refresh()
@@ -4461,7 +4464,7 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
         self.canvas.sync_positions()
         try:
             result = self.session.import_any(path, replace=False)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             self._offer_import_fix(str(path), exc)
             return
         self._finish_import_result(result)
@@ -4539,7 +4542,7 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
         self.canvas.sync_positions()
         try:
             result = self.session.place_from_bom(library_id, ref=ref or None, x=40, y=40)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             QMessageBox.warning(self, "Place from BOM", str(exc))
             return
         self.canvas.reload()
@@ -4556,7 +4559,7 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
         self.canvas.sync_positions()
         try:
             comp = self.session.place(library_id, x=40, y=40)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             QMessageBox.warning(self, "Place", str(exc))
             return
         self.canvas.reload()
@@ -4594,7 +4597,7 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
             return
         try:
             result = self.session.insert_circuit(**dlg.values())
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             QMessageBox.warning(self, "Circuit Builder", str(exc))
             return
         self._refresh_from_session(fit=True)
@@ -4633,7 +4636,7 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
             return
         try:
             self.session.rename_component(ref, new)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             QMessageBox.warning(self, "Rename", str(exc))
             return
         self._refresh_from_session()
@@ -4671,7 +4674,7 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
             return
         try:
             result = self.session.open_terminal_strip(name)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             QMessageBox.warning(self, "Terminal strip", str(exc))
             return
         self._refresh_from_session(fit=True)
@@ -4709,7 +4712,7 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
         after = selected[0] if len(selected) == 1 else None
         try:
             result = self.session.add_terminal(strip, library_id=library_id, after=after)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             QMessageBox.warning(self, "Terminal strip", str(exc))
             return
         self._refresh_from_session()
@@ -4725,7 +4728,7 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
         after = selected[0] if selected else None
         try:
             result = self.session.add_strip_accessory(strip, "partition", after=after)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             QMessageBox.warning(self, "Terminal strip", str(exc))
             return
         self._refresh_from_session()
@@ -4741,7 +4744,7 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
             return
         try:
             result = self.session.jumper_terminals(refs)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             QMessageBox.warning(self, "Jumper", str(exc))
             return
         self._refresh_from_session()
@@ -4761,7 +4764,7 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
             return
         try:
             result = self.session.clear_terminal_jumpers(refs=refs)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             QMessageBox.warning(self, "Jumper", str(exc))
             return
         self._refresh_from_session()
@@ -4777,7 +4780,7 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
             return
         try:
             self.session.move_terminal(strip, refs[0], direction)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             QMessageBox.warning(self, "Terminal strip", str(exc))
             return
         self._refresh_from_session()
@@ -4791,7 +4794,7 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
             return
         try:
             result = self.session.retag_terminal_strip(strip)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             QMessageBox.warning(self, "Terminal strip", str(exc))
             return
         self._refresh_from_session()
@@ -4894,7 +4897,7 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
         def work() -> None:
             try:
                 outcome["report"] = check_for_update()
-            except Exception as exc:  # noqa: BLE001 — startup check must not take down the window
+            except Exception as exc:
                 outcome["report"] = {"enabled": True, "error": str(exc)}
             finally:
                 done.set()
