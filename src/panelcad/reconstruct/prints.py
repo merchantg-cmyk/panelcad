@@ -224,7 +224,7 @@ def _from_importer(path: Path) -> dict[str, Any] | None:
     if extract_print is not None:
         try:
             payload = extract_print(path)
-        except Exception:  # noqa: BLE001
+        except Exception:
             payload = None
         if isinstance(payload, dict):
             # extract_print already ingested the file. Reading it a second
@@ -310,7 +310,7 @@ def _index_with_pipeline(path: Path) -> dict[str, Any] | None:
                             "to": _wire_endpoint(wire, "to"),
                         }
                     )
-    except Exception:  # noqa: BLE001
+    except Exception:
         return None
     if not tags and not wires:
         if ocr_skipped:
@@ -356,7 +356,7 @@ def _page_facts(page: dict[str, Any], workspace: Any, catalog: Any) -> dict[str,
 
             with Image.open(image_path) as image:
                 return read_pixels(image, width, height, catalog, allow_missing_ocr=True)
-        except Exception:  # noqa: BLE001
+        except Exception:
             return {}
     return {}
 

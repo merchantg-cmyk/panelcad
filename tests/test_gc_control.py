@@ -9,9 +9,9 @@ import pytest
 
 pytest.importorskip("PySide6")
 
-from PySide6.QtWidgets import QApplication  # noqa: E402
+from PySide6.QtWidgets import QApplication
 
-from panelcad.gui import gc_control  # noqa: E402
+from panelcad.gui import gc_control
 
 
 def _app():

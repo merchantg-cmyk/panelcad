@@ -16,7 +16,7 @@ from PIL import Image
 _TESTS = str(Path(__file__).resolve().parent)
 if _TESTS not in sys.path:
     sys.path.insert(0, _TESTS)
-from test_importer import _font
+from test_importer import _font  # noqa: E402
 
 _FREEFORM = (
     "FU1-7",
@@ -1131,11 +1131,11 @@ def test_wizard_cost_guard_dialog_offers_continue(monkeypatch: pytest.MonkeyPatc
     class FakeBox(QMessageBox):
         pick = "continue"
 
-        def setText(self, text: str) -> None:  # noqa: N802
+        def setText(self, text: str) -> None:
             shown.append(text)
             super().setText(text)
 
-        def exec(self) -> int:  # noqa: A003
+        def exec(self) -> int:
             want = (
                 QMessageBox.ButtonRole.AcceptRole
                 if self.pick == "continue"
@@ -1148,7 +1148,7 @@ def test_wizard_cost_guard_dialog_offers_continue(monkeypatch: pytest.MonkeyPatc
                     return 0
             return 0
 
-        def clickedButton(self):  # noqa: N802
+        def clickedButton(self):
             return getattr(self, "_picked", None)
 
     monkeypatch.setattr(import_wizard, "QMessageBox", FakeBox)

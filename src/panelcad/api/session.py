@@ -14,7 +14,6 @@ from panelcad.core.geometry import Page
 from panelcad.core.layout import (
     center_in_frame,
     default_enclosure_and_rails,
-    fit_enclosure_scale,
     fit_rails_between_ducts,
     fit_standard_enclosure_scale,
     footprint_size,
@@ -89,6 +88,13 @@ from panelcad.library.ports import (
 )
 from panelcad.library.catalog import Catalog, default_catalog
 from panelcad.library.parts import PartsCatalog, default_parts_catalog
+from panelcad.api.session_ports import SessionPortsMixin
+from panelcad.api.session_reconstruct import SessionReconstructMixin
+from panelcad.api.session_troubleshoot import SessionTroubleshootMixin
+from panelcad.qt_app import (
+    ensure_qt_app as _ensure_qt_app,
+    install_headless_qt_filter as install_headless_qt_filter,
+)
 
 if TYPE_CHECKING:
     from panelcad.io import share as project_share
@@ -100,7 +106,7 @@ def _grab_screenshot() -> bytes | None:
         from PySide6.QtWidgets import QApplication
 
         from panelcad.gui.bug_report_dialog import grab_png
-    except Exception:  # noqa: BLE001
+    except Exception:
         return None
     app = QApplication.instance()
     if app is None:
@@ -114,7 +120,7 @@ def _log_io(action: str, path: object = None) -> None:
         if log_mod is None:
             return
         log_mod.log_io(action, path)
-    except Exception:  # noqa: BLE001
+    except Exception:
         return
 
 
@@ -128,7 +134,7 @@ def _note_project(session: Session) -> None:
         if crash_mod is None:
             return
         crash_mod.note_open_project(session.path, name, session=session)
-    except Exception:  # noqa: BLE001
+    except Exception:
         return
 
 
@@ -140,7 +146,7 @@ def _bind_primary(session: Session) -> None:
         if crash_mod is None:
             return
         crash_mod.set_recovery_session(session)
-    except Exception:  # noqa: BLE001
+    except Exception:
         return
 
 
@@ -150,7 +156,7 @@ def _remember_saved(session: Session) -> None:
         if crash_mod is None:
             return
         crash_mod.remember_saved(session)
-    except Exception:  # noqa: BLE001
+    except Exception:
         return
 
 
@@ -286,11 +292,6 @@ def _rail_click(sheet, project, catalog, ref: str, other: str, raw: Any):
     return explicit_rail_landing(sheet, ref, other, point, project=project, catalog=catalog)
 
 
-from panelcad.api.session_ports import SessionPortsMixin
-from panelcad.api.session_reconstruct import SessionReconstructMixin
-from panelcad.api.session_troubleshoot import SessionTroubleshootMixin
-
-
 class Session(SessionTroubleshootMixin, SessionReconstructMixin, SessionPortsMixin):
     """Single façade for GUI, CLI, Python, and the JSONL agent."""
 
@@ -369,7 +370,7 @@ class Session(SessionTroubleshootMixin, SessionReconstructMixin, SessionPortsMix
         if getattr(fn, "__self__", None) is not None:
             ref = weakref.WeakMethod(fn)  # type: ignore[arg-type]
         else:
-            ref = lambda fn=fn: fn  # noqa: E731
+            ref = lambda fn=fn: fn
         watchers = self.__dict__.setdefault("_history_watchers", [])
         watchers[:] = [w for w in watchers if w() is not None]
         if any(w() == fn for w in watchers):
@@ -390,7 +391,7 @@ class Session(SessionTroubleshootMixin, SessionReconstructMixin, SessionPortsMix
                 continue
             try:
                 fn()
-            except Exception:  # noqa: BLE001
+            except Exception:
                 continue
 
     def _history_snapshot(self) -> dict[str, Any]:
@@ -644,7 +645,7 @@ class Session(SessionTroubleshootMixin, SessionReconstructMixin, SessionPortsMix
                     self.end_command()
         try:
             self.emit(op, summary)
-        except Exception:  # noqa: BLE001
+        except Exception:
             pass
         return result
 
@@ -716,12 +717,12 @@ class Session(SessionTroubleshootMixin, SessionReconstructMixin, SessionPortsMix
             from panelcad.render.label_avoid import clear_resolved_labels
 
             clear_resolved_labels()
-        except Exception:  # noqa: BLE001
+        except Exception:
             try:
                 from panelcad.render.wiring import clear_route_cache
 
                 clear_route_cache()
-            except Exception:  # noqa: BLE001
+            except Exception:
                 return
 
     def undo(self) -> bool:
@@ -847,7 +848,7 @@ class Session(SessionTroubleshootMixin, SessionReconstructMixin, SessionPortsMix
             sheet_id = sh.id
             title = sh.title
             kind = sh.kind
-        except Exception:  # noqa: BLE001
+        except Exception:
             pass
         if status:
             st = status
@@ -880,7 +881,7 @@ class Session(SessionTroubleshootMixin, SessionReconstructMixin, SessionPortsMix
         for fn in list(self._listeners):
             try:
                 fn(event)
-            except Exception:  # noqa: BLE001
+            except Exception:
                 pass
         if error or st == "error":
             _log_io("error", summary)
@@ -947,7 +948,6 @@ class Session(SessionTroubleshootMixin, SessionReconstructMixin, SessionPortsMix
 
         from panelcad.core.ladder import stamp_drawing_style
         from panelcad.diag.paths import is_under_recovery
-        from panelcad.io import share as project_share
         from panelcad.io.yaml_format import load_project
 
         recovery = Path(recovery_path)
@@ -2059,7 +2059,7 @@ class Session(SessionTroubleshootMixin, SessionReconstructMixin, SessionPortsMix
             flag = io_pin_is_input(sdev, src_pid) if is_io_module(sdev) else None
             if flag is True:
                 leaving_right = False
-        except Exception:  # noqa: BLE001
+        except Exception:
             pass
 
         def _xy(sheet: Sheet, ref: str) -> tuple[float, float]:
@@ -2404,7 +2404,7 @@ class Session(SessionTroubleshootMixin, SessionReconstructMixin, SessionPortsMix
                 "insert_circuit",
                 f"insert {result.get('kind')} circuit on {result.get('sheet')}",
             )
-        except Exception:  # noqa: BLE001
+        except Exception:
             pass
         self._auto_number_wires()
         return result
@@ -2491,8 +2491,6 @@ class Session(SessionTroubleshootMixin, SessionReconstructMixin, SessionPortsMix
         return self._undoable("split_sheet", f"split {sheet.id}", _run)
 
     def _apply_split(self, sheet_id: str, plan: dict[str, Any]) -> dict[str, Any]:
-        from panelcad.render.titleblock import working_rect
-
         sheet = self.sheet(sheet_id)
         move_ids = set(plan.get("move") or [])
         move_ids |= self._split_attached_arrows(sheet, move_ids)
@@ -3412,7 +3410,7 @@ class Session(SessionTroubleshootMixin, SessionReconstructMixin, SessionPortsMix
                 from panelcad.needs_info import write_resolved_library
 
                 write_resolved_library(self)
-            except Exception as exc:  # noqa: BLE001 — a library sidecar must not block save
+            except Exception as exc:
                 _log_io("error", f"needs_info_library {_safe_io_error(exc)}")
             self._push_share_event(dest, previous)
             try:
@@ -3498,7 +3496,6 @@ class Session(SessionTroubleshootMixin, SessionReconstructMixin, SessionPortsMix
 
     def _push_share_event(self, dest: Path, previous: Path | None) -> None:
         from panelcad.diag.paths import is_under_recovery
-        from panelcad.io import share as project_share
 
         if is_under_recovery(dest):
             self._share_restore = None
@@ -3871,7 +3868,7 @@ class Session(SessionTroubleshootMixin, SessionReconstructMixin, SessionPortsMix
                 write_cutout_options(self.project, payload)
             try:
                 self.emit("cutouts_generate", "cutout drawing settings")
-            except Exception:  # noqa: BLE001
+            except Exception:
                 pass
             view_options = {"surfaces": payload["surfaces"]} if "surfaces" in payload else None
         else:
@@ -7627,7 +7624,6 @@ class Session(SessionTroubleshootMixin, SessionReconstructMixin, SessionPortsMix
             rescale_parts_onto_enclosure,
         )
         from panelcad.library.panel import display_footprint_size
-        from panelcad.render.titleblock import working_rect
 
         box = rec.get("enclosure") or {}
         if not box:
@@ -8312,7 +8308,7 @@ def _install_activity_notes() -> None:
     for name, fmt in _ACTIVITY_METHODS.items():
         orig = getattr(Session, name)
 
-        def _wrap(orig=orig, name=name, fmt=fmt):  # noqa: B023
+        def _wrap(orig=orig, name=name, fmt=fmt):
             def inner(self: Session, *args: Any, **kwargs: Any) -> Any:
                 tracked = name not in _SKIP_CHECKPOINT
                 nested = self._history_lock > 0 if tracked else False
@@ -8329,7 +8325,7 @@ def _install_activity_notes() -> None:
                             self.end_command()
                 try:
                     self.emit(name, fmt(self, result, args, kwargs))
-                except Exception:  # noqa: BLE001
+                except Exception:
                     pass
                 return result
 
@@ -8341,12 +8337,6 @@ def _install_activity_notes() -> None:
 
 
 _install_activity_notes()
-
-
-from panelcad.qt_app import (
-    ensure_qt_app as _ensure_qt_app,
-    install_headless_qt_filter,
-)
 
 
 def create_project(name: str) -> Session:

@@ -157,7 +157,7 @@ def current_user() -> str:
 
     try:
         name = getpass.getuser()
-    except Exception:  # noqa: BLE001 — a locked password database still saves
+    except Exception:
         name = ""
     name = str(name or os.environ.get("USERNAME") or os.environ.get("USER") or "").strip()
     return name or "unknown"

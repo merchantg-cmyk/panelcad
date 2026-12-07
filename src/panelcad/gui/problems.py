@@ -102,7 +102,7 @@ class _CheckWorker(QThread):
 
         try:
             rows = self._rows(run_checks)
-        except Exception as exc:  # noqa: BLE001 - reported to the runner instead
+        except Exception as exc:
             self.check_failed.emit(f"{type(exc).__name__}: {exc}")
             return
         self.finished_rows.emit(rows)
@@ -344,7 +344,7 @@ def check_label(check: str) -> str:
 class _CheckIdDelegate(QStyledItemDelegate):
     """Keep both ends of a long check id when the column is narrower than the text."""
 
-    def paint(self, painter, option, index) -> None:  # noqa: N802
+    def paint(self, painter, option, index) -> None:
         option.textElideMode = Qt.TextElideMode.ElideMiddle
         super().paint(painter, option, index)
 
@@ -352,7 +352,7 @@ class _CheckIdDelegate(QStyledItemDelegate):
 class _MessageDelegate(QStyledItemDelegate):
     """Show the whole finding. A long line wraps instead of ending in an ellipsis."""
 
-    def paint(self, painter, option, index) -> None:  # noqa: N802
+    def paint(self, painter, option, index) -> None:
         option.textElideMode = Qt.TextElideMode.ElideNone
         super().paint(painter, option, index)
 
@@ -560,7 +560,7 @@ class ProblemsDock(QWidget):
         if ident == "print":
             self.print_requested.emit()
 
-    def resizeEvent(self, event) -> None:  # noqa: N802
+    def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
         if event.oldSize().width() != event.size().width():
             self._refit_rows()

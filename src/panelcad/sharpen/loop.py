@@ -291,7 +291,7 @@ class CliAgent:
                 self.proc.stdin.close()
             self.proc.terminate()
             self.proc.wait(timeout=5)
-        except Exception:  # noqa: BLE001
+        except Exception:
             self.proc.kill()
 
 
@@ -511,7 +511,7 @@ def run_sharpen(
             ):
                 try:
                     agent.handle({"op": "save", "path": job_s})
-                except Exception:  # noqa: BLE001
+                except Exception:
                     pass
             payload = "RESULT: " + json.dumps(turn["reply"], default=str)
             if task.nudge:

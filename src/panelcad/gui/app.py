@@ -49,7 +49,7 @@ def launch_gui(project: Path | str | None = None):
         if project:
             try:
                 session = Session.open(project)
-            except Exception as exc:  # noqa: BLE001 — shown after the splash closes
+            except Exception as exc:
                 open_error = (project, exc)
         win = _open_main_window(session, show_start=session is None)
         # Hold the update check until the open / recovery / welcome dialogs

@@ -5,6 +5,55 @@ import shutil
 import sys
 from pathlib import Path
 
+from panelcad.sharpen.cards import CARDS
+from panelcad.sharpen.clip import clip_reply
+from panelcad.sharpen.from_print import (
+    EXAMPLE_PDF,
+    FROM_PRINT_OPS,
+    INSTRUCTION,
+    INSTRUCTION_CLOSE,
+    INSTRUCTION_NEMA,
+    INSTRUCTION_PLACE,
+    INSTRUCTION_TITLE,
+    INSTRUCTION_WIRE,
+    PHASE_OPS,
+    _FROM_PRINT_PAGE_TEXT,
+    _FROM_PRINT_STANDARD,
+    _FROM_PRINT_STYLE,
+    _active_hints,
+    _check_from_print,
+    _device_designators,
+    _heading_place_gap,
+    _is_net_ref,
+    _nudge_from_print,
+    _place_example,
+    _power_device_page,
+    _prefer_control_pin,
+    _print_hints,
+    _printed_fields,
+    _role_library,
+    _search_query,
+    _three_wire_gap,
+    build_instruction,
+    coerce_place,
+    coerce_title,
+    coerce_wire_pins,
+    current_phase,
+    from_print_page_text,
+    from_print_phase_allowed,
+    from_print_task,
+    from_print_window_user,
+    phase_instruction,
+    read_pdf_page_text,
+    render_pdf_page,
+    rewrite_from_print,
+    set_from_print_page_text,
+    set_from_print_standard,
+    set_from_print_style,
+)
+from panelcad.sharpen.loop import ScriptedClient, run_sharpen
+from panelcad.sharpen.parse import ParseError, parse_op
+
 EXAMPLE_JOB = Path(__file__).resolve().parents[1] / "examples" / "dol_starter.pcad.yaml"
 
 
@@ -27,55 +76,6 @@ def _copy_example(tmp_path: Path) -> Path:
     dest = tmp_path / EXAMPLE_JOB.name
     shutil.copy2(EXAMPLE_JOB, dest)
     return dest
-
-from panelcad.sharpen.clip import clip_reply
-from panelcad.sharpen.cards import CARDS
-from panelcad.sharpen.from_print import (
-    EXAMPLE_PDF,
-    FROM_PRINT_OPS,
-    INSTRUCTION,
-    INSTRUCTION_CLOSE,
-    INSTRUCTION_NEMA,
-    INSTRUCTION_PLACE,
-    INSTRUCTION_TITLE,
-    INSTRUCTION_WIRE,
-    PHASE_OPS,
-    _FROM_PRINT_STANDARD,
-    _FROM_PRINT_STYLE,
-    _check_from_print,
-    _is_net_ref,
-    _nudge_from_print,
-    _place_example,
-    _prefer_control_pin,
-    _print_hints,
-    _role_library,
-    _search_query,
-    _three_wire_gap,
-    build_instruction,
-    _FROM_PRINT_PAGE_TEXT,
-    _active_hints,
-    _device_designators,
-    _heading_place_gap,
-    _power_device_page,
-    _printed_fields,
-    coerce_place,
-    coerce_title,
-    coerce_wire_pins,
-    current_phase,
-    from_print_page_text,
-    from_print_phase_allowed,
-    from_print_task,
-    from_print_window_user,
-    phase_instruction,
-    read_pdf_page_text,
-    render_pdf_page,
-    rewrite_from_print,
-    set_from_print_page_text,
-    set_from_print_standard,
-    set_from_print_style,
-)
-from panelcad.sharpen.loop import ScriptedClient, run_sharpen
-from panelcad.sharpen.parse import ParseError, parse_op
 
 
 def test_parse_flattens_args_wrapper():

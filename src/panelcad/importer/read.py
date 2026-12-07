@@ -291,7 +291,7 @@ def release_mupdf_store() -> None:
         return
     try:
         shrink(100)
-    except Exception:  # noqa: BLE001 — a cache clear must not fail the import
+    except Exception:
         return
 
 
@@ -338,12 +338,12 @@ def _collect_dxf_entities(
     else:
         try:
             entities = list(container)
-        except Exception:  # noqa: BLE001 — a layout that cannot be walked is empty
+        except Exception:
             return
     for entity in entities:
         try:
             kind = entity.dxftype()
-        except Exception:  # noqa: BLE001
+        except Exception:
             continue
         if kind == "INSERT" and depth < 3:
             from panelcad.importer.vectors import resolve_lineweight_mm
@@ -351,13 +351,13 @@ def _collect_dxf_entities(
             weight = resolve_lineweight_mm(entity, doc=doc, insert_weight=insert_weight)
             try:
                 children = list(entity.virtual_entities())
-            except Exception:  # noqa: BLE001 — a bad block does not drop the rest of the sheet
+            except Exception:
                 continue
             _collect_dxf_entities(children, texts, strokes, depth + 1, doc=doc, insert_weight=weight)
             continue
         try:
             _dxf_entity(entity, texts, strokes, doc=doc, insert_weight=insert_weight)
-        except Exception:  # noqa: BLE001 — one bad entity does not drop the sheet
+        except Exception:
             continue
 
 
@@ -366,7 +366,7 @@ def _dxf_plain_text(entity: Any) -> str:
     if callable(plain):
         try:
             return str(plain() or "")
-        except Exception:  # noqa: BLE001
+        except Exception:
             pass
     return str(getattr(entity, "text", "") or getattr(getattr(entity, "dxf", None), "text", "") or "")
 

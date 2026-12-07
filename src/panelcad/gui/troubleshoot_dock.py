@@ -260,7 +260,7 @@ class TroubleshootDock(QWidget):
         self._body.addStretch(1)
         self.sync_explain()
 
-    def showEvent(self, event) -> None:  # noqa: N802
+    def showEvent(self, event) -> None:
         super().showEvent(event)
         self.refresh_devices()
         self.sync_explain()

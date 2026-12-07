@@ -98,7 +98,7 @@ def ImageOps_exif(image: Image.Image) -> Image.Image:
         from PIL import ImageOps
 
         return ImageOps.exif_transpose(image)
-    except Exception:  # noqa: BLE001
+    except Exception:
         return image
 
 
@@ -573,7 +573,7 @@ def _osd_reading(image: Image.Image) -> tuple[int | None, float]:
     probe.thumbnail((1000, 1000), Image.Resampling.BOX)
     try:
         raw = str(pytesseract.image_to_osd(probe, config="--psm 0") or "")
-    except Exception:  # noqa: BLE001 — a missing tessdata or a blank page is not a rotation
+    except Exception:
         return None, 0.0
     rotate_match = re.search(r"Rotate:\s*(\d+)", raw)
     conf_match = re.search(r"Orientation confidence:\s*([0-9.]+)", raw)
@@ -844,7 +844,7 @@ def _text_score(
             data = image_to_data(probe, config="--psm 11")
         else:
             data = pytesseract.image_to_data(probe, output_type=pytesseract.Output.DICT, config="--psm 11")
-    except Exception:  # noqa: BLE001 — missing binary falls back to template probe
+    except Exception:
         from .preprocess import fallback_probe_text_score
 
         return fallback_probe_text_score(probe, _TAG_LIKE, _TITLE_WORD)

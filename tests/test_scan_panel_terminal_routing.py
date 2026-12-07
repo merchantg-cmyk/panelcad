@@ -13,8 +13,8 @@ from panelcad.importer.pipeline import (
     _choose_raster_ocr_backend,
     _page_wants_tesseract_reader,
     _raw_has_terminal_strip,
-    _scan_default_layout,
 )
+from panelcad.importer.preserve_mode import default_scan_layout_mode
 
 ROOT = Path(__file__).resolve().parents[1] / "tests" / "fixtures" / "scan_ladder"
 
@@ -48,11 +48,11 @@ def _device_recall(built_tags: set[str], truth_tags: set[str]) -> float:
 
 
 def test_scan_default_layout_is_preserve_for_panel_and_terminal_only():
-    assert _scan_default_layout({"sheets": [{"kind": "panel_layout", "page_kind": "panel_layout"}]}) == "preserve"
-    assert _scan_default_layout({"sheets": [{"kind": "terminal", "page_kind": "terminal_plan"}]}) == "preserve"
-    assert _scan_default_layout({"sheets": [{"kind": "schematic", "page_kind": "schematic_control"}]}) == "ladder"
+    assert default_scan_layout_mode({"sheets": [{"kind": "panel_layout", "page_kind": "panel_layout"}]}) == "preserve"
+    assert default_scan_layout_mode({"sheets": [{"kind": "terminal", "page_kind": "terminal_plan"}]}) == "preserve"
+    assert default_scan_layout_mode({"sheets": [{"kind": "schematic", "page_kind": "schematic_control"}]}) == "ladder"
     assert (
-        _scan_default_layout(
+        default_scan_layout_mode(
             {
                 "sheets": [
                     {"kind": "schematic", "page_kind": "schematic_control"},

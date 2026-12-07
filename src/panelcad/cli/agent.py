@@ -17,6 +17,7 @@ from panelcad.core.circuit_builder import (
 )
 from panelcad.core.io_sheets import IO_ADD_MODULE_SCHEMA, IO_ASSIGN_POINT_SCHEMA, IO_GENERATE_SHEETS_SCHEMA
 from panelcad.core.phase_color import PHASE_COLOR_SCHEMA
+from panelcad.core.plc_tags import EXPORT_PLC_TAGS_SCHEMA, PLC_IO_LIST_SCHEMA, validate_export_plc_tags
 
 
 def _json_bool(value: Any, default: bool = False) -> bool:
@@ -27,7 +28,7 @@ def _json_bool(value: Any, default: bool = False) -> bool:
     if isinstance(value, str):
         return value.strip().lower() in {"1", "true", "yes", "y", "on"}
     return bool(value)
-from panelcad.core.plc_tags import EXPORT_PLC_TAGS_SCHEMA, PLC_IO_LIST_SCHEMA, validate_export_plc_tags
+
 
 SETTINGS_SCHEMA = {
     "op": "settings",
@@ -855,7 +856,7 @@ def _crash_for_agent(exc: BaseException) -> dict[str, str] | None:
         from panelcad.diag.crash import record_exception
 
         record = record_exception(exc, source="agent", fatal=False)
-    except Exception:  # noqa: BLE001
+    except Exception:
         return None
     crash_id = str(record.get("id") or "")
     if not crash_id:
@@ -887,14 +888,14 @@ class Agent:
                 from panelcad.diag.log import log_agent
 
                 log_agent(str(op or ""), True)
-            except Exception:  # noqa: BLE001
+            except Exception:
                 pass
             return {"id": req_id, "ok": True, "result": result}
-        except Exception as exc:  # noqa: BLE001 — protocol must never crash the loop
+        except Exception as exc:
             if self.session is not None:
                 try:
                     self.session.emit(str(op or "op"), str(exc), status="error", error=str(exc))
-                except Exception:  # noqa: BLE001
+                except Exception:
                     pass
             crash = None
             if not _is_query_error(exc):
@@ -903,7 +904,7 @@ class Agent:
                 from panelcad.diag.log import log_agent
 
                 log_agent(str(op or ""), False)
-            except Exception:  # noqa: BLE001
+            except Exception:
                 pass
             reply: dict[str, Any] = {"id": req_id, "ok": False, "error": str(exc)}
             if crash:
@@ -3128,7 +3129,7 @@ def _run_agent_lines(agent: Agent, inp: TextIO, out: TextIO) -> None:
             continue
         try:
             reply = agent.handle(msg)
-        except Exception as exc:  # noqa: BLE001 — one bad op must not kill the stream
+        except Exception as exc:
             reply = {"id": msg.get("id"), "ok": False, "error": str(exc)}
         try:
             text = json.dumps(reply, default=_agent_json)

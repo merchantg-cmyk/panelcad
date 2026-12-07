@@ -603,7 +603,7 @@ def decisions_for_symbols_chunk(
     # Check for orphan coils or contacts on this sheet
     try:
         sheet = session.sheet(sheet_id)
-    except Exception:  # noqa: BLE001
+    except Exception:
         return _dedupe_decisions(decisions)
 
     coil_bases, contact_bases, power_bases = _collect_project_coil_and_contact_bases(session.project)
@@ -826,7 +826,7 @@ def _is_ambiguous_symbol(session: Any, library_id: str) -> bool:
         return True
     try:
         dev = session.catalog.get(library_id)
-    except Exception:  # noqa: BLE001
+    except Exception:
         return True
     cat = str(getattr(dev, "category", "") or "").lower()
     return not cat or cat in {"misc", "generic", "custom"}
@@ -1051,7 +1051,7 @@ def valid_decision_options(
             try:
                 src_dev = catalog.get(orig_val)
                 req_pins = {str(p.id) for p in src_dev.pins}
-            except Exception:  # noqa: BLE001
+            except Exception:
                 pass
 
         from collections.abc import Mapping
@@ -1268,7 +1268,7 @@ def _apply_symbol_change_on_project(
                     "was": old_p,
                     "pin": new_p,
                 })
-        except Exception:  # noqa: BLE001
+        except Exception:
             pass
 
     target_comp.library_id = desired_lib
@@ -1849,7 +1849,7 @@ def resolve_conversion_decision(
             from panelcad.core.xref import refresh_xrefs
 
             refresh_xrefs(session)
-        except Exception:  # noqa: BLE001
+        except Exception:
             pass
 
     # Update workspace chunks & top-level structures if present

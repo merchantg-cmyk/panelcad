@@ -61,15 +61,15 @@ class _Note(QLabel):
         self.setWordWrap(True)
         self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
 
-    def hasHeightForWidth(self) -> bool:  # noqa: N802 — Qt override
+    def hasHeightForWidth(self) -> bool:
         return True
 
-    def heightForWidth(self, width: int) -> int:  # noqa: N802 — Qt override
+    def heightForWidth(self, width: int) -> int:
         flags = int(Qt.TextFlag.TextWordWrap)
         rect = QFontMetrics(self.font()).boundingRect(0, 0, max(width, 1), 4000, flags, self.text())
         return rect.height() + 10
 
-    def sizeHint(self):  # noqa: N802 — Qt override
+    def sizeHint(self):
         from PySide6.QtCore import QSize
 
         width = self.width() if self.width() > 80 else 520

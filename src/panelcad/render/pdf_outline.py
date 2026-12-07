@@ -69,7 +69,7 @@ def apply_outlines_and_links(
             raise OSError("outline rewrite produced an empty PDF")
         os.replace(tmp, dest)
         tmp = None
-    except Exception as exc:  # noqa: BLE001 — package PDF is still valid without outlines
+    except Exception as exc:
         if tmp is not None:
             tmp.unlink(missing_ok=True)
         log.warning("could not add PDF bookmarks or index links: %s", exc)

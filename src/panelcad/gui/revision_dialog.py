@@ -127,10 +127,10 @@ class IssueRevisionDialog(QDialog):
             "auto_clouds": self.auto_clouds.isChecked(),
         }
 
-    def accept(self) -> None:  # noqa: A003
+    def accept(self) -> None:
         try:
             self.result_info = self.session.issue_revision(**self.values())
-        except Exception as exc:  # noqa: BLE001 — show the reason and keep the dialog open
+        except Exception as exc:
             QMessageBox.warning(self, "Issue revision", str(exc))
             return
         super().accept()
@@ -221,7 +221,7 @@ class CompareRevisionsDialog(QDialog):
     def run_compare(self) -> None:
         try:
             self.report = self.session.compare_revisions(self.left.currentText(), self.right.currentText())
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             QMessageBox.warning(self, "Compare revisions", str(exc))
             return
         from panelcad.render.revision_report import display_cells

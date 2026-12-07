@@ -535,7 +535,7 @@ def test_background_check_worker_never_calls_qt_font_metrics(monkeypatch) -> Non
             # Even direct text_advance_mm() on a worker thread must avoid QFontMetricsF.
             width = qt_painter.text_advance_mm("480 V 3 PH", 2.2)
             assert width > 0.0
-        except BaseException as exc:  # noqa: BLE001
+        except BaseException as exc:
             errors.append(exc)
 
     t = threading.Thread(target=_worker, name="test-check-worker")

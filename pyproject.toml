@@ -57,14 +57,13 @@ target-version = "py311"
 [tool.ruff.lint]
 # F841 flags an assignment that never escapes the function. In settings.py that
 # is a missed `global` (the cache clear used to be a local and was discarded).
-extend-select = ["F841", "TID251"]
+select = ["E402", "F401", "F811", "F841", "RUF100", "TID251"]
 
 [tool.ruff.lint.flake8-tidy-imports.banned-api]
 "functools.lru_cache".msg = "Use panelcad.core.cache.memo. It keys on a content fingerprint and registers with clear_all_caches()."
 "functools.cache".msg = "Use panelcad.core.cache.memo. It keys on a content fingerprint and registers with clear_all_caches()."
 
 [tool.ruff.lint.per-file-ignores]
-# Enforce F841 on the settings cache. Other modules keep their existing locals.
 "!src/panelcad/settings.py" = ["F841"]
 "src/panelcad/core/ansi_drafting.py" = ["TID251"]
 "src/panelcad/core/elementary_layout.py" = ["TID251"]

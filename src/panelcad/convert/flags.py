@@ -57,7 +57,7 @@ def _overflow(session: Any, sheet: Any) -> list[dict[str, Any]]:
             continue
         try:
             box = component_obstacle(sheet, session.catalog, comp, pad=0.0)
-        except Exception:  # noqa: BLE001
+        except Exception:
             continue
         if box[0] < frame[0] or box[1] < frame[1] or box[2] > frame[2] or box[3] > frame[3]:
             rows.append(
@@ -80,7 +80,7 @@ def _overflow(session: Any, sheet: Any) -> list[dict[str, Any]]:
                         sheet=sheet.id,
                     )
                 )
-        except Exception:  # noqa: BLE001
+        except Exception:
             continue
     try:
         routes = route_sheet_wires(sheet, session.catalog, project=session.project)
@@ -98,7 +98,7 @@ def _overflow(session: Any, sheet: Any) -> list[dict[str, Any]]:
                         sheet=sheet.id,
                     )
                 )
-    except Exception:  # noqa: BLE001
+    except Exception:
         pass
     return rows
 
@@ -110,7 +110,7 @@ def _crossings(session: Any, sheet: Any) -> list[dict[str, Any]]:
 
     try:
         routes = route_sheet_wires(sheet, session.catalog, project=session.project)
-    except Exception:  # noqa: BLE001
+    except Exception:
         return []
     segs: list[tuple[Any, Any, Any]] = []
     for wire in sheet.wires:
@@ -195,7 +195,7 @@ def _text_and_mirrors(session: Any, sheet: Any) -> list[dict[str, Any]]:
                     )
                 )
             mirrors.append((ann.owner, box))
-    except Exception:  # noqa: BLE001
+    except Exception:
         return rows
     return rows
 
@@ -219,7 +219,7 @@ def _component_and_rail_collisions(session: Any, sheet: Any) -> list[dict[str, A
         try:
             box = component_obstacle(sheet, session.catalog, comp, pad=0.0)
             boxes.append((comp, box))
-        except Exception:  # noqa: BLE001
+        except Exception:
             continue
 
     for idx, (ca, ba) in enumerate(boxes):
@@ -316,7 +316,7 @@ def _power_sheet_rail_issues(
             ):
                 rendered_has_rails = True
                 break
-    except Exception:  # noqa: BLE001
+    except Exception:
         pass
 
     issues: list[dict[str, Any]] = []
@@ -347,7 +347,7 @@ def _power_sheet_rail_issues(
                         sheet=sheet.id,
                     )
                 )
-    except Exception:  # noqa: BLE001
+    except Exception:
         pass
     return issues
 
@@ -360,7 +360,7 @@ def _wire_overlaps(session: Any, sheet: Any) -> list[dict[str, Any]]:
         return rows
     try:
         routes = route_sheet_wires(sheet, session.catalog, project=session.project)
-    except Exception:  # noqa: BLE001
+    except Exception:
         return rows
 
     parent: dict[str, str] = {}

@@ -147,7 +147,7 @@ def _default_spec() -> str:
         from panelcad.ai.drawing import DEFAULT_MODEL
 
         return DEFAULT_MODEL
-    except Exception:  # noqa: BLE001
+    except Exception:
         return "ollama:gemma3:4b"
 
 
@@ -160,7 +160,7 @@ def probe_model(spec: str) -> bool:
             root = base.rstrip("/")
             if root.endswith("/v1"):
                 root = root[: -len("/v1")]
-            with urllib.request.urlopen(root + "/api/tags", timeout=1.5) as reply:  # noqa: S310
+            with urllib.request.urlopen(root + "/api/tags", timeout=1.5) as reply:
                 return int(getattr(reply, "status", 200)) < 400
         # A cloud spec still needs a key. Missing key means not reachable.
         if spec.startswith("openai:") or spec.startswith("gpt"):
@@ -169,7 +169,7 @@ def probe_model(spec: str) -> bool:
             return bool(os.environ.get("ANTHROPIC_API_KEY"))
         if spec.startswith("google:") or spec.startswith("gemini"):
             return bool(os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY"))
-    except Exception:  # noqa: BLE001
+    except Exception:
         return False
     return False
 
@@ -1117,7 +1117,7 @@ def _image_size(image: Path | None) -> tuple[float, float]:
 
         with Image.open(image) as handle:
             return float(handle.size[0]), float(handle.size[1])
-    except Exception:  # noqa: BLE001 — a missing size leaves the box unchanged
+    except Exception:
         return 0.0, 0.0
 
 
@@ -1154,7 +1154,7 @@ def list_ollama_vision_models(base_url: str, transport: Transport | None = None,
     call = transport or http_transport
     try:
         tags = call("GET", host + "/api/tags", None, {"Accept": "application/json"}, timeout)
-    except Exception:  # noqa: BLE001 — the picker stays on the typed model
+    except Exception:
         return []
     rows = tags.get("models") if isinstance(tags, dict) else None
     if not isinstance(rows, list):
@@ -1176,7 +1176,7 @@ def list_ollama_vision_models(base_url: str, transport: Transport | None = None,
                 {"Content-Type": "application/json", "Accept": "application/json"},
                 timeout,
             )
-        except Exception:  # noqa: BLE001
+        except Exception:
             continue
         if ollama_has_vision(shown):
             found.append(name)
@@ -2078,7 +2078,7 @@ class OpenAICompatibleVision(_VisionBudgetMixin):
             return False, f"HTTP {exc.status}"
         except VisionFallback as exc:
             return False, exc.reason
-        except Exception:  # noqa: BLE001 — the button shows a reason, never the key
+        except Exception:
             return False, "connection failed"
         if not isinstance(body, dict):
             return False, "connection failed"
@@ -2100,7 +2100,7 @@ class OpenAICompatibleVision(_VisionBudgetMixin):
         except TimeoutError:
             self._estimate_miss()
             raise VisionFallback("request timed out") from None
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             raise VisionFallback(_public_error(exc, self.settings.api_key())) from None
 
     def _account(self, body: Any) -> None:
@@ -2163,7 +2163,7 @@ def http_transport(
     data = None if payload is None else json.dumps(payload).encode("utf-8")
     request = urllib.request.Request(url, data=data, headers=headers, method=method)
     try:
-        with urllib.request.urlopen(request, timeout=timeout) as reply:  # noqa: S310
+        with urllib.request.urlopen(request, timeout=timeout) as reply:
             raw = reply.read()
     except urllib.error.HTTPError as exc:
         raise VisionHTTPError(int(exc.code)) from None

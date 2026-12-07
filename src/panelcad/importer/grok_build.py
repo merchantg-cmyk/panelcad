@@ -381,7 +381,7 @@ class GrokBuildVision(_VisionBudgetMixin):
 
         try:
             raw = run_grok_inspect(self)
-        except Exception as exc:  # noqa: BLE001 — a missed inspect must not stop the import
+        except Exception as exc:
             log.warning("grok inspect failed (%s). Tiles run without a project config.", exc)
             return
         if not str(raw or "").strip():

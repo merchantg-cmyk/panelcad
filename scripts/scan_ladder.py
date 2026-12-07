@@ -98,7 +98,7 @@ def degrade(image: Any, source_id: str, variant: dict[str, Any]) -> tuple[Any, d
     """Return the degraded image and the save options (format, dpi, quality)."""
 
     import numpy as np
-    from PIL import Image, ImageFilter
+    from PIL import Image
 
     image = image.convert("RGB")
     kind = variant["kind"]
@@ -420,7 +420,6 @@ def probe_vision() -> tuple[Any, str]:
 
 
 def score_variant(source_id: str, variant_id: str, *, workspace: Path, mode: str = "ocr") -> dict[str, Any]:
-    from PIL import Image
 
     from panelcad.core.ansi_drafting import ansi_drafting_issues
     from panelcad.importer.pipeline import EmptyImport, ImportJob
@@ -482,7 +481,7 @@ def score_variant(source_id: str, variant_id: str, *, workspace: Path, mode: str
     except EmptyImport as exc:
         row.update(_zero(str(exc)))
         return row
-    except Exception as exc:  # noqa: BLE001 — the ladder records a failed import, it does not hide it
+    except Exception as exc:
         row.update(_zero(f"{type(exc).__name__}: {exc}"))
         return row
     page = job._page("page_001")

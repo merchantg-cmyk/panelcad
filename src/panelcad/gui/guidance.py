@@ -448,7 +448,7 @@ class NextStepsPanel(QWidget):
         self._timer.stop()
         self._recompute()
 
-    def showEvent(self, event) -> None:  # noqa: N802
+    def showEvent(self, event) -> None:
         super().showEvent(event)
         if self._dirty:
             self.schedule()
@@ -1376,7 +1376,7 @@ class WhatsThisController(QObject):
             self.popup.show_message(info["title"], info["text"], info.get("topic") or "start")
         self.popup.place_near(widget)
 
-    def eventFilter(self, watched, event) -> bool:  # noqa: N802
+    def eventFilter(self, watched, event) -> bool:
         if not self.active:
             return False
         if event.type() == QEvent.Type.KeyPress and event.key() == Qt.Key.Key_Escape:

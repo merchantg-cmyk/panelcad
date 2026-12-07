@@ -340,7 +340,7 @@ def project_to_pdf(
             del writer
         try:
             _embed_project_metadata(tmp, project, sheets)
-        except Exception as exc:  # noqa: BLE001 — painted PDF stays intact without metadata
+        except Exception as exc:
             log.warning("could not embed PanelCAD metadata into PDF %s: %s", path, exc)
 
 

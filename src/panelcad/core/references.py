@@ -72,7 +72,7 @@ def _io_module(device: Device | None) -> bool:
 
     try:
         return bool(is_io_module(device))
-    except Exception:  # noqa: BLE001 - odd library rows are just not modules
+    except Exception:
         return False
 
 

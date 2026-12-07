@@ -31,15 +31,15 @@ from typing import Any, Iterable, Protocol
 from panelcad.convert.plan import ConversionDecision
 from panelcad.convert.standard_map import ROLE_TAG_TABLE
 from panelcad.convert.table import (
+    parse_device_tag,
     role_entry_for,
     role_prefix_for,
     target_standard,
 )
+from panelcad.library.catalog import normalize_standard
 
 SHARED_IEC_PREFIXES: frozenset[str] = frozenset({"K", "Q", "S", "F", "B"})
 SHARED_NEMA_PREFIXES: frozenset[str] = frozenset({"PB", "M", "CR", "CB", "OL"})
-from panelcad.convert.table import parse_device_tag
-from panelcad.library.catalog import normalize_standard
 
 
 def split_prefix(raw_tag: str) -> tuple[str, str]:
@@ -286,7 +286,7 @@ class ConfiguredConversionAIBackend:
             cfg = load_ai_lookup()
             if not configuration_reason(cfg):
                 return cfg.resolved_model() or "configured-ai"
-        except Exception:  # noqa: BLE001
+        except Exception:
             pass
         return self._fallback.model
 
@@ -297,7 +297,7 @@ class ConfiguredConversionAIBackend:
             cfg = load_ai_lookup()
             if not configuration_reason(cfg):
                 return True
-        except Exception:  # noqa: BLE001
+        except Exception:
             pass
         return self.fallback_heuristics
 
@@ -347,7 +347,7 @@ class ConfiguredConversionAIBackend:
                         return parsed
         except (urllib.error.URLError, TimeoutError, ValueError, KeyError, OSError):
             pass
-        except Exception:  # noqa: BLE001
+        except Exception:
             pass
         if self.fallback_heuristics:
             return self._fallback.infer(task, payload)

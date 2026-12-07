@@ -54,7 +54,7 @@ def clear_resolved_labels() -> None:
         from panelcad.render.wiring import clear_route_cache
 
         clear_route_cache()
-    except Exception:  # noqa: BLE001 — a missing router still forgets the labels
+    except Exception:
         return
 
 

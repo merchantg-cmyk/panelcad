@@ -458,7 +458,7 @@ def apply_titlebar(widget: QWidget) -> None:
     try:
         import ctypes
         from ctypes import wintypes
-    except Exception:  # noqa: BLE001
+    except Exception:
         return
     dark = resolved_theme_name() == "dark"
     value = ctypes.c_int(1 if dark else 0)
@@ -589,10 +589,10 @@ def fit_widget_to_box(widget: QWidget, x: int, y: int, width: int, height: int) 
 class _BodyScroll(QScrollArea):
     """Dialog body scroller. Its own minimum stays small so the dialog can shrink."""
 
-    def minimumSizeHint(self) -> QSize:  # noqa: N802
+    def minimumSizeHint(self) -> QSize:
         return QSize(320, 200)
 
-    def sizeHint(self) -> QSize:  # noqa: N802
+    def sizeHint(self) -> QSize:
         inner = self.widget()
         if inner is None:
             return QSize(640, 480)
@@ -696,7 +696,7 @@ class _ThemeHooks(QObject):
             refresh_appearance()
         QTimer.singleShot(0, self, self.arm)
 
-    def eventFilter(self, watched, event) -> bool:  # noqa: N802
+    def eventFilter(self, watched, event) -> bool:
         if not isinstance(watched, QWidget):
             return False
         kind = event.type()
@@ -725,7 +725,7 @@ class SvgIconEngine(QIconEngine):
     def clone(self) -> QIconEngine:
         return SvgIconEngine(self._name)
 
-    def paint(self, painter: QPainter, rect, mode, state) -> None:  # noqa: ANN001
+    def paint(self, painter: QPainter, rect, mode, state) -> None:
         del state
         color = ui_hex("muted" if mode == QIcon.Mode.Disabled else "text")
         renderer = _renderer(self._name, color)
@@ -735,7 +735,7 @@ class SvgIconEngine(QIconEngine):
         renderer.render(painter, QRectF(rect))
         painter.restore()
 
-    def pixmap(self, size, mode, state):  # noqa: ANN001
+    def pixmap(self, size, mode, state):
         pm = QPixmap(size)
         pm.fill(Qt.GlobalColor.transparent)
         painter = QPainter(pm)
