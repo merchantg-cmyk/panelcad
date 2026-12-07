@@ -3890,10 +3890,10 @@ def _pin_pair(left: str, right: str) -> str:
 def test_schematic_dpi_150_holds_the_scorecard_floor(tmp_path: Path, electrical_ocr: None) -> None:
     """A 150 dpi elementary scan keeps the 11/27 device and connection floors.
 
-    That card was 19/19 devices and 12/16 connections. Turning the upright
-    sheet over dropped the same print to 6/19 and 0/16, and a partial miss
-    was 15/19 devices, 10/17 wire numbers, and 7/16 connections. A ``?`` is
-    not a match, and a number that was not read is not filled in.
+    The crisp PDF raster and a gray-antialiased copy of it both have to hold
+    19/19 devices, at least 12/16 connections, and at least 11/17 wire
+    numbers. The soft copy is where a 3x3 median used to erase the hyphen in
+    X1-4. A ``?`` is not a match, and a number that was not read is not filled in.
     """
 
     from PySide6.QtWidgets import QApplication
@@ -3922,44 +3922,53 @@ def test_schematic_dpi_150_holds_the_scorecard_floor(tmp_path: Path, electrical_
     session.export_pdf(pdf, sheet_id="elementary")
     pages = rasterize_pdf(pdf, tmp_path / "r150", dpi=150)
     assert len(pages) == 1
-    scan = tmp_path / "dpi_150.png"
-    Image.open(pages[0]).save(scan, format="PNG", dpi=(150, 150))
+    crisp = Image.open(pages[0]).convert("RGB")
+    # A second raster lifts the ink toward gray, the way a platform font
+    # rasterizer antialiases a 2.2 mm tag at 150 dpi. That used to drop X1-4.
+    import numpy as np
 
-    job = ImportJob.start([scan], tmp_path / "ws", backend="raster")
-    built = job.build(layout_mode="ladder", target_standard="NEMA/ANSI")
-    page = job._page("page_001")
-    assert int(page.get("rotation") or 0) == 0
-    built_tags = set()
-    for item in built.project.sheets:
-        for comp in item.components:
-            if "offpage" in str(comp.library_id or ""):
-                continue
-            if comp.id == "?" or str(comp.id).startswith("?"):
-                continue
-            built_tags.add(comp.id)
-    built_numbers: set[str] = set()
-    built_edges: set[str] = set()
-    for item in built.project.sheets:
-        for wire in item.wires:
-            number = str(wire.number or "").strip()
-            if number and number != "?" and not number.startswith("?"):
-                built_numbers.add(number)
-            if item.kind in {"panel_layout", "door_layout", "terminal"}:
-                continue
-            pair = _pin_pair(str(wire.frm), str(wire.to))
-            if pair:
-                built_edges.add(pair)
-        for comp in item.components:
-            props = comp.properties or {}
-            for key in ("wire_top", "wire_bottom"):
-                value = str(props.get(key) or "").strip()
-                if value.isdigit():
-                    built_numbers.add(value)
+    arr = np.asarray(crisp).astype(np.float32)
+    ink = arr.mean(axis=2) < 200
+    arr[ink] = np.clip(arr[ink] * 0.65 + 70.0, 0, 255)
+    softened = Image.fromarray(arr.astype(np.uint8))
+    rasters = {"crisp": crisp, "softened": softened}
     assert truth_tags and truth_edges and truth_numbers
-    assert len(truth_tags & built_tags) == len(truth_tags)
-    assert len(truth_edges & built_edges) / len(truth_edges) >= 0.75
-    # 10/17 was the regressed wire recall. The upright read keeps at least 11.
-    assert len(truth_numbers & built_numbers) / len(truth_numbers) >= 11 / 17
+    for name, image in rasters.items():
+        scan = tmp_path / f"{name}.png"
+        image.save(scan, format="PNG", dpi=(150, 150))
+        job = ImportJob.start([scan], tmp_path / name, backend="raster")
+        built = job.build(layout_mode="ladder", target_standard="NEMA/ANSI")
+        page = job._page("page_001")
+        assert int(page.get("rotation") or 0) == 0, name
+        built_tags = set()
+        built_numbers: set[str] = set()
+        built_edges: set[str] = set()
+        for item in built.project.sheets:
+            for comp in item.components:
+                if "offpage" in str(comp.library_id or ""):
+                    continue
+                if comp.id == "?" or str(comp.id).startswith("?"):
+                    continue
+                built_tags.add(comp.id)
+            for wire in item.wires:
+                number = str(wire.number or "").strip()
+                if number and number != "?" and not number.startswith("?"):
+                    built_numbers.add(number)
+                if item.kind in {"panel_layout", "door_layout", "terminal"}:
+                    continue
+                pair = _pin_pair(str(wire.frm), str(wire.to))
+                if pair:
+                    built_edges.add(pair)
+            for comp in item.components:
+                props = comp.properties or {}
+                for key in ("wire_top", "wire_bottom"):
+                    value = str(props.get(key) or "").strip()
+                    if value.isdigit():
+                        built_numbers.add(value)
+        assert len(truth_tags & built_tags) == len(truth_tags), name
+        assert len(truth_edges & built_edges) / len(truth_edges) >= 0.75, name
+        # 10/17 was the regressed wire recall. Both rasters keep at least 11.
+        assert len(truth_numbers & built_numbers) / len(truth_numbers) >= 11 / 17, name
 
 
 def test_phone_photo_stays_landscape() -> None:

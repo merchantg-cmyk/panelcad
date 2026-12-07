@@ -26,6 +26,7 @@ def prepare_scan(
     """
     from .preprocess import (
         PreparedScan,
+        is_default_camera_dpi,
         normalize_camera_dpi,
         normalize_illumination,
         rectify_perspective,
@@ -69,7 +70,17 @@ def prepare_scan(
             fixed = Image.fromarray(cv2.cvtColor(norm_gray, cv2.COLOR_GRAY2RGB))
 
     sharp = fixed.convert("RGB")
-    clean = denoise(fixed, preserve_thin_strokes=large_format)
+    # A 3x3 median erases a 1 px stem. 100 dpi is enlarged before this runs.
+    # 150 dpi is not, and on a soft raster that median removes the hyphen and
+    # the last digit of a small tag (X1-4) and opens a B into a 2 (PB2 -> P22).
+    # Keep the stroke and let speckle removal handle noise. Camera photos stay
+    # on the median path; their 72 dpi tag is not a scan scale.
+    thin_strokes = large_format
+    if dpi_tuple is not None and not is_default_camera_dpi(dpi_tuple, fixed.width, fixed.height):
+        xdpi = float(dpi_tuple[0])
+        if 72.0 <= xdpi < 180.0:
+            thin_strokes = True
+    clean = denoise(fixed, preserve_thin_strokes=thin_strokes)
     eff_dpi, src_dpi, norm_dpi = normalize_camera_dpi(clean.width, clean.height, dpi_tuple)
     if norm_dpi and eff_dpi is not None and dpi_tuple is not None:
         clean.info["dpi"] = eff_dpi
