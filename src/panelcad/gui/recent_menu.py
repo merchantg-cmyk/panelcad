@@ -64,7 +64,7 @@ class _RecentAction(QWidgetAction):
         self.setProperty("recentPath", path)
         self.setProperty("recentMissing", self._missing)
 
-    def createWidget(self, parent: QWidget) -> QWidget:  # noqa: N802
+    def createWidget(self, parent: QWidget) -> QWidget:
         name = display_name(self._path) or self._path
         label = QLabel(name, parent)
         label.setToolTip(self._path)

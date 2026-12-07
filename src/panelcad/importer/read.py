@@ -4,10 +4,10 @@ from __future__ import annotations
 
 import math
 import re
-import weakref
 from pathlib import Path
 from typing import Any, NamedTuple
 
+from panelcad.core.cache import FingerprintCache
 from panelcad.importer.models import CONVENTIONAL_WIRES, FURNITURE
 
 PT_TO_MM = 25.4 / 72.0
@@ -291,7 +291,7 @@ def release_mupdf_store() -> None:
         return
     try:
         shrink(100)
-    except Exception:  # noqa: BLE001 — a cache clear must not fail the import
+    except Exception:
         return
 
 
@@ -338,12 +338,12 @@ def _collect_dxf_entities(
     else:
         try:
             entities = list(container)
-        except Exception:  # noqa: BLE001 — a layout that cannot be walked is empty
+        except Exception:
             return
     for entity in entities:
         try:
             kind = entity.dxftype()
-        except Exception:  # noqa: BLE001
+        except Exception:
             continue
         if kind == "INSERT" and depth < 3:
             from panelcad.importer.vectors import resolve_lineweight_mm
@@ -351,13 +351,13 @@ def _collect_dxf_entities(
             weight = resolve_lineweight_mm(entity, doc=doc, insert_weight=insert_weight)
             try:
                 children = list(entity.virtual_entities())
-            except Exception:  # noqa: BLE001 — a bad block does not drop the rest of the sheet
+            except Exception:
                 continue
             _collect_dxf_entities(children, texts, strokes, depth + 1, doc=doc, insert_weight=weight)
             continue
         try:
             _dxf_entity(entity, texts, strokes, doc=doc, insert_weight=insert_weight)
-        except Exception:  # noqa: BLE001 — one bad entity does not drop the sheet
+        except Exception:
             continue
 
 
@@ -366,7 +366,7 @@ def _dxf_plain_text(entity: Any) -> str:
     if callable(plain):
         try:
             return str(plain() or "")
-        except Exception:  # noqa: BLE001
+        except Exception:
             pass
     return str(getattr(entity, "text", "") or getattr(getattr(entity, "dxf", None), "text", "") or "")
 
@@ -664,20 +664,29 @@ _CONTACT_CATEGORIES = (
 )
 
 
-_PREFIX_CONTACTS_CACHE: dict[int, tuple[weakref.ref[Any], Any, dict[str, bool]]] = {}
 _PREFIX_CONTACTS_CACHE_MAX = 64
+_PREFIX_CONTACTS_CACHE: FingerprintCache[dict[str, bool]] = FingerprintCache(
+    name="prefix-contacts", maxsize=_PREFIX_CONTACTS_CACHE_MAX
+)
 
 
-def _devices_cache_stamp(devices: Any) -> Any:
+def _devices_fingerprint(devices: Any) -> tuple | None:
     if devices is None:
-        return None
-    version = getattr(devices, "_version", None)
-    if version is not None:
-        return ("v", version, len(devices))
+        return ("none",)
     try:
-        return ("i", tuple((k, id(v)) for k, v in devices.items()))
-    except Exception:  # noqa: BLE001
-        return ("n", len(devices))
+        rows = []
+        for key, device in devices.items():
+            rows.append(
+                (
+                    str(key),
+                    str(getattr(device, "ref_prefix", "") or "").upper(),
+                    str(getattr(device, "category", "") or "").lower(),
+                    str(getattr(device, "library_id", "") or "").lower(),
+                )
+            )
+        return tuple(rows)
+    except (AttributeError, TypeError):
+        return None
 
 
 def _build_prefix_contacts_map(catalog: Any) -> dict[str, bool]:
@@ -706,26 +715,13 @@ def _prefix_owns_contacts(prefix: str, catalog: Any) -> bool | None:
     when the catalog has no device with that prefix.
     """
 
-    cat_id = id(catalog)
     devices = getattr(catalog, "devices", None)
-    stamp = _devices_cache_stamp(devices)
-    entry = _PREFIX_CONTACTS_CACHE.get(cat_id)
-    if entry is not None:
-        ref, cached_stamp, prefix_map = entry
-        if ref() is catalog and cached_stamp == stamp:
-            return prefix_map.get(prefix)
+    fingerprint = _devices_fingerprint(devices)
+    if fingerprint is not None and fingerprint in _PREFIX_CONTACTS_CACHE:
+        return _PREFIX_CONTACTS_CACHE[fingerprint].get(prefix)
     prefix_map = _build_prefix_contacts_map(catalog)
-    try:
-        ref = weakref.ref(catalog)
-    except TypeError:
-        return prefix_map.get(prefix)
-    if len(_PREFIX_CONTACTS_CACHE) >= _PREFIX_CONTACTS_CACHE_MAX:
-        dead = [key for key, (old_ref, _, _) in _PREFIX_CONTACTS_CACHE.items() if old_ref() is None]
-        for key in dead:
-            _PREFIX_CONTACTS_CACHE.pop(key, None)
-        while len(_PREFIX_CONTACTS_CACHE) >= _PREFIX_CONTACTS_CACHE_MAX:
-            _PREFIX_CONTACTS_CACHE.pop(next(iter(_PREFIX_CONTACTS_CACHE)))
-    _PREFIX_CONTACTS_CACHE[cat_id] = (ref, stamp, prefix_map)
+    if fingerprint is not None:
+        _PREFIX_CONTACTS_CACHE[fingerprint] = prefix_map
     return prefix_map.get(prefix)
 
 

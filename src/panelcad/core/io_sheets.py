@@ -107,7 +107,7 @@ def _slug(text: str) -> str:
 def _standard(session: Any) -> str:
     try:
         return str(session.drawing_standard() or "")
-    except Exception:  # noqa: BLE001
+    except Exception:
         return str(getattr(session.project.title_block, "standard", "") or "")
 
 

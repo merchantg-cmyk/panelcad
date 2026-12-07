@@ -100,7 +100,7 @@ def _shared_fusion_style() -> QStyle | None:
 class BomTable(QTableWidget):
     """Drag a BOM row onto a sheet. Library part is not copied — only placed."""
 
-    def startDrag(self, supportedActions) -> None:  # noqa: N802
+    def startDrag(self, supportedActions) -> None:
         rows = self.selectionModel().selectedRows() if self.selectionModel() else []
         if not rows:
             return

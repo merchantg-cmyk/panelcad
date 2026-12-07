@@ -8,7 +8,6 @@ same walk. Do not invent a second validator.
 
 from __future__ import annotations
 
-import os
 import re
 from dataclasses import dataclass, field
 from typing import Any, Iterable, Literal
@@ -566,7 +565,7 @@ def structural_findings(
                         comp_map=cmap,
                         pin_map_cache=pin_map_cache,
                     )
-                except Exception as exc:  # noqa: BLE001 — collect, same as Session.validate
+                except Exception as exc:
                     x, y = _end_xy(sheet, catalog, end, comp_map=cmap) or _wire_xy(
                         sheet, catalog, wire, comp_map=cmap
                     )
@@ -742,7 +741,7 @@ def _drawn_from_primitives(device: Device, comp: Component) -> bool:
 
         if is_io_module(device):
             return False
-    except Exception:  # noqa: BLE001 - an odd device is not this check's problem
+    except Exception:
         return False
     return True
 
@@ -1156,7 +1155,7 @@ def _end_xy(
         from panelcad.core.pin_geometry import resolve_pin
 
         return pin_world(comp, resolve_pin(device, comp, pid))
-    except Exception:  # noqa: BLE001 — location is best-effort
+    except Exception:
         try:
             cid, _pid = parse_pin_ref(pin_ref)
             if comp_map is not None:
@@ -3014,7 +3013,7 @@ def _conversion_decision_findings(project: Project, catalog: Catalog) -> list[Fi
             try:
                 comp = project.sheet(sh_id).component(comp_id)
                 x, y = float(comp.x), float(comp.y)
-            except Exception:  # noqa: BLE001
+            except Exception:
                 pass
         msg = dec.message or f"Conversion decision '{dec.reason_code}' requires review."
         sev: Severity = "warning" if dec.severity not in ("error", "warning", "info") else dec.severity  # type: ignore[assignment]

@@ -144,7 +144,7 @@ def _evaluate_sheet(sheet: dict[str, Any], work_dir: Path) -> dict[str, Any]:
         row["status"] = "empty"
         row["error_type"] = "EmptyImport"
         row["error"] = str(exc)
-    except Exception as exc:  # noqa: BLE001 — smoke test records unexpected exceptions cleanly
+    except Exception as exc:
         row["status"] = "error"
         row["error_type"] = type(exc).__name__
         row["error"] = f"{type(exc).__name__}: {exc}"

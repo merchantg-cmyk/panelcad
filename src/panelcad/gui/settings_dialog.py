@@ -445,7 +445,7 @@ class SettingsDialog(QDialog):
                 send=True,
                 settings=self._form_settings(),
             )
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             dialogs.QMessageBox.warning(self, "Bug reports", str(exc))
             return
         ok, text = _send_notice(result)

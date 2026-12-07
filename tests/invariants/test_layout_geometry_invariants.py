@@ -32,7 +32,6 @@ from panelcad.core.ladder import (
     series_rung_ys,
 )
 from panelcad.core.layout import (
-    body_inside,
     clip_from_body_top,
     footprint_overlaps_tray,
     footprint_size,

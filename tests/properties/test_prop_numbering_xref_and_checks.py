@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import math
-from pathlib import Path
 
 import pytest
 from hypothesis import assume, given, settings
@@ -11,14 +9,9 @@ from hypothesis import strategies as st
 
 from panelcad.api.session import Session
 from panelcad.core.catalog_match import (
-    _agreed_catalog_voltage,
-    _fmt_circuit,
-    _part_fits_circuit,
     parse_voltage_options,
-    remember_device_rating,
     voltage_fits,
 )
-from panelcad.core.checks import CHECK_IDS, run_checks
 from panelcad.core.electrical import (
     is_pe_terminal,
     terminal_strip_rows,
@@ -35,13 +28,12 @@ from panelcad.core.models import (
     Enclosure,
     PinDef,
     Rail,
-    Sheet,
     Wire,
     WireTray,
 )
 from panelcad.core.references import is_overview_sheet, reference_links
 from panelcad.core.terminal_strip import layout_terminal_strip
-from panelcad.core.thermal import compute_heat_load, protection_class
+from panelcad.core.thermal import protection_class
 from panelcad.core.wire_numbering import (
     assign_wire_numbers,
     is_feedthrough_terminal,
@@ -68,7 +60,6 @@ from panelcad.render.titleblock import title_block_rect, working_rect
 from panelcad.render.wire_labels import (
     boxes_overlap,
     bundle_spec_plan,
-    mark_box,
     place_wire_marks,
     reset_wire_mark_stats,
     share_wire_marks,

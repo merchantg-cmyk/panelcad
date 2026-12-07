@@ -1897,7 +1897,7 @@ def _accepted_ocr(image: np.ndarray) -> str:
                 output_type=output_type,
                 config=config.format(psm=psm),
             )
-        except Exception:  # noqa: BLE001
+        except Exception:
             return "", 0.0
         token = ""
         for piece in str(heard or "").replace("\n", " ").split():

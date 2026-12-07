@@ -1108,7 +1108,7 @@ def feature_leftover_questions(app, win) -> None:
     wrap.raise_()
     try:
         win.resizeDocks([wrap], [200], Qt.Orientation.Vertical)
-    except Exception:  # noqa: BLE001
+    except Exception:
         pass
     tabs = win.import_review.findChild(QTabWidget)
     if tabs is not None:

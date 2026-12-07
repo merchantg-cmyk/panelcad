@@ -200,7 +200,7 @@ class PowerDock(QWidget):
         self._loading = True
         try:
             report = self.session.power_budget()
-        except Exception as exc:  # noqa: BLE001 — dock must stay up
+        except Exception as exc:
             self.caption.setText(f"Control power — {exc}")
             self._loading = False
             return

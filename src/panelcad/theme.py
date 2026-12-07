@@ -822,7 +822,7 @@ def _owner_deleted(callback: Callable[[], None]) -> bool:
         return False
     try:
         return isinstance(owner, shiboken6.Shiboken.Object) and not shiboken6.isValid(owner)
-    except Exception:  # noqa: BLE001 — a half-destroyed wrapper is not a listener
+    except Exception:
         return True
 
 
@@ -910,7 +910,7 @@ def _notify() -> None:
 def _qt_system_dark() -> bool | None:
     try:
         from PySide6.QtWidgets import QApplication
-    except Exception:  # noqa: BLE001
+    except Exception:
         return None
     app = QApplication.instance()
     if app is None:
@@ -919,7 +919,7 @@ def _qt_system_dark() -> bool | None:
         from PySide6.QtCore import Qt
 
         scheme = app.styleHints().colorScheme()
-    except Exception:  # noqa: BLE001
+    except Exception:
         return None
     if scheme == Qt.ColorScheme.Dark:
         return True

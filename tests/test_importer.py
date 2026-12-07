@@ -1003,7 +1003,7 @@ def test_live_model_is_optional(tmp_path: Path):
                 data = ConfiguredVision(spec).extract(work)
                 report["ran"] = True
                 report["keys"] = sorted(data)
-            except Exception as exc:  # noqa: BLE001 — CI must not depend on a model
+            except Exception as exc:
                 report["error"] = str(exc)
     ART.mkdir(parents=True, exist_ok=True)
     (ART / "live-trial.json").write_text(json.dumps(report, indent=2), encoding="utf-8")

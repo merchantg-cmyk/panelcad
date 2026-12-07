@@ -605,7 +605,7 @@ def apply_upgrade(
             try:
                 restore_install_tree(Path(plan.backup_dir), root)
                 _log_update("update_auto_rollback", plan.install_root)
-            except Exception as rb_exc:  # noqa: BLE001 — preserve original install error
+            except Exception as rb_exc:
                 _log_update("error", f"auto_rollback_failed {rb_exc}")
         raise
     except Exception as exc:
@@ -613,7 +613,7 @@ def apply_upgrade(
             try:
                 restore_install_tree(Path(plan.backup_dir), root)
                 _log_update("update_auto_rollback", plan.install_root)
-            except Exception as rb_exc:  # noqa: BLE001 — preserve original install error
+            except Exception as rb_exc:
                 _log_update("error", f"auto_rollback_failed {rb_exc}")
         raise UpdateError(f"The installer did not run: {exc}") from exc
     write_notice(plan.new_version, Path(plan.config_dir), kind="update")
@@ -722,7 +722,7 @@ def _log_update(action: str, path: object = None) -> None:
         from panelcad.diag.log import log_io
 
         log_io(action, path)
-    except Exception:  # noqa: BLE001 — a log failure must not hide the update result
+    except Exception:
         return
 
 
@@ -733,7 +733,7 @@ def _configure_update_log() -> None:
         from panelcad.diag.log import configure_logging
 
         configure_logging()
-    except Exception:  # noqa: BLE001
+    except Exception:
         return
 
 
@@ -783,7 +783,7 @@ def record_handoff_failure(
     try:
         sys.stdout.write(detail)
         sys.stdout.flush()
-    except Exception:  # noqa: BLE001 — fall back to a fresh append handle
+    except Exception:
         try:
             log_path.parent.mkdir(parents=True, exist_ok=True)
             with log_path.open("a", encoding="utf-8") as handle:
@@ -878,7 +878,7 @@ def main(argv: list[str] | None = None) -> int:
             apply_rollback(plan, wait=True)
         else:
             apply_upgrade(plan, wait=True)
-    except Exception as exc:  # noqa: BLE001 — any failure must become a notice, not a silent exit
+    except Exception as exc:
         record_handoff_failure(
             plan.config_dir,
             log_path,

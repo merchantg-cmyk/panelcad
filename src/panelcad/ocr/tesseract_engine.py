@@ -52,7 +52,7 @@ class TesseractOcr:
                 data = pytesseract.image_to_data(
                     view, output_type=pytesseract.Output.DICT, config=config
                 )
-            except Exception as exc:  # noqa: BLE001 — the caller treats a miss as no words
+            except Exception as exc:
                 from panelcad.ocr.tesseract_runtime import TesseractMissing, reraise_tesseract
 
                 if isinstance(exc, TesseractMissing):

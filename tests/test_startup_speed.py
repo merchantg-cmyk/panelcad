@@ -57,7 +57,7 @@ def test_unknown_name_still_raises() -> None:
     from panelcad import ai
 
     with pytest.raises(AttributeError):
-        ai.not_a_name  # noqa: B018
+        ai.not_a_name
 
 
 def test_main_window_import_does_not_load_drawing_agent() -> None:

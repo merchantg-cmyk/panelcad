@@ -1144,7 +1144,7 @@ def _fail_import(job, exc: BaseException) -> NoReturn:
     try:
         _echo_summary(job)
         _echo_counts(job)
-    except Exception:  # noqa: BLE001 — the failure line still has to be printed
+    except Exception:
         pass
     typer.echo(f"import failed: {_failure_reason(exc)}", err=True)
     raise typer.Exit(code=1) from None
@@ -1227,7 +1227,7 @@ def _run_print_import(
             dest = job.manifest.get("project")
             try:
                 saved = Session.open(dest)
-            except Exception as open_exc:  # noqa: BLE001
+            except Exception as open_exc:
                 _fail_import(job, open_exc)
             _echo_summary(job)
             typer.echo(
@@ -1250,7 +1250,7 @@ def _run_print_import(
     dest = job.manifest.get("project")
     try:
         _echo_summary(job)
-    except Exception as exc:  # noqa: BLE001 — the imported line is the success signal
+    except Exception as exc:
         typer.echo(f"import warning: {_one_line(exc)}", err=True)
     typer.echo(
         f"imported print {session.project.name} -> {dest}  "
@@ -1258,7 +1258,7 @@ def _run_print_import(
     )
     try:
         _echo_counts(job)
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         typer.echo(f"import warning: {_one_line(exc)}", err=True)
 
 

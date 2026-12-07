@@ -255,7 +255,7 @@ def recent_actions_text(source: object | None, *, limit: int = _ACTION_LIMIT) ->
     if callable(named):
         try:
             names = [str(item).strip() for item in named() if str(item).strip()]
-        except Exception:  # noqa: BLE001
+        except Exception:
             names = []
     if not names and isinstance(undo, list):
         for entry in undo:

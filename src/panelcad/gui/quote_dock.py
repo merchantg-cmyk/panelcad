@@ -214,7 +214,7 @@ class QuoteDock(QWidget):
         kind = "error" if getattr(self, "_totals_incomplete", False) else "neutral"
         self.totals.setStyleSheet(banner_stylesheet(kind))
 
-    def resizeEvent(self, event) -> None:  # noqa: N802
+    def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
         for table in (self.parts, self.labor, self.markups, self.breakdown):
             table.resizeRowsToContents()

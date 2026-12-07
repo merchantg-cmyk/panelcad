@@ -17,7 +17,6 @@ from hypothesis import strategies as st
 
 from panelcad.api.session import Session
 from panelcad.core.ansi_drafting import (
-    ANSI_PAGE_NAMES,
     JIC_PREFIXES,
     ansi_drafting_issues,
     jic_prefix,
@@ -29,7 +28,6 @@ from panelcad.core.jumper import _text_width, jumper_runs, pick_jumper
 from panelcad.core.layout import (
     backplate_sheet_bounds,
     body_inside,
-    clip_offset,
     footprint_overlaps_tray,
     footprint_size,
     rail_aabb,
@@ -40,7 +38,7 @@ from panelcad.core.layout import (
     symbol_body_size,
     tray_aabb,
 )
-from panelcad.core.models import Component, Device, Enclosure, PinDef, Rail
+from panelcad.core.models import Component, Enclosure, PinDef, Rail
 from panelcad.core.pin_geometry import pin_world
 from panelcad.core.power_layout import (
     has_rotated_phase_stacks,
@@ -58,12 +56,11 @@ from panelcad.core.primitives import (
     expand_draw_item,
     land_leads_on_circle,
 )
-from panelcad.core.terminal_strip import layout_terminal_strip
 from panelcad.core.transformer_jumpers import jumper_plan, jumper_primitives
 from panelcad.electrical.nameplate import build_nameplate
 from panelcad.examples.xref_demo import build_nema_seal_in
 from panelcad.io.bom import grouped_rows
-from panelcad.library.catalog import Catalog, default_catalog
+from panelcad.library.catalog import default_catalog
 from panelcad.library.panel import resolve_panel
 from panelcad.render.painter import Painter, draw_device, draw_primitive
 from panelcad.render.terminal_strip import (
