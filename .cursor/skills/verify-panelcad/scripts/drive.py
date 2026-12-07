@@ -3,7 +3,7 @@
 
 Usage (from launch.sh, which sets the isolated env):  drive.py <feature>
 Features implemented: print-package, print-dialog, iec-to-nema-convert, panel-wiring,
-dol-photos-pdf, elementary-print, leftover-questions, undo.  Writes screenshots,
+dol-photos-pdf, elementary-print, leftover-questions, undo, wire-labels.  Writes screenshots,
 outputs and result.json to $EVIDENCE.  Exit 0 = every assertion passed.
 
 Rules: reach features through QMenuBar actions by visible text and through
@@ -45,13 +45,27 @@ def shot(widget, name: str) -> str:
 
 
 def menu_action(win, menu_text: str, action_text: str):
-    """Find a menubar action by visible text (ampersands ignored)."""
+    """Find a menubar action by visible text (ampersands ignored).
+
+    Searches submenus, so File → Export → Wire Labels… resolves.
+    """
     clean = lambda s: s.replace("&", "").strip()
+
+    def walk(menu):
+        for act in menu.actions():
+            if clean(act.text()) == action_text:
+                return act
+            if act.menu():
+                found = walk(act.menu())
+                if found is not None:
+                    return found
+        return None
+
     for top in win.menuBar().actions():
         if clean(top.text()) == menu_text and top.menu():
-            for act in top.menu().actions():
-                if clean(act.text()) == action_text:
-                    return act
+            found = walk(top.menu())
+            if found is not None:
+                return found
     raise LookupError(f"menu {menu_text} → {action_text} not found")
 
 
@@ -1415,8 +1429,76 @@ def feature_print_dialog(app, win) -> None:
 
 
 
+def feature_wire_labels(app, win) -> None:
+    """File → Export → Wire Labels… writes a Brady CSV from the sample wire list."""
+
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QDialogButtonBox
+
+    out = SCRATCH / "work" / "wire_labels.csv"
+
+    def options_dialog(dlg):
+        check("dialog is WireLabelDialog", type(dlg).__name__ == "WireLabelDialog", dlg.windowTitle())
+        shot(dlg, "wire-labels-before")
+        dlg.target.setCurrentIndex(dlg.target.findData("brady"))
+
+        def set_checked(box, want: bool) -> str:
+            if box.isChecked() == want:
+                return "already"
+            QTest.mouseClick(box, Qt.MouseButton.LeftButton)
+            if box.isChecked() == want:
+                return "mouse"
+            box.setFocus()
+            QTest.keyClick(box, Qt.Key.Key_Space)
+            return "keyboard"
+
+        how = set_checked(dlg.per_end, True)
+        log(f"per end via {how}")
+        set_checked(dlg.dedupe, True)
+        set_checked(dlg.sort, True)
+        check("per end is on", dlg.per_end.isChecked())
+        check("dedupe is on", dlg.dedupe.isChecked())
+        dlg.path.selectAll()
+        QTest.keyClicks(dlg.path, str(out))
+        check("CSV path typed", dlg.path.text() == str(out), dlg.path.text())
+        shot(dlg, "wire-labels-filled")
+        ok = dlg.findChild(QDialogButtonBox).button(QDialogButtonBox.StandardButton.Ok)
+        QTest.mouseClick(ok, Qt.MouseButton.LeftButton)
+
+    pump = ModalPump(app, [options_dialog])
+    shot(win, "main-before-wire-labels")
+    act = menu_action(win, "File", "Wire Labels…")
+    log(f"triggering File → Export → {act.text()}")
+    act.trigger()
+    for _ in range(40):
+        app.processEvents()
+        QTest.qWait(50)
+        if pump.seen:
+            break
+    pump.timer.stop()
+    shot(win, "main-after-wire-labels")
+    status = win.statusBar().currentMessage()
+    log(f"status bar: {status}")
+    check("CSV written", out.is_file() and out.stat().st_size > 20, status)
+    if not out.is_file():
+        return
+    shutil.copy2(out, EVIDENCE / out.name)
+    lines = [line for line in out.read_text(encoding="utf-8").splitlines() if line.strip()]
+    (EVIDENCE / "wire_labels.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    check("Brady header", lines[0] == "Wire Number,From,To", lines[0])
+    check("first sleeve is 101", lines[1].startswith("101,"), lines[1])
+    ones = sum(1 for line in lines[1:] if line.startswith("101,"))
+    zeros = sum(1 for line in lines[1:] if line.startswith("0V,"))
+    check("two sleeves for 101", ones == 2, str(ones))
+    check("two sleeves for 0V after dedupe", zeros == 2, str(zeros))
+    check("flag word stays off the Brady file", "unknown" not in "\n".join(lines) and "unreadable" not in "\n".join(lines))
+    check("status names the file", "wire labels" in status and "flagged 0" in status, status)
+
+
 FEATURES = {
     "print-package": ("sample_catalog.pcad.yaml", feature_print_package),
+    "wire-labels": ("sample_catalog.pcad.yaml", feature_wire_labels),
     "iec-to-nema-convert": ("xref_iec_mirror.pcad.yaml", feature_iec_to_nema_convert),
     "panel-wiring": ("dol_starter.pcad.yaml", feature_panel_wiring),
     "dol-photos-pdf": ("dol_starter.pcad.yaml", feature_dol_photos_pdf),
