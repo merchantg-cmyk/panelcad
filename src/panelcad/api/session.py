@@ -5874,6 +5874,59 @@ class Session(SessionTroubleshootMixin, SessionReconstructMixin, SessionPortsMix
             sort=sort,
         )
 
+    def wire_label_job(
+        self,
+        *,
+        per_end: bool = False,
+        include_from_to: bool = False,
+        copies: int = 1,
+        sort: bool = True,
+        dedupe: bool = True,
+    ) -> dict[str, Any]:
+        from panelcad.io.wire_labels import build_wire_label_job
+
+        return build_wire_label_job(
+            self.project,
+            per_end=per_end,
+            include_from_to=include_from_to,
+            copies=copies,
+            sort=sort,
+            dedupe=dedupe,
+        ).public()
+
+    @_traced_path("export_wire_labels")
+    def export_wire_labels(
+        self,
+        path: Path | str,
+        *,
+        fmt: str | None = None,
+        target: str = "generic",
+        preset: str = "12mm",
+        width_mm: float | None = None,
+        length_mm: float | None = None,
+        per_end: bool = False,
+        include_from_to: bool = False,
+        copies: int = 1,
+        sort: bool = True,
+        dedupe: bool = True,
+    ) -> dict[str, Any]:
+        from panelcad.io.wire_labels import export_wire_labels
+
+        return export_wire_labels(
+            self.project,
+            path,
+            fmt=fmt,
+            target=target,
+            preset=preset,
+            width_mm=width_mm,
+            length_mm=length_mm,
+            per_end=per_end,
+            include_from_to=include_from_to,
+            copies=copies,
+            sort=sort,
+            dedupe=dedupe,
+        )
+
     @_traced_path("export_json")
     def export_json(self, path: Path | str) -> Path:
         dest = Path(path)
