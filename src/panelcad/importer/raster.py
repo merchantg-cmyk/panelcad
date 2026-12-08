@@ -888,7 +888,7 @@ def _fine_word_boxes(canvas: np.ndarray, ppm: float, height_mm: float) -> list[t
         cy = (y + h / 2.0) / ppm
         if cy < 8.0 or cy > min(height_mm, page_h) - 54.0:
             continue
-        if w / ppm > 22.0 or h / ppm > 6.0:
+        if w / ppm < 1.2 or w / ppm > 22.0 or h / ppm > 6.0:
             continue
         kept.append((x, y, w, h))
     kept.sort(key=lambda box: box[2] * box[3], reverse=True)
@@ -936,7 +936,9 @@ def _merge_fine_tag_reads(
             break
         if overlapped or confidence < 0.7:
             continue
-        if not (is_device_tag(text, catalog) or WIRE_RE.match(text)):
+        # Single-digit numbers are zone marks or shape fragments; _trace_wires
+        # turns them into "?" review items rather than readable wire numbers.
+        if not (is_device_tag(text, catalog) or (WIRE_RE.match(text) and len(text) >= 2)):
             continue
         merged.append(
             {
