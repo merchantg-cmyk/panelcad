@@ -3971,6 +3971,43 @@ def test_schematic_dpi_150_holds_the_scorecard_floor(tmp_path: Path, electrical_
         assert len(truth_numbers & built_numbers) / len(truth_numbers) >= 11 / 17, name
 
 
+def test_binary_probe_keeps_title_block_on_soft_and_faded_rasters() -> None:
+    """Thin bottom title rules must survive gray/faded contrast lifts in _binary_probe."""
+
+    import numpy as np
+
+    from panelcad.importer.imageutil import _bottom_ink, _decisive_title, _ink_rotate
+
+    # Mimic a 150 dpi landscape sheet: 3 px outer border at top, thinner 2 px
+    # title-block rules and dense cells along the bottom band.
+    base = Image.new("RGB", (2550, 1650), (255, 255, 255))
+    draw = ImageDraw.Draw(base)
+    draw.rectangle((46, 46, 2504, 1604), outline=(26, 26, 26), width=3)
+    draw.line((46, 1366, 2504, 1366), fill=(48, 48, 48), width=2)
+    for y in (1410, 1455, 1500, 1545):
+        draw.line((1200, y, 2504, y), fill=(52, 52, 52), width=2)
+    for x in range(1200, 2505, 180):
+        draw.line((x, 1366, x, 1604), fill=(52, 52, 52), width=2)
+
+    arr = np.asarray(base, dtype=np.float32)
+    soft_arr = arr.copy()
+    ink = soft_arr.mean(axis=2) < 200
+    soft_arr[ink] = np.clip(soft_arr[ink] * 0.65 + 70.0, 0, 255)
+    variants = {
+        "crisp": base,
+        "softened": Image.fromarray(soft_arr.astype(np.uint8)),
+        "faded": Image.fromarray(np.clip(arr * 0.42 + 148.0, 0, 255).astype(np.uint8)),
+        "low_contrast": Image.fromarray(np.clip(arr * 0.28 + 166.0, 0, 255).astype(np.uint8)),
+    }
+    for name, img in variants.items():
+        assert _bottom_ink(img) > 0.02, name
+        assert _ink_rotate(img)[1] == 0, name
+        titled = _decisive_title(img)
+        assert titled is None or titled[1] == 0, name
+        upside = img.transpose(Image.Transpose.ROTATE_180)
+        assert _ink_rotate(upside)[1] == 2, name
+
+
 def test_phone_photo_stays_landscape() -> None:
     """The phone scan is already upright. A 90° letter score must not stand it up."""
 
