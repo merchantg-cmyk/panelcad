@@ -36,6 +36,7 @@ class ImportDeviceEntry:
     needs_review: bool = False
     role: str = "control"
     open_stubs: list[str] = field(default_factory=list)
+    extra_props: dict[str, str] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -52,6 +53,7 @@ class ImportDeviceEntry:
             "needs_review": bool(self.needs_review),
             "role": self.role,
             "open_stubs": list(self.open_stubs),
+            "extra_props": dict(self.extra_props),
         }
 
 
@@ -133,6 +135,16 @@ class ImportFromToSchedule:
             if isinstance(raw_d, ImportDeviceEntry):
                 devs.append(raw_d)
             elif isinstance(raw_d, dict):
+                raw_extra = raw_d.get("extra_props")
+                extra_props = (
+                    {
+                        str(k): str(v)
+                        for k, v in raw_extra.items()
+                        if str(k).strip() and v is not None and str(v) != ""
+                    }
+                    if isinstance(raw_extra, dict)
+                    else {}
+                )
                 devs.append(
                     ImportDeviceEntry(
                         tag=str(raw_d.get("tag") or ""),
@@ -147,7 +159,12 @@ class ImportFromToSchedule:
                         source=str(raw_d.get("source") or "import"),
                         needs_review=bool(raw_d.get("needs_review", False)),
                         role=str(raw_d.get("role") or "control"),
-                        open_stubs=[str(pin) for pin in (raw_d.get("open_stubs") or []) if str(pin).strip()],
+                        open_stubs=[
+                            str(pin)
+                            for pin in (raw_d.get("open_stubs") or [])
+                            if str(pin).strip()
+                        ],
+                        extra_props=extra_props,
                     )
                 )
         rows: list[ImportFromToRow] = []
@@ -377,7 +394,7 @@ def _classify_device_role_and_library(
         "pilot_light" in low_type
         or "indicator" in low_type
         or "lamp" in low_type
-        or re.match(r"^(LT|PL|HL)\d+$", up_tag)
+        or re.match(r"^(LT|PL|HL)(\d+|_[A-Z0-9_]+)$", up_tag)
         or (is_iec and re.match(r"^H\d+$", up_tag))
     ):
         lid = f"{prefix}.operators.pilot_light"
@@ -605,6 +622,11 @@ def _project_to_facts_dict(project: Project, catalog: Catalog) -> dict[str, Any]
                 for part in str(props.get("print_open_stubs") or "").split(",")
                 if part.strip()
             ]
+            dev_props = {
+                str(k): str(props[k])
+                for k in ("role", "wire_top", "wire_bottom", "ground", "feeds", "type", "strip")
+                if props.get(k) not in (None, "")
+            }
             devices.append(
                 {
                     "tag": comp.id,
@@ -619,6 +641,7 @@ def _project_to_facts_dict(project: Project, catalog: Catalog) -> dict[str, Any]
                     "confidence": conf,
                     "source": str(props.get("print_import_source") or "project"),
                     "open_stubs": stubs,
+                    "properties": dev_props,
                 }
             )
         for wire in sheet.wires:
@@ -993,6 +1016,23 @@ def extract_import_from_to(
                     unique_tag = f"{raw_tag}_{seq}"
             sheet_used.add(unique_tag)
 
+        extra_props: dict[str, str] = {}
+        raw_props = d.get("properties")
+        if isinstance(raw_props, dict):
+            for k, v in raw_props.items():
+                key_s = str(k).strip()
+                if key_s and v is not None and str(v).strip():
+                    extra_props[key_s] = str(v).strip()
+        d_role = str(d.get("role") or "").strip()
+        if d_role:
+            extra_props["role"] = d_role
+        if d.get("ground"):
+            extra_props["ground"] = "yes"
+        for mark_k in ("wire_top", "wire_bottom"):
+            mark_v = str(d.get(mark_k) or "").strip()
+            if mark_v:
+                extra_props[mark_k] = mark_v
+
         entry = ImportDeviceEntry(
             tag=unique_tag,
             symbol=eff_sym or role,
@@ -1011,6 +1051,7 @@ def extract_import_from_to(
             needs_review=needs_rev,
             role=role,
             open_stubs=[str(pin) for pin in (d.get("open_stubs") or []) if str(pin).strip()],
+            extra_props=extra_props,
         )
         devices.append(entry)
         dev_by_sheet_and_tag.setdefault((sid, raw_tag), []).append(entry)
@@ -1379,8 +1420,12 @@ def _infer_sheet_control_rungs(
             continue
 
         if dev.role == "control_contact":
+            dev_peers = peer_adj.get(dev.tag, set())
             for r in reversed(rung_clusters):
                 if not any(m.role == "control_output" for m in r["members"]):
+                    continue
+                r_tags = {m.tag for m in r["members"]}
+                if dev_peers and not (dev_peers <= r_tags):
                     continue
                 for m in r["members"]:
                     # Demo Controls seal-in sits ~36 mm under the start; keep the
@@ -1448,6 +1493,11 @@ def _infer_sheet_control_rungs(
         ):
             cand = members[0]
             prev = cleaned_clusters[-1]
+            cand_peers = peer_adj.get(cand.tag, set())
+            prev_tags = {m.tag for m in prev["members"]}
+            if cand_peers and not (cand_peers <= prev_tags):
+                cleaned_clusters.append(r)
+                continue
             parent_c = min(
                 (
                     m
@@ -1468,6 +1518,51 @@ def _infer_sheet_control_rungs(
                 continue
         cleaned_clusters.append(r)
 
+    hot_tokens = _RAIL_HOT_TOKENS | {rail_hot.upper()}
+    ret_tokens = _RAIL_RET_TOKENS | {rail_ret.upper()}
+    primary_pins = {"H1", "H2", "H3", "H4"}
+    re_3digit = re.compile(r"^[1-9]\d{2}$")
+
+    def _is_xfmr(dev: ImportDeviceEntry) -> bool:
+        return "transformer" in str(dev.library_id or "").lower()
+
+    def _is_fuse(dev: ImportDeviceEntry) -> bool:
+        lib = str(dev.library_id or "").lower()
+        return "fuse" in lib or "breaker" in lib or "mcb_" in lib
+
+    def _is_sec_fuse_entry(dev: ImportDeviceEntry) -> bool:
+        return str((dev.extra_props or {}).get("role") or "") == "secondary_fuse"
+
+    def _is_3digit(num: str) -> bool:
+        return bool(re_3digit.match(str(num or "").strip()))
+
+    sheet_xfmrs = [d for d in ctrl_devs if _is_xfmr(d)]
+    primary_fuse_tags: set[str] = set()
+    secondary_wired_fuse_tags: set[str] = set()
+    xfmr_tags_all = {d.tag for d in sheet_xfmrs}
+    for er in existing_rows:
+        fp = str(er.from_pin or "").strip().upper()
+        tp = str(er.to_pin or "").strip().upper()
+        if er.from_tag in xfmr_tags_all and fp in primary_pins and er.to_tag in dev_by_tag:
+            if _is_fuse(dev_by_tag[er.to_tag]):
+                primary_fuse_tags.add(er.to_tag)
+        if er.to_tag in xfmr_tags_all and tp in primary_pins and er.from_tag in dev_by_tag:
+            if _is_fuse(dev_by_tag[er.from_tag]):
+                primary_fuse_tags.add(er.from_tag)
+        if er.from_tag in xfmr_tags_all and fp.startswith("X") and er.to_tag in dev_by_tag:
+            if _is_fuse(dev_by_tag[er.to_tag]):
+                secondary_wired_fuse_tags.add(er.to_tag)
+        if er.to_tag in xfmr_tags_all and tp.startswith("X") and er.from_tag in dev_by_tag:
+            if _is_fuse(dev_by_tag[er.from_tag]):
+                secondary_wired_fuse_tags.add(er.from_tag)
+
+    def _is_primary_fuse(dev: ImportDeviceEntry) -> bool:
+        if not _is_fuse(dev):
+            return False
+        if _is_sec_fuse_entry(dev) or dev.tag in secondary_wired_fuse_tags:
+            return False
+        return dev.tag in primary_fuse_tags or bool(sheet_xfmrs)
+
     connected_endpoints: set[frozenset[str]] = set()
     device_has_left_wire: set[str] = set()
     device_has_right_wire: set[str] = set()
@@ -1480,9 +1575,9 @@ def _infer_sheet_control_rungs(
         if b_base and row.to_pin:
             used_pins_by_tag.setdefault(b_base, set()).add(str(row.to_pin))
         connected_endpoints.add(frozenset({a_base, b_base}))
-        if a_base.upper() in (_RAIL_HOT_TOKENS | _RAIL_RET_TOKENS):
+        if a_base.upper() in (hot_tokens | ret_tokens):
             device_has_left_wire.add(b_base)
-        elif b_base.upper() in (_RAIL_HOT_TOKENS | _RAIL_RET_TOKENS):
+        elif b_base.upper() in (hot_tokens | ret_tokens):
             device_has_right_wire.add(a_base)
         else:
             device_has_right_wire.add(a_base)
@@ -1491,6 +1586,81 @@ def _infer_sheet_control_rungs(
     inferred: list[ImportFromToRow] = []
     rungs_meta: list[dict[str, Any]] = []
 
+    def _established_hot_num() -> str:
+        counts: dict[str, int] = {}
+        fallback_counts: dict[str, int] = {}
+        for row in [*existing_rows, *inferred]:
+            num = str(row.wire_number or "").strip()
+            if not _is_3digit(num):
+                continue
+            fu = row.from_tag.upper()
+            tu = row.to_tag.upper()
+            other = row.to_tag if fu in hot_tokens else (row.from_tag if tu in hot_tokens else "")
+            if not other:
+                continue
+            other_dev = dev_by_tag.get(other)
+            if other_dev is not None and _is_primary_fuse(other_dev):
+                fallback_counts[num] = fallback_counts.get(num, 0) + 1
+            else:
+                counts[num] = counts.get(num, 0) + 1
+        pool = counts or fallback_counts
+        if not pool:
+            return ""
+        if "102" in pool:
+            return "102"
+        return max(pool, key=lambda k: (pool[k], k))
+
+    def _established_ret_num() -> str:
+        counts: dict[str, int] = {}
+        fallback_counts: dict[str, int] = {}
+        for row in [*existing_rows, *inferred]:
+            num = str(row.wire_number or "").strip()
+            if not _is_3digit(num):
+                continue
+            fu = row.from_tag.upper()
+            tu = row.to_tag.upper()
+            other = row.to_tag if fu in ret_tokens else (row.from_tag if tu in ret_tokens else "")
+            if not other:
+                continue
+            other_dev = dev_by_tag.get(other)
+            if other_dev is not None and other_dev.role == "control_terminal":
+                fallback_counts[num] = fallback_counts.get(num, 0) + 1
+            else:
+                counts[num] = counts.get(num, 0) + 1
+        pool = counts or fallback_counts
+        if not pool:
+            return ""
+        if "104" in pool:
+            return "104"
+        return max(pool, key=lambda k: (pool[k], k))
+
+    established_hot = _established_hot_num()
+    established_ret = _established_ret_num()
+    if not established_hot:
+        # Check if any unused 102 label sits in a rung's hot-rail band or near a secondary fuse.
+        for wl in wire_labels:
+            if wl.get("_used"):
+                continue
+            if str(wl.get("number") or "").strip() == "102":
+                wx = float(wl["x"])
+                wy = float(wl["y"])
+                near_sec_fuse = any(
+                    (_is_sec_fuse_entry(d) or d.tag in secondary_wired_fuse_tags)
+                    and abs(wx - d.x) <= 60.0
+                    and abs(wy - d.y) <= 32.0
+                    for d in ctrl_devs
+                )
+                near_left_contact = any(
+                    d.role == "control_contact"
+                    and not _is_fuse(d)
+                    and -8.0 <= wx <= d.x + 8.0
+                    and -4.0 <= (wy - d.y) <= 32.0
+                    for d in ctrl_devs
+                )
+                if near_sec_fuse or near_left_contact:
+                    established_hot = "102"
+                    break
+
     def _match_wire_label(
         y_ref: float,
         x_left: float,
@@ -1498,6 +1668,7 @@ def _infer_sheet_control_rungs(
         default_num: str,
         *,
         alt_y: float | None = None,
+        only_3digit: bool = False,
     ) -> tuple[str, float | None]:
         best_lbl = None
         best_dist = 999.0
@@ -1507,6 +1678,9 @@ def _infer_sheet_control_rungs(
             y_anchors.append(float(alt_y))
         for wl in wire_labels:
             if wl.get("_used"):
+                continue
+            num_txt = str(wl.get("number") or "").strip()
+            if only_3digit and not _is_3digit(num_txt):
                 continue
             wy = float(wl["y"])
             wx = float(wl["x"])
@@ -1532,16 +1706,21 @@ def _infer_sheet_control_rungs(
     seq_num = 101
     for rung_idx, r in enumerate(cleaned_clusters, start=1):
         members: list[ImportDeviceEntry] = list(r["members"])
-        outputs = sorted([m for m in members if m.role == "control_output"], key=lambda d: d.x)
-        # If multiple outputs appear on the same horizontal rung at different x columns, only the rightmost is the coil/output;
-        # earlier ones on the left are series contacts.
+        xfmrs_in_rung = [m for m in members if _is_xfmr(m)]
+        outputs = sorted(
+            [m for m in members if m.role == "control_output" and not _is_xfmr(m)],
+            key=lambda d: d.x,
+        )
+        # If multiple non-xfmr outputs appear on the same rung, only the rightmost is the load.
         if len(outputs) > 1:
             rightmost_out = outputs[-1]
             for earlier_out in outputs[:-1]:
                 if rightmost_out.x - earlier_out.x > 10.0:
                     earlier_out.role = "control_contact"
                     is_iec_dev = earlier_out.library_id.startswith("iec.")
-                    earlier_out.library_id = "iec.contactors.aux_no" if is_iec_dev else "nema.contactors.aux_no"
+                    earlier_out.library_id = (
+                        "iec.contactors.aux_no" if is_iec_dev else "nema.contactors.aux_no"
+                    )
                     earlier_out.pins = ["13", "14"] if is_iec_dev else ["3", "4"]
                     for er in existing_rows:
                         if er.to_tag == earlier_out.tag:
@@ -1550,8 +1729,23 @@ def _infer_sheet_control_rungs(
                             er.from_pin = earlier_out.pins[1]
             outputs = [rightmost_out]
 
-        contacts = sorted([m for m in members if m.role == "control_contact"], key=lambda d: d.x)
-        ol_contacts = sorted([m for m in members if m.role == "control_ol_contact"], key=lambda d: d.x)
+        # Exclude transformer fuses from generic control series inference.
+        contacts = sorted(
+            [
+                m
+                for m in members
+                if m.role == "control_contact" and not (sheet_xfmrs and _is_fuse(m))
+            ],
+            key=lambda d: d.x,
+        )
+        ol_contacts = sorted(
+            [m for m in members if m.role == "control_ol_contact"],
+            key=lambda d: d.x,
+        )
+        terminals = sorted(
+            [m for m in members if m.role == "control_terminal"],
+            key=lambda d: (d.x, d.y),
+        )
 
         left_ol: list[ImportDeviceEntry] = []
         right_ol: list[ImportDeviceEntry] = []
@@ -1563,51 +1757,78 @@ def _infer_sheet_control_rungs(
 
         left_chain = sorted(contacts + left_ol, key=lambda d: d.x)
         ordered_chain = left_chain + outputs + right_ol
+        y_ref = float(r["mean_y"])
         if not ordered_chain:
+            if xfmrs_in_rung:
+                rungs_meta.append(
+                    {
+                        "sheet_id": sid,
+                        "rung": rung_idx,
+                        "y": round(y_ref, 2),
+                        "chain": [d.tag for d in xfmrs_in_rung],
+                        "parallels": [],
+                    }
+                )
             continue
 
-        y_ref = float(r["mean_y"])
         rungs_meta.append(
             {
                 "sheet_id": sid,
                 "rung": rung_idx,
                 "y": round(y_ref, 2),
-                "chain": [d.tag for d in ordered_chain],
+                "chain": [d.tag for d in ordered_chain] + [t.tag for t in terminals],
                 "parallels": [(p.tag, u.tag) for p, u in r["parallels"]],
             }
         )
 
         first_dev = ordered_chain[0]
         first_used = used_pins_by_tag.get(first_dev.tag, set())
-        first_in_pin = next(
-            (p for p in first_dev.pins if p not in first_used),
-            first_dev.pins[0] if first_dev.pins else "1",
+        in_pin = first_dev.pins[0] if first_dev.pins else "1"
+        left_pin_occupied = (
+            (in_pin in first_used)
+            if first_used
+            else (first_dev.tag in device_has_left_wire)
         )
-        # A contact that already has OCR from/to on its pins must not get an
-        # invented hot-rail landing — that invents connections the reader never saw.
-        # Coils / pilots never invent a hot-rail landing either: CR1.A1 is fed by
-        # M1-23.4 as 109 on the print, not a direct L1→coil hop.
-        contact_has_ocr = first_dev.role == "control_contact" and bool(first_used)
-        coil_or_pilot = first_dev.role in {"control_output", "control_coil"} or any(
-            token in first_dev.library_id.lower()
-            for token in ("coil", ".relays.", "pilot", "light")
+        first_lib = str(first_dev.library_id or "").lower()
+        excluded_start = (
+            first_dev.role != "control_contact"
+            or _is_xfmr(first_dev)
+            or _is_fuse(first_dev)
+            or in_pin.upper() in primary_pins
+            or "offpage" in first_lib
+            or "terminal" in first_lib
+            or any(
+                token in first_lib
+                for token in ("coil", ".relays.", "pilot", "light", "horn", "solenoid")
+            )
         )
+        chain_tags = {d.tag for d in ordered_chain}
+        has_rung_load = bool(outputs or terminals) or any(
+            (
+                er.from_tag in chain_tags
+                and er.to_tag in dev_by_tag
+                and dev_by_tag[er.to_tag].role in {"control_output", "control_terminal"}
+            )
+            or (
+                er.to_tag in chain_tags
+                and er.from_tag in dev_by_tag
+                and dev_by_tag[er.from_tag].role in {"control_output", "control_terminal"}
+            )
+            for er in existing_rows
+        )
+        hot_wire_num_by_tag: dict[str, str] = {}
         if (
-            not contact_has_ocr
-            and not coil_or_pilot
+            not left_pin_occupied
+            and not excluded_start
+            and has_rung_load
             and frozenset({rail_hot, first_dev.tag}) not in connected_endpoints
-            and first_dev.tag not in device_has_left_wire
-            and "offpage" not in first_dev.library_id.lower()
         ):
-            # Scan the hot-rail band first. Prefer a clear 102 (Demo Controls
-            # aux hot). Ambiguous OCR like 113 must not invent a landing —
-            # leftovers ask ``L1 as 102`` instead.
             band_labels = []
             for wl in wire_labels:
                 if wl.get("_used"):
                     continue
-                number = str(wl.get("number") or "")
-                if not number.isdigit():
+                number = str(wl.get("number") or "").strip()
+                if not _is_3digit(number):
                     continue
                 wx = float(wl["x"])
                 wy = float(wl["y"])
@@ -1616,20 +1837,42 @@ def _infer_sheet_control_rungs(
                 if not any(-4.0 <= (wy - ya) <= 32.0 for ya in (y_ref, float(first_dev.y))):
                     continue
                 band_labels.append(wl)
-            chosen = next((wl for wl in band_labels if str(wl.get("number")) == "102"), None)
-            invent = False
+            preferred_hot = established_hot or "102"
+            chosen = next(
+                (wl for wl in band_labels if str(wl.get("number") or "").strip() == preferred_hot),
+                None,
+            )
+            if chosen is None and preferred_hot != "102":
+                chosen = next(
+                    (wl for wl in band_labels if str(wl.get("number") or "").strip() == "102"),
+                    None,
+                )
             wnum = ""
             lconf: float | None = None
-            if chosen is not None and first_dev.role == "control_contact":
-                invent = True
-                wnum = "102"
+            if chosen is not None:
+                wnum = str(chosen.get("number") or "").strip()
                 lconf = float(chosen.get("confidence", 0.72))
                 chosen["_used"] = True
-            elif band_labels:
-                # Contact with only junk/ambiguous marks nearby — abstain.
-                invent = False
-            # else: no label at all on a contact — also abstain (ask, don't invent).
-            if invent and wnum:
+                if not established_hot:
+                    established_hot = wnum
+            elif established_hot:
+                wnum = established_hot
+            else:
+                good_band = [
+                    wl
+                    for wl in band_labels
+                    if str(wl.get("number") or "").strip() != established_ret
+                    and float(wl.get("confidence", 0.0)) >= 0.65
+                ]
+                if good_band:
+                    chosen_b = max(good_band, key=lambda wl: float(wl.get("confidence", 0.0)))
+                    wnum = str(chosen_b.get("number") or "").strip()
+                    lconf = float(chosen_b.get("confidence", 0.72))
+                    chosen_b["_used"] = True
+                    established_hot = wnum
+                else:
+                    wnum = rail_hot
+            if wnum:
                 conf = round(min(first_dev.confidence, lconf if lconf is not None else 0.76), 3)
                 inferred.append(
                     ImportFromToRow(
@@ -1637,7 +1880,7 @@ def _infer_sheet_control_rungs(
                         from_tag=rail_hot,
                         from_pin="",
                         to_tag=first_dev.tag,
-                        to_pin=first_in_pin,
+                        to_pin=in_pin,
                         sheet_id=sid,
                         rung=rung_idx,
                         confidence=conf,
@@ -1647,27 +1890,26 @@ def _infer_sheet_control_rungs(
                 )
                 connected_endpoints.add(frozenset({rail_hot, first_dev.tag}))
                 device_has_left_wire.add(first_dev.tag)
+                used_pins_by_tag.setdefault(first_dev.tag, set()).add(in_pin)
+                hot_wire_num_by_tag[first_dev.tag] = wnum
 
         wire_between: dict[tuple[str, str], str] = {}
         for i in range(len(ordered_chain) - 1):
             a_dev = ordered_chain[i]
             b_dev = ordered_chain[i + 1]
-            a_out = a_dev.pins[1] if len(a_dev.pins) >= 2 else (a_dev.pins[0] if a_dev.pins else "2")
+            a_out = (
+                a_dev.pins[1]
+                if len(a_dev.pins) >= 2
+                else (a_dev.pins[0] if a_dev.pins else "2")
+            )
             b_in = b_dev.pins[0] if b_dev.pins else "1"
             pair = frozenset({a_dev.tag, b_dev.tag})
-            # Never invent B-side strip daisies. A-side panel bonds come from
-            # shared wire_top OCR (202), already in existing_rows — do not
-            # invent a second series hop between terminals here.
             if "terminal" in a_dev.library_id.lower() and "terminal" in b_dev.library_id.lower():
                 for ex in existing_rows:
                     if frozenset({ex.from_tag, ex.to_tag}) == pair:
                         wire_between[(a_dev.tag, b_dev.tag)] = ex.wire_number
                         break
                 continue
-            # Facts-only: if OCR already left a_dev to the right, or already
-            # landed on b_dev from the left, do not invent a second series hop.
-            # That is what turned a collide-kept CR1-13 into a short across
-            # M1-23→PL1 (two_numbers) and later stripped M1-23 to unconnected.
             if (
                 pair in connected_endpoints
                 or a_dev.tag in device_has_right_wire
@@ -1683,7 +1925,10 @@ def _infer_sheet_control_rungs(
             default_w = str(seq_num)
             seq_num += 1
             wnum, lconf = _match_wire_label(y_ref, a_dev.x, b_dev.x, default_w)
-            conf = round(min(a_dev.confidence, b_dev.confidence, lconf if lconf is not None else 0.75), 3)
+            conf = round(
+                min(a_dev.confidence, b_dev.confidence, lconf if lconf is not None else 0.75),
+                3,
+            )
             inferred.append(
                 ImportFromToRow(
                     wire_number=wnum,
@@ -1699,7 +1944,74 @@ def _infer_sheet_control_rungs(
                 )
             )
             connected_endpoints.add(pair)
+            device_has_right_wire.add(a_dev.tag)
+            device_has_left_wire.add(b_dev.tag)
+            used_pins_by_tag.setdefault(a_dev.tag, set()).add(a_out)
+            used_pins_by_tag.setdefault(b_dev.tag, set()).add(b_in)
             wire_between[(a_dev.tag, b_dev.tag)] = wnum
+
+        # Connect last upstream contact/load to first terminal's A pin if unwired.
+        if ordered_chain and terminals:
+            last_up = ordered_chain[-1]
+            t0 = terminals[0]
+            up_out = (
+                last_up.pins[1]
+                if len(last_up.pins) >= 2
+                else (last_up.pins[0] if last_up.pins else "2")
+            )
+            t0_in = t0.pins[0] if t0.pins else "A"
+            t_pair = frozenset({last_up.tag, t0.tag})
+            if (
+                not _is_xfmr(last_up)
+                and not _is_fuse(last_up)
+                and "offpage" not in str(last_up.library_id or "").lower()
+                and t0_in not in used_pins_by_tag.get(t0.tag, set())
+                and t0.tag not in device_has_left_wire
+                and up_out not in used_pins_by_tag.get(last_up.tag, set())
+                and last_up.tag not in device_has_right_wire
+                and t_pair not in connected_endpoints
+            ):
+                default_tw = str(seq_num)
+                seq_num += 1
+                t_wnum, t_lconf = _match_wire_label(
+                    y_ref,
+                    last_up.x,
+                    t0.x,
+                    default_tw,
+                    alt_y=float(t0.y),
+                    only_3digit=True,
+                )
+                if t_wnum == default_tw:
+                    wtop = str((t0.extra_props or {}).get("wire_top") or "").strip()
+                    if _is_3digit(wtop):
+                        t_wnum = wtop
+                t_conf = round(
+                    min(
+                        last_up.confidence,
+                        t0.confidence,
+                        t_lconf if t_lconf is not None else 0.75,
+                    ),
+                    3,
+                )
+                inferred.append(
+                    ImportFromToRow(
+                        wire_number=t_wnum,
+                        from_tag=last_up.tag,
+                        from_pin=up_out,
+                        to_tag=t0.tag,
+                        to_pin=t0_in,
+                        sheet_id=sid,
+                        rung=rung_idx,
+                        confidence=t_conf,
+                        source="rung_inferred",
+                        needs_review=t_conf < confidence_threshold,
+                    )
+                )
+                connected_endpoints.add(t_pair)
+                device_has_right_wire.add(last_up.tag)
+                device_has_left_wire.add(t0.tag)
+                used_pins_by_tag.setdefault(last_up.tag, set()).add(up_out)
+                used_pins_by_tag.setdefault(t0.tag, set()).add(t0_in)
 
         last_dev = ordered_chain[-1]
         last_used = used_pins_by_tag.get(last_dev.tag, set())
@@ -1709,15 +2021,15 @@ def _infer_sheet_control_rungs(
             else list(last_dev.pins)
         )
         last_out_pin = next(
-            (p for p in preferred_out if p not in last_used),
+            (p for p in preferred_out if p not in last_used and p.upper() not in primary_pins),
             "",
         )
-        # Never invent a return-to-rail for an aux/contact (or fuse classified
-        # as control_contact). When OCR already used every pin, do not invent a
-        # second landing that reuses a pin (M1-13.4→L2 after OCR M1-13.4→PB1.4).
         skip_return = (
             last_dev.role == "control_contact"
             or not last_out_pin
+            or _is_xfmr(last_dev)
+            or _is_fuse(last_dev)
+            or "terminal" in last_dev.library_id.lower()
             or "offpage" in last_dev.library_id.lower()
         )
         if (
@@ -1731,7 +2043,12 @@ def _infer_sheet_control_rungs(
                 max(last_dev.x + 80.0, right_rail_x),
                 rail_ret,
                 alt_y=float(last_dev.y),
+                only_3digit=True,
             )
+            if wnum == rail_ret and established_ret:
+                wnum = established_ret
+            elif _is_3digit(wnum) and not established_ret:
+                established_ret = wnum
             conf = round(min(last_dev.confidence, lconf if lconf is not None else 0.76), 3)
             inferred.append(
                 ImportFromToRow(
@@ -1759,7 +2076,9 @@ def _infer_sheet_control_rungs(
             conf_par = round(min(par_dev.confidence, under_dev.confidence, 0.74), 3)
 
             if u_idx == 0:
-                left_tag, left_pin, left_wnum = rail_hot, "", rail_hot
+                left_tag = rail_hot
+                left_pin = ""
+                left_wnum = hot_wire_num_by_tag.get(under_dev.tag) or established_hot or rail_hot
             else:
                 prev_dev = ordered_chain[u_idx - 1]
                 left_tag = prev_dev.tag
@@ -1790,10 +2109,6 @@ def _infer_sheet_control_rungs(
 
             if u_idx + 1 < len(ordered_chain):
                 next_dev = ordered_chain[u_idx + 1]
-                # Seal-in / parallel aux lands on the parent load pin (PB1.4),
-                # not on the next series device (M1.A1). Truth is
-                # M1-13.4→PB1.4 sharing 107 with PB1.4→M1.A1 — naming the
-                # coil end as the seal-in tip is a real from-to bug.
                 if par_dev.role == "control_contact" and under_dev.pins:
                     parent_out = (
                         under_dev.pins[1] if len(under_dev.pins) >= 2 else under_dev.pins[-1]
@@ -1810,11 +2125,6 @@ def _infer_sheet_control_rungs(
             else:
                 right_tag, right_pin, right_wnum = rail_ret, "", rail_ret
 
-            # A contact that already leaves to another device is not a seal-in.
-            # Inventing a second landing onto the coil draws two wires on one line.
-            # Never invent a return-rail landing for an aux contact.
-            # OCR often lands only the hot pin (M1-13.3→PB2.2); still close the
-            # free load pin onto the parent (M1-13.4→PB1.4 as 107).
             right_is_return = str(right_tag or "").upper() in _RAIL_RET_TOKENS
             par_used = used_pins_by_tag.get(par_dev.tag, set())
             par_out_free = par_out not in par_used
@@ -1844,6 +2154,218 @@ def _infer_sheet_control_rungs(
                 )
                 connected_endpoints.add(frozenset({par_dev.tag, right_tag}))
                 used_pins_by_tag.setdefault(par_dev.tag, set()).add(par_out)
+
+    # Dedicated CPT secondary hookup: X2 -> L2 and X1 -> secondary OCPD -> L1.
+    # Primary pins (H1..H4) and primary fuses never land on L1/L2, and X1 never
+    # jumps straight to L1 without a secondary fuse/breaker.
+    if sheet_xfmrs:
+        established_hot = _established_hot_num() or established_hot
+        established_ret = _established_ret_num() or established_ret
+        used_wire_nums = {
+            str(r.wire_number or "").strip()
+            for r in [*existing_rows, *inferred]
+            if str(r.wire_number or "").strip()
+        }
+        for xfmr in sheet_xfmrs:
+            x1_pin = next((p for p in xfmr.pins if str(p).upper() == "X1"), "X1")
+            x2_pin = next((p for p in xfmr.pins if str(p).upper() == "X2"), "X2")
+            xfmr_used = used_pins_by_tag.get(xfmr.tag, set())
+            xfmr_open_stubs = {
+                str(s).strip().upper() for s in (xfmr.open_stubs or []) if str(s).strip()
+            }
+            xfmr_primary_nums = {
+                str(r.wire_number or "").strip()
+                for r in [*existing_rows, *inferred]
+                if (
+                    r.from_tag == xfmr.tag
+                    and str(r.from_pin or "").upper() in primary_pins
+                )
+                or (
+                    r.to_tag == xfmr.tag
+                    and str(r.to_pin or "").upper() in primary_pins
+                )
+            }
+
+            if (
+                x2_pin not in xfmr_used
+                and x2_pin.upper() not in xfmr_open_stubs
+                and frozenset({xfmr.tag, rail_ret}) not in connected_endpoints
+            ):
+                ret_num = established_ret
+                ret_conf: float | None = None
+                if not ret_num:
+                    ret_cands = []
+                    for wl in wire_labels:
+                        if wl.get("_used"):
+                            continue
+                        num = str(wl.get("number") or "").strip()
+                        if not _is_3digit(num) or num in xfmr_primary_nums:
+                            continue
+                        wx = float(wl["x"])
+                        wy = float(wl["y"])
+                        if wx >= xfmr.x - 10.0 and abs(wy - xfmr.y) <= 60.0:
+                            ret_cands.append(wl)
+                    chosen_ret = next(
+                        (wl for wl in ret_cands if str(wl.get("number") or "").strip() == "104"),
+                        ret_cands[0] if ret_cands else None,
+                    )
+                    if chosen_ret is not None:
+                        ret_num = str(chosen_ret.get("number") or "").strip()
+                        ret_conf = float(chosen_ret.get("confidence", 0.75))
+                        chosen_ret["_used"] = True
+                if not ret_num:
+                    ret_num = rail_ret
+                conf_x2 = round(min(xfmr.confidence, ret_conf if ret_conf is not None else 0.78), 3)
+                inferred.append(
+                    ImportFromToRow(
+                        wire_number=ret_num,
+                        from_tag=xfmr.tag,
+                        from_pin=x2_pin,
+                        to_tag=rail_ret,
+                        to_pin="",
+                        sheet_id=sid,
+                        rung=1,
+                        confidence=conf_x2,
+                        source="rung_inferred",
+                        needs_review=conf_x2 < confidence_threshold,
+                    )
+                )
+                connected_endpoints.add(frozenset({xfmr.tag, rail_ret}))
+                used_pins_by_tag.setdefault(xfmr.tag, set()).add(x2_pin)
+                if _is_3digit(ret_num):
+                    established_ret = established_ret or ret_num
+                    used_wire_nums.add(ret_num)
+
+            # Locate secondary fuse/breaker for this transformer.
+            sec_candidates: list[tuple[int, float, float, str, ImportDeviceEntry]] = []
+            for cand in ctrl_devs:
+                if not _is_fuse(cand) or cand.tag in primary_fuse_tags:
+                    continue
+                is_role_sec = _is_sec_fuse_entry(cand)
+                is_x1_wired = any(
+                    {r.from_tag, r.to_tag} == {xfmr.tag, cand.tag}
+                    and (
+                        (r.from_tag == xfmr.tag and str(r.from_pin or "").upper() == "X1")
+                        or (r.to_tag == xfmr.tag and str(r.to_pin or "").upper() == "X1")
+                    )
+                    for r in [*existing_rows, *inferred]
+                )
+                is_right_of_t = cand.x > xfmr.x + 8.0 and abs(cand.y - xfmr.y) <= 45.0
+                if not (is_role_sec or is_x1_wired or is_right_of_t):
+                    continue
+                prio = 0 if is_role_sec else (1 if is_x1_wired else 2)
+                sec_candidates.append(
+                    (prio, abs(cand.y - xfmr.y), abs(cand.x - xfmr.x), cand.tag, cand)
+                )
+            sec_candidates.sort(key=lambda item: (item[0], item[1], item[2], item[3]))
+            if not sec_candidates:
+                continue
+            sec_fuse = sec_candidates[0][4]
+            sec_fuse.extra_props.setdefault("role", "secondary_fuse")
+            f_in = sec_fuse.pins[0] if sec_fuse.pins else "1"
+            f_out = sec_fuse.pins[1] if len(sec_fuse.pins) >= 2 else "2"
+
+            has_x1_to_fuse = any(
+                {r.from_tag, r.to_tag} == {xfmr.tag, sec_fuse.tag}
+                for r in [*existing_rows, *inferred]
+            )
+            if (
+                not has_x1_to_fuse
+                and x1_pin not in used_pins_by_tag.get(xfmr.tag, set())
+                and f_in not in used_pins_by_tag.get(sec_fuse.tag, set())
+            ):
+                next_100 = 100
+                while str(next_100) in used_wire_nums or str(next_100) == established_hot:
+                    next_100 += 1
+                x1_wnum, x1_lconf = _match_wire_label(
+                    xfmr.y,
+                    xfmr.x,
+                    sec_fuse.x,
+                    str(next_100),
+                    alt_y=float(sec_fuse.y),
+                    only_3digit=True,
+                )
+                if x1_wnum in xfmr_primary_nums:
+                    x1_wnum = str(next_100)
+                x1_conf = round(
+                    min(
+                        xfmr.confidence,
+                        sec_fuse.confidence,
+                        x1_lconf if x1_lconf is not None else 0.78,
+                    ),
+                    3,
+                )
+                inferred.append(
+                    ImportFromToRow(
+                        wire_number=x1_wnum,
+                        from_tag=xfmr.tag,
+                        from_pin=x1_pin,
+                        to_tag=sec_fuse.tag,
+                        to_pin=f_in,
+                        sheet_id=sid,
+                        rung=1,
+                        confidence=x1_conf,
+                        source="rung_inferred",
+                        needs_review=x1_conf < confidence_threshold,
+                    )
+                )
+                connected_endpoints.add(frozenset({xfmr.tag, sec_fuse.tag}))
+                used_pins_by_tag.setdefault(xfmr.tag, set()).add(x1_pin)
+                used_pins_by_tag.setdefault(sec_fuse.tag, set()).add(f_in)
+                used_wire_nums.add(x1_wnum)
+
+            if (
+                f_out not in used_pins_by_tag.get(sec_fuse.tag, set())
+                and frozenset({sec_fuse.tag, rail_hot}) not in connected_endpoints
+            ):
+                hot_num = established_hot
+                hot_conf: float | None = None
+                if not hot_num:
+                    hot_cands = []
+                    for wl in wire_labels:
+                        if wl.get("_used"):
+                            continue
+                        num = str(wl.get("number") or "").strip()
+                        if (
+                            not _is_3digit(num)
+                            or num in xfmr_primary_nums
+                            or num == established_ret
+                        ):
+                            continue
+                        wx = float(wl["x"])
+                        wy = float(wl["y"])
+                        if abs(wx - sec_fuse.x) <= 60.0 and abs(wy - sec_fuse.y) <= 32.0:
+                            hot_cands.append(wl)
+                    chosen_hot = next(
+                        (wl for wl in hot_cands if str(wl.get("number") or "").strip() == "102"),
+                        hot_cands[0] if hot_cands else None,
+                    )
+                    if chosen_hot is not None:
+                        hot_num = str(chosen_hot.get("number") or "").strip()
+                        hot_conf = float(chosen_hot.get("confidence", 0.78))
+                        chosen_hot["_used"] = True
+                if not hot_num:
+                    hot_num = rail_hot
+                f_conf = round(
+                    min(sec_fuse.confidence, hot_conf if hot_conf is not None else 0.78),
+                    3,
+                )
+                inferred.append(
+                    ImportFromToRow(
+                        wire_number=hot_num,
+                        from_tag=sec_fuse.tag,
+                        from_pin=f_out,
+                        to_tag=rail_hot,
+                        to_pin="",
+                        sheet_id=sid,
+                        rung=1,
+                        confidence=f_conf,
+                        source="rung_inferred",
+                        needs_review=f_conf < confidence_threshold,
+                    )
+                )
+                connected_endpoints.add(frozenset({sec_fuse.tag, rail_hot}))
+                used_pins_by_tag.setdefault(sec_fuse.tag, set()).add(f_out)
 
     return inferred, rungs_meta
 
@@ -2564,6 +3086,9 @@ def _build_clean_power_sheet(
             stubs = [str(pin) for pin in (dev.open_stubs or []) if str(pin).strip()]
             if stubs:
                 props["print_open_stubs"] = ",".join(stubs)
+            for k, v in (dev.extra_props or {}).items():
+                if k and v is not None and str(v) != "":
+                    props.setdefault(str(k), str(v))
             comp = Component(
                 id=dev.tag,
                 library_id=dev.library_id,
@@ -3084,14 +3609,26 @@ def _partition_rung_devices(
     list[ImportDeviceEntry],
 ]:
     """Split a rung's devices into contacts, parallels, transformers, loads, return OLs, and terminals."""
+    hot_tokens = _RAIL_HOT_TOKENS | {rail_hot.upper()}
+    ret_tokens = _RAIL_RET_TOKENS | {rail_ret.upper()}
+    rung_graph: dict[str, set[str]] = {d.tag: set() for d in c_devs}
+    rung_graph[rail_hot] = set()
+    rung_graph[rail_ret] = set()
     neighbors_map: dict[str, set[str]] = {d.tag: set() for d in c_devs}
     for r in c_rows:
-        ft = rail_hot if r.from_tag.upper() in (_RAIL_HOT_TOKENS | {rail_hot.upper()}) else r.from_tag
-        tt = rail_ret if r.to_tag.upper() in (_RAIL_RET_TOKENS | {rail_ret.upper()}) else r.to_tag
+        ft = rail_hot if r.from_tag.upper() in hot_tokens else (
+            rail_ret if r.from_tag.upper() in ret_tokens else r.from_tag
+        )
+        tt = rail_ret if r.to_tag.upper() in ret_tokens else (
+            rail_hot if r.to_tag.upper() in hot_tokens else r.to_tag
+        )
         if ft in neighbors_map:
             neighbors_map[ft].add(tt)
         if tt in neighbors_map:
             neighbors_map[tt].add(ft)
+        if ft in rung_graph and tt in rung_graph and ft != tt:
+            rung_graph[ft].add(tt)
+            rung_graph[tt].add(ft)
 
     outputs = sorted([d for d in c_devs if d.role == "control_output"], key=lambda d: (d.y, d.x))
     xfmr_outputs = [d for d in outputs if "transformer" in str(d.library_id or "").lower()]
@@ -3106,27 +3643,157 @@ def _partition_rung_devices(
     ret_ol: list[ImportDeviceEntry] = []
     left_ol: list[ImportDeviceEntry] = []
     for olc in ol_contacts:
-        if rail_ret in neighbors_map.get(olc.tag, set()) or (load_outputs and olc.x > load_outputs[0].x):
+        if rail_ret in neighbors_map.get(olc.tag, set()) or (
+            load_outputs and olc.x > load_outputs[0].x
+        ):
             ret_ol.append(olc)
         else:
             left_ol.append(olc)
 
     all_left_contacts = sorted(contacts + left_ol, key=lambda d: (d.x, d.y))
-    parallel_map: dict[str, ImportDeviceEntry] = {}
-    main_contacts: list[ImportDeviceEntry] = []
+    left_by_tag = {d.tag: d for d in all_left_contacts}
 
-    for d in all_left_contacts:
-        nbs = frozenset(neighbors_map.get(d.tag, set()))
-        parent = None
-        for m in main_contacts:
-            m_nbs = frozenset(neighbors_map.get(m.tag, set()))
-            if (len(nbs) >= 2 and nbs == m_nbs) or (abs(d.x - m.x) <= 12.0 and d.y > m.y + 6.0):
-                parent = m
+    def _is_primary_op(dev: ImportDeviceEntry) -> bool:
+        lib = str(dev.library_id or "").lower()
+        return any(
+            tok in lib
+            for tok in ("estop", "pb_nc", "pb_no", "selector", "limit", "fuse")
+        )
+
+    def _is_parallel_cand(dev: ImportDeviceEntry) -> bool:
+        lib = str(dev.library_id or "").lower()
+        return not any(
+            tok in lib for tok in ("estop", "pb_nc", "pb_no", "fuse", "ol_contact")
+        )
+
+    def _bfs_path(start: str, goal: str, blocked: set[str]) -> list[str] | None:
+        if start == goal:
+            return [start]
+        q_bfs: deque[list[str]] = deque([[start]])
+        seen = {start} | blocked
+        while q_bfs:
+            path = q_bfs.popleft()
+            cur = path[-1]
+            for nb in sorted(rung_graph.get(cur, set())):
+                if nb == goal:
+                    return path + [nb]
+                if nb not in seen:
+                    seen.add(nb)
+                    q_bfs.append(path + [nb])
+        return None
+
+    parallel_map: dict[str, ImportDeviceEntry] = {}
+
+    # 1. Topology-first, order-independent parallel detection.
+    topo_cands = sorted(
+        [d for d in all_left_contacts if _is_parallel_cand(d)],
+        key=lambda d: (-round(d.y / 8.0), -d.y, d.x, d.tag),
+    )
+    for d in topo_cands:
+        blocked = set(parallel_map) | {d.tag}
+        nbs = sorted(nb for nb in rung_graph.get(d.tag, set()) if nb not in blocked)
+        if len(nbs) < 2:
+            continue
+        found_path: list[str] | None = None
+        found_uv: tuple[str, str] | None = None
+        for i in range(len(nbs)):
+            for j in range(i + 1, len(nbs)):
+                path = _bfs_path(nbs[i], nbs[j], blocked)
+                if path is not None:
+                    found_path = path
+                    found_uv = (nbs[i], nbs[j])
+                    break
+            if found_path is not None:
                 break
+        if found_path is None or found_uv is None:
+            continue
+        avail = {
+            tag
+            for tag in found_path
+            if tag in left_by_tag and tag != d.tag and tag not in parallel_map
+        }
+        parent_tag = next(
+            (
+                tag
+                for tag in found_path
+                if tag in avail and "pb_no" in str(left_by_tag[tag].library_id or "").lower()
+            ),
+            "",
+        )
+        if not parent_tag:
+            interior = [tag for tag in found_path[1:-1] if tag in avail]
+            pool = interior or [tag for tag in found_uv if tag in avail]
+            if pool:
+                parent_tag = min(
+                    pool,
+                    key=lambda t: (
+                        0 if _is_primary_op(left_by_tag[t]) else 1,
+                        abs(left_by_tag[t].x - d.x),
+                        t,
+                    ),
+                )
+        if parent_tag:
+            parallel_map[d.tag] = left_by_tag[parent_tag]
+
+    # 2. Geometric fallback: sort primary operators before aux contacts.
+    remaining = sorted(
+        [d for d in all_left_contacts if d.tag not in parallel_map],
+        key=lambda d: (0 if _is_primary_op(d) else 1, round(d.y / 8.0), d.x, d.y, d.tag),
+    )
+    main_contacts: list[ImportDeviceEntry] = []
+    for d in remaining:
+        parent = None
+        if _is_parallel_cand(d):
+            nbs = frozenset(neighbors_map.get(d.tag, set()))
+            cands = [
+                m
+                for m in main_contacts
+                if "fuse" not in str(m.library_id or "").lower()
+                and (
+                    (len(nbs) >= 2 and nbs == frozenset(neighbors_map.get(m.tag, set())))
+                    or (abs(d.x - m.x) <= 14.0 and d.y > m.y + 6.0)
+                )
+            ]
+            if cands:
+                parent = min(cands, key=lambda m: (abs(d.x - m.x), m.y, m.tag))
         if parent is not None:
             parallel_map[d.tag] = parent
         else:
             main_contacts.append(d)
+
+    # 3. Order main_contacts topologically from rail_hot toward the load.
+    main_set = {d.tag for d in main_contacts}
+    main_by_tag = {d.tag: d for d in main_contacts}
+    ordered_tags: list[str] = []
+    visited_main: set[str] = set()
+    hot_seeds = [
+        d.tag
+        for d in sorted(main_contacts, key=lambda d: (d.x, d.y))
+        if rail_hot in rung_graph.get(d.tag, set())
+    ]
+    deg_seeds = [
+        d.tag
+        for d in sorted(main_contacts, key=lambda d: (d.x, d.y))
+        if len(rung_graph.get(d.tag, set()) & main_set) <= 1
+    ]
+    fallback_seeds = [d.tag for d in sorted(main_contacts, key=lambda d: (d.x, d.y))]
+    for seed in hot_seeds + deg_seeds + fallback_seeds:
+        if seed in visited_main:
+            continue
+        cur = seed
+        while cur and cur not in visited_main:
+            visited_main.add(cur)
+            ordered_tags.append(cur)
+            nxts = sorted(
+                (
+                    nb
+                    for nb in rung_graph.get(cur, set())
+                    if nb in main_set and nb not in visited_main
+                ),
+                key=lambda t: (main_by_tag[t].x, main_by_tag[t].y),
+            )
+            cur = nxts[0] if nxts else ""
+    main_contacts = [main_by_tag[t] for t in ordered_tags]
 
     return main_contacts, parallel_map, all_left_contacts, xfmr_outputs, load_outputs, ret_ol, terminals
 
@@ -3595,8 +4262,12 @@ def _make_synth_component(dev: ImportDeviceEntry, x: float, y: float, catalog: C
     if dev.tag != base_tag:
         props["device_tag"] = base_tag
     stubs = [str(pin) for pin in (dev.open_stubs or []) if str(pin).strip()]
-    if stubs:
+    sec_role = str((dev.extra_props or {}).get("role") or "")
+    if stubs and sec_role != "secondary_fuse":
         props["print_open_stubs"] = ",".join(stubs)
+    for k, v in (dev.extra_props or {}).items():
+        if k and v is not None and str(v) != "":
+            props.setdefault(str(k), str(v))
     try:
         lib_dev = catalog.get(dev.library_id)
         valid_pin_ids = [str(p.id) for p in lib_dev.pins]
@@ -3634,6 +4305,18 @@ def _pin_world_xy(comp: Component, pin_id: str, catalog: Catalog) -> tuple[str, 
     return pin_id, float(comp.x), float(comp.y)
 
 
+def _pin_side(comp: Component, pin_id: str, catalog: Catalog) -> str:
+    """Return catalog pin side ('left'/'right'/'top'/'bottom') for ``comp.pin_id``."""
+    try:
+        dev = catalog.get(comp.library_id)
+    except KeyError:
+        return ""
+    for p in dev.pins:
+        if str(p.id).upper() == str(pin_id).upper():
+            return str(p.side or "").lower()
+    return ""
+
+
 def _resolve_rung_wire_endpoints_and_points(
     *,
     row: ImportFromToRow,
@@ -3667,6 +4350,7 @@ def _resolve_rung_wire_endpoints_and_points(
         frm_ref = rail_hot if f_is_hot else rail_ret
         ax = left_rail_x if f_is_hot else right_rail_x
         ay = rung_y
+        f_pin_actual = ""
 
     if t_comp is not None:
         t_pin_actual, bx, by = _pin_world_xy(t_comp, row.to_pin or "1", catalog)
@@ -3677,15 +4361,70 @@ def _resolve_rung_wire_endpoints_and_points(
         to_ref = rail_hot if t_is_hot else rail_ret
         bx = left_rail_x if t_is_hot else right_rail_x
         by = ay
+        t_pin_actual = ""
+
+    # Secondary fuse right pin routing to left_rail_x (L1): exit right, drop below
+    # transformer, and return left to L1 so it never crosses FU3/T1/FU1.
+    if (f_comp is not None and t_is_hot) or (t_comp is not None and f_is_hot):
+        fuse_comp = f_comp if f_comp is not None else t_comp
+        fuse_pin = f_pin_actual if f_comp is not None else t_pin_actual
+        fuse_px, fuse_py = (ax, ay) if f_comp is not None else (bx, by)
+        assert fuse_comp is not None
+        fuse_lib = str(fuse_comp.library_id or "").lower()
+        xfmr_comps = [
+            c
+            for c in comp_by_tag.values()
+            if "transformer" in str(c.library_id or "").lower()
+        ]
+        is_sec_fuse = "fuse" in fuse_lib and (
+            str((fuse_comp.properties or {}).get("role") or "") == "secondary_fuse"
+            or (bool(xfmr_comps) and float(fuse_comp.x) > min(float(c.x) for c in xfmr_comps))
+        )
+        if is_sec_fuse and _pin_side(fuse_comp, fuse_pin, catalog) == "right":
+            xfmr_bottom = max(
+                (
+                    float(c.y) + _dev_schematic_size(catalog, c.library_id)[1]
+                    for c in xfmr_comps
+                ),
+                default=fuse_py + 40.0,
+            )
+            drop_y = max(fuse_py + 14.0, xfmr_bottom + 6.0)
+            exit_x = fuse_px + 6.0
+            if f_comp is not None:
+                pts = [
+                    Point(x=ax, y=ay),
+                    Point(x=exit_x, y=ay),
+                    Point(x=exit_x, y=drop_y),
+                    Point(x=left_rail_x, y=drop_y),
+                ]
+            else:
+                pts = [
+                    Point(x=left_rail_x, y=drop_y),
+                    Point(x=exit_x, y=drop_y),
+                    Point(x=exit_x, y=by),
+                    Point(x=bx, y=by),
+                ]
+            return frm_ref, to_ref, pts
 
     pts: list[Point] = []
     if f_comp is not None and t_comp is not None and abs(ay - by) > 0.5:
-        # Orthogonal L-bend for parallel seal-in branch or multi-output branch
-        if t_comp.id in parallel_tags and ax < bx:
-            jx = max(left_rail_x + 14.0, bx - 10.0)
-            pts = [Point(x=ax, y=ay), Point(x=jx, y=ay), Point(x=jx, y=by), Point(x=bx, y=by)]
-        elif f_comp.id in parallel_tags and ax < bx:
-            jx = ax + 10.0
+        if f_comp.id in parallel_tags or t_comp.id in parallel_tags:
+            f_side = _pin_side(f_comp, f_pin_actual, catalog)
+            t_side = _pin_side(t_comp, t_pin_actual, catalog)
+            if f_side == "right" and t_side == "right":
+                jx = max(ax, bx) + 8.0
+            elif f_side == "left" and t_side == "left":
+                jx = max(left_rail_x + 6.0, min(ax, bx) - 8.0)
+            elif f_side == "right" and t_side == "left":
+                jx = round(0.5 * (ax + bx), 2) if bx > ax + 1.0 else max(ax, bx) + 8.0
+            elif f_side == "left" and t_side == "right":
+                jx = (
+                    round(0.5 * (ax + bx), 2)
+                    if ax > bx + 1.0
+                    else max(left_rail_x + 6.0, min(ax, bx) - 8.0)
+                )
+            else:
+                jx = round(0.5 * (ax + bx), 2)
             pts = [Point(x=ax, y=ay), Point(x=jx, y=ay), Point(x=jx, y=by), Point(x=bx, y=by)]
         else:
             jx = round(0.5 * (ax + bx), 2)

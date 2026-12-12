@@ -944,20 +944,38 @@ def apply_ocr_transformer_secondary_rails(session: Session) -> int:
             if len(secondary) < 2:
                 continue
             wired = _wired_pin_ids(sheet, comp.id)
-            # OCR near the right-hand (secondary) pins — not the fuse column.
+            # OCR near the right-hand (secondary) pins in scan coordinates.
             pin_objs = [p for p in device.pins if str(p.id) in secondary]
             if not pin_objs:
                 continue
-            from panelcad.render.sheet import pin_world
-
-            xs, ys = [], []
-            for p in pin_objs:
-                px, py = pin_world(comp, p)
-                xs.append(px)
-                ys.append(py)
+            sx, sy = _scan_xy(comp)
+            xs = [sx + float(p.x) for p in pin_objs]
+            ys = [sy + float(p.y) for p in pin_objs]
             cx, cy = sum(xs) / len(xs), sum(ys) / len(ys)
             near = ocr_texts_near_secondary_rails(session, sheet_id=sheet.id, x=cx, y=cy)
             fuse_tag = find_secondary_fuse_tag(session, sheet.id, comp.id)
+            fuse_comp = _find(session, fuse_tag) if fuse_tag else None
+            if fuse_comp is not None:
+                fx, fy = _scan_xy(fuse_comp)
+                for tok in ocr_texts_near_secondary_rails(session, sheet_id=sheet.id, x=fx, y=fy):
+                    if tok not in near:
+                        near.append(tok)
+            fuse_open_rail = False
+            if fuse_comp is not None:
+                fuse_dev = _device(session, fuse_comp.library_id)
+                fuse_rail_pin = (
+                    str(fuse_dev.pins[-1].id)
+                    if fuse_dev is not None and len(fuse_dev.pins) >= 2
+                    else "2"
+                )
+                fuse_wired = _wired_pin_ids(sheet, fuse_tag)
+                x1_ref = f"{comp.id}.{secondary[0]}"
+                x1_wired_to_fuse = any(
+                    x1_ref in {str(w.frm), str(w.to)}
+                    and any(e.startswith(f"{fuse_tag}.") for e in (str(w.frm), str(w.to)))
+                    for w in sheet.wires
+                )
+                fuse_open_rail = x1_wired_to_fuse and fuse_rail_pin not in fuse_wired
             try:
                 if secondary[1] not in wired and "104" in near:
                     landed = land_transformer_secondary_return(
@@ -965,7 +983,7 @@ def apply_ocr_transformer_secondary_rails(session: Session) -> int:
                     )
                     added += len(landed)
                     wired = _wired_pin_ids(sheet, comp.id)
-                if secondary[0] not in wired and fuse_tag and "102" in near:
+                if (secondary[0] not in wired or fuse_open_rail) and fuse_tag and "102" in near:
                     landed = land_transformer_secondary_hot_via_fuse(
                         session, sheet.id, comp.id, fuse_tag, hot=hot, hot_number="102"
                     )
