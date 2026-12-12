@@ -715,7 +715,14 @@ def _ocr_tokens(
         require_tesseract()
     try:
         ink = _text_ink(gray, rgb)
-        tokens = _sparse_tokens(_ocr_canvas(gray, rgb), ppm, height_mm, pytesseract, catalog=catalog)
+        canvas = _ocr_canvas(gray, rgb)
+        tokens = _sparse_tokens(canvas, ppm, height_mm, pytesseract, catalog=catalog)
+        # A full-page strip leaves a 2.2 mm tag near 16 px. Crisp 150 dpi still
+        # reads. A Windows raster of the same sheet turns PB2 into P22, X1-4
+        # into X14, and drops ES1 / PB1. A tight crop of each word is enlarged
+        # by the detail reader, which still has the hyphen and the letter.
+        if pytesseract is None and 0 < ppm < 7.2:
+            tokens = _merge_fine_tag_reads(tokens, canvas, ppm, height_mm, catalog)
         tokens.extend(_ruled_numbers(gray, ink, ppm, tokens, pytesseract, catalog=catalog))
     except TesseractMissing:
         raise
@@ -723,6 +730,228 @@ def _ocr_tokens(
         _reraise_tesseract(exc)
         raise
     return _dedupe_tokens(tokens, width_mm, height_mm)
+
+
+_DIGIT_TO_LETTER = {"0": "O", "1": "I", "2": "B", "5": "S", "6": "G", "8": "B"}
+
+
+def _tag_repairs(token: str) -> set[str]:
+    """Forms one OCR slip away from ``token``.
+
+    A dropped hyphen makes ``X1-4`` into ``X14``. A ``B`` read as ``2`` makes
+    ``PB2`` into ``P22``. These are the same mark, not a new device.
+    """
+
+    found: set[str] = set()
+    match = re.fullmatch(r"([A-Z]+\d)(\d)", token)
+    if match:
+        found.add(f"{match.group(1)}-{match.group(2)}")
+    chars = list(token)
+    for index, char in enumerate(chars):
+        letter = _DIGIT_TO_LETTER.get(char)
+        if letter is None:
+            continue
+        trial = chars.copy()
+        trial[index] = letter
+        found.add("".join(trial))
+    return found
+
+
+def _marks_confusable(left: str, right: str) -> bool:
+    if left == right:
+        return True
+    if left.replace("-", "") == right.replace("-", "") and ("-" in left or "-" in right):
+        return True
+    return right in _tag_repairs(left) or left in _tag_repairs(right)
+
+
+def _clearer_tag(coarse: str, fine: str, catalog: Any) -> str:
+    """Keep the reading that is still the same mark and a real device tag."""
+
+    from panelcad.importer.read import is_device_tag
+
+    if is_device_tag(fine, catalog) and fine.startswith(coarse) and len(fine) > len(coarse):
+        # The page pass stopped at ``X1`` and the crop still has ``X1-4``.
+        return fine
+    if coarse == fine or not _marks_confusable(coarse, fine):
+        return coarse
+    fine_tag = is_device_tag(fine, catalog)
+    coarse_tag = is_device_tag(coarse, catalog)
+    if fine_tag and not coarse_tag:
+        return fine
+    if coarse_tag and not fine_tag:
+        return coarse
+    if not fine_tag and not coarse_tag:
+        return coarse
+    if coarse.replace("-", "") == fine.replace("-", ""):
+        return fine if "-" in fine else coarse
+    # PB2 over P22: the letter was the stroke, the digit was the misread.
+    if sum(char.isalpha() for char in fine) > sum(char.isalpha() for char in coarse):
+        return fine
+    return coarse
+
+
+def _thicken_hairline_crop(crop: np.ndarray) -> np.ndarray:
+    """Give a 1 px bilevel stem a body before the detail reader.
+
+    Grayscale antialiasing already has a gray edge and is left alone. A raster
+    with no antialiasing is only black and white, and a one-pixel stem is read
+    as the wrong letter.
+    """
+
+    if crop.size == 0:
+        return crop
+    dark = float((crop < 80).mean())
+    mid = float(((crop >= 80) & (crop < 200)).mean())
+    ink = dark + mid
+    if ink < 0.01 or mid / ink >= 0.2:
+        return crop
+    mask = (crop < 160).astype(np.uint8)
+    mask = cv2.dilate(mask, np.ones((2, 2), np.uint8))
+    out = np.full_like(crop, 255)
+    out[mask > 0] = 0
+    return out
+
+
+def _attach_trailing_marks(
+    words: list[tuple[int, int, int, int]],
+    ppm: float,
+) -> list[tuple[int, int, int, int]]:
+    """Pull a narrow mark on the same baseline into the word beside it.
+
+    At 150 dpi the hyphen in ``X1-4`` often leaves no ink, so ``X1`` and ``4``
+    are two blobs. The gap is about a hyphen wide, much smaller than the space
+    before the next terminal.
+    """
+
+    if ppm <= 0 or len(words) < 2:
+        return words
+    order = sorted(range(len(words)), key=lambda index: (words[index][1], words[index][0]))
+    used = [False] * len(words)
+    attached: list[tuple[int, int, int, int]] = []
+    limit = 1.8 * ppm
+    for index in order:
+        if used[index]:
+            continue
+        x, y, w, h = words[index]
+        x1 = x + w
+        y1 = y + h
+        used[index] = True
+        changed = True
+        while changed:
+            changed = False
+            for other in order:
+                if used[other]:
+                    continue
+                ox, oy, ow, oh = words[other]
+                if ow > 2.2 * ppm:
+                    continue
+                if min(y1, oy + oh) - max(y, oy) < 0.45 * min(y1 - y, oh):
+                    continue
+                gap = ox - x1
+                if gap < -2 or gap > limit:
+                    continue
+                x, y = min(x, ox), min(y, oy)
+                x1, y1 = max(x1, ox + ow), max(y1, oy + oh)
+                w, h = x1 - x, y1 - y
+                used[other] = True
+                changed = True
+        attached.append((x, y, w, h))
+    return attached
+
+
+def _fine_word_boxes(canvas: np.ndarray, ppm: float, height_mm: float) -> list[tuple[int, int, int, int]]:
+    """Word-sized ink that is not a long rule. Coordinates are pixels."""
+
+    if ppm <= 0 or canvas.size == 0:
+        return []
+    binary = (canvas < 170).astype(np.uint8)
+    rule = max(8, int(round(12 * ppm)))
+    horizontal = cv2.morphologyEx(binary, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (rule, 1)))
+    vertical = cv2.morphologyEx(binary, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (1, rule)))
+    glyphs = cv2.subtract(binary, cv2.bitwise_or(horizontal, vertical))
+    count, _labels, stats, _centroids = cv2.connectedComponentsWithStats(glyphs, 8)
+    letters: list[tuple[int, int, int, int]] = []
+    for index in range(1, count):
+        x, y, w, h, area = (int(value) for value in stats[index])
+        if area < 4:
+            continue
+        if not (0.55 * ppm <= h <= 4.4 * ppm and 0.2 * ppm <= w <= 5.0 * ppm):
+            continue
+        letters.append((x, y, w, h))
+    if not letters:
+        return []
+    words = _attach_trailing_marks(_merge_letters(letters, ppm), ppm)
+    page_h = canvas.shape[0] / ppm
+    kept: list[tuple[int, int, int, int]] = []
+    for x, y, w, h in words:
+        cy = (y + h / 2.0) / ppm
+        if cy < 8.0 or cy > min(height_mm, page_h) - 54.0:
+            continue
+        if w / ppm < 1.2 or w / ppm > 22.0 or h / ppm > 6.0:
+            continue
+        kept.append((x, y, w, h))
+    kept.sort(key=lambda box: box[2] * box[3], reverse=True)
+    return kept[:80]
+
+
+def _merge_fine_tag_reads(
+    tokens: list[dict[str, Any]],
+    canvas: np.ndarray,
+    ppm: float,
+    height_mm: float,
+    catalog: Any,
+) -> list[dict[str, Any]]:
+    """Re-read each short word on its own. A clearer crop replaces a confused one."""
+
+    from panelcad.importer.read import is_device_tag
+    from panelcad.ocr.ppocr import read_crop
+
+    merged = [dict(tok) for tok in tokens]
+    height, width = canvas.shape
+    for x, y, w, h in _fine_word_boxes(canvas, ppm, height_mm):
+        pad = max(2, int(round(0.4 * ppm)))
+        x0, y0 = max(0, x - pad), max(0, y - pad)
+        x1, y1 = min(width, x + w + pad), min(height, y + h + pad)
+        if x1 - x0 < 4 or y1 - y0 < 4:
+            continue
+        crop = _thicken_hairline_crop(canvas[y0:y1, x0:x1])
+        spans = read_crop(crop)
+        if not spans:
+            continue
+        spans = sorted(spans, key=lambda span: span.left)
+        raw = "".join(span.text for span in spans)
+        text = _fix_token(raw, catalog=catalog)
+        if not text:
+            continue
+        confidence = max(span.confidence for span in spans)
+        cx = (x + w / 2.0) / ppm
+        cy = (y + h / 2.0) / ppm
+        overlapped = False
+        for tok in merged:
+            if abs(float(tok["x"]) - cx) > 4.0 or abs(float(tok["y"]) - cy) > 3.0:
+                continue
+            overlapped = True
+            tok["text"] = _clearer_tag(str(tok["text"]), text, catalog)
+            break
+        if overlapped or confidence < 0.7:
+            continue
+        # Single-digit numbers are zone marks or shape fragments; _trace_wires
+        # turns them into "?" review items rather than readable wire numbers.
+        if not (is_device_tag(text, catalog) or (WIRE_RE.match(text) and len(text) >= 2)):
+            continue
+        merged.append(
+            {
+                "text": text,
+                "x": round(cx, 2),
+                "y": round(cy, 2),
+                "w": round(w / ppm, 2),
+                "h": round(h / ppm, 2),
+                "confidence": 0.8 if confidence >= 0.85 else 0.62,
+                "source": "ocr",
+            }
+        )
+    return merged
 
 
 def _ocr_canvas(gray: np.ndarray, rgb: np.ndarray) -> np.ndarray:
@@ -1958,6 +2187,81 @@ def _search_template(
     return best_score, best_xy[0], best_xy[1]
 
 
+def _select_template_peak(
+    window: np.ndarray,
+    x0: int,
+    y0: int,
+    th: int,
+    tw: int,
+    ppm: float,
+    left: float,
+    base_y: float,
+    cover_origin: bool,
+) -> tuple[float, int, int]:
+    """Choose the best peak in a template-match response window.
+
+    A single peak or dilated-ink plateau keeps its plain ``argmax`` so symbols
+    do not drift toward their caption. Only genuine ties — separate peaks
+    outside a half-template suppression box whose float32 FFT correlation
+    differs by at most float32 rounding noise — are broken deterministically
+    by proximity to the anchor.
+    """
+
+    index = int(np.argmax(window))
+    win_h, win_w = window.shape
+    iy0, ix0 = divmod(index, win_w)
+    best = float(window[iy0, ix0])
+    if best <= 0.0 or not math.isfinite(best) or ppm <= 0.0:
+        return best, iy0, ix0
+
+    ulp = float(np.spacing(np.float32(best)))
+    tol = max(4.0 * ulp, abs(best) * 1e-6)
+    threshold = best - tol
+
+    hy = max(th // 2, 1)
+    hx = max(tw // 2, 1)
+    sy0, sy1 = max(0, iy0 - hy), min(win_h, iy0 + hy + 1)
+    sx0, sx1 = max(0, ix0 - hx), min(win_w, ix0 + hx + 1)
+
+    has_other = (
+        (sy0 > 0 and bool(np.any(window[:sy0, :] >= threshold)))
+        or (sy1 < win_h and bool(np.any(window[sy1:, :] >= threshold)))
+        or (sx0 > 0 and bool(np.any(window[sy0:sy1, :sx0] >= threshold)))
+        or (sx1 < win_w and bool(np.any(window[sy0:sy1, sx1:] >= threshold)))
+    )
+    if not has_other:
+        return best, iy0, ix0
+
+    work = np.array(window, dtype=np.float64, copy=True)
+    peaks: list[tuple[int, int, float]] = [(iy0, ix0, best)]
+    work[sy0:sy1, sx0:sx1] = -np.inf
+    while True:
+        next_idx = int(np.argmax(work))
+        iy, ix = divmod(next_idx, win_w)
+        val = float(work[iy, ix])
+        if not math.isfinite(val) or val < threshold:
+            break
+        peaks.append((iy, ix, val))
+        py0, py1 = max(0, iy - hy), min(win_h, iy + hy + 1)
+        px0, px1 = max(0, ix - hx), min(win_w, ix + hx + 1)
+        work[py0:py1, px0:px1] = -np.inf
+
+    if len(peaks) <= 1:
+        return best, iy0, ix0
+
+    half_w = 0.0 if cover_origin else tw / 2.0
+    half_h = 0.0 if cover_origin else th / 2.0
+
+    def _distance_key(peak: tuple[int, int, float]) -> tuple[float, int, int]:
+        iy, ix, _val = peak
+        dx = (x0 + ix + half_w) / ppm - left
+        dy = (y0 + iy + half_h) / ppm - base_y
+        return (dx * dx + dy * dy, iy, ix)
+
+    chosen_iy, chosen_ix, chosen_val = min(peaks, key=_distance_key)
+    return chosen_val, chosen_iy, chosen_ix
+
+
 def _score_template(
     binary: np.ndarray,
     tmpl: np.ndarray | None,
@@ -2003,11 +2307,10 @@ def _score_template(
     if x1 <= x0 or y1 <= y0:
         return 0.0, left, base_y
     window = response[y0:y1, x0:x1]
-    index = int(np.argmax(window))
-    iy, ix = divmod(index, window.shape[1])
+    val, iy, ix = _select_template_peak(window, x0, y0, th, tw, ppm, left, base_y, cover_origin)
     px = x0 + ix
     py = y0 + iy
-    return float(window[iy, ix]) / total, px / ppm, py / ppm
+    return val / total, px / ppm, py / ppm
 
 
 _TEMPLATE_CACHE = FingerprintCache(name="symbol-template")

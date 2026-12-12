@@ -26,6 +26,7 @@ def prepare_scan(
     """
     from .preprocess import (
         PreparedScan,
+        is_default_camera_dpi,
         normalize_camera_dpi,
         normalize_illumination,
         rectify_perspective,
@@ -69,7 +70,17 @@ def prepare_scan(
             fixed = Image.fromarray(cv2.cvtColor(norm_gray, cv2.COLOR_GRAY2RGB))
 
     sharp = fixed.convert("RGB")
-    clean = denoise(fixed, preserve_thin_strokes=large_format)
+    # A 3x3 median erases a 1 px stem. 100 dpi is enlarged before this runs.
+    # 150 dpi is not, and on a soft raster that median removes the hyphen and
+    # the last digit of a small tag (X1-4) and opens a B into a 2 (PB2 -> P22).
+    # Keep the stroke and let speckle removal handle noise. Camera photos stay
+    # on the median path; their 72 dpi tag is not a scan scale.
+    thin_strokes = large_format
+    if dpi_tuple is not None and not is_default_camera_dpi(dpi_tuple, fixed.width, fixed.height):
+        xdpi = float(dpi_tuple[0])
+        if 72.0 <= xdpi < 180.0:
+            thin_strokes = True
+    clean = denoise(fixed, preserve_thin_strokes=thin_strokes)
     eff_dpi, src_dpi, norm_dpi = normalize_camera_dpi(clean.width, clean.height, dpi_tuple)
     if norm_dpi and eff_dpi is not None and dpi_tuple is not None:
         clean.info["dpi"] = eff_dpi
@@ -952,10 +963,50 @@ def degrade_scan(
     return Image.open(buf).convert("RGB")
 
 
+def _probe_cutoff(gray: Image.Image) -> int:
+    """Ink cutoff for a BOX thumbnail, scaled to the page's paper-to-ink range.
+
+    A fixed gray cut (200) keeps thick borders on a gray or faded scan while
+    dropping thinner title-block rules whose BOX average lands just above 200.
+    Scaling the drop below paper to the page's own contrast keeps thin rules
+    visible across crisp, soft-antialiased, faded, and low-contrast prints.
+    """
+
+    hist = gray.histogram()
+    total = sum(hist)
+    if total <= 0:
+        return 200
+
+    def quantile_at(counts: list[int], target: int) -> int:
+        acc = 0
+        for level, count in enumerate(counts):
+            acc += count
+            if acc > target:
+                return level
+        return len(counts) - 1
+
+    paper = quantile_at(hist, int(total * 0.90))
+    ink_limit = max(0, paper - 25)
+    ink_counts = hist[:ink_limit]
+    ink_total = sum(ink_counts)
+    if ink_total < 16:
+        return min(200, max(40, paper - 15))
+    # Cap at 0.2% of page pixels so a shaded panel backplate does not pull
+    # ``dark`` off the actual ink strokes, while still skipping toner speckles.
+    target = min(int(ink_total * 0.10), int(total * 0.002))
+    dark = quantile_at(ink_counts, target)
+    span = paper - dark
+    if span < 20:
+        return min(200, max(40, paper - 15))
+    adaptive = int(round(paper - 0.22 * span))
+    return max(40, min(paper - 12, adaptive))
+
+
 def _binary_probe(image: Image.Image, width: int) -> Image.Image:
     gray = image.convert("L")
+    cutoff = _probe_cutoff(gray)
     gray.thumbnail((width, width), Image.Resampling.BOX)
-    return gray.point(lambda value: 0 if value < 200 else 255)
+    return gray.point(lambda value, cut=cutoff: 0 if value < cut else 255)
 
 
 def _bottom_ink(image: Image.Image) -> float:
