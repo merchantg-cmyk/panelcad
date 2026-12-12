@@ -640,3 +640,156 @@ def test_net_rail_rendering_emits_headers_in_svg():
     svg = sheet_to_svg(control, session.catalog, project=session.project, sheet_index=1)
     assert ">24V<" in svg and ">0V<" in svg
     assert "#c0392b" in svg and "#2c3e50" in svg
+
+
+def _wire_net_groups(sheet) -> dict[str, str]:
+    """Union-find electrical net IDs for wires sharing an endpoint, wire.net, or wire.number."""
+
+    from panelcad.core.sheet_quality import _Nodes
+
+    nodes = _Nodes()
+    by_token: dict[str, str] = {}
+    for wire in sheet.wires:
+        wkey = f"w:{wire.id}"
+        nodes.join(wkey, f"p:{str(wire.frm).strip()}")
+        nodes.join(wkey, f"p:{str(wire.to).strip()}")
+        for raw in (wire.net, wire.number):
+            tok = str(raw or "").strip().upper()
+            if not tok:
+                continue
+            if tok in by_token:
+                nodes.join(wkey, by_token[tok])
+            else:
+                by_token[tok] = wkey
+    return {wire.id: nodes.find(f"w:{wire.id}") for wire in sheet.wires}
+
+
+def _sheet_pin_coords(sheet, catalog) -> list[tuple[str, str, float, float]]:
+    from panelcad.core.layout import is_generated_io_sheet, is_io_sheet
+    from panelcad.render.io_ladder import io_pin_layout, is_io_module
+    from panelcad.render.sheet import pin_world
+
+    hand_io = is_io_sheet(sheet) and not is_generated_io_sheet(sheet)
+    pins: list[tuple[str, str, float, float]] = []
+    for comp in sheet.components:
+        try:
+            dev = catalog.get(comp.library_id)
+        except KeyError:
+            continue
+        hidden = {str(pid) for pid in (comp.properties.get("hidden_pins") or [])}
+        if hand_io and is_io_module(dev):
+            laid = io_pin_layout(dev)
+            scale = comp.visual_scale()
+            for pid, (lx, ly) in laid.items():
+                if pid in hidden:
+                    continue
+                pins.append((comp.id, pid, comp.x + lx * scale, comp.y + ly * scale))
+        else:
+            for pin in dev.pins:
+                if pin.id in hidden:
+                    continue
+                px, py = pin_world(comp, pin)
+                pins.append((comp.id, pin.id, px, py))
+    return pins
+
+
+def _point_to_seg_dist(
+    px: float, py: float, x1: float, y1: float, x2: float, y2: float
+) -> float:
+    from math import hypot
+
+    dx, dy = x2 - x1, y2 - y1
+    len2 = dx * dx + dy * dy
+    if len2 < 1e-9:
+        return hypot(px - x1, py - y1)
+    t = max(0.0, min(1.0, ((px - x1) * dx + (py - y1) * dy) / len2))
+    return hypot(px - (x1 + t * dx), py - (y1 + t * dy))
+
+
+def test_shipped_examples_have_no_false_junctions_or_foreign_pin_touches():
+    """Different-net wires never share a drawn junction dot or touch a foreign pin/endpoint."""
+
+    from pathlib import Path
+
+    from panelcad.core.electrical import SCHEMATIC_KINDS
+    from panelcad.core.route import _clean_ortho_points
+    from panelcad.render.junctions import _point_on, junction_points
+    from panelcad.render.wiring import clear_route_cache, route_sheet_wires
+
+    examples_dir = Path(__file__).resolve().parents[1] / "examples"
+    example_files = sorted(examples_dir.rglob("*.pcad.yaml"))
+    assert example_files
+
+    violations: list[str] = []
+    for path in example_files:
+        session = Session.open(path)
+        for sheet in session.project.sheets:
+            if sheet.kind not in SCHEMATIC_KINDS or not sheet.wires:
+                continue
+            clear_route_cache()
+            routes = route_sheet_wires(sheet, session.catalog, project=session.project)
+            net_of = _wire_net_groups(sheet)
+            pins = _sheet_pin_coords(sheet, session.catalog)
+            pin_pts = [(px, py, cid) for cid, _pid, px, py in pins]
+            cleaned = {wid: _clean_ortho_points(pts) for wid, pts in routes.items() if len(pts) >= 2}
+
+            # 1. No drawn junction dot may sit on wires from >= 2 different electrical nets.
+            for jx, jy in junction_points(routes, pin_pts):
+                hit_nets: dict[str, list[str]] = {}
+                for wid, pts in cleaned.items():
+                    for a, b in zip(pts, pts[1:]):
+                        if _point_on(jx, jy, a.x, a.y, b.x, b.y):
+                            hit_nets.setdefault(net_of[wid], []).append(wid)
+                            break
+                if len(hit_nets) >= 2:
+                    tag = f"{path.name}:{sheet.id}"
+                    violations.append(
+                        f"{tag}: false junction dot at ({jx:.2f}, {jy:.2f}) joining {hit_nets}"
+                    )
+
+            # 2. No wire vertex/endpoint may touch a different-net wire segment,
+            #    and no wire may pass within 1.0 mm of a foreign wire endpoint.
+            wids = sorted(cleaned)
+            for i, wa in enumerate(wids):
+                pts_a = cleaned[wa]
+                for wb in wids[i + 1 :]:
+                    if net_of[wa] == net_of[wb]:
+                        continue
+                    pts_b = cleaned[wb]
+                    for src_id, src_pts, dst_id, dst_pts in (
+                        (wa, pts_a, wb, pts_b),
+                        (wb, pts_b, wa, pts_a),
+                    ):
+                        for vidx, pt in enumerate(src_pts):
+                            is_end = vidx == 0 or vidx == len(src_pts) - 1
+                            limit = 1.0 if is_end else 0.45
+                            for a, b in zip(dst_pts, dst_pts[1:]):
+                                if _point_to_seg_dist(pt.x, pt.y, a.x, a.y, b.x, b.y) <= limit:
+                                    kind = "endpoint" if is_end else "vertex"
+                                    tag = f"{path.name}:{sheet.id}"
+                                    violations.append(
+                                        f"{tag}: {src_id} {kind} ({pt.x:.2f}, {pt.y:.2f}) "
+                                        f"touches foreign wire {dst_id}"
+                                    )
+                                    break
+
+            # 3. No wire may pass within 1.0 mm of a foreign component pin.
+            net_pins: dict[str, set[str]] = {}
+            for wire in sheet.wires:
+                nid = net_of[wire.id]
+                net_pins.setdefault(nid, set()).update((str(wire.frm), str(wire.to)))
+            for wid, pts in cleaned.items():
+                own = net_pins.get(net_of[wid], set())
+                for cid, pid, px, py in pins:
+                    ref = f"{cid}.{pid}"
+                    if ref in own:
+                        continue
+                    for a, b in zip(pts, pts[1:]):
+                        if _point_to_seg_dist(px, py, a.x, a.y, b.x, b.y) <= 1.0:
+                            tag = f"{path.name}:{sheet.id}"
+                            violations.append(
+                                f"{tag}: {wid} passes through foreign pin {ref} ({px:.2f}, {py:.2f})"
+                            )
+                            break
+
+    assert violations == [], "\n".join(violations)

@@ -287,7 +287,7 @@ def draw_sheet_body(
             painter.set_fill(trunk.color)
             painter.text(trunk.x, trunk.y_top - 3.0, trunk.net_label, RAIL_LABEL_SIZE, align="middle")
             painter.set_fill(None)
-    from panelcad.render.junctions import junction_points
+    from panelcad.render.junctions import junction_points, sheet_wire_nets
 
     pin_pts: list[tuple[float, float, str]] = []
     for comp in sheet.components:
@@ -304,7 +304,7 @@ def draw_sheet_body(
     painter.set_layer("WIRES")
     painter.set_stroke("#111111", 0.2)
     painter.set_fill("#111111")
-    dots = list(junction_points(routes, pin_pts))
+    dots = list(junction_points(routes, pin_pts, wire_nets=sheet_wire_nets(sheet)))
     for jx, jy in dots:
         painter.circle(jx, jy, 0.8)
     from panelcad.core.ladder import rail_landing_points

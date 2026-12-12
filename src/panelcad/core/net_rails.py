@@ -946,7 +946,7 @@ def plan_net_rails(
                 if ok is not None:
                     routes[info.wire.id] = ok
                     continue
-        elif (top_band_psu or (ret_src_stub_x is not None and ly < rsy)) and y_ret_top < ly - 2.0:
+        if (top_band_psu or (ret_src_stub_x is not None and ly < rsy)) and y_ret_top < ly - 2.0:
             # Tap straight UP right beside A1 into the top 0V trunk!
             drop_x = _choose_clear_vertical(
                 [_snap_down(lx - 5.0), _snap_down(lx - 7.5), _snap_down(lx - 2.5)],
