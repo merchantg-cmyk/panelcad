@@ -39,6 +39,7 @@ Both run `ruff check` before pytest.
 | Rule | What it stops | Enforced by |
 | --- | --- | --- |
 | Ruff `F401`, `E402`, `F811`, `RUF100` | An unused import, an import below the top of a file that is not already marked, a name defined twice while the first is unused, and a `# noqa` for a rule this gate does not run | `./scripts/check` and CI |
+| Ruff `BLE001` | A new `except Exception` or `except BaseException` that neither re-raises nor logs the traceback. Catch the specific exception. Modules that already catch blindly are named in `per-file-ignores` until they are narrowed. | `./scripts/check` and CI |
 | Ruff `F841` on `src/panelcad/settings.py` only | An assignment in the settings cache that never escapes the function. That is a missed `global`, and the cache clear is thrown away | `./scripts/check` and CI |
 
 `examples/dol_starter.pcad.yaml` is the generic project to open. Customer
