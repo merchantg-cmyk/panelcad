@@ -4008,6 +4008,216 @@ def test_binary_probe_keeps_title_block_on_soft_and_faded_rasters() -> None:
         assert _ink_rotate(upside)[1] == 2, name
 
 
+def test_fine_tag_reads_skip_subword_corners_and_single_digit_wires(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fine crop reads drop sub-word corner fragments and single-digit wire noise."""
+
+    import numpy as np
+
+    from panelcad.importer.raster import _fine_word_boxes, _merge_fine_tag_reads
+    from panelcad.library.catalog import default_catalog
+    from panelcad.ocr import ppocr
+    from panelcad.ocr.types import OcrSpan
+
+    ppm = 5.9
+    height_mm = 200.0
+    canvas = np.full((1200, 1200), 255, dtype=np.uint8)
+    # Narrow sub-word corner fragment (~0.68 mm wide, 2.03 mm tall): must be skipped.
+    canvas[340:352, 200:204] = 0
+    # Word-sized cluster of three glyph strokes (~3.73 mm wide, 2.03 mm tall): kept.
+    for x0 in (400, 408, 416):
+        canvas[580:592, x0 : x0 + 6] = 0
+
+    boxes = _fine_word_boxes(canvas, ppm, height_mm)
+    assert len(boxes) == 1
+    assert boxes[0][2] / ppm >= 1.2
+
+    # Three word-sized clusters with distinct pixel widths so each maps deterministically
+    # to a synthetic OCR reading: a single-digit noise read ("7"), a valid multi-digit
+    # wire ("103"), and a valid device tag ("PB2").
+    read_canvas = np.full((1200, 1200), 255, dtype=np.uint8)
+    # Narrowest word (~2.03 mm wide): read as single-digit "7" (must be dropped).
+    for x0 in (180, 187):
+        read_canvas[360:372, x0 : x0 + 5] = 0
+    # Medium word (~3.73 mm wide): read as wire "103" (must be kept).
+    for x0 in (420, 428, 436):
+        read_canvas[360:372, x0 : x0 + 6] = 0
+    # Widest word (~5.42 mm wide): read as device tag "PB2" (must be kept).
+    for x0 in (680, 688, 696, 704):
+        read_canvas[360:372, x0 : x0 + 6] = 0
+
+    def fake_read_crop(crop: np.ndarray) -> list[OcrSpan]:
+        width = int(crop.shape[1])
+        if width < 22:
+            label = "7"
+        elif width < 32:
+            label = "103"
+        else:
+            label = "PB2"
+        return [OcrSpan(text=label, left=0, top=0, width=width, height=int(crop.shape[0]), confidence=0.92)]
+
+    monkeypatch.setattr(ppocr, "read_crop", fake_read_crop)
+    merged = _merge_fine_tag_reads([], read_canvas, ppm, height_mm, default_catalog())
+    texts = {str(tok["text"]) for tok in merged}
+    assert "7" not in texts
+    assert {"103", "PB2"} <= texts
+
+
+def test_template_peak_tie_break_keeps_single_peak_and_resolves_separate_ties() -> None:
+    """Single-peak plateaus keep plain argmax; genuine separated ties pick deterministically."""
+
+    import numpy as np
+
+    from panelcad.importer.raster import _score_template, _select_template_peak
+
+    # 1. Single broad peak/plateau must keep plain argmax even when another pixel on
+    #    the same plateau is closer to the anchor (no drift toward the caption).
+    plateau = np.zeros((80, 80), dtype=np.float32)
+    plateau[19:26, 29:36] = 261.0
+    plateau[20:25, 30:35] = 262.0
+    val, iy, ix = _select_template_peak(
+        plateau, x0=0, y0=0, th=20, tw=30, ppm=5.0, left=10.0, base_y=7.0, cover_origin=False
+    )
+    assert (iy, ix) == (20, 30)
+    assert val == pytest.approx(262.0)
+
+    val_orig, iy_orig, ix_orig = _select_template_peak(
+        plateau, x0=0, y0=0, th=20, tw=30, ppm=5.0, left=6.8, base_y=4.8, cover_origin=True
+    )
+    assert (iy_orig, ix_orig) == (20, 30)
+    assert val_orig == pytest.approx(262.0)
+
+    # 2. Genuine separate ties (separated by > half template, differing by 1 ULP of
+    #    float32) must pick the symbol closest to the anchor regardless of ULP polarity.
+    #    Peak A at (10, 10) -> body y=[5, 15] mm, center y=10 mm.
+    #    Peak B at (50, 10) -> body y=[25, 35] mm, center y=30 mm.
+    #    Caption at y=18 mm is below Peak A (center dist 8 mm < 12 mm), even though
+    #    Peak B's top-left origin (25 mm) is numerically closer than Peak A's (5 mm).
+    one_ulp_below = np.nextafter(np.float32(262.0), np.float32(0.0))
+    for val_a, val_b in (
+        (one_ulp_below, np.float32(262.0)),
+        (np.float32(262.0), one_ulp_below),
+    ):
+        tied = np.zeros((80, 60), dtype=np.float32)
+        tied[10, 10] = val_a
+        tied[50, 10] = val_b
+        _score, cy, cx = _select_template_peak(
+            tied, x0=0, y0=0, th=20, tw=30, ppm=2.0, left=12.5, base_y=18.0, cover_origin=False
+        )
+        assert (cy, cx) == (10, 10)
+
+    # With cover_origin=True, anchor is the expected top-left origin (5.0, 5.0) mm.
+    tied_origin = np.zeros((80, 60), dtype=np.float32)
+    tied_origin[10, 10] = one_ulp_below
+    tied_origin[50, 10] = np.float32(262.0)
+    _score, cy, cx = _select_template_peak(
+        tied_origin, x0=0, y0=0, th=20, tw=30, ppm=2.0, left=5.0, base_y=5.0, cover_origin=True
+    )
+    assert (cy, cx) == (10, 10)
+
+    # 3. A genuine score gap (1 pixel = ~0.38%, far above float32 ULP tolerance) is NOT
+    #    treated as a tie: the higher-scoring peak must win even if farther away.
+    not_tied = np.zeros((80, 60), dtype=np.float32)
+    not_tied[10, 10] = np.float32(261.0)
+    not_tied[50, 10] = np.float32(262.0)
+    score, cy, cx = _select_template_peak(
+        not_tied, x0=0, y0=0, th=20, tw=30, ppm=2.0, left=12.5, base_y=18.0, cover_origin=False
+    )
+    assert (cy, cx) == (50, 10)
+    assert score == pytest.approx(262.0)
+
+    # 4. End-to-end _score_template with two identical symbols: caption near the lower
+    #    symbol resolves to the lower symbol instead of row-major-first upper symbol.
+    tmpl = np.zeros((16, 16), dtype=np.uint8)
+    tmpl[0, :] = 1
+    tmpl[-1, :] = 1
+    tmpl[:, 0] = 1
+    tmpl[:, -1] = 1
+    page = np.zeros((120, 80), dtype=np.uint8)
+    page[20:36, 20:36] = tmpl
+    page[70:86, 20:36] = tmpl
+    score_low, ox_low, oy_low = _score_template(
+        page, tmpl, ppm=2.0, left=14.0, base_y=45.0, x_span=(-12.0, 12.0), y_span=(-40.0, 10.0), cover_origin=False
+    )
+    assert score_low == pytest.approx(1.0, abs=1e-5)
+    assert abs(ox_low - 10.0) < 0.6
+    assert abs(oy_low - 35.0) < 0.6
+
+
+def test_schematic_skew_keeps_exact_connection_precision(tmp_path: Path, electrical_ocr: None) -> None:
+    """Skewed 200 dpi elementary scan keeps 1.0 connection precision without false wires."""
+
+    from PySide6.QtWidgets import QApplication
+
+    from panelcad.api.session import Session
+
+    QApplication.instance() or QApplication([])
+    project = Path(__file__).resolve().parents[1] / "examples" / "scan_ladder_demo.pcad.yaml"
+    session = Session.open(project)
+    sheet = session.project.sheet("elementary")
+    truth_tags = {
+        comp.id
+        for comp in sheet.components
+        if "offpage" not in str(comp.library_id or "")
+    }
+    truth_numbers: set[str] = set()
+    truth_edges: set[str] = set()
+    for wire in sheet.wires:
+        number = str(wire.number or "").strip()
+        if number:
+            truth_numbers.add(number)
+        pair = _pin_pair(str(wire.frm), str(wire.to))
+        if pair:
+            truth_edges.add(pair)
+
+    pdf = tmp_path / "elementary.pdf"
+    session.export_pdf(pdf, sheet_id="elementary")
+    pages = rasterize_pdf(pdf, tmp_path / "r200", dpi=200)
+    assert len(pages) == 1
+    base = Image.open(pages[0]).convert("RGB")
+    skewed = base.rotate(1.6, resample=Image.Resampling.BICUBIC, expand=True, fillcolor=(232, 232, 228))
+    scan = tmp_path / "skew.png"
+    skewed.save(scan, format="PNG", dpi=(200, 200))
+
+    job = ImportJob.start([scan], tmp_path / "skew_ws", backend="raster")
+    built = job.build(layout_mode="ladder", target_standard="NEMA/ANSI")
+    page = job._page("page_001")
+    assert int(page.get("rotation") or 0) == 0
+
+    built_tags: set[str] = set()
+    built_numbers: set[str] = set()
+    built_edges: set[str] = set()
+    for item in built.project.sheets:
+        for comp in item.components:
+            if "offpage" in str(comp.library_id or ""):
+                continue
+            if comp.id == "?" or str(comp.id).startswith("?"):
+                continue
+            built_tags.add(comp.id)
+        for wire in item.wires:
+            number = str(wire.number or "").strip()
+            if number and number != "?" and not number.startswith("?"):
+                built_numbers.add(number)
+            if item.kind in {"panel_layout", "door_layout", "terminal"}:
+                continue
+            pair = _pin_pair(str(wire.frm), str(wire.to))
+            if pair:
+                built_edges.add(pair)
+        for comp in item.components:
+            props = comp.properties or {}
+            for key in ("wire_top", "wire_bottom"):
+                value = str(props.get(key) or "").strip()
+                if value.isdigit():
+                    built_numbers.add(value)
+
+    assert len(truth_tags & built_tags) == len(truth_tags)
+    assert len(truth_numbers & built_numbers) >= 10
+    assert len(truth_edges & built_edges) >= 11
+    assert built_edges
+    extra_edges = sorted(built_edges - truth_edges)
+    assert not extra_edges, f"false connections on skew: {extra_edges}"
+    assert len(truth_edges & built_edges) / len(built_edges) == 1.0
+
+
 def test_phone_photo_stays_landscape() -> None:
     """The phone scan is already upright. A 90° letter score must not stand it up."""
 
