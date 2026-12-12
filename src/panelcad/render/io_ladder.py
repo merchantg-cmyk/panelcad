@@ -325,7 +325,7 @@ def draw_io_sheet(
     marks = dict(resolved.marks) if resolved is not None else place_wire_marks(sheet, catalog, routes, ladder=False)
     specs = bundle_spec_plan(sheet, routes, ladder=False)
     from panelcad.render.crossings import hop_routes
-    from panelcad.render.junctions import junction_points
+    from panelcad.render.junctions import junction_points, sheet_wire_nets
     from panelcad.render.overlap import ink_polylines
 
     hopped = hop_routes(routes)
@@ -367,7 +367,7 @@ def draw_io_sheet(
             pin_pts.append((px, py, c.id))
     painter.set_stroke("#111111", 0.2)
     painter.set_fill("#111111")
-    dots = list(junction_points(routes, pin_pts))
+    dots = list(junction_points(routes, pin_pts, wire_nets=sheet_wire_nets(sheet)))
     for jx, jy in dots:
         painter.circle(jx, jy, 0.8)
     for trunk in (net_rail_plan.supply, net_rail_plan.ret):

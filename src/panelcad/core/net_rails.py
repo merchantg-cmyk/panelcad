@@ -604,6 +604,7 @@ def plan_net_rails(
     # ------------------------------------------------------------------
     routes: dict[str, list[Point]] = {}
     sup_landings: list[tuple[float, float]] = []
+    sup_drop_xs: list[float] = []
     sup_trunk: NetRailTrunk | None = None
     hot_x: float | None = None
     y_hot_top: float | None = None
@@ -683,6 +684,75 @@ def plan_net_rails(
                 for info, src_is_from, t_cid, _t_pid, tx, ty, t_side in sup_entries:
                     if t_side != "left" or tx <= hot_x + 2.0:
                         continue
+                    # Check if a straight horizontal run at ty would skim through the device-tag
+                    # band (within 9 mm above the top edge) of any intermediate symbol.
+                    inter_tops = [
+                        obox[1]
+                        for ocid, obox in comp_boxes.items()
+                        if ocid not in (t_cid, sup_src_cid)
+                        and obox[2] > hot_x + 1.0
+                        and obox[0] < tx - 1.0
+                        and 0.0 <= obox[1] - ty < 9.0
+                    ]
+                    if inter_tops:
+                        min_top = min(inter_tops)
+                        y_hi_cands = [
+                            _snap_down(min_top - d)
+                            for d in (22.5, 20.0, 17.5, 15.0, 12.5)
+                        ]
+                        y_lo_limit = max(y_min_page, y_ret_top + 10.0) if y_ret_top < ty - 20.0 else y_min_page
+                        y_hi = _choose_clear_horizontal(
+                            y_hi_cands,
+                            hot_x,
+                            tx - 2.0,
+                            obstacles,
+                            y_lo_limit,
+                            min_top - 10.0,
+                        )
+                        drop_x = (
+                            _choose_clear_vertical(
+                                [_snap_down(tx - d) for d in (5.0, 7.5, 10.0)],
+                                y_hi,
+                                ty,
+                                obstacles,
+                                hot_x + 5.0,
+                                tx - 2.0,
+                            )
+                            if y_hi is not None
+                            else None
+                        )
+                        if (
+                            y_hi is not None
+                            and drop_x is not None
+                            and _seg_clear(hot_x, y_hi, drop_x, y_hi, obstacles)
+                            and _seg_clear(drop_x, y_hi, drop_x, ty, obstacles)
+                            and _seg_clear(drop_x, ty, tx - 1.0, ty, obstacles)
+                        ):
+                            pts_src_to_t = [
+                                Point(x=ssx, y=ssy),
+                                Point(x=hot_x, y=ssy),
+                                Point(x=hot_x, y=y_hi),
+                                Point(x=drop_x, y=y_hi),
+                                Point(x=drop_x, y=ty),
+                                Point(x=tx, y=ty),
+                            ]
+                            pts = pts_src_to_t if src_is_from else list(reversed(pts_src_to_t))
+                            ok = _path_ok(
+                                pts,
+                                info.ax,
+                                info.ay,
+                                info.a_side,
+                                info.bx,
+                                info.by,
+                                info.b_side,
+                                obstacles,
+                                bounds,
+                            )
+                            if ok is not None:
+                                routes[info.wire.id] = ok
+                                sup_landings.append((hot_x, y_hi))
+                                sup_drop_xs.append(drop_x)
+                                continue
                     if not _seg_clear(hot_x, ty, tx - 1.0, ty, obstacles):
                         continue
                     pts_src_to_t = [
@@ -749,7 +819,23 @@ def plan_net_rails(
         if e not in right_facing_loads and e not in left_facing_loads and e not in anchor_commons
     ]
 
-    # 3a) Right-facing loads: go straight right (or step down below blocker then straight right) to ret_x.
+    # Precompute non-return horizontal wire spans so upward risers never cross signal rungs.
+    non_ret_h_spans: list[tuple[float, float, float]] = []
+    for wi in infos:
+        if wi.net_key == ret_key:
+            continue
+        if abs(wi.ay - wi.by) <= 2.0:
+            non_ret_h_spans.append((min(wi.ax, wi.bx), max(wi.ax, wi.bx), (wi.ay + wi.by) * 0.5))
+
+    def _riser_clear_of_signals(rx: float, y_top: float, y_bot: float) -> bool:
+        lo, hi = (y_top, y_bot) if y_top <= y_bot else (y_bot, y_top)
+        for sx0, sx1, sy in non_ret_h_spans:
+            if sx0 - 1.0 <= rx <= sx1 + 1.0 and lo < sy < hi:
+                return False
+        return True
+
+    # 3a) Right-facing loads: go straight right, rise cleanly into top 0V trunk when
+    # blocked right and clear above, or step down below blocker then straight right to ret_x.
     for info, src_is_from, cid, _pid, lx, ly, l_side in right_facing_loads:
         if lx < ret_x - 2.0 and _seg_clear(lx + 1.0, ly, ret_x, ly, obstacles) and _seg_clear(
             ret_x, min(ly, y_ret_top), ret_x, max(ly, y_ret_top), obstacles
@@ -765,6 +851,38 @@ def plan_net_rails(
                 ret_landings.append((ret_x, ly))
                 horiz_ret_buses.append((lx, ly))
                 continue
+        # If blocked right but clear straight up into the top 0V trunk (and above any signal
+        # wires on the same component), rise straight into the top trunk with zero crossings.
+        if y_ret_top < ly - 2.0 and lx < ret_x - 2.0:
+            up_x = _choose_clear_vertical(
+                [_snap_grid(lx + d) for d in (5.0, 7.5, 2.5, 10.0)],
+                y_ret_top,
+                ly,
+                obstacles,
+                lx + 2.0,
+                ret_x - 2.5,
+            )
+            if (
+                up_x is not None
+                and _seg_clear(lx + 1.0, ly, up_x, ly, obstacles)
+                and _seg_clear(
+                    rsx + 1.0 if (rs_side != "top" and ret_src_stub_x is None) else (rsx if rs_side == "top" else ret_src_stub_x),
+                    y_ret_top,
+                    up_x,
+                    y_ret_top,
+                    obstacles,
+                )
+                and _riser_clear_of_signals(up_x, y_ret_top, ly)
+            ):
+                pts_l2s = [
+                    Point(x=lx, y=ly),
+                    Point(x=up_x, y=ly),
+                    *_source_tail_from_top_bus(up_x),
+                ]
+                ok = _finish_return_wire(info, src_is_from, pts_l2s)
+                if ok is not None:
+                    routes[info.wire.id] = ok
+                    continue
         # If an obstacle sits right of (lx, ly), step right and drop below blocker to reach ret_x.
         stub_x = _choose_clear_vertical(
             [_snap_grid(lx + d) for d in (5.0, 7.5, 10.0)],
@@ -803,13 +921,62 @@ def plan_net_rails(
                     horiz_ret_buses.append((stub_x, y_below))
                     vert_ret_trunks.append((stub_x, ly, y_below))
 
-    # 3b) Left-facing loads on the right of the anchor (e.g. K2.A2, mirrored U1.DCM):
-    # Step left, drop DOWN (never UP across the signal input above!), and T-junction right to ret_x.
+    # 3b) Left-facing loads:
+    # - On top-band PSU sheets, a left-facing 0V pin sitting strictly below the left 24V rail
+    #   (e.g. an HMI stacked under the PLC whose L+ is the bottommost 24V tap) drops straight
+    #   down from G1.minus left of the 24V rail with zero crossings and no bottom wrap.
+    # - Otherwise (right of anchor, e.g. K2.A2, mirrored U1.DCM): step left, drop DOWN, and
+    #   T-junction right onto ret_x.
+    sup_max_y = max((y for _x, y in sup_landings), default=-1e9)
+    stacked_sup_by_cid: dict[str, list[float]] = {}
+    for _swi, _ssf, s_cid, _s_pid, _sx, s_y, s_side in sup_entries:
+        if s_side == "left":
+            stacked_sup_by_cid.setdefault(s_cid, []).append(s_y)
     for info, src_is_from, cid, _pid, lx, ly, l_side in left_facing_loads:
+        has_own_sup_above = any(sy < ly - 1.0 for sy in stacked_sup_by_cid.get(cid, ()))
+        if (
+            top_band_psu
+            and hot_x is not None
+            and rs_side == "right"
+            and sup_landings
+            and has_own_sup_above
+            and ly > sup_max_y + 2.0
+            and lx > hot_x + 2.0
+        ):
+            left_drop_x = _choose_clear_vertical(
+                [_snap_grid(rsx + d) for d in (5.0, 7.5, 10.0)],
+                rsy,
+                ly,
+                obstacles,
+                rsx + 2.0,
+                hot_x - 2.5,
+            )
+            if (
+                left_drop_x is not None
+                and _seg_clear(rsx + 1.0, rsy, left_drop_x, rsy, obstacles)
+                and _seg_clear(left_drop_x, ly, lx - 1.0, ly, obstacles)
+            ):
+                pts_l2s = [
+                    Point(x=lx, y=ly),
+                    Point(x=left_drop_x, y=ly),
+                    Point(x=left_drop_x, y=rsy),
+                    Point(x=rsx, y=rsy),
+                ]
+                ok = _finish_return_wire(info, src_is_from, pts_l2s)
+                if ok is not None:
+                    routes[info.wire.id] = ok
+                    continue
         own_box = comp_boxes.get(cid)
         own_bot = own_box[3] if own_box is not None else ly + 15.0
         # Pick a clean vertical drop track 5–7.5 mm left of the pin (clear of own body & neighbors).
-        drop_cands = [_snap_down(lx - 7.5), _snap_down(lx - 5.0), _snap_down(lx - 10.0)]
+        # If a same-net vertical return trunk already drops cleanly right beside this pin, tap it
+        # directly instead of crossing past it to open a duplicate parallel drop.
+        existing_trunks = [
+            tx
+            for tx, ty0, ty1 in sorted(vert_ret_trunks, key=lambda t: abs(lx - t[0]))
+            if lx - 10.5 <= tx <= lx - 2.5 and ty0 <= ly <= ty1
+        ]
+        drop_cands = existing_trunks + [_snap_down(lx - 7.5), _snap_down(lx - 5.0), _snap_down(lx - 10.0)]
         routed_this = False
 
         for drop_x in drop_cands:
@@ -946,10 +1113,18 @@ def plan_net_rails(
                 if ok is not None:
                     routes[info.wire.id] = ok
                     continue
-        elif (top_band_psu or (ret_src_stub_x is not None and ly < rsy)) and y_ret_top < ly - 2.0:
-            # Tap straight UP right beside A1 into the top 0V trunk!
+        if (top_band_psu or (ret_src_stub_x is not None and ly < rsy)) and y_ret_top < ly - 2.0:
+            # Tap straight UP right beside A1 into the top 0V trunk, staying clear of any
+            # supply vertical drop lane beside the same face.
+            raw_cands = [_snap_down(lx - d) for d in (5.0, 7.5, 10.0, 12.5, 2.5)]
+            far_cands = [
+                cx for cx in raw_cands if all(abs(cx - sx) >= 4.5 for sx in sup_drop_xs)
+            ]
+            mid_cands = [
+                cx for cx in raw_cands if all(abs(cx - sx) >= 2.4 for sx in sup_drop_xs)
+            ]
             drop_x = _choose_clear_vertical(
-                [_snap_down(lx - 5.0), _snap_down(lx - 7.5), _snap_down(lx - 2.5)],
+                [*far_cands, *mid_cands, *raw_cands],
                 y_ret_top,
                 ly,
                 obstacles,

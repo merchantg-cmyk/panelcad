@@ -16,11 +16,8 @@ from panelcad.importer.strip_scan import find_block_row, read_terminal_strip
 
 _EXPECTED_STRIP_WIRES: dict[str, tuple[str, str]] = {
     "X1-1": ("201", "301"),
-    "X1-2": ("202", "302"),
-    "X1-3": ("202", "303"),
-    "X1-4": ("202", "304"),
 }
-_TRUTH_WIRE_NUMBERS: set[str] = {"201", "202", "301", "302", "303", "304"}
+_TRUTH_WIRE_NUMBERS: set[str] = {"201", "301"}
 _LADDER_TERMINAL_DIR = Path(__file__).resolve().parent / "fixtures" / "scan_ladder" / "terminal"
 
 
@@ -96,9 +93,9 @@ def test_strip_wire_numbers_attach_to_right_terminals_across_degradations():
     full_tag_ocr = page_engine_ready() or tesseract_required()
     expected_by_index = [
         ("X1-1", "201", "301", False),
-        ("X1-2", "202", "302", False),
-        ("X1-3", "202", "303", False),
-        ("X1-4", "202", "304", True),
+        ("X1-2", "?", "?", False),
+        ("X1-3", "?", "?", False),
+        ("X1-4", "?", "?", True),
     ]
     base_200, width_mm, height_mm = _render_demo_strip(dpi=200)
     base_300, _, _ = _render_demo_strip(dpi=300)
@@ -145,17 +142,11 @@ def test_blank_terminal_wire_slots_stay_unreadable_despite_title_screws_and_rail
     blocks = find_block_row(gray, rgb, ppm)
     assert len(blocks) == 4
 
-    # Wipe X1-2's top wire number only (leaving the title above and top screw inside).
-    b2 = blocks[1]
-    y_top0 = max(0, int(b2["y"] - 4.8 * ppm))
-    y_top1 = max(0, int(b2["y"] - 0.5 * ppm))
-    rgb[y_top0:y_top1, int(b2["x"] + 2) : int(b2["x"] + b2["w"] - 2)] = 255
-
-    # Wipe X1-3's bottom wire number only (leaving the bottom screw inside and DIN rail below).
-    b3 = blocks[2]
-    y_bot0 = min(rgb.shape[0], int(b3["y"] + b3["h"] + 0.5 * ppm))
-    y_bot1 = min(rgb.shape[0], int(b3["y"] + b3["h"] + 3.5 * ppm))
-    rgb[y_bot0:y_bot1, int(b3["x"] + 2) : int(b3["x"] + b3["w"] - 2)] = 255
+    # Wipe X1-1's top wire number only (leaving the title above and top screw inside).
+    b1 = blocks[0]
+    y_top0 = max(0, int(b1["y"] - 4.8 * ppm))
+    y_top1 = max(0, int(b1["y"] - 0.5 * ppm))
+    rgb[y_top0:y_top1, int(b1["x"] + 2) : int(b1["x"] + b1["w"] - 2)] = 255
 
     gray_mod = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
     devices = read_terminal_strip(gray_mod, rgb, ppm)
@@ -163,14 +154,14 @@ def test_blank_terminal_wire_slots_stay_unreadable_despite_title_screws_and_rail
     assert sorted(by_index) == [0, 1, 2, 3]
     if page_engine_ready() or tesseract_required():
         assert [by_index[i]["tag"] for i in range(4)] == ["X1-1", "X1-2", "X1-3", "X1-4"]
-    assert by_index[1]["wire_top"] == "?"
-    assert by_index[1]["wire_bottom"] == "302"
-    assert by_index[2]["wire_top"] == "202"
-    assert by_index[2]["wire_bottom"] == "?"
-    assert by_index[0]["wire_top"] == "201"
+    assert by_index[0]["wire_top"] == "?"
     assert by_index[0]["wire_bottom"] == "301"
-    assert by_index[3]["wire_top"] == "202"
-    assert by_index[3]["wire_bottom"] == "304"
+    assert by_index[1]["wire_top"] == "?"
+    assert by_index[1]["wire_bottom"] == "?"
+    assert by_index[2]["wire_top"] == "?"
+    assert by_index[2]["wire_bottom"] == "?"
+    assert by_index[3]["wire_top"] == "?"
+    assert by_index[3]["wire_bottom"] == "?"
 
 
 def test_terminal_fixture_import_wire_number_recall_floor(tmp_path: Path):

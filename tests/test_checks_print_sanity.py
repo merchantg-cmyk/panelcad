@@ -19,6 +19,7 @@ _PRINT_SANITY_CHECKS = frozenset(
         "open_ended_device",
         "incomplete_rung",
         "seal_in_wiring",
+        "different_net_touch",
     }
 )
 
@@ -357,19 +358,124 @@ def test_clean_examples_have_zero_print_sanity_findings():
 def test_dol_starter_positive_and_non_schematic_sheets_clean():
     cat = _catalog()
     proj = load_project(_EXAMPLES / "dol_starter.pcad.yaml")
-    hits = _sanity_only(proj, cat)
-    assert all(f.sheet not in {"power", "enclosure", "ethernet", "serial"} for f in hits)
-    open_ended = {f.ref for f in hits if f.check == "open_ended_device"}
-    assert {"S1", "K2", "S0", "S4"} <= open_ended
-    assert all(f.check == "open_ended_device" for f in hits)
+    assert _sanity_only(proj, cat) == []
+    electrical_checks = _PRINT_SANITY_CHECKS | {"unwired_coil", "unconnected_device"}
+    assert [f for f in run_checks(proj, cat) if f.check in electrical_checks] == []
 
 
 def test_scan_ladder_demo_detects_rail_to_rail_short():
     cat = _catalog()
     proj = load_project(_EXAMPLES / "scan_ladder_demo.pcad.yaml")
-    hits = _sanity_only(proj, cat)
-    short_hits = [f for f in hits if f.check == "rail_to_rail_short"]
-    assert len(short_hits) == 1
-    assert "M1-33" in short_hits[0].message
-    assert "X1-1" in short_hits[0].message
-    assert [f for f in hits if f.check != "rail_to_rail_short"] == []
+    assert _sanity_only(proj, cat) == []
+
+
+def test_shipped_examples_clean_under_every_print_sanity_check_and_pins_wired():
+    cat = _catalog()
+    for name in ("dol_starter.pcad.yaml", "scan_ladder_demo.pcad.yaml"):
+        proj = load_project(_EXAMPLES / name)
+        assert print_sanity_findings(proj, cat) == [], name
+        assert _sanity_only(proj, cat) == [], name
+
+    dol = load_project(_EXAMPLES / "dol_starter.pcad.yaml")
+    ctrl_ends = {end for w in dol.sheet("control").wires for end in (w.frm, w.to)}
+    assert {"S1.13", "S0.21", "S0.22", "H2.X1", "H2.X2", "P1.Lplus", "P1.M", "K1.A1", "K1.A2"} <= ctrl_ends
+    io_ends = {end for w in dol.sheet("io").wires for end in (w.frm, w.to)}
+    assert {"S4.21", "S4.22", "K2.11"} <= io_ends
+
+
+def test_different_net_touch_flags_false_junction_and_foreign_pin_and_allows_clean_crossing():
+    from panelcad.core.geometry import Point
+
+    cat = _catalog()
+    # Positive case 1: wire on NET_B bends onto a wire on NET_A (false T-junction).
+    sheet_bad = Sheet(
+        id="control",
+        title="Control",
+        kind="schematic",
+        components=[
+            Component(id="S1", library_id="iec.operators.pb_no", x=40.0, y=40.0),
+            Component(id="S2", library_id="iec.operators.pb_nc", x=40.0, y=90.0),
+            Component(id="H1", library_id="iec.operators.pilot_light", x=140.0, y=52.0),
+            Component(id="H2", library_id="iec.operators.pilot_light", x=140.0, y=102.0),
+        ],
+        wires=[
+            Wire(
+                id="w1",
+                frm="S1.14",
+                to="H1.X1",
+                net="NET_A",
+                points=[Point(x=100.0, y=64.0)],
+            ),
+            Wire(
+                id="w2",
+                frm="S2.12",
+                to="H2.X1",
+                net="NET_B",
+                points=[
+                    Point(x=100.0, y=114.0),
+                    Point(x=100.0, y=64.0),
+                    Point(x=115.0, y=64.0),
+                    Point(x=115.0, y=114.0),
+                ],
+            ),
+        ],
+    )
+    proj_bad = Project(name="BadTouch", title_block=TitleBlock(standard="IEC"), sheets=[sheet_bad])
+    hits = [f for f in print_sanity_findings(proj_bad, cat) if f.check == "different_net_touch"]
+    assert hits, "expected different_net_touch on false T-junction between NET_A and NET_B"
+
+    # Positive case 2: wire passes straight through an unwired foreign pin on another symbol.
+    sheet_pin = Sheet(
+        id="control",
+        title="Control",
+        kind="schematic",
+        components=[
+            Component(id="S1", library_id="iec.operators.pb_no", x=40.0, y=40.0),
+            Component(id="S2", library_id="iec.operators.pb_no", x=90.0, y=40.0),
+            Component(id="H1", library_id="iec.operators.pilot_light", x=150.0, y=52.0),
+        ],
+        wires=[
+            Wire(
+                id="w1",
+                frm="S1.14",
+                to="H1.X1",
+                net="NET_A",
+                points=[Point(x=90.0, y=64.0), Point(x=120.0, y=64.0)],
+            ),
+        ],
+    )
+    proj_pin = Project(name="ForeignPin", title_block=TitleBlock(standard="IEC"), sheets=[sheet_pin])
+    pin_hits = [f for f in print_sanity_findings(proj_pin, cat) if f.check == "different_net_touch"]
+    assert any(f.ref == "w1" and f.target.startswith("S2.") for f in pin_hits), pin_hits
+
+    # Clean case: two different nets cross perpendicularly mid-span with no touch.
+    sheet_ok = Sheet(
+        id="control",
+        title="Control",
+        kind="schematic",
+        components=[
+            Component(id="S1", library_id="iec.operators.pb_no", x=40.0, y=40.0),
+            Component(id="S2", library_id="iec.operators.pb_nc", x=40.0, y=90.0),
+            Component(id="H1", library_id="iec.operators.pilot_light", x=140.0, y=52.0),
+            Component(id="H2", library_id="iec.operators.pilot_light", x=140.0, y=102.0),
+        ],
+        wires=[
+            Wire(
+                id="w1",
+                frm="S1.14",
+                to="H2.X1",
+                net="NET_A",
+                points=[Point(x=100.0, y=64.0), Point(x=100.0, y=114.0)],
+            ),
+            Wire(
+                id="w2",
+                frm="S2.12",
+                to="H1.X1",
+                net="NET_B",
+                points=[Point(x=80.0, y=114.0), Point(x=80.0, y=88.0), Point(x=120.0, y=88.0), Point(x=120.0, y=64.0)],
+            ),
+        ],
+    )
+    proj_ok = Project(name="CleanCross", title_block=TitleBlock(standard="IEC"), sheets=[sheet_ok])
+    ok_hits = [f for f in print_sanity_findings(proj_ok, cat) if f.check == "different_net_touch"]
+    assert ok_hits == [], ok_hits

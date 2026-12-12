@@ -1412,15 +1412,44 @@ def _place_terminals(
             if lifted_any:
                 clear_route_cache()
     pin_y = min(clear_y, limit)
+    attached_off: dict[str, Any] = {}
+    for comp in loose:
+        off_nbr = next(
+            (
+                nbr
+                for nbr in sorted(adj.get(comp.id, ()))
+                if nbr not in placed and _role(by_id[nbr].library_id) == "offpage"
+            ),
+            None,
+        )
+        if off_nbr is not None:
+            attached_off[comp.id] = by_id[off_nbr]
+
     pitch = width + 14.0
-    x = x_right - pitch * (len(loose) - 1)
+    wire_gap = 34.0
+    after_gap = 46.0
+    if attached_off:
+        total_span = 0.0
+        for idx, comp in enumerate(loose):
+            off_comp = attached_off.get(comp.id)
+            if off_comp is not None:
+                off_w = float(devices[off_comp.id].schematic_width)
+                gap = 0.0 if idx == len(loose) - 1 else after_gap
+                step = width + wire_gap + off_w + gap
+            else:
+                step = width if idx == len(loose) - 1 else pitch
+            total_span += step
+        x = x_right + width - total_span
+    else:
+        total_span = pitch * max(len(loose) - 1, 0) + width
+        x = x_right - pitch * (len(loose) - 1)
     if host_comp is not None and _is_rung_load(host_comp.library_id):
         host_right = float(host_comp.x) + float(devices[host_comp.id].schematic_width)
         if x < host_right + 6.0:
             x = host_right + 6.0
     # Right-hand loads that still share the strip's AABB step left.
     strip_left = x
-    strip_right = x + pitch * max(len(loose) - 1, 0) + width
+    strip_right = x + total_span
     strip_top = pin_y - half
     strip_bot = pin_y + half
     for ref in list(placed):
@@ -1443,7 +1472,14 @@ def _place_terminals(
         moved += _place_on(comp, devices[comp.id], x, pin_y)
         comp.properties["ref_side"] = "left"
         placed.add(comp.id)
-        x += pitch
+        off_comp = attached_off.get(comp.id)
+        if off_comp is not None:
+            off_dev = devices[off_comp.id]
+            moved += _place_on(off_comp, off_dev, x + width + wire_gap, pin_y)
+            placed.add(off_comp.id)
+            x += width + wire_gap + float(off_dev.schematic_width) + after_gap
+        else:
+            x += pitch
     return moved
 
 

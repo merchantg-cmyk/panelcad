@@ -1132,6 +1132,21 @@ class ComponentItem(QGraphicsItem):
             ladder = _is_schematic_view(view) and str(
                 getattr(view.session.project.title_block, "drawing_style", "") or ""
             ) == "ladder"
+            if comp is not None and not io_field and not self.layout:
+                from panelcad.core.pins import terminal_status_caption
+
+                tcap = terminal_status_caption(comp, self.device, self._scale)
+                if tcap is not None:
+                    cx, cy, calign, csize, line = tcap
+                    draw_world_text(
+                        painter,
+                        cx - comp.x,
+                        cy - comp.y,
+                        line,
+                        csize,
+                        align=calign,
+                        rotate=-float(self.rotation() or 0),
+                    )
             if comp is not None and not io_field and not ladder:
                 for line in extra_captions(comp):
                     draw_world_text(painter, 0.0, y_cap, line, 2.2, align="start")

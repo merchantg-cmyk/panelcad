@@ -12,21 +12,89 @@ _CLUSTER = 0.45
 _ON = 0.35
 
 
+def sheet_wire_nets(sheet: object) -> dict[str, str]:
+    """Map wire id -> electrical net equivalence class id for a sheet."""
+
+    from panelcad.core.sheet_quality import _Nodes
+
+    nodes = _Nodes()
+    by_tok: dict[str, str] = {}
+    wires = getattr(sheet, "wires", None) or []
+    for wire in wires:
+        wid = str(wire.id)
+        wkey = f"w:{wid}"
+        nodes.join(wkey, f"p:{str(wire.frm).strip()}")
+        nodes.join(wkey, f"p:{str(wire.to).strip()}")
+        for raw in (getattr(wire, "net", None), getattr(wire, "number", None)):
+            tok = str(raw or "").strip().upper()
+            if not tok:
+                continue
+            if tok in by_tok:
+                nodes.join(wkey, by_tok[tok])
+            else:
+                by_tok[tok] = wkey
+    return {str(wire.id): nodes.find(f"w:{wire.id}") for wire in wires}
+
+
+def _collapse_collinear(xy: list[tuple[float, float]]) -> list[tuple[float, float]]:
+    """Drop duplicate and strictly collinear interior stub markers."""
+
+    if len(xy) < 2:
+        return xy
+    dedup: list[tuple[float, float]] = [xy[0]]
+    for pt in xy[1:]:
+        if hypot(pt[0] - dedup[-1][0], pt[1] - dedup[-1][1]) < 0.05:
+            continue
+        dedup.append(pt)
+    if len(dedup) < 3:
+        return dedup
+    out: list[tuple[float, float]] = [dedup[0]]
+    for idx in range(1, len(dedup) - 1):
+        a, b, c = out[-1], dedup[idx], dedup[idx + 1]
+        col_h = abs(a[1] - b[1]) <= 0.05 and abs(b[1] - c[1]) <= 0.05
+        col_v = abs(a[0] - b[0]) <= 0.05 and abs(b[0] - c[0]) <= 0.05
+        if col_h or col_v:
+            continue
+        out.append(b)
+    out.append(dedup[-1])
+    return out
+
+
 def junction_points(
     routes: dict,
     pins: list[tuple[float, float, str]] | None = None,
+    *,
+    wire_nets: dict[str, str] | None = None,
 ) -> list[tuple[float, float]]:
     """World points that should be drawn as junction dots.
 
     ``pins`` is ``(x, y, component id)``. A tee that lands on a device pin —
     two wires meeting at a right angle, or a 2-terminal symbol tapped off a
     bus — is a dot even though one leg of the T is the symbol itself.
+    When ``wire_nets`` maps wire IDs to electrical net keys, dots are only
+    evaluated among wires belonging to the same electrical net so two
+    different nets never receive a false junction dot.
     """
+
+    if wire_nets is not None:
+        groups: dict[str, dict] = {}
+        for wid, pts in routes.items():
+            net_id = wire_nets.get(str(wid), str(wid))
+            groups.setdefault(net_id, {})[wid] = pts
+        dots: list[tuple[float, float]] = []
+        for group_routes in groups.values():
+            if len(group_routes) < 2:
+                continue
+            for jx, jy in junction_points(group_routes, pins, wire_nets=None):
+                if any(hypot(jx - ox, jy - oy) <= _CLUSTER for ox, oy in dots):
+                    continue
+                dots.append((jx, jy))
+        return dots
 
     segments: list[tuple[str, float, float, float, float]] = []
     vertices: list[tuple[str, float, float]] = []
     for wid, pts in routes.items():
-        xy = [_xy(point) for point in pts]
+        xy = _collapse_collinear([_xy(point) for point in pts])
         vertices.extend((str(wid), x, y) for x, y in xy)
         for a, b in zip(xy, xy[1:]):
             if hypot(b[0] - a[0], b[1] - a[1]) < 0.2:

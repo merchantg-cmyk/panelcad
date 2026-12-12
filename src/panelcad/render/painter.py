@@ -592,12 +592,18 @@ def draw_device(
 
     for cx, cy, calign, csize, line in caption_layouts(component, tag_layout):
         painter.text(cx, cy, line, csize, align=calign)
-    from panelcad.core.pins import rating_caption_positions
+    from panelcad.core.pins import rating_caption_positions, terminal_status_caption
 
     for cx, cy, line in rating_caption_positions(
         component, device.schematic_height, s, device.schematic_width
     ):
         painter.text(cx, cy, line, 2.2, align="start")
+    tcap = terminal_status_caption(component, device, s)
+    if tcap is not None:
+        cx, cy, calign, csize, line = tcap
+        painter.set_fill("#111111")
+        painter.text(cx, cy, line, csize, align=calign)
+        painter.set_fill(None)
 
 
 def _draw_pin_leads(

@@ -62,7 +62,7 @@ def build_scan_ladder_demo(name: str = "Demo motor control") -> Session:
 def _elementary_facts(session: Session) -> None:
     """Devices and wires only. Coordinates are not a drawing."""
 
-    def add(library_id: str, ref: str, **props: str) -> None:
+    def add(library_id: str, ref: str, **props: object) -> None:
         session.place(library_id, ref=ref, x=0, y=0, snap=False, properties=props or None)
 
     add("nema.protection.fuse_10a", "FU1")
@@ -82,7 +82,12 @@ def _elementary_facts(session: Session) -> None:
     add("nema.operators.pilot_light", "PL1")
     add("nema.contactors.aux_no", "M1-33")
     for tag in ("X1-1", "X1-2", "X1-3", "X1-4"):
-        add("iec.terminals.phoenix_ut_2p5", tag, **({"type": "PE"} if tag == "X1-4" else {}))
+        props: dict[str, object] = {}
+        if tag in ("X1-2", "X1-3"):
+            props = {"spare": True, "label": "SPARE"}
+        elif tag == "X1-4":
+            props = {"type": "PE"}
+        add("iec.terminals.phoenix_ut_2p5", tag, **props)
 
     # Primary (H) fuse line-side is off-page/external — never this sheet's L1/L2.
     # Secondary: X1→FU3→L1 as 102, X2→L2 as 104. Seal-in numbers stay 105–110.
@@ -101,6 +106,14 @@ def _elementary_facts(session: Session) -> None:
         y=60,
         snap=False,
         properties={"role": "primary_feed", "hide_tag": True, "callout": "EXT", "tag": "EXT"},
+    )
+    session.place(
+        "iec.connection.offpage",
+        ref="OFF3",
+        x=0,
+        y=0,
+        snap=False,
+        properties={"role": "to", "hide_tag": True, "callout": "REMOTE RUN", "tag": "REMOTE RUN"},
     )
 
     def _locked(frm: str, to: str, number: str = "") -> None:
@@ -134,12 +147,7 @@ def _elementary_facts(session: Session) -> None:
     _locked("PL1.X2", "L2", "104")
     _locked("L1", "M1-33.3", "102")
     _locked("M1-33.4", "X1-1.A", "201")
-    _locked("X1-1.B", "L2", "301")
-    _locked("X1-2.A", "X1-3.A", "202")
-    _locked("X1-2.B", "L2", "302")
-    _locked("X1-3.B", "L2", "303")
-    _locked("X1-4.A", "X1-2.A", "202")
-    _locked("X1-4.B", "L2", "304")
+    _locked("X1-1.B", "OFF3.A", "301")
 
 
 def _split_terminal_numbers(session: Session) -> None:
@@ -149,9 +157,8 @@ def _split_terminal_numbers(session: Session) -> None:
     shows the panel number above the tag and the field number below it.
     """
 
-    # X1-4.A bonds onto the X1-2.A net — same sheet number (202), not a second mark.
-    panel = {"X1-1.A": "201", "X1-2.A": "202", "X1-3.A": "202", "X1-4.A": "202"}
-    field = {"X1-1.B": "301", "X1-2.B": "302", "X1-3.B": "303", "X1-4.B": "304"}
+    panel = {"X1-1.A": "201"}
+    field = {"X1-1.B": "301"}
     wanted = {pin.upper(): number for pin, number in {**panel, **field}.items()}
     for wire in session.project.sheet("elementary").wires:
         ends = {str(wire.frm).upper(), str(wire.to).upper()}

@@ -155,9 +155,9 @@ def test_labor_counts_on_example_projects():
     starter = Session.open(ROOT / "examples" / "dol_starter.pcad.yaml")
     saved = _assert_counts(starter)
     assert saved["network_links"] == 3
-    assert saved["wires"] == 24
+    assert saved["wires"] == 37
     assert saved["cables"] == 3
-    assert saved["terminations"] == 48
+    assert saved["terminations"] == 74
     assert not starter.project.cables
 
 

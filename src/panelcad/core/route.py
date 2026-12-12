@@ -1091,6 +1091,56 @@ def _grid_stub_end(
     return cand
 
 
+def touches_foreign(
+    points: list[Point],
+    foreign_paths: list[list[Point]] | None,
+    *,
+    tol: float = 0.45,
+    end_tol: float = 1.0,
+) -> bool:
+    """True when any real vertex/endpoint of *points* or *foreign_paths* touches the other."""
+    if not foreign_paths or len(points) < 2:
+        return False
+    clean_p = _clean_ortho_points(points)
+    if len(clean_p) < 2:
+        return False
+    for other in foreign_paths:
+        clean_o = _clean_ortho_points(other)
+        if len(clean_o) < 2:
+            continue
+        for src, dst in ((clean_p, clean_o), (clean_o, clean_p)):
+            last_idx = len(src) - 1
+            for idx, pt in enumerate(src):
+                limit = end_tol if (idx == 0 or idx == last_idx) else tol
+                for a, b in zip(dst, dst[1:]):
+                    if _point_seg_dist(pt.x, pt.y, a, b) <= limit:
+                        return True
+    return False
+
+
+def _hits_foreign_pins(
+    points: list[Point],
+    foreign_pins: list[tuple[float, float]] | None,
+    *,
+    tol: float = 1.0,
+) -> bool:
+    """True when any segment of *points* passes within *tol* of a foreign pin."""
+    if not foreign_pins or len(points) < 2:
+        return False
+    clean_p = _clean_ortho_points(points)
+    if len(clean_p) < 2:
+        return False
+    ax, ay = clean_p[0].x, clean_p[0].y
+    bx, by = clean_p[-1].x, clean_p[-1].y
+    for px, py in foreign_pins:
+        if math.hypot(px - ax, py - ay) <= 0.25 or math.hypot(px - bx, py - by) <= 0.25:
+            continue
+        for a, b in zip(clean_p, clean_p[1:]):
+            if _point_seg_dist(px, py, a, b) <= tol:
+                return True
+    return False
+
+
 def _count_crossings(
     points: list[Point],
     foreign_paths: list[list[Point]] | None,
@@ -1098,32 +1148,39 @@ def _count_crossings(
 ) -> int:
     """Proper perpendicular intersections between *points* and *foreign_paths*.
 
-    When *same_paths* is provided, crossings that fall on an existing same-net
-    crossing point are not double-counted (matching sheet_quality deduplication).
+    Collinear interior stub vertices are collapsed first so artificial stub
+    markers never create crossing blind spots. When *same_paths* is provided,
+    crossings that fall on an existing same-net crossing point are not
+    double-counted (matching sheet_quality deduplication).
     """
     if not foreign_paths or len(points) < 2:
+        return 0
+    clean_pts = _clean_ortho_points(points)
+    if len(clean_pts) < 2:
         return 0
     tol = 0.4
     my_h: list[tuple[float, float, float]] = []
     my_v: list[tuple[float, float, float]] = []
-    for a, b in zip(points, points[1:]):
+    for a, b in zip(clean_pts, clean_pts[1:]):
         if abs(a.y - b.y) <= 0.05 and abs(a.x - b.x) > 0.05:
             my_h.append((a.y, min(a.x, b.x), max(a.x, b.x)))
         elif abs(a.x - b.x) <= 0.05 and abs(a.y - b.y) > 0.05:
             my_v.append((a.x, min(a.y, b.y), max(a.y, b.y)))
     if not my_h and not my_v:
         return 0
+    clean_foreign = [_clean_ortho_points(other) for other in foreign_paths]
     existing: set[tuple[float, float]] = set()
     if same_paths:
         sh: list[tuple[float, float, float]] = []
         sv: list[tuple[float, float, float]] = []
         for sp in same_paths:
-            for a, b in zip(sp, sp[1:]):
+            clean_sp = _clean_ortho_points(sp)
+            for a, b in zip(clean_sp, clean_sp[1:]):
                 if abs(a.y - b.y) <= 0.05 and abs(a.x - b.x) > 0.05:
                     sh.append((a.y, min(a.x, b.x), max(a.x, b.x)))
                 elif abs(a.x - b.x) <= 0.05 and abs(a.y - b.y) > 0.05:
                     sv.append((a.x, min(a.y, b.y), max(a.y, b.y)))
-        for other in foreign_paths:
+        for other in clean_foreign:
             for c, d in zip(other, other[1:]):
                 if abs(c.y - d.y) <= 0.05 and abs(c.x - d.x) > 0.05:
                     oy, ox0, ox1 = c.y, min(c.x, d.x), max(c.x, d.x)
@@ -1136,7 +1193,7 @@ def _count_crossings(
                         if hx0 + tol < ox < hx1 - tol and oy0 + tol < hy < oy1 - tol:
                             existing.add((round(ox, 1), round(hy, 1)))
     hits = 0
-    for other in foreign_paths:
+    for other in clean_foreign:
         if len(other) < 2:
             continue
         for c, d in zip(other, other[1:]):
@@ -1229,13 +1286,18 @@ def _ensure_stub_vertices(
 
     def _safe_step(pin_xy: tuple[float, float], side: Side, span: float) -> float:
         # Stay > PIN_KEEP_MM + eps (2.15 mm) so pull_path clears pin keepouts,
-        # and avoid landing on a 2.5 mm grid line where a crossing wire could hit the vertex.
+        # and stay >= 0.55 mm clear of any 2.5 mm grid line so a crossing wire
+        # never approaches the collinear stub vertex.
         base = min(2.3, span * 0.30)
         if span >= 6.0:
-            sx, sy = stub_end(pin_xy[0], pin_xy[1], side, base)
-            coord = sx if side in ("left", "right") else sy
-            if abs(coord - round(coord / GRID) * GRID) <= 0.2:
-                base = min(2.7, span * 0.35)
+            max_step = span * 0.40
+            for cand in (2.3, 3.6, 3.3, 2.9, 1.35):
+                if cand > max_step:
+                    continue
+                sx, sy = stub_end(pin_xy[0], pin_xy[1], side, cand)
+                coord = sx if side in ("left", "right") else sy
+                if abs(coord - round(coord / GRID) * GRID) >= 0.55:
+                    return cand
         return base
 
     a0, a1 = out[0], out[1]
@@ -1297,6 +1359,8 @@ def _snap_stub_elbows(
         if lanes and runs_along_lanes(cand, lanes):
             return None
         if foreign_paths and needs_separation(cand, foreign_paths) and not needs_separation(ref, foreign_paths):
+            return None
+        if foreign_paths and touches_foreign(cand, foreign_paths) and not touches_foreign(ref, foreign_paths):
             return None
         if _count_crossings(cand, foreign_paths) > _count_crossings(ref, foreign_paths):
             return None
@@ -1369,6 +1433,7 @@ def _straighten_staircases(
         improved = False
         base_cross = _count_crossings(pts, foreign_paths)
         base_sep = bool(foreign_paths and needs_separation(pts, foreign_paths))
+        base_touch = bool(foreign_paths and touches_foreign(pts, foreign_paths))
         base_true = len(_clean_ortho_points(pts))
         for i in range(len(pts) - 3):
             p0, p1, p2, p3 = pts[i], pts[i + 1], pts[i + 2], pts[i + 3]
@@ -1405,6 +1470,8 @@ def _straighten_staircases(
                 if lanes and runs_along_lanes(cand, lanes):
                     continue
                 if foreign_paths and not base_sep and needs_separation(cand, foreign_paths):
+                    continue
+                if foreign_paths and not base_touch and touches_foreign(cand, foreign_paths):
                     continue
                 cross = _count_crossings(cand, foreign_paths)
                 if cross > base_cross:
@@ -1462,6 +1529,8 @@ def _snap_clear_z_midpoint(
                     continue
                 if foreign_paths and needs_separation(cand, foreign_paths) and not needs_separation(points, foreign_paths):
                     continue
+                if foreign_paths and touches_foreign(cand, foreign_paths) and not touches_foreign(points, foreign_paths):
+                    continue
                 c = _count_crossings(cand, foreign_paths)
                 if c < best_c or (c == best_c and not snapped_once and abs(mid - snap) > 0.05 and off == 0.0):
                     best = cand
@@ -1495,6 +1564,8 @@ def _snap_clear_z_midpoint(
                     continue
                 if foreign_paths and needs_separation(cand, foreign_paths) and not needs_separation(points, foreign_paths):
                     continue
+                if foreign_paths and touches_foreign(cand, foreign_paths) and not touches_foreign(points, foreign_paths):
+                    continue
                 c = _count_crossings(cand, foreign_paths)
                 if c < best_c or (c == best_c and not snapped_once and abs(mid - snap) > 0.05 and off == 0.0):
                     best = cand
@@ -1511,12 +1582,17 @@ def _path_cost_bounded(
     foreign_paths: list[list[Point]] | None = None,
     obstacles: list[Rect] | None = None,
     same_paths: list[list[Point]] | None = None,
+    foreign_pins: list[tuple[float, float]] | None = None,
 ) -> float:
     cost = _path_cost(points)
     if foreign_paths:
         cost += _count_crossings(points, foreign_paths, same_paths) * 120.0
         if needs_separation(points, foreign_paths):
             cost += 500.0
+        if touches_foreign(points, foreign_paths):
+            cost += 800.0
+    if foreign_pins and _hits_foreign_pins(points, foreign_pins):
+        cost += 800.0
     if obstacles:
         cost += _hug_penalty(points, obstacles)
     if bounds is None or len(points) < 2:
@@ -1799,6 +1875,7 @@ def route_orthogonal(
     allow_astar: bool = True,
     foreign_paths: list[list[Point]] | None = None,
     same_paths: list[list[Point]] | None = None,
+    foreign_pins: list[tuple[float, float]] | None = None,
 ) -> list[Point]:
     """Orthogonal path from pin A to pin B that walks around *obstacles*.
 
@@ -1822,6 +1899,8 @@ def route_orthogonal(
         if path_hits_obstacles(pts, obstacles, skip_ends=True):
             return False
         if not allow_lane and lane_boxes and runs_along_lanes(pts, lane_boxes):
+            return False
+        if foreign_pins and _hits_foreign_pins(pts, foreign_pins):
             return False
         return True
 
@@ -1847,9 +1926,21 @@ def route_orthogonal(
             naive, a_side, b_side, obstacles, lane_boxes, foreign_paths, bounds
         )
         snapped = _strip_interior_collinear(snapped, a_side, b_side, obstacles)
-        if not foreign_paths or _count_crossings(snapped, foreign_paths) == 0:
+        if (
+            (
+                not foreign_paths
+                or (
+                    _count_crossings(snapped, foreign_paths) == 0
+                    and (
+                        not touches_foreign(snapped, foreign_paths)
+                        or needs_separation(snapped, foreign_paths)
+                    )
+                )
+            )
+            and not _hits_foreign_pins(snapped, foreign_pins)
+        ):
             return snapped
-        # If the naive Z/L crosses a foreign wire, see if a quick local channel avoids it.
+        # If the naive Z/L crosses or touches a foreign wire, see if a quick local channel avoids it.
         alt_cands = [snapped]
         for pts in _channel_routes(ax, ay, a_side, bx, by, b_side, obstacles, stub, bounds=bounds):
             if clear(pts) and _on_page(pts, bounds):
@@ -1857,7 +1948,11 @@ def route_orthogonal(
         best_alt = min(
             alt_cands,
             key=lambda pts: _path_cost_bounded(
-                pts, bounds, foreign_paths=foreign_paths, obstacles=obstacles
+                pts,
+                bounds,
+                foreign_paths=foreign_paths,
+                obstacles=obstacles,
+                foreign_pins=foreign_pins,
             ),
         )
         return shown(best_alt)
@@ -1869,7 +1964,9 @@ def route_orthogonal(
             res_short = _snap_clear_z_midpoint(
                 short, a_side, b_side, obstacles, lane_boxes, foreign_paths, bounds
             )
-            return _strip_interior_collinear(res_short, a_side, b_side, obstacles)
+            res_short = _strip_interior_collinear(res_short, a_side, b_side, obstacles)
+            if not foreign_paths or not touches_foreign(res_short, foreign_paths):
+                return res_short
 
     def on_sheet(pts: list[Point]) -> bool:
         if bounds is None:
@@ -1896,6 +1993,7 @@ def route_orthogonal(
             lanes=lane_boxes,
             foreign_paths=foreign_paths,
             same_paths=same_paths,
+            foreign_pins=foreign_pins,
         )
         if routed and clear(routed) and on_sheet(routed):
             candidates.append(polish(routed))
@@ -1914,6 +2012,7 @@ def route_orthogonal(
             lanes=None,
             foreign_paths=foreign_paths,
             same_paths=same_paths,
+            foreign_pins=foreign_pins,
         )
     if not candidates:
         candidates.extend(
@@ -1931,7 +2030,12 @@ def route_orthogonal(
         min(
             candidates,
             key=lambda pts: _path_cost_bounded(
-                pts, bounds, foreign_paths=foreign_paths, obstacles=obstacles, same_paths=same_paths
+                pts,
+                bounds,
+                foreign_paths=foreign_paths,
+                obstacles=obstacles,
+                same_paths=same_paths,
+                foreign_pins=foreign_pins,
             ),
         )
     )
@@ -1950,6 +2054,7 @@ def _astar(
     lanes: list[Rect] | None = None,
     foreign_paths: list[list[Point]] | None = None,
     same_paths: list[list[Point]] | None = None,
+    foreign_pins: list[tuple[float, float]] | None = None,
 ) -> list[Point] | None:
     sx, sy = stub_end(ax, ay, a_side, stub)
     ex, ey = stub_end(bx, by, b_side, stub)
@@ -2029,14 +2134,22 @@ def _astar(
     foreign_h_at: dict[int, list[tuple[float, float]]] = {}
     foreign_v_near: dict[int, list[tuple[float, float, float]]] = {}
     foreign_h_near: dict[int, list[tuple[float, float, float]]] = {}
+    foreign_end_pts: list[tuple[float, float]] = list(foreign_pins or [])
+    foreign_end_cells: set[tuple[int, int]] = set()
+    foreign_near_end_cells: set[tuple[int, int]] = set()
     if foreign_paths:
-        for path in foreign_paths:
+        for raw_path in foreign_paths:
+            path = _clean_ortho_points(raw_path)
+            if len(path) < 2:
+                continue
+            foreign_end_pts.append((path[0].x, path[0].y))
+            foreign_end_pts.append((path[-1].x, path[-1].y))
             for pa, pb in zip(path, path[1:]):
                 if abs(pa.x - pb.x) <= 0.1 and abs(pa.y - pb.y) > 0.5:
                     fx = (pa.x + pb.x) * 0.5
                     ci = int(round(fx / GRID))
                     y0, y1 = (pa.y, pb.y) if pa.y <= pb.y else (pb.y, pa.y)
-                    foreign_v_at.setdefault(ci, []).append((y0 + 0.4, y1 - 0.4))
+                    foreign_v_at.setdefault(ci, []).append((y0 - 0.15, y1 + 0.15))
                     lo_i = int(math.floor((fx - LANE_GAP) / GRID))
                     hi_i = int(math.ceil((fx + LANE_GAP) / GRID))
                     for bi in range(lo_i, hi_i + 1):
@@ -2045,16 +2158,36 @@ def _astar(
                     fy = (pa.y + pb.y) * 0.5
                     cj = int(round(fy / GRID))
                     x0, x1 = (pa.x, pb.x) if pa.x <= pb.x else (pb.x, pa.x)
-                    foreign_h_at.setdefault(cj, []).append((x0 + 0.4, x1 - 0.4))
+                    foreign_h_at.setdefault(cj, []).append((x0 - 0.15, x1 + 0.15))
                     lo_j = int(math.floor((fy - LANE_GAP) / GRID))
                     hi_j = int(math.ceil((fy + LANE_GAP) / GRID))
                     for bj in range(lo_j, hi_j + 1):
                         foreign_h_near.setdefault(bj, []).append((fy, x0, x1))
 
+    own_cells = {_cell(ax, ay), _cell(bx, by), (si, sj), (ei, ej)}
+    for fx, fy in foreign_end_pts:
+        if math.hypot(fx - ax, fy - ay) <= 0.25 or math.hypot(fx - bx, fy - by) <= 0.25:
+            continue
+        ci_lo = max(i0, int(math.floor((fx - 2.6) / GRID)))
+        ci_hi = min(i1, int(math.ceil((fx + 2.6) / GRID)))
+        cj_lo = max(j0, int(math.floor((fy - 2.6) / GRID)))
+        cj_hi = min(j1, int(math.ceil((fy + 2.6) / GRID)))
+        for ci in range(ci_lo, ci_hi + 1):
+            for cj in range(cj_lo, cj_hi + 1):
+                if (ci, cj) in own_cells:
+                    continue
+                d = math.hypot(ci * GRID - fx, cj * GRID - fy)
+                if d <= 1.6:
+                    foreign_end_cells.add((ci, cj))
+                elif d <= 2.6:
+                    foreign_near_end_cells.add((ci, cj))
+    obs_cells |= foreign_end_cells
+
     same_h_cells: set[tuple[int, int]] = set()
     same_v_cells: set[tuple[int, int]] = set()
     if same_paths:
-        for sp in same_paths:
+        for raw_sp in same_paths:
+            sp = _clean_ortho_points(raw_sp)
             for pa, pb in zip(sp, sp[1:]):
                 if abs(pa.y - pb.y) <= 0.1 and abs(pa.x - pb.x) > 0.5:
                     cj = int(round(pa.y / GRID))
@@ -2151,6 +2284,8 @@ def _astar(
                                 step_cross += parallel_cost
                                 break
             step_hug = 1.5 if ncell in near_obs_cells else 0.0
+            if foreign_near_end_cells and ncell in foreign_near_end_cells:
+                step_hug += 16.0
             ng = g + 1.0 + step_turn + step_cross + step_hug
             prev = best.get(ncell)
             if prev is not None and ng >= prev - 1e-9:

@@ -251,6 +251,7 @@ def test_dol_starter_control_inline_rung_and_return_rails():
     """dol_starter control aligns S0/S2/S1/A1/H1 on one rung with right 0V rail; io hits 0 crossings."""
 
     from panelcad.core.net_rails import plan_net_rails
+    from panelcad.core.route import _clean_ortho_points
     from panelcad.render.io_ladder import io_bus_xs
     from panelcad.render.sheet import pin_world, resolve_pin
 
@@ -258,10 +259,19 @@ def test_dol_starter_control_inline_rung_and_return_rails():
     session = Session.open(dol_path)
     control = session.project.sheet("control")
 
-    # Unwired devices/pins must stay untouched.
+    # Control devices and pins are properly wired.
     ctrl_ends = {end for w in control.wires for end in (w.frm, w.to)}
-    assert not any(str(e).startswith("H2.") for e in ctrl_ends)
-    assert "S1.13" not in ctrl_ends
+    assert {
+        "H2.X1",
+        "H2.X2",
+        "S1.13",
+        "P1.Lplus",
+        "P1.M",
+        "K1.A1",
+        "K1.A2",
+        "S0.21",
+        "S0.22",
+    } <= ctrl_ends
 
     def _py(sheet, cid: str, pid: str) -> float:
         comp = sheet.component(cid)
@@ -292,7 +302,7 @@ def test_dol_starter_control_inline_rung_and_return_rails():
     assert plan.draw_rails is True
     assert plan.supply is not None and plan.ret is not None
     routes = route_sheet_wires(control, session.catalog, project=session.project)
-    w16 = routes["w16"]
+    w16 = _clean_ortho_points(routes["w16"])
     h1_y = _py(control, "H1", "X2")
     # H1 return exits straight right onto the right 0V rail and rises — never wraps below H1.
     assert w16[1].x > w16[0].x and abs(w16[1].x - plan.ret.x) <= 0.1, w16

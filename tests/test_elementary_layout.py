@@ -101,7 +101,7 @@ def test_a_terminal_arch_nest_fails():
     sheet = session.project.sheet("elementary")
     layout_elementary(session, sheet)
     assert elementary_layout_issues(session, sheet) == []
-    wire = next(item for item in sheet.wires if item.frm.endswith("X1-2.B") or item.to.endswith("X1-2.B"))
+    wire = session.wire("X1-2.B", "L2", number="302", sheet_id="elementary")
     ax, ay, _aside, bx, by, _bside = wire_ends(sheet, session.catalog, wire, session.project)
     wire.points = [
         Point(x=ax, y=ay - 14),
@@ -845,7 +845,7 @@ def test_wire_through_terminal_body_fails_and_series_terminals_stay_broken_segme
     # 2. Forcing a straight horizontal wire through a foreign terminal box (X1-1.B -> L2 through X1-2..X1-4) must fail.
     s_foreign = build_scan_ladder_demo()
     sh_f = s_foreign.project.sheet("elementary")
-    w_rail = next(w for w in sh_f.wires if "X1-1.B" in {w.frm, w.to})
+    w_rail = s_foreign.wire("X1-1.B", "L2", number="301", sheet_id="elementary")
     ax, ay, _as, bx, by, _bs = wire_ends(sh_f, s_foreign.catalog, w_rail, s_foreign.project)
     w_rail.points = [Point(x=(ax + bx) * 0.5, y=ay)]
     issues_f = elementary_layout_issues(s_foreign, sh_f)
@@ -854,7 +854,7 @@ def test_wire_through_terminal_body_fails_and_series_terminals_stay_broken_segme
     # 3. Forcing a straight horizontal jumper through its own terminal box (X1-2.A -> X1-3.A through X1-2) must fail.
     s_own = build_scan_ladder_demo()
     sh_o = s_own.project.sheet("elementary")
-    w_jmp = next(w for w in sh_o.wires if {"X1-2.A", "X1-3.A"} == {w.frm, w.to})
+    w_jmp = s_own.wire("X1-2.A", "X1-3.A", number="202", sheet_id="elementary")
     ax, ay, _as, bx, by, _bs = wire_ends(sh_o, s_own.catalog, w_jmp, s_own.project)
     w_jmp.points = [Point(x=(ax + bx) * 0.5, y=ay)]
     issues_o = elementary_layout_issues(s_own, sh_o)

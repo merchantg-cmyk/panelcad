@@ -16,6 +16,7 @@ from panelcad.core.route import (
     _copy_pts,
     _count_crossings,
     _ensure_stub_vertices,
+    _hits_foreign_pins,
     _on_page,
     _open_stub,
     _pin_exit_ok,
@@ -32,6 +33,7 @@ from panelcad.core.route import (
     route_orthogonal,
     runs_along_lanes,
     shared_lane_length,
+    touches_foreign,
 )
 from panelcad.library.catalog import Catalog
 from panelcad.memory import CountLRU, sheet_cache_limit
@@ -1125,6 +1127,7 @@ def route_wire(
     lanes: list[Rect] | None = None,
     foreign_paths: list[list[Point]] | None = None,
     same_paths: list[list[Point]] | None = None,
+    foreign_pins: list[tuple[float, float]] | None = None,
     *,
     check_terminal: bool = True,
     _ctx: _SheetRouteCtx | None = None,
@@ -1174,7 +1177,12 @@ def route_wire(
                     snapped = _snap_clear_z_midpoint(
                         naive, a_side, b_side, io_walls, list(lanes or []), foreign_paths, bounds
                     )
-                    return _strip_interior_collinear(snapped, a_side, b_side, io_walls)
+                    snapped = _strip_interior_collinear(snapped, a_side, b_side, io_walls)
+                    if (
+                        not (foreign_pins and _hits_foreign_pins(snapped, foreign_pins))
+                        and not (foreign_paths and touches_foreign(snapped, foreign_paths))
+                    ):
+                        return snapped
         io_stub = 2.0 if min_clear < 4.5 else (5.0 if min_clear < 10.0 else STUB)
         plain = route_orthogonal(
             ax,
@@ -1188,6 +1196,7 @@ def route_wire(
             stub=io_stub,
             foreign_paths=foreign_paths,
             same_paths=same_paths,
+            foreign_pins=foreign_pins,
         )
         if lanes and runs_along_lanes(plain, lanes):
             return route_orthogonal(
@@ -1203,6 +1212,7 @@ def route_wire(
                 lanes=lanes,
                 foreign_paths=foreign_paths,
                 same_paths=same_paths,
+                foreign_pins=foreign_pins,
             )
         return plain
     from panelcad.core.ladder import is_iec_column_sheet, is_ladder_sheet, ladder_route
@@ -1311,7 +1321,16 @@ def route_wire(
     # Keep a route that already clears other conductors. Only a wire that sits
     # on one of them is sent around that lane.
     plain = route_orthogonal(
-        ax, ay, a_side, bx, by, b_side, obstacles, bounds=bounds, foreign_paths=foreign_paths
+        ax,
+        ay,
+        a_side,
+        bx,
+        by,
+        b_side,
+        obstacles,
+        bounds=bounds,
+        foreign_paths=foreign_paths,
+        foreign_pins=foreign_pins,
     )
     if lanes and runs_along_lanes(plain, lanes):
         return route_orthogonal(
@@ -1325,6 +1344,7 @@ def route_wire(
             bounds=bounds,
             lanes=lanes,
             foreign_paths=foreign_paths,
+            foreign_pins=foreign_pins,
         )
     return plain
 
@@ -1414,6 +1434,33 @@ def _straight_routes(
     wire_keys: dict[str, str] = {}
     wire_sides: dict[str, tuple[Side, Side]] = {}
     need_foreign = (not skip_pull) or hand_io
+    all_sheet_pins: list[tuple[str, float, float]] = []
+    wire_net_of: dict[str, str] = {}
+    net_own_pins: dict[str, set[str]] = {}
+    if need_foreign:
+        from panelcad.render.io_ladder import io_pin_layout, is_io_module
+        from panelcad.render.junctions import sheet_wire_nets
+
+        wire_net_of = sheet_wire_nets(sheet)
+        for w in sheet.wires:
+            nid = wire_net_of.get(str(w.id), str(w.id))
+            net_own_pins.setdefault(nid, set()).update((str(w.frm).strip(), str(w.to).strip()))
+        for comp in sheet.components:
+            dev = ctx.devs.get(comp.id)
+            if dev is None:
+                continue
+            hidden = {str(pid) for pid in (comp.properties.get("hidden_pins") or [])}
+            if hand_io and is_io_module(dev):
+                laid = io_pin_layout(dev)
+                sc = comp.visual_scale()
+                for pid, (lx, ly) in laid.items():
+                    if pid not in hidden:
+                        all_sheet_pins.append((f"{comp.id}.{pid}", comp.x + lx * sc, comp.y + ly * sc))
+            else:
+                for pin in dev.pins:
+                    if pin.id not in hidden:
+                        px, py = pin_world(comp, pin)
+                        all_sheet_pins.append((f"{comp.id}.{pin.id}", px, py))
     # Pre-seed common-potential rail routes so subsequent signal wires route around
     # rail trunks and drops without crossing or crowding them.
     for wire in sheet.wires:
@@ -1472,6 +1519,12 @@ def _straight_routes(
             if hand_io
             else None
         )
+        own_refs = net_own_pins.get(wire_net_of.get(str(wire.id), str(wire.id)), set())
+        foreign_pins = (
+            [(px, py) for ref, px, py in all_sheet_pins if ref not in own_refs]
+            if need_foreign
+            else None
+        )
         if wire.id in terminal_planned:
             pts = terminal_planned[wire.id]
         else:
@@ -1482,6 +1535,7 @@ def _straight_routes(
                 project=project,
                 foreign_paths=foreign,
                 same_paths=same_net,
+                foreign_pins=foreign_pins,
                 check_terminal=False,
                 _ctx=ctx,
             )
@@ -1509,6 +1563,7 @@ def _straight_routes(
                     project=project,
                     lanes=corridors,
                     foreign_paths=foreign,
+                    foreign_pins=foreign_pins,
                     check_terminal=False,
                     _ctx=ctx,
                 )
@@ -1521,12 +1576,17 @@ def _straight_routes(
                     pts = pulled
             else:
                 pts = pulled
-        if not skip_pull and prior and not manual and needs_separation(pts, foreign):
+        if (
+            not skip_pull
+            and prior
+            and not manual
+            and (needs_separation(pts, foreign) or _touches_foreign(pts, foreign))
+        ):
             pulled = pull_path(pts, prior, walls, keys=prior_keys, own=key)
             # Moving off a shared lane through a symbol is worse than the share.
             if _cuts_symbol(pulled, symbols) and not _cuts_symbol(pts, symbols):
                 pulled = pts
-            if needs_separation(pulled, foreign):
+            if needs_separation(pulled, foreign) or _touches_foreign(pulled, foreign):
                 # Detours only, so every earlier conductor can be a lane without
                 # a grid search. A path that still sits on one is refused below.
                 corridors = _lane_corridors(foreign)
@@ -1543,8 +1603,13 @@ def _straight_routes(
                     lanes=corridors,
                     allow_astar=False,
                     foreign_paths=foreign,
+                    foreign_pins=foreign_pins,
                 )
-                if not _cuts_symbol(repaired, symbols) and not needs_separation(repaired, foreign):
+                if (
+                    not _cuts_symbol(repaired, symbols)
+                    and not needs_separation(repaired, foreign)
+                    and not _touches_foreign(repaired, foreign)
+                ):
                     pts = repaired
                 else:
                     pts = pulled
@@ -1682,7 +1747,7 @@ def _nudge_corridors(
                 return None
             if needs_separation(cand, foreign):
                 return None
-            if hand_io and _touches_foreign(cand, foreign):
+            if _touches_foreign(cand, foreign):
                 return None
             if _count_crossings(cand, foreign) > base_cross:
                 return None
@@ -1798,21 +1863,13 @@ def _nudge_corridors(
 
 
 def _touches_foreign(points: list[Point], others: list[list[Point]]) -> bool:
-    """True when a corner or end of one route sits on another route.
+    """True when a real corner or endpoint of one route touches another route.
 
     The junction painter puts a dot there, so two unrelated numbers would read
     as tied together.
     """
 
-    from panelcad.render.junctions import _point_on
-
-    for path in others:
-        for a, b in ((points, path), (path, points)):
-            for pt in a:
-                for p1, p2 in zip(b, b[1:]):
-                    if _point_on(pt.x, pt.y, p1.x, p1.y, p2.x, p2.y):
-                        return True
-    return False
+    return touches_foreign(points, others)
 
 
 def _io_route_clashes(points: list[Point], others: list[list[Point]]) -> bool:

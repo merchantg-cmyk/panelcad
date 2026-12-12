@@ -14,10 +14,28 @@ _MIN_SEG = 2.8
 _MIN_R = 0.48
 
 
+def _collapse_collinear(pts: list[tuple[float, float]]) -> list[tuple[float, float]]:
+    """Drop duplicate and strictly collinear interior stub markers before hop detection."""
+
+    dedup = _dedupe(pts)
+    if len(dedup) < 3:
+        return dedup
+    out: list[tuple[float, float]] = [dedup[0]]
+    for idx in range(1, len(dedup) - 1):
+        a, b, c = out[-1], dedup[idx], dedup[idx + 1]
+        col_h = abs(a[1] - b[1]) <= 0.05 and abs(b[1] - c[1]) <= 0.05
+        col_v = abs(a[0] - b[0]) <= 0.05 and abs(b[0] - c[0]) <= 0.05
+        if col_h or col_v:
+            continue
+        out.append(b)
+    out.append(dedup[-1])
+    return out
+
+
 def hop_routes(routes: dict[str, list]) -> dict[str, list[tuple[float, float]]]:
     """wire id → polyline. Accepts Point or (x, y). Verticals are not hopped."""
 
-    polylines = {wid: [_xy(p) for p in pts] for wid, pts in routes.items()}
+    polylines = {wid: _collapse_collinear([_xy(p) for p in pts]) for wid, pts in routes.items()}
     verticals: list[tuple[str, tuple[float, float], tuple[float, float]]] = []
     horizontals: list[tuple[float, float, float]] = []
     for wid, pts in polylines.items():

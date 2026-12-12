@@ -47,6 +47,7 @@ def _boxes(sheet: Sheet, catalog: Catalog) -> dict[str, tuple[float, float, floa
 def sheet_quality(sheet: Sheet, catalog: Catalog, project: Any = None) -> dict[str, int]:
     """overlaps, wires through symbols, crossings, and bends on one page."""
 
+    from panelcad.core.route import _clean_ortho_points
     from panelcad.render.wiring import route_sheet_wires
 
     boxes = _boxes(sheet, catalog)
@@ -82,10 +83,11 @@ def sheet_quality(sheet: Sheet, catalog: Catalog, project: Any = None) -> dict[s
         pts = routes.get(wire.id) or []
         if len(pts) < 2:
             continue
-        bends += max(0, len(pts) - 2)
+        clean = _clean_ortho_points(pts)
+        bends += max(0, len(clean) - 2)
         node = nodes.find(f"w:{wire.id}")
         ends = {str(wire.frm).split(".", 1)[0], str(wire.to).split(".", 1)[0]}
-        for a, b in zip(pts, pts[1:], strict=False):
+        for a, b in zip(clean, clean[1:], strict=False):
             sx0, sx1 = sorted((float(a.x), float(b.x)))
             sy0, sy1 = sorted((float(a.y), float(b.y)))
             if abs(a.y - b.y) < 0.01 and sx1 - sx0 > 0.01:

@@ -207,7 +207,7 @@ sheets:
     properties: {}
   - id: X1-1
     library_id: iec.terminals.phoenix_ut_2p5
-    x: 294.8
+    x: 148.8
     y: 85.7
     rotation: 0
     mirror: false
@@ -215,23 +215,27 @@ sheets:
       ref_side: left
   - id: X1-2
     library_id: iec.terminals.phoenix_ut_2p5
-    x: 324.8
+    x: 276.8
     y: 85.7
     rotation: 0
     mirror: false
     properties:
+      spare: true
+      label: SPARE
       ref_side: left
   - id: X1-3
     library_id: iec.terminals.phoenix_ut_2p5
-    x: 354.8
+    x: 306.8
     y: 85.7
     rotation: 0
     mirror: false
     properties:
+      spare: true
+      label: SPARE
       ref_side: left
   - id: X1-4
     library_id: iec.terminals.phoenix_ut_2p5
-    x: 384.8
+    x: 336.8
     y: 85.7
     rotation: 0
     mirror: false
@@ -260,6 +264,17 @@ sheets:
       hide_tag: true
       callout: EXT
       tag: EXT
+  - id: OFF3
+    library_id: iec.connection.offpage
+    x: 198.8
+    y: 91.7
+    rotation: 0
+    mirror: false
+    properties:
+      role: to
+      hide_tag: true
+      callout: REMOTE RUN
+      tag: REMOTE RUN
   wires:
   - id: w1
     from: OFF1.A
@@ -405,38 +420,8 @@ sheets:
     points: []
   - id: w24
     from: X1-1.B
-    to: L2
+    to: OFF3.A
     number: '301'
-    number_locked: true
-    points: []
-  - id: w25
-    from: X1-2.A
-    to: X1-3.A
-    number: '202'
-    number_locked: true
-    points: []
-  - id: w26
-    from: X1-2.B
-    to: L2
-    number: '302'
-    number_locked: true
-    points: []
-  - id: w27
-    from: X1-3.B
-    to: L2
-    number: '303'
-    number_locked: true
-    points: []
-  - id: w28
-    from: X1-4.A
-    to: X1-2.A
-    number: '202'
-    number_locked: true
-    points: []
-  - id: w29
-    from: X1-4.B
-    to: L2
-    number: '304'
     number_locked: true
     points: []
   rail_hot: L1

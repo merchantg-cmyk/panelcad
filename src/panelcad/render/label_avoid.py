@@ -1142,7 +1142,7 @@ def _segment_distance(x: float, y: float, x1: float, y1: float, x2: float, y2: f
 
 
 def _rating_boxes(sheet: Sheet, catalog: Catalog) -> list[tuple[float, float, float, float]]:
-    from panelcad.core.pins import rating_caption_positions
+    from panelcad.core.pins import rating_caption_positions, terminal_status_caption
 
     boxes = []
     for comp in sheet.components:
@@ -1152,6 +1152,12 @@ def _rating_boxes(sheet: Sheet, catalog: Catalog) -> list[tuple[float, float, fl
         scale = comp.visual_scale()
         for cx, cy, line in rating_caption_positions(comp, device.schematic_height, scale, device.schematic_width):
             box = text_box(cx, cy, line, 2.2, "start")
+            if box is not None:
+                boxes.append(box)
+        tcap = terminal_status_caption(comp, device, scale)
+        if tcap is not None:
+            cx, cy, calign, csize, line = tcap
+            box = text_box(cx, cy, line, csize, calign)
             if box is not None:
                 boxes.append(box)
     return boxes

@@ -453,7 +453,9 @@ def _assign_layers(
             layers[cid] = min(layers.values(), default=0) - 1
         else:
             cat = (dev.category or "").lower()
-            if cat.startswith(("operator.light", "load", "drive", "switching")) or "relay" in cat:
+            if cat.startswith("control.hmi"):
+                layers[cid] = 0
+            elif cat.startswith(("operator.light", "load", "drive", "switching")) or "relay" in cat:
                 layers[cid] = 1
             else:
                 layers[cid] = -1
@@ -832,9 +834,9 @@ def _arrange_layered_sheet(
     # Place top-band PSUs cleanly at top-left, snapping minus pin onto 2.5 mm grid.
     placed_y: set[str] = set()
     psu_bottom_max = wy + 22.0
+    target_minus_y = _snap_grid(wy + 37.5)
     if top_band_psu:
         psu_left = _snap_grid(wx + 12.5)
-        target_minus_y = _snap_grid(wy + 37.5)
         for idx_p, cid in enumerate(psu_ids):
             comp = comp_by_id[cid]
             w, h = sizes[cid]
@@ -901,7 +903,7 @@ def _arrange_layered_sheet(
                     pin_off = float(hpins[0].y) * comp.visual_scale()
                     targets[cid] = (inline_rung_y, inline_rung_y - pin_off)
                     continue
-            best_sig: list[tuple[int, float, float]] = []
+            best_sig: list[tuple[int, int, float, float]] = []
             for a_id, a_pid, b_id, b_pid, is_sig in edge_pairs:
                 if a_id == cid and b_id in placed_y:
                     my_pid, nbr_id, nbr_pid = a_pid, b_id, b_pid
@@ -916,11 +918,13 @@ def _arrange_layered_sheet(
                     continue
                 nbr_py = nbr_comp.y + nbr_off[1]
                 ideal_comp_y = nbr_py - my_off[1]
-                # Prefer direct signal connections over power-feed edges, and topmost pin first.
-                best_sig.append((0 if is_sig else 1, nbr_py, ideal_comp_y))
+                # Prefer direct signal connections, adjacent upstream/downstream neighbors,
+                # and topmost pin first.
+                adj_rank = 0 if (layer_idx < 0 and layers.get(nbr_id) == layer_idx + 1) else 1
+                best_sig.append((0 if is_sig else 1, adj_rank, nbr_py, ideal_comp_y))
             if best_sig:
                 best_sig.sort()
-                _prio, pin_y, ideal_y = best_sig[0]
+                _prio, _adj_rank, pin_y, ideal_y = best_sig[0]
                 targets[cid] = (pin_y, ideal_y)
             else:
                 targets[cid] = (y_top_min + 20.0, _snap_grid(y_top_min))
@@ -952,6 +956,37 @@ def _arrange_layered_sheet(
                 else:
                     comp.y = _snap_grid(cur_bot + tight_gap)
                 cur_bot = comp.y + sizes[cid][1]
+
+        # When 3+ output devices stack downward from the top pin, center the middle device
+        # on its target pin so top/middle/bottom outputs fan cleanly without collinear drops.
+        if (
+            layer_idx > 0
+            and len(ordered) >= 3
+            and all(comp_by_id[c].y > targets[c][1] + 1.0 for c in ordered[1:])
+        ):
+            min_top = (target_minus_y + 10.0) if top_band_psu else y_top_min
+            mid = len(ordered) // 2
+            mid_cid = ordered[mid]
+            for gap_try in (v_gap, 12.0):
+                cand_ys: dict[str, float] = {mid_cid: targets[mid_cid][1]}
+                for idx_u in range(mid - 1, -1, -1):
+                    up_cid = ordered[idx_u]
+                    below_cid = ordered[idx_u + 1]
+                    cand_ys[up_cid] = _snap_grid(
+                        cand_ys[below_cid] - gap_try - sizes[up_cid][1]
+                    )
+                for idx_d in range(mid + 1, len(ordered)):
+                    dn_cid = ordered[idx_d]
+                    above_cid = ordered[idx_d - 1]
+                    cand_ys[dn_cid] = _snap_grid(
+                        cand_ys[above_cid] + sizes[above_cid][1] + gap_try
+                    )
+                top_y = cand_ys[ordered[0]]
+                bot_y = cand_ys[ordered[-1]] + sizes[ordered[-1]][1]
+                if top_y >= min_top - 0.1 and bot_y <= y_bot_max + 0.1:
+                    for cid in ordered:
+                        comp_by_id[cid].y = cand_ys[cid]
+                    break
 
     # Propagate outward from anchor layer 0: left first (-1, -2, ...), then right (+1, +2, ...).
     for L in sorted((lv for lv in col_order if lv < 0), reverse=True):

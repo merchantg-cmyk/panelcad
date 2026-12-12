@@ -1060,11 +1060,178 @@ def _check_seal_in_wiring(ctx: _SheetContext) -> list[Finding]:
     return findings
 
 
+def _pt_seg_dist(px: float, py: float, x1: float, y1: float, x2: float, y2: float) -> float:
+    from math import hypot
+
+    dx, dy = x2 - x1, y2 - y1
+    len2 = dx * dx + dy * dy
+    if len2 < 1e-9:
+        return hypot(px - x1, py - y1)
+    t = max(0.0, min(1.0, ((px - x1) * dx + (py - y1) * dy) / len2))
+    return hypot(px - (x1 + t * dx), py - (y1 + t * dy))
+
+
+def _check_different_net_touches(
+    ctx: _SheetContext, *, compute_routes: bool = True
+) -> list[Finding]:
+    """Flag routed wires on different nets that share a dot or touch a foreign pin/endpoint."""
+
+    from panelcad.core.checks import Finding
+    from panelcad.core.layout import is_generated_io_sheet, is_io_sheet
+    from panelcad.core.route import _clean_ortho_points
+    from panelcad.render.io_ladder import io_pin_layout, is_io_module
+    from panelcad.render.junctions import _point_on, junction_points, sheet_wire_nets
+    from panelcad.render.sheet import pin_world
+    from panelcad.render.wiring import _ROUTE_CACHE, _route_key, route_sheet_wires
+
+    if not ctx.sheet.wires:
+        return []
+    if compute_routes:
+        try:
+            routes = route_sheet_wires(ctx.sheet, ctx.catalog, ctx.project)
+        except (KeyError, ValueError):
+            return []
+    else:
+        routes = _ROUTE_CACHE.get(_route_key(ctx.sheet, ctx.project, ctx.catalog)) or {}
+    if not routes:
+        return []
+
+    net_of = sheet_wire_nets(ctx.sheet)
+    cleaned = {
+        wid: _clean_ortho_points(pts)
+        for wid, pts in routes.items()
+        if len(pts) >= 2
+    }
+    if not cleaned:
+        return []
+
+    hand_io = is_io_sheet(ctx.sheet) and not is_generated_io_sheet(ctx.sheet)
+    pins: list[tuple[str, str, float, float]] = []
+    for comp in ctx.sheet.components:
+        dev = ctx.dev_map.get(comp.id)
+        if dev is None:
+            continue
+        hidden = {str(pid) for pid in (comp.properties.get("hidden_pins") or [])}
+        if hand_io and is_io_module(dev):
+            laid = io_pin_layout(dev)
+            scale = comp.visual_scale()
+            for pid, (lx, ly) in laid.items():
+                if pid not in hidden:
+                    pins.append((comp.id, pid, comp.x + lx * scale, comp.y + ly * scale))
+        else:
+            for pin in dev.pins:
+                if pin.id not in hidden:
+                    px, py = pin_world(comp, pin)
+                    pins.append((comp.id, pin.id, px, py))
+
+    findings: list[Finding] = []
+    seen_pairs: set[tuple[str, str]] = set()
+    pin_pts = [(px, py, cid) for cid, _pid, px, py in pins]
+
+    # 1. Geometric junction dots (unfiltered by net) touching >= 2 distinct electrical nets.
+    for jx, jy in junction_points(routes, pin_pts):
+        hit_nets: dict[str, list[str]] = {}
+        for wid, pts in cleaned.items():
+            for a, b in zip(pts, pts[1:]):
+                if _point_on(jx, jy, a.x, a.y, b.x, b.y):
+                    hit_nets.setdefault(net_of.get(wid, wid), []).append(wid)
+                    break
+        if len(hit_nets) >= 2:
+            wlist = sorted(w for ws in hit_nets.values() for w in ws)
+            pair = (wlist[0], wlist[1])
+            if pair not in seen_pairs:
+                seen_pairs.add(pair)
+                findings.append(
+                    Finding(
+                        "different_net_touch",
+                        "error",
+                        f"{ctx.sheet.id}: wires {pair[0]} and {pair[1]} on different nets "
+                        f"meet at false junction ({jx:.1f}, {jy:.1f})",
+                        sheet=ctx.sheet.id,
+                        ref=pair[0],
+                        target=pair[1],
+                        x=jx,
+                        y=jy,
+                    )
+                )
+
+    # 2. Wire endpoints or real bend vertices touching a different-net wire.
+    wids = sorted(cleaned)
+    for i, wa in enumerate(wids):
+        pts_a = cleaned[wa]
+        na = net_of.get(wa, wa)
+        for wb in wids[i + 1 :]:
+            if na == net_of.get(wb, wb):
+                continue
+            pair = (wa, wb)
+            if pair in seen_pairs:
+                continue
+            pts_b = cleaned[wb]
+            hit_xy: tuple[float, float] | None = None
+            for src_pts, dst_pts in ((pts_a, pts_b), (pts_b, pts_a)):
+                last_idx = len(src_pts) - 1
+                for idx, pt in enumerate(src_pts):
+                    limit = 1.0 if (idx == 0 or idx == last_idx) else 0.45
+                    for a, b in zip(dst_pts, dst_pts[1:]):
+                        if _pt_seg_dist(pt.x, pt.y, a.x, a.y, b.x, b.y) <= limit:
+                            hit_xy = (pt.x, pt.y)
+                            break
+                    if hit_xy is not None:
+                        break
+                if hit_xy is not None:
+                    break
+            if hit_xy is not None:
+                seen_pairs.add(pair)
+                findings.append(
+                    Finding(
+                        "different_net_touch",
+                        "error",
+                        f"{ctx.sheet.id}: wires {wa} and {wb} on different nets "
+                        f"touch at ({hit_xy[0]:.1f}, {hit_xy[1]:.1f})",
+                        sheet=ctx.sheet.id,
+                        ref=wa,
+                        target=wb,
+                        x=hit_xy[0],
+                        y=hit_xy[1],
+                    )
+                )
+
+    # 3. Wire passing through a foreign component pin.
+    net_pins: dict[str, set[str]] = {}
+    for wire in ctx.sheet.wires:
+        nid = net_of.get(wire.id, wire.id)
+        net_pins.setdefault(nid, set()).update((str(wire.frm), str(wire.to)))
+    for wid, pts in cleaned.items():
+        own = net_pins.get(net_of.get(wid, wid), set())
+        for cid, pid, px, py in pins:
+            ref = f"{cid}.{pid}"
+            if ref in own:
+                continue
+            for a, b in zip(pts, pts[1:]):
+                if _pt_seg_dist(px, py, a.x, a.y, b.x, b.y) <= 1.0:
+                    findings.append(
+                        Finding(
+                            "different_net_touch",
+                            "error",
+                            f"{ctx.sheet.id}: wire {wid} passes through foreign pin {ref}",
+                            sheet=ctx.sheet.id,
+                            ref=wid,
+                            target=ref,
+                            x=px,
+                            y=py,
+                        )
+                    )
+                    break
+
+    return findings
+
+
 def print_sanity_findings(
     project: Project,
     catalog: Catalog,
     *,
     comp_by_id: dict[int, dict[str, Component]] | None = None,
+    compute_routes: bool = True,
 ) -> list[Finding]:
     """Run print-sanity circuit checks across all schematic and I/O sheets."""
 
@@ -1082,4 +1249,5 @@ def print_sanity_findings(
         findings.extend(_check_open_ended_devices(ctx))
         findings.extend(_check_incomplete_rungs(ctx))
         findings.extend(_check_seal_in_wiring(ctx))
+        findings.extend(_check_different_net_touches(ctx, compute_routes=compute_routes))
     return findings
