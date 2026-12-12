@@ -2187,6 +2187,81 @@ def _search_template(
     return best_score, best_xy[0], best_xy[1]
 
 
+def _select_template_peak(
+    window: np.ndarray,
+    x0: int,
+    y0: int,
+    th: int,
+    tw: int,
+    ppm: float,
+    left: float,
+    base_y: float,
+    cover_origin: bool,
+) -> tuple[float, int, int]:
+    """Choose the best peak in a template-match response window.
+
+    A single peak or dilated-ink plateau keeps its plain ``argmax`` so symbols
+    do not drift toward their caption. Only genuine ties — separate peaks
+    outside a half-template suppression box whose float32 FFT correlation
+    differs by at most float32 rounding noise — are broken deterministically
+    by proximity to the anchor.
+    """
+
+    index = int(np.argmax(window))
+    win_h, win_w = window.shape
+    iy0, ix0 = divmod(index, win_w)
+    best = float(window[iy0, ix0])
+    if best <= 0.0 or not math.isfinite(best) or ppm <= 0.0:
+        return best, iy0, ix0
+
+    ulp = float(np.spacing(np.float32(best)))
+    tol = max(4.0 * ulp, abs(best) * 1e-6)
+    threshold = best - tol
+
+    hy = max(th // 2, 1)
+    hx = max(tw // 2, 1)
+    sy0, sy1 = max(0, iy0 - hy), min(win_h, iy0 + hy + 1)
+    sx0, sx1 = max(0, ix0 - hx), min(win_w, ix0 + hx + 1)
+
+    has_other = (
+        (sy0 > 0 and bool(np.any(window[:sy0, :] >= threshold)))
+        or (sy1 < win_h and bool(np.any(window[sy1:, :] >= threshold)))
+        or (sx0 > 0 and bool(np.any(window[sy0:sy1, :sx0] >= threshold)))
+        or (sx1 < win_w and bool(np.any(window[sy0:sy1, sx1:] >= threshold)))
+    )
+    if not has_other:
+        return best, iy0, ix0
+
+    work = np.array(window, dtype=np.float64, copy=True)
+    peaks: list[tuple[int, int, float]] = [(iy0, ix0, best)]
+    work[sy0:sy1, sx0:sx1] = -np.inf
+    while True:
+        next_idx = int(np.argmax(work))
+        iy, ix = divmod(next_idx, win_w)
+        val = float(work[iy, ix])
+        if not math.isfinite(val) or val < threshold:
+            break
+        peaks.append((iy, ix, val))
+        py0, py1 = max(0, iy - hy), min(win_h, iy + hy + 1)
+        px0, px1 = max(0, ix - hx), min(win_w, ix + hx + 1)
+        work[py0:py1, px0:px1] = -np.inf
+
+    if len(peaks) <= 1:
+        return best, iy0, ix0
+
+    half_w = 0.0 if cover_origin else tw / 2.0
+    half_h = 0.0 if cover_origin else th / 2.0
+
+    def _distance_key(peak: tuple[int, int, float]) -> tuple[float, int, int]:
+        iy, ix, _val = peak
+        dx = (x0 + ix + half_w) / ppm - left
+        dy = (y0 + iy + half_h) / ppm - base_y
+        return (dx * dx + dy * dy, iy, ix)
+
+    chosen_iy, chosen_ix, chosen_val = min(peaks, key=_distance_key)
+    return chosen_val, chosen_iy, chosen_ix
+
+
 def _score_template(
     binary: np.ndarray,
     tmpl: np.ndarray | None,
@@ -2232,11 +2307,10 @@ def _score_template(
     if x1 <= x0 or y1 <= y0:
         return 0.0, left, base_y
     window = response[y0:y1, x0:x1]
-    index = int(np.argmax(window))
-    iy, ix = divmod(index, window.shape[1])
+    val, iy, ix = _select_template_peak(window, x0, y0, th, tw, ppm, left, base_y, cover_origin)
     px = x0 + ix
     py = y0 + iy
-    return float(window[iy, ix]) / total, px / ppm, py / ppm
+    return val / total, px / ppm, py / ppm
 
 
 _TEMPLATE_CACHE = FingerprintCache(name="symbol-template")
