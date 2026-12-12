@@ -531,7 +531,8 @@ def test_dol_starter_cleaned_sheets_have_direct_grid_routes():
         assert abs(pts[-1].x - bx) <= 1e-6 and abs(pts[-1].y - by) <= 1e-6
         assert max(p.x for p in pts) - min(p.x for p in pts) <= 1e-3, (wire.id, pts)
 
-    # Control sheet: S1 is upstream left of A1 so w13 runs directly into A1.I0_1, <= 1 crossing overall.
+    # Control sheet: S1 is upstream left of A1 so w13 runs directly into A1.I0_1,
+    # <= 2 crossings overall (planar minimum with both A1.Lplus and A1.M powered).
     control = session.project.sheet("control")
     c_routes = route_sheet_wires(control, session.catalog, project=session.project)
     assert control.component("S1").x < control.component("A1").x
@@ -548,7 +549,7 @@ def test_dol_starter_cleaned_sheets_have_direct_grid_routes():
         foreign = [c_routes[w.id] for w in control.wires if w.id != wire.id and (w.net or "") != (wire.net or "")]
         assert not needs_separation(pts, foreign), (wire.id, pts)
     c_q = sheet_quality(control, session.catalog, session.project)
-    assert c_q["crossings"] <= 3, c_q
+    assert c_q["crossings"] <= 2, c_q
     assert c_q["overlaps"] == 0 and c_q["through"] == 0, c_q
 
     # I/O sheet: U1 mirrored to face A2, exact pin landing, <= 2 crossings, w28/w31 well separated.

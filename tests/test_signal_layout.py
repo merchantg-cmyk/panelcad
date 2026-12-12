@@ -308,12 +308,12 @@ def test_dol_starter_control_inline_rung_and_return_rails():
     assert w16[1].x > w16[0].x and abs(w16[1].x - plan.ret.x) <= 0.1, w16
     assert max(p.y for p in w16) <= h1_y + 0.1, w16
 
-    # I/O sheet: <= 1 crossing, all 0V load returns land on right 0V bus, S4 fed from left 24V bus.
+    # I/O sheet: 0 crossings, all 0V load returns land on right 0V bus, S4 fed from left 24V bus.
     io_sheet = session.project.sheet("io")
     supply_x, zero_x = io_bus_xs()
     io_routes = route_sheet_wires(io_sheet, session.catalog, project=session.project)
     io_q = sheet_quality(io_sheet, session.catalog, session.project)
-    assert io_q["crossings"] <= 1, io_q
+    assert io_q["crossings"] == 0, io_q
     assert io_q["overlaps"] == 0 and io_q["through"] == 0, io_q
     assert any(abs(p.x - supply_x) <= 0.1 for p in io_routes["w28"]), io_routes["w28"]
     for wid in ("w21", "w26", "w31"):

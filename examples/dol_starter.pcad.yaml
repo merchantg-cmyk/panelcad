@@ -360,9 +360,9 @@ sheets:
     net: 0V
     points: []
   - id: w42
-    from: A2.Lplus
-    to: K2.11
-    net: 24V
+    from: K2.11
+    to: A2.M
+    net: 0V
     points: []
   - id: w43
     from: A2.Lplus
