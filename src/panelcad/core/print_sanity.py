@@ -1,0 +1,1085 @@
+"""Print sanity checks for schematic and I/O sheets.
+
+Pure core graph checks built strictly from explicit wire endpoints (never
+grouped by ``wire.net``). Designed for linear O(V + E) time per sheet and
+conservative zero-false-positive behavior on clean projects.
+"""
+
+from __future__ import annotations
+
+from collections import deque
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
+
+from panelcad.core.circuit import is_coil_control_pin, is_motor_library
+from panelcad.core.electrical import (
+    SCHEMATIC_KINDS,
+    contact_state,
+    family_key,
+    is_coil_only_device,
+    is_drawing_only_mark,
+    symbol_role,
+)
+from panelcad.core.ladder import (
+    is_iec_column_sheet,
+    is_ladder_sheet,
+    is_lamp_library,
+    is_rail_ref,
+    is_three_phase_power_sheet,
+    rail_names,
+)
+from panelcad.core.models import Component, Device, Project, Sheet, Wire
+from panelcad.core.pin_geometry import parse_pin_ref
+from panelcad.library.catalog import Catalog
+
+if TYPE_CHECKING:
+    from panelcad.core.checks import Finding
+
+Node = tuple[str, ...]
+
+_CONTACT_POLE_PAIRS: tuple[tuple[str, str], ...] = (
+    ("1", "2"),
+    ("3", "4"),
+    ("5", "6"),
+    ("11", "12"),
+    ("13", "14"),
+    ("21", "22"),
+    ("23", "24"),
+    ("31", "32"),
+    ("33", "34"),
+    ("41", "42"),
+    ("43", "44"),
+    ("51", "52"),
+    ("53", "54"),
+    ("61", "62"),
+    ("63", "64"),
+    ("71", "72"),
+    ("73", "74"),
+    ("81", "82"),
+    ("83", "84"),
+    ("95", "96"),
+    ("97", "98"),
+    ("11", "14"),
+    ("21", "24"),
+    ("31", "34"),
+    ("41", "44"),
+    ("15", "16"),
+    ("15", "18"),
+    ("25", "26"),
+    ("25", "28"),
+    ("L1", "T1"),
+    ("L2", "T2"),
+    ("L3", "T3"),
+)
+
+_CHANGEOVER_GROUPS: tuple[tuple[str, str, str], ...] = (
+    ("11", "12", "14"),
+    ("21", "22", "24"),
+    ("31", "32", "34"),
+    ("41", "42", "44"),
+    ("15", "16", "18"),
+    ("25", "26", "28"),
+)
+
+_AUX_CONTACT_PAIRS: tuple[tuple[str, str], ...] = (
+    ("13", "14"),
+    ("23", "24"),
+    ("33", "34"),
+    ("43", "44"),
+    ("11", "12"),
+    ("21", "22"),
+    ("31", "32"),
+    ("41", "42"),
+    ("53", "54"),
+    ("63", "64"),
+    ("73", "74"),
+    ("83", "84"),
+    ("51", "52"),
+    ("61", "62"),
+    ("71", "72"),
+    ("81", "82"),
+    ("95", "96"),
+    ("97", "98"),
+    ("15", "16"),
+    ("15", "18"),
+)
+
+_MULTI_CONTACT_CATEGORIES = (
+    "switching.",
+    "timing.",
+    "protection.",
+    "operator.selector",
+    "operator.estop",
+)
+
+
+def _has_control_rails(sheet: Sheet, project: Project) -> tuple[bool, str, str]:
+    """Return ``(active, hot_name, return_name)`` for 2-rail control sheets."""
+
+    if is_three_phase_power_sheet(sheet):
+        return (False, "", "")
+    hot, ret = rail_names(sheet, project)
+    hot_clean = str(hot or "").strip()
+    ret_clean = str(ret or "").strip()
+    if (
+        not hot_clean
+        or not ret_clean
+        or hot_clean.lower() == "none"
+        or ret_clean.lower() == "none"
+        or hot_clean.upper() == ret_clean.upper()
+    ):
+        return (False, "", "")
+    if is_ladder_sheet(sheet, project) or is_iec_column_sheet(sheet, project):
+        return (True, hot_clean, ret_clean)
+    for wire in sheet.wires:
+        if is_rail_ref(wire.frm, hot_clean, ret_clean) or is_rail_ref(
+            wire.to, hot_clean, ret_clean
+        ):
+            return (True, hot_clean, ret_clean)
+    return (False, "", "")
+
+
+def _is_supply(device: Device | None) -> bool:
+    if device is None:
+        return False
+    cat = (device.category or "").lower()
+    return cat.startswith(("power.transformer", "power.supply"))
+
+
+def _is_load_device(device: Device | None, comp: Component) -> bool:
+    if device is None or _is_supply(device):
+        return False
+    cat = (device.category or "").lower()
+    lib = (comp.library_id or device.library_id or "").lower()
+    if cat.startswith(
+        (
+            "load.",
+            "power.load",
+            "power.device",
+            "power.receptacle",
+            "control.plc",
+            "control.hmi",
+            "drive.",
+            "sensor.",
+            "operator.light",
+            "operator.horn",
+        )
+    ):
+        return True
+    if is_lamp_library(lib) or is_motor_library(lib):
+        return True
+    if any(tok in lib for tok in ("horn", "solenoid", "heater", "fan", "transmitter")):
+        return True
+    pin_ids = {p.id for p in device.pins}
+    if len(device.pins) == 2 and pin_ids == {"A1", "A2"} and is_coil_control_pin(lib, "A1"):
+        return True
+    return is_coil_only_device(device)
+
+
+def _is_passive_interconnect(device: Device | None, comp: Component) -> bool:
+    """True for feed-through terminals and schematic junction nodes."""
+
+    if device is None:
+        return False
+    cat = (device.category or "").lower()
+    if cat == "connection.node":
+        return len(device.pins) >= 2
+    return symbol_role(device) == "terminal" and len(device.pins) == 2
+
+
+def _pass_through_pairs(device: Device | None, comp: Component) -> list[tuple[str, str]]:
+    """Undirected internal conductance pairs for one component."""
+
+    if device is None or _is_supply(device) or _is_load_device(device, comp):
+        return []
+    cat = (device.category or "").lower()
+    if cat == "connection.node":
+        if len(device.pins) < 2:
+            return []
+        first = device.pins[0].id
+        return [(first, p.id) for p in device.pins[1:]]
+    if is_drawing_only_mark(device, comp):
+        return []
+    if symbol_role(device) == "terminal" and len(device.pins) == 2:
+        return [(device.pins[0].id, device.pins[1].id)]
+    pin_ids = {p.id for p in device.pins}
+    if len(device.pins) == 2 and pin_ids in ({"1", "3"}, {"2", "4"}):
+        return [("1", "3")] if "1" in pin_ids else [("2", "4")]
+    return [(a, b) for a, b in _CONTACT_POLE_PAIRS if a in pin_ids and b in pin_ids]
+
+
+def _offpage_flags(device: Device | None, comp: Component) -> tuple[bool, bool]:
+    """Return ``(provides_hot_from, accepts_return_to)`` for offpage symbols."""
+
+    cat = (device.category or "").lower() if device is not None else ""
+    lib = (comp.library_id or "").lower()
+    if "offpage" not in cat and "offpage" not in lib:
+        return (False, False)
+    dev_role = (device.properties or {}).get("role") if device is not None else ""
+    role = str(comp.properties.get("role") or dev_role or "").strip().lower()
+    if role == "from" or "offpage_from" in lib:
+        return (True, False)
+    if role == "to" or "offpage_to" in lib:
+        return (False, True)
+    if not role:
+        return (True, True)
+    return (False, False)
+
+
+def _family_tag(comp: Component, device: Device | None) -> str | None:
+    key = family_key(comp, device)
+    if key == comp.id and "-" in comp.id and symbol_role(device) == "contact":
+        return comp.id.split("-", 1)[0]
+    return key
+
+
+def _is_nc_stop_or_ol(comp: Component, device: Device | None) -> bool:
+    if device is None:
+        return False
+    cat = (device.category or "").lower()
+    lib = (comp.library_id or device.library_id or "").lower()
+    if cat == "operator.estop" or "estop" in lib:
+        return True
+    if cat.startswith("protection.overload") or "ol_contact" in lib:
+        return contact_state(device) == "NC" or "ol_contact" in lib
+    if cat == "operator.pushbutton" or "pb_nc" in lib:
+        return contact_state(device) == "NC" or "pb_nc" in lib
+    return False
+
+
+def _rail_node(name: str) -> Node:
+    return ("RAIL", name.strip().upper())
+
+
+def _pin_node(cid: str, pid: str) -> Node:
+    return ("PIN", cid, pid)
+
+
+@dataclass
+class _SheetContext:
+    sheet: Sheet
+    project: Project
+    catalog: Catalog
+    has_rails: bool
+    hot: str
+    ret: str
+    hot_up: str
+    ret_up: str
+    comp_map: dict[str, Component]
+    dev_map: dict[str, Device | None]
+    wired_pins: dict[str, set[str]]
+    pin_adj: dict[Node, list[Node]]
+    passive_adj: dict[Node, list[Node]]
+    comp_adj: dict[str, set[str]]
+    comp_group: dict[str, int] = field(default_factory=dict)
+    groups: list[list[Component]] = field(default_factory=list)
+    rail_touches: dict[str, tuple[bool, bool]] = field(default_factory=dict)
+    hot_wires: list[tuple[Wire, Node]] = field(default_factory=list)
+    direct_shorts: list[Wire] = field(default_factory=list)
+
+
+def _endpoint_node(end: str, hot: str, ret: str) -> Node | None:
+    text = str(end or "").strip()
+    if not text:
+        return None
+    if hot and ret and is_rail_ref(text, hot, ret):
+        return _rail_node(text)
+    if "." not in text:
+        return None
+    try:
+        cid, pid = parse_pin_ref(text)
+    except ValueError:
+        return None
+    return _pin_node(cid, pid)
+
+
+def _build_context(
+    sheet: Sheet,
+    project: Project,
+    catalog: Catalog,
+    comp_map: dict[str, Component],
+) -> _SheetContext:
+    has_rails, hot, ret = _has_control_rails(sheet, project)
+    hot_up = hot.upper() if has_rails else ""
+    ret_up = ret.upper() if has_rails else ""
+    hot_node = ("RAIL", hot_up) if hot_up else ()
+    ret_node = ("RAIL", ret_up) if ret_up else ()
+
+    dev_map: dict[str, Device | None] = {
+        comp.id: catalog.devices.get(comp.library_id) for comp in sheet.components
+    }
+    wired_pins: dict[str, set[str]] = {}
+    pin_adj: dict[Node, list[Node]] = {}
+    passive_adj: dict[Node, list[Node]] = {}
+    comp_adj: dict[str, set[str]] = {}
+    touches_hot: set[str] = set()
+    touches_ret: set[str] = set()
+    hot_wires: list[tuple[Wire, Node]] = []
+    direct_shorts: list[Wire] = []
+
+    for comp in sheet.components:
+        dev = dev_map[comp.id]
+        pairs = _pass_through_pairs(dev, comp)
+        if not pairs:
+            continue
+        is_passive = _is_passive_interconnect(dev, comp)
+        for p1, p2 in pairs:
+            n1 = _pin_node(comp.id, p1)
+            n2 = _pin_node(comp.id, p2)
+            pin_adj.setdefault(n1, []).append(n2)
+            pin_adj.setdefault(n2, []).append(n1)
+            if is_passive:
+                passive_adj.setdefault(n1, []).append(n2)
+                passive_adj.setdefault(n2, []).append(n1)
+
+    for wire in sheet.wires:
+        na = _endpoint_node(wire.frm, hot, ret)
+        nb = _endpoint_node(wire.to, hot, ret)
+        # Always record component pin endpoints even if the opposite end is a bare
+        # rail/bus name on a non-rail sheet (e.g., freeform or 3-phase power sheet).
+        if na is None and "." in str(wire.frm or ""):
+            na = _endpoint_node(wire.frm, "", "")
+        if nb is None and "." in str(wire.to or ""):
+            nb = _endpoint_node(wire.to, "", "")
+        if na is not None and na[0] == "PIN":
+            wired_pins.setdefault(na[1], set()).add(na[2])
+            if na[1] in comp_map:
+                comp_adj.setdefault(na[1], set())
+        if nb is not None and nb[0] == "PIN":
+            wired_pins.setdefault(nb[1], set()).add(nb[2])
+            if nb[1] in comp_map:
+                comp_adj.setdefault(nb[1], set())
+        if na is None or nb is None:
+            continue
+
+        if has_rails:
+            if (na == hot_node and nb == ret_node) or (na == ret_node and nb == hot_node):
+                direct_shorts.append(wire)
+            elif na == hot_node and nb[0] == "PIN":
+                hot_wires.append((wire, nb))
+                touches_hot.add(nb[1])
+            elif nb == hot_node and na[0] == "PIN":
+                hot_wires.append((wire, na))
+                touches_hot.add(na[1])
+            elif na == ret_node and nb[0] == "PIN":
+                touches_ret.add(nb[1])
+            elif nb == ret_node and na[0] == "PIN":
+                touches_ret.add(na[1])
+
+        if na != nb:
+            pin_adj.setdefault(na, []).append(nb)
+            pin_adj.setdefault(nb, []).append(na)
+            passive_adj.setdefault(na, []).append(nb)
+            passive_adj.setdefault(nb, []).append(na)
+
+        if na[0] == "PIN" and nb[0] == "PIN":
+            ca, cb = na[1], nb[1]
+            if ca in comp_map and cb in comp_map and ca != cb:
+                comp_adj.setdefault(ca, set()).add(cb)
+                comp_adj.setdefault(cb, set()).add(ca)
+
+    comp_group: dict[str, int] = {}
+    groups: list[list[Component]] = []
+    for comp in sheet.components:
+        cid = comp.id
+        if cid not in comp_adj or cid in comp_group:
+            continue
+        gid = len(groups)
+        group_members: list[Component] = []
+        queue: deque[str] = deque([cid])
+        comp_group[cid] = gid
+        while queue:
+            cur = queue.popleft()
+            member = comp_map.get(cur)
+            if member is not None:
+                group_members.append(member)
+            for nxt in comp_adj.get(cur, ()):
+                if nxt not in comp_group:
+                    comp_group[nxt] = gid
+                    queue.append(nxt)
+        groups.append(group_members)
+
+    rail_touches = {
+        cid: (cid in touches_hot, cid in touches_ret) for cid in comp_adj
+    }
+
+    return _SheetContext(
+        sheet=sheet,
+        project=project,
+        catalog=catalog,
+        has_rails=has_rails,
+        hot=hot,
+        ret=ret,
+        hot_up=hot_up,
+        ret_up=ret_up,
+        comp_map=comp_map,
+        dev_map=dev_map,
+        wired_pins=wired_pins,
+        pin_adj=pin_adj,
+        passive_adj=passive_adj,
+        comp_adj=comp_adj,
+        comp_group=comp_group,
+        groups=groups,
+        rail_touches=rail_touches,
+        hot_wires=hot_wires,
+        direct_shorts=direct_shorts,
+    )
+
+
+def _format_short_path(path: list[Node], hot: str, ret: str) -> tuple[str, str]:
+    """Return ``(first_component_id, human_path_string)``."""
+
+    parts: list[str] = []
+    first_comp = ""
+    for node in path:
+        if node[0] == "RAIL":
+            label = hot if node[1] == hot.upper() else ret
+        else:
+            label = node[1]
+            if not first_comp:
+                first_comp = node[1]
+        if not parts or parts[-1] != label:
+            parts.append(label)
+    return first_comp, " -> ".join(parts)
+
+
+def _check_rail_to_rail_short(ctx: _SheetContext) -> list[Finding]:
+    from panelcad.core.checks import Finding, _wire_xy
+
+    if not ctx.has_rails:
+        return []
+    findings: list[Finding] = []
+    hot_node = ("RAIL", ctx.hot_up)
+    ret_node = ("RAIL", ctx.ret_up)
+
+    for wire in ctx.direct_shorts:
+        wx, wy = _wire_xy(ctx.sheet, ctx.catalog, wire, comp_map=ctx.comp_map)
+        findings.append(
+            Finding(
+                "rail_to_rail_short",
+                "error",
+                f"{ctx.sheet.id}: direct wire {wire.id} shorts {ctx.hot} to {ctx.ret}",
+                sheet=ctx.sheet.id,
+                ref=wire.id,
+                target=f"{ctx.hot}->{ctx.ret}",
+                x=wx,
+                y=wy,
+            )
+        )
+
+    visited: set[Node] = {hot_node}
+    for wire, start in ctx.hot_wires:
+        if start in visited or start == ret_node:
+            continue
+        parent: dict[Node, Node | None] = {start: hot_node}
+        queue: deque[Node] = deque([start])
+        visited.add(start)
+        found_ret = False
+        while queue:
+            cur = queue.popleft()
+            if cur == ret_node:
+                found_ret = True
+                break
+            for nxt in ctx.pin_adj.get(cur, ()):
+                if nxt == hot_node:
+                    continue
+                if nxt == ret_node:
+                    parent[ret_node] = cur
+                    found_ret = True
+                    queue.clear()
+                    break
+                if nxt not in visited:
+                    visited.add(nxt)
+                    parent[nxt] = cur
+                    queue.append(nxt)
+        if not found_ret:
+            continue
+        rev_path: list[Node] = [ret_node]
+        step = parent.get(ret_node)
+        while step is not None:
+            rev_path.append(step)
+            step = parent.get(step)
+        rev_path.reverse()
+        first_cid, path_str = _format_short_path(rev_path, ctx.hot, ctx.ret)
+        anchor = ctx.comp_map.get(first_cid)
+        if anchor is not None:
+            ref = anchor.id
+            ax, ay = anchor.x, anchor.y
+        else:
+            ref = wire.id
+            ax, ay = _wire_xy(ctx.sheet, ctx.catalog, wire, comp_map=ctx.comp_map)
+        findings.append(
+            Finding(
+                "rail_to_rail_short",
+                "error",
+                f"{ctx.sheet.id}: rail-to-rail short {path_str}",
+                sheet=ctx.sheet.id,
+                ref=ref,
+                target=wire.id,
+                x=ax,
+                y=ay,
+            )
+        )
+    return findings
+
+
+def _check_open_ended_devices(ctx: _SheetContext) -> list[Finding]:
+    from panelcad.core.checks import Finding
+
+    findings: list[Finding] = []
+    for comp in ctx.sheet.components:
+        dev = ctx.dev_map.get(comp.id)
+        if dev is None or is_drawing_only_mark(dev, comp):
+            continue
+        if symbol_role(dev) == "terminal":
+            continue
+        wired = ctx.wired_pins.get(comp.id)
+        if not wired:
+            continue
+        cat = (dev.category or "").lower()
+        lib = (comp.library_id or dev.library_id or "").lower()
+        pin_ids = {p.id for p in dev.pins}
+        wired_known = wired & pin_ids
+        if not wired_known:
+            continue
+
+        if len(dev.pins) == 2:
+            if pin_ids == {"A1", "A2"} and is_coil_control_pin(lib, "A1"):
+                continue
+            if len(wired_known) == 1:
+                missing = next(p.id for p in dev.pins if p.id not in wired_known)
+                findings.append(
+                    Finding(
+                        "open_ended_device",
+                        "warning",
+                        f"{ctx.sheet.id}:{comp.id} has only 1 of 2 pins wired "
+                        f"(pin {missing} is open)",
+                        sheet=ctx.sheet.id,
+                        ref=comp.id,
+                        target=missing,
+                        x=comp.x,
+                        y=comp.y,
+                    )
+                )
+            continue
+
+        is_estop = cat == "operator.estop" or "estop" in lib
+        estop_pins_checked: set[str] = set()
+        if is_estop and {"11", "12", "21", "22"} <= pin_ids:
+            ch1 = wired_known & {"11", "12"}
+            ch2 = wired_known & {"21", "22"}
+            if ch1 and not ch2:
+                findings.append(
+                    Finding(
+                        "open_ended_device",
+                        "warning",
+                        f"{ctx.sheet.id}:{comp.id} dual-channel E-stop has channel 21,22 unwired",
+                        sheet=ctx.sheet.id,
+                        ref=comp.id,
+                        target="21,22",
+                        x=comp.x,
+                        y=comp.y,
+                    )
+                )
+            elif ch2 and not ch1:
+                findings.append(
+                    Finding(
+                        "open_ended_device",
+                        "warning",
+                        f"{ctx.sheet.id}:{comp.id} dual-channel E-stop has channel 11,12 unwired",
+                        sheet=ctx.sheet.id,
+                        ref=comp.id,
+                        target="11,12",
+                        x=comp.x,
+                        y=comp.y,
+                    )
+                )
+            for a, b in (("11", "12"), ("21", "22")):
+                ch = wired_known & {a, b}
+                if len(ch) == 1:
+                    missing = b if a in ch else a
+                    findings.append(
+                        Finding(
+                            "open_ended_device",
+                            "warning",
+                            f"{ctx.sheet.id}:{comp.id} contact {a}/{b} is missing pin {missing}",
+                            sheet=ctx.sheet.id,
+                            ref=comp.id,
+                            target=missing,
+                            x=comp.x,
+                            y=comp.y,
+                        )
+                    )
+            estop_pins_checked = {"11", "12", "21", "22"}
+
+        if not cat.startswith(_MULTI_CONTACT_CATEGORIES):
+            continue
+
+        used_in_co: set[str] = set(estop_pins_checked)
+        for com, nc, no in _CHANGEOVER_GROUPS:
+            if {com, nc, no} <= pin_ids:
+                used_in_co.update((com, nc, no))
+                has_com = com in wired_known
+                has_branch = (nc in wired_known) or (no in wired_known)
+                if has_branch and not has_com:
+                    findings.append(
+                        Finding(
+                            "open_ended_device",
+                            "warning",
+                            f"{ctx.sheet.id}:{comp.id} contact {com}/{nc}/{no} "
+                            f"missing common pin {com}",
+                            sheet=ctx.sheet.id,
+                            ref=comp.id,
+                            target=com,
+                            x=comp.x,
+                            y=comp.y,
+                        )
+                    )
+                elif has_com and not has_branch:
+                    findings.append(
+                        Finding(
+                            "open_ended_device",
+                            "warning",
+                            f"{ctx.sheet.id}:{comp.id} contact common {com} has no "
+                            f"{nc}/{no} wire",
+                            sheet=ctx.sheet.id,
+                            ref=comp.id,
+                            target=f"{nc},{no}",
+                            x=comp.x,
+                            y=comp.y,
+                        )
+                    )
+
+        for a, b in _AUX_CONTACT_PAIRS:
+            if a in used_in_co or b in used_in_co:
+                continue
+            if a in pin_ids and b in pin_ids:
+                pair_wired = wired_known & {a, b}
+                if len(pair_wired) == 1:
+                    missing = b if a in pair_wired else a
+                    findings.append(
+                        Finding(
+                            "open_ended_device",
+                            "warning",
+                            f"{ctx.sheet.id}:{comp.id} contact {a}/{b} is missing pin {missing}",
+                            sheet=ctx.sheet.id,
+                            ref=comp.id,
+                            target=missing,
+                            x=comp.x,
+                            y=comp.y,
+                        )
+                    )
+    return findings
+
+
+def _check_incomplete_rungs(ctx: _SheetContext) -> list[Finding]:
+    from panelcad.core.checks import Finding
+
+    if not ctx.has_rails:
+        return []
+    findings: list[Finding] = []
+    hot_node = ("RAIL", ctx.hot_up)
+    ret_node = ("RAIL", ctx.ret_up)
+    emitted_groups: set[tuple[int, str]] = set()
+
+    for gid, members in enumerate(ctx.groups):
+        if any(_is_supply(ctx.dev_map.get(c.id)) for c in members):
+            continue
+        non_passive = [
+            c
+            for c in members
+            if symbol_role(ctx.dev_map.get(c.id)) != "terminal"
+            and not is_drawing_only_mark(ctx.dev_map.get(c.id), c)
+        ]
+        if not non_passive:
+            continue
+        has_hot = False
+        has_ret = False
+        has_off_from = False
+        has_off_to = False
+        for c in members:
+            th, tr = ctx.rail_touches.get(c.id, (False, False))
+            has_hot = has_hot or th
+            has_ret = has_ret or tr
+            of_from, of_to = _offpage_flags(ctx.dev_map.get(c.id), c)
+            has_off_from = has_off_from or of_from
+            has_off_to = has_off_to or of_to
+
+        anchor = next(
+            (
+                c
+                for c in non_passive
+                if (dev := ctx.dev_map.get(c.id)) is not None
+                and len(dev.pins) == 2
+                and _is_load_device(dev, c)
+            ),
+            non_passive[0],
+        )
+        if not (has_hot or has_off_from):
+            emitted_groups.add((gid, "missing_hot"))
+            findings.append(
+                Finding(
+                    "incomplete_rung",
+                    "warning",
+                    f"{ctx.sheet.id}:{anchor.id} rung has no path to {ctx.hot}",
+                    sheet=ctx.sheet.id,
+                    ref=anchor.id,
+                    target="missing_hot",
+                    x=anchor.x,
+                    y=anchor.y,
+                )
+            )
+        if not (has_ret or has_off_to):
+            emitted_groups.add((gid, "missing_return"))
+            findings.append(
+                Finding(
+                    "incomplete_rung",
+                    "warning",
+                    f"{ctx.sheet.id}:{anchor.id} rung has no path to {ctx.ret}",
+                    sheet=ctx.sheet.id,
+                    ref=anchor.id,
+                    target="missing_return",
+                    x=anchor.x,
+                    y=anchor.y,
+                )
+            )
+
+    # Pin-level pass-through segments (no crossing loads, supplies, or rails)
+    # catch branched sub-rungs that stop short even when a sibling branch completes.
+    seg_of: dict[Node, int] = {}
+    seg_hot: list[bool] = []
+    seg_ret: list[bool] = []
+    seg_off_from: list[bool] = []
+    seg_off_to: list[bool] = []
+    seg_supply: list[bool] = []
+
+    for node in ctx.pin_adj:
+        if node[0] != "PIN" or node in seg_of:
+            continue
+        sid = len(seg_hot)
+        s_hot = False
+        s_ret = False
+        s_off_from = False
+        s_off_to = False
+        s_sup = False
+        queue: deque[Node] = deque([node])
+        seg_of[node] = sid
+        while queue:
+            cur = queue.popleft()
+            cid = cur[1]
+            comp = ctx.comp_map.get(cid)
+            dev = ctx.dev_map.get(cid)
+            if _is_supply(dev):
+                s_sup = True
+            if comp is not None:
+                of_f, of_t = _offpage_flags(dev, comp)
+                s_off_from = s_off_from or of_f
+                s_off_to = s_off_to or of_t
+            for nxt in ctx.pin_adj.get(cur, ()):
+                if nxt == hot_node:
+                    s_hot = True
+                elif nxt == ret_node:
+                    s_ret = True
+                elif nxt[0] == "PIN" and nxt not in seg_of:
+                    seg_of[nxt] = sid
+                    queue.append(nxt)
+        seg_hot.append(s_hot)
+        seg_ret.append(s_ret)
+        seg_off_from.append(s_off_from)
+        seg_off_to.append(s_off_to)
+        seg_supply.append(s_sup)
+
+    for comp in ctx.sheet.components:
+        dev = ctx.dev_map.get(comp.id)
+        if dev is None or len(dev.pins) != 2 or not _is_load_device(dev, comp):
+            continue
+        wired = ctx.wired_pins.get(comp.id)
+        if not wired:
+            continue
+        n1 = _pin_node(comp.id, dev.pins[0].id)
+        n2 = _pin_node(comp.id, dev.pins[1].id)
+        s1 = seg_of.get(n1)
+        s2 = seg_of.get(n2)
+        if (s1 is not None and seg_supply[s1]) or (s2 is not None and seg_supply[s2]):
+            continue
+        s1_hot = s1 is not None and (seg_hot[s1] or seg_off_from[s1])
+        s1_ret = s1 is not None and (seg_ret[s1] or seg_off_to[s1])
+        s2_hot = s2 is not None and (seg_hot[s2] or seg_off_from[s2])
+        s2_ret = s2 is not None and (seg_ret[s2] or seg_off_to[s2])
+        if (s1_hot and s2_ret) or (s2_hot and s1_ret):
+            continue
+        gid = ctx.comp_group.get(comp.id, -1)
+        if not (s1_hot or s2_hot):
+            if (gid, "missing_hot") not in emitted_groups:
+                findings.append(
+                    Finding(
+                        "incomplete_rung",
+                        "warning",
+                        f"{ctx.sheet.id}:{comp.id} branch has no path to {ctx.hot}",
+                        sheet=ctx.sheet.id,
+                        ref=comp.id,
+                        target="missing_hot",
+                        x=comp.x,
+                        y=comp.y,
+                    )
+                )
+        if not (s1_ret or s2_ret):
+            if (gid, "missing_return") not in emitted_groups:
+                findings.append(
+                    Finding(
+                        "incomplete_rung",
+                        "warning",
+                        f"{ctx.sheet.id}:{comp.id} branch has no path to {ctx.ret}",
+                        sheet=ctx.sheet.id,
+                        ref=comp.id,
+                        target="missing_return",
+                        x=comp.x,
+                        y=comp.y,
+                    )
+                )
+        elif (s1_hot or s2_hot) and (s1_ret or s2_ret):
+            missing_target = "missing_hot" if (s2_ret and not s1_hot) else "missing_return"
+            if (gid, missing_target) not in emitted_groups:
+                rail_label = ctx.ret if missing_target == "missing_return" else ctx.hot
+                findings.append(
+                    Finding(
+                        "incomplete_rung",
+                        "warning",
+                        f"{ctx.sheet.id}:{comp.id} branch has no path to {rail_label}",
+                        sheet=ctx.sheet.id,
+                        ref=comp.id,
+                        target=missing_target,
+                        x=comp.x,
+                        y=comp.y,
+                    )
+                )
+    return findings
+
+
+def _coil_energizable(
+    ctx: _SheetContext,
+    coil_id: str,
+    *,
+    blocked_comps: set[str] | None = None,
+) -> bool:
+    """True when ``coil_id`` A1/A2 reach opposite rails in pass-through graph."""
+
+    hot_node = ("RAIL", ctx.hot_up)
+    ret_node = ("RAIL", ctx.ret_up)
+    blocked = blocked_comps or set()
+
+    def _reach_rails(start: Node) -> tuple[bool, bool]:
+        seen: set[Node] = {start}
+        queue: deque[Node] = deque([start])
+        got_hot = False
+        got_ret = False
+        while queue:
+            cur = queue.popleft()
+            for nxt in ctx.pin_adj.get(cur, ()):
+                if nxt == hot_node:
+                    got_hot = True
+                    continue
+                if nxt == ret_node:
+                    got_ret = True
+                    continue
+                if cur[0] == "PIN" and nxt[0] == "PIN" and cur[1] == nxt[1] and cur[1] in blocked:
+                    continue
+                if nxt not in seen:
+                    seen.add(nxt)
+                    queue.append(nxt)
+        return (got_hot, got_ret)
+
+    a1_hot, a1_ret = _reach_rails(_pin_node(coil_id, "A1"))
+    a2_hot, a2_ret = _reach_rails(_pin_node(coil_id, "A2"))
+    return (a1_hot and a2_ret) or (a1_ret and a2_hot)
+
+
+def _passive_net_map(ctx: _SheetContext) -> dict[Node, int]:
+    """Connected component IDs in the wire + terminal + node graph (no switches)."""
+
+    net_of: dict[Node, int] = {}
+    hot_node = ("RAIL", ctx.hot_up)
+    ret_node = ("RAIL", ctx.ret_up)
+    for node in ctx.passive_adj:
+        if node in net_of or node == hot_node or node == ret_node:
+            continue
+        nid = len(net_of) + 1
+        queue: deque[Node] = deque([node])
+        net_of[node] = nid
+        while queue:
+            cur = queue.popleft()
+            for nxt in ctx.passive_adj.get(cur, ()):
+                if nxt == hot_node or nxt == ret_node:
+                    continue
+                if nxt not in net_of:
+                    net_of[nxt] = nid
+                    queue.append(nxt)
+    return net_of
+
+
+def _check_seal_in_wiring(ctx: _SheetContext) -> list[Finding]:
+    from panelcad.core.checks import Finding
+
+    if not ctx.has_rails:
+        return []
+    findings: list[Finding] = []
+    coils: list[tuple[Component, Device, str]] = []
+    no_contacts_by_fam: dict[str, list[tuple[Component, str, str]]] = {}
+    nc_stops_by_gid: dict[int, list[Component]] = {}
+
+    for comp in ctx.sheet.components:
+        dev = ctx.dev_map.get(comp.id)
+        if dev is None:
+            continue
+        wired = ctx.wired_pins.get(comp.id) or set()
+        gid = ctx.comp_group.get(comp.id, -1)
+        pin_ids = {p.id for p in dev.pins}
+        if (
+            is_coil_control_pin(comp.library_id, "A1")
+            and {"A1", "A2"} <= pin_ids
+            and {"A1", "A2"} <= wired
+        ):
+            fam = _family_tag(comp, dev)
+            if fam:
+                coils.append((comp, dev, fam))
+        if (
+            symbol_role(dev) == "contact"
+            and contact_state(dev) == "NO"
+            and len(dev.pins) == 2
+            and {dev.pins[0].id, dev.pins[1].id} <= wired
+        ):
+            fam = _family_tag(comp, dev)
+            if fam:
+                no_contacts_by_fam.setdefault(fam, []).append(
+                    (comp, dev.pins[0].id, dev.pins[1].id)
+                )
+        if gid >= 0 and _is_nc_stop_or_ol(comp, dev) and wired:
+            nc_stops_by_gid.setdefault(gid, []).append(comp)
+
+    if not coils or not no_contacts_by_fam:
+        return []
+    passive_nets = _passive_net_map(ctx)
+
+    for coil, _cdev, fam in coils:
+        cgid = ctx.comp_group.get(coil.id, -1)
+        if cgid < 0:
+            continue
+        matches = [
+            item
+            for item in no_contacts_by_fam.get(fam, ())
+            if ctx.comp_group.get(item[0].id, -2) == cgid
+        ]
+        if not matches:
+            continue
+        net_a1 = passive_nets.get(_pin_node(coil.id, "A1"))
+        net_a2 = passive_nets.get(_pin_node(coil.id, "A2"))
+        stops = nc_stops_by_gid.get(cgid, ())
+
+        for contact, kp1, kp2 in matches:
+            nk1 = passive_nets.get(_pin_node(contact.id, kp1))
+            nk2 = passive_nets.get(_pin_node(contact.id, kp2))
+            energ_closed = _coil_energizable(ctx, coil.id)
+            energ_open = _coil_energizable(ctx, coil.id, blocked_comps={contact.id})
+
+            if energ_closed and not energ_open:
+                findings.append(
+                    Finding(
+                        "seal_in_wiring",
+                        "error",
+                        f"{ctx.sheet.id}:{contact.id} is in series with {coil.id} "
+                        "(coil cannot energize to close its own seal-in)",
+                        sheet=ctx.sheet.id,
+                        ref=coil.id,
+                        target=f"{contact.id}:series",
+                        x=contact.x,
+                        y=contact.y,
+                    )
+                )
+
+            if nk1 is not None and nk1 == nk2:
+                findings.append(
+                    Finding(
+                        "seal_in_wiring",
+                        "error",
+                        f"{ctx.sheet.id}:{contact.id} ({coil.id}) is directly shorted "
+                        "by wire/terminal",
+                        sheet=ctx.sheet.id,
+                        ref=coil.id,
+                        target=f"{contact.id}:bypassed",
+                        x=contact.x,
+                        y=contact.y,
+                    )
+                )
+
+            if (
+                net_a1 is not None
+                and net_a2 is not None
+                and net_a1 != net_a2
+                and nk1 is not None
+                and nk2 is not None
+                and ((nk1 == net_a1 and nk2 == net_a2) or (nk1 == net_a2 and nk2 == net_a1))
+            ):
+                findings.append(
+                    Finding(
+                        "seal_in_wiring",
+                        "error",
+                        f"{ctx.sheet.id}:{contact.id} is wired across {coil.id} coil",
+                        sheet=ctx.sheet.id,
+                        ref=coil.id,
+                        target=f"{contact.id}:across_coil",
+                        x=contact.x,
+                        y=contact.y,
+                    )
+                )
+
+            if energ_closed and energ_open:
+                for stop in stops:
+                    if stop.id == contact.id:
+                        continue
+                    energ_no_stop_k_open = _coil_energizable(
+                        ctx, coil.id, blocked_comps={contact.id, stop.id}
+                    )
+                    energ_no_stop_k_closed = _coil_energizable(
+                        ctx, coil.id, blocked_comps={stop.id}
+                    )
+                    if not energ_no_stop_k_open and energ_no_stop_k_closed:
+                        findings.append(
+                            Finding(
+                                "seal_in_wiring",
+                                "error",
+                                f"{ctx.sheet.id}:{contact.id} seal-in bypasses "
+                                f"NC stop/overload {stop.id} for {coil.id}",
+                                sheet=ctx.sheet.id,
+                                ref=coil.id,
+                                target=f"{contact.id}:bypasses_stop",
+                                x=contact.x,
+                                y=contact.y,
+                            )
+                        )
+                        break
+    return findings
+
+
+def print_sanity_findings(
+    project: Project,
+    catalog: Catalog,
+    *,
+    comp_by_id: dict[int, dict[str, Component]] | None = None,
+) -> list[Finding]:
+    """Run print-sanity circuit checks across all schematic and I/O sheets."""
+
+    findings: list[Finding] = []
+    for sheet in project.sheets:
+        if sheet.kind not in SCHEMATIC_KINDS:
+            continue
+        cmap = (
+            comp_by_id[id(sheet)]
+            if comp_by_id is not None and id(sheet) in comp_by_id
+            else {comp.id: comp for comp in sheet.components}
+        )
+        ctx = _build_context(sheet, project, catalog, cmap)
+        findings.extend(_check_rail_to_rail_short(ctx))
+        findings.extend(_check_open_ended_devices(ctx))
+        findings.extend(_check_incomplete_rungs(ctx))
+        findings.extend(_check_seal_in_wiring(ctx))
+    return findings

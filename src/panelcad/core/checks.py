@@ -163,6 +163,10 @@ CHECK_IDS: tuple[str, ...] = (
     "label_covered_by_wire",
     "convert.needs_review",
     "convert.sheet_flag",
+    "rail_to_rail_short",
+    "open_ended_device",
+    "incomplete_rung",
+    "seal_in_wiring",
 )
 
 _AMP_RE = re.compile(r"([0-9]+(?:[.][0-9]+)?)\s*A\b", re.I)
@@ -702,6 +706,9 @@ def run_checks(
 
     findings.extend(jumper_findings(project, catalog))
     findings.extend(_conversion_decision_findings(project, catalog))
+    from panelcad.core.print_sanity import print_sanity_findings
+
+    findings.extend(print_sanity_findings(project, catalog, comp_by_id=comp_by_id))
     hidden = set(suppressed_ids(project))
     out: list[Finding] = []
     seen: set[str] = set()
