@@ -125,35 +125,35 @@ sheets:
     properties: {}
   - id: S0
     library_id: iec.operators.estop
-    x: 95.0
+    x: 110.0
     y: 91.5
     rotation: 0
     mirror: false
     properties: {}
   - id: S2
     library_id: iec.operators.pb_nc
-    x: 137.5
+    x: 155.0
     y: 93.5
     rotation: 0
     mirror: false
     properties: {}
   - id: S1
     library_id: iec.operators.pb_no
-    x: 177.5
+    x: 197.5
     y: 93.5
     rotation: 0
     mirror: false
     properties: {}
   - id: H1
     library_id: iec.operators.pilot_light
-    x: 335.0
+    x: 347.5
     y: 105.5
     rotation: 0
     mirror: false
     properties: {}
   - id: A1
     library_id: iec.plc.compact_16dio
-    x: 230.0
+    x: 240.0
     y: 77.5
     rotation: 0
     mirror: false
@@ -162,8 +162,8 @@ sheets:
       address: 192.168.1.10
   - id: P1
     library_id: iec.hmi.panel_7in
-    x: 230.0
-    y: 175.0
+    x: 240.0
+    y: 172.5
     rotation: 0
     mirror: false
     properties:
@@ -171,15 +171,15 @@ sheets:
       address: 192.168.1.11
   - id: H2
     library_id: iec.operators.pilot_light
-    x: 335.0
-    y: 146.0
+    x: 347.5
+    y: 150.0
     rotation: 0
     mirror: false
     properties: {}
   - id: K1
     library_id: iec.contactors.coil
-    x: 335.0
-    y: 68.0
+    x: 347.5
+    y: 62.5
     rotation: 0
     mirror: false
     properties: {}
