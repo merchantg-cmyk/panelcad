@@ -497,7 +497,7 @@ def detect_hole(
             "rms_px": rms_px,
             "reject_reason": "" if accepted else "bore rim occluded or washed out",
         }
-    except Exception:
+    except (cv2.error, IndexError, KeyError, OverflowError, TypeError, ValueError):
         return _empty_hole_result("hole detection error")
 
 
