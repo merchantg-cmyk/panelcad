@@ -171,8 +171,15 @@ sheets:
       address: 192.168.1.11
   - id: H2
     library_id: iec.operators.pilot_light
-    x: 375.0
-    y: 175.0
+    x: 335.0
+    y: 146.0
+    rotation: 0
+    mirror: false
+    properties: {}
+  - id: K1
+    library_id: iec.contactors.coil
+    x: 335.0
+    y: 68.0
     rotation: 0
     mirror: false
     properties: {}
@@ -210,6 +217,56 @@ sheets:
   - id: w16
     from: H1.X2
     to: G1.minus
+    net: 0V
+    points: []
+  - id: w32
+    from: G1.plus
+    to: A1.Lplus
+    net: 24V
+    points: []
+  - id: w33
+    from: S2.12
+    to: S1.13
+    net: STOP
+    points: []
+  - id: w34
+    from: G1.plus
+    to: S0.21
+    net: 24V
+    points: []
+  - id: w35
+    from: S0.22
+    to: A1.I0_2
+    net: ES_CH2
+    points: []
+  - id: w36
+    from: A1.Q0_0
+    to: K1.A1
+    net: K1_COIL
+    points: []
+  - id: w37
+    from: K1.A2
+    to: G1.minus
+    net: 0V
+    points: []
+  - id: w38
+    from: A1.Q0_2
+    to: H2.X1
+    net: FAULT_LT
+    points: []
+  - id: w39
+    from: H2.X2
+    to: G1.minus
+    net: 0V
+    points: []
+  - id: w40
+    from: G1.plus
+    to: P1.Lplus
+    net: 24V
+    points: []
+  - id: w41
+    from: G1.minus
+    to: P1.M
     net: 0V
     points: []
 - id: io
@@ -301,6 +358,21 @@ sheets:
     from: H3.X2
     to: A2.M
     net: 0V
+    points: []
+  - id: w42
+    from: A2.Lplus
+    to: K2.11
+    net: 24V
+    points: []
+  - id: w43
+    from: A2.Lplus
+    to: S4.21
+    net: 24V
+    points: []
+  - id: w44
+    from: S4.22
+    to: A2.X2
+    net: ESTOP_CH2
     points: []
 - id: enclosure
   title: Enclosure
