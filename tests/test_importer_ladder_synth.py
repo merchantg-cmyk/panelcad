@@ -799,3 +799,404 @@ def test_control_sheet_terminals_never_stack_and_left_xfmr_does_not_pollute_righ
     # X1-1 starts cleanly after CR1 (right column), NOT pushed past T1's 52 mm left-column body.
     assert float(x1_2.y) >= float(cr1_2.y) + cr_h
     assert float(x1_2.y) < float(t1_2.y) + t1_h
+
+
+_PRINT_SANITY_CODES = {
+    "seal_in_wiring",
+    "incomplete_rung",
+    "rail_to_rail_short",
+    "open_ended_device",
+}
+
+
+def test_extra_props_round_trip_and_cleanup_secondary_scan_xy() -> None:
+    """Device extra_props survive schedule round-trip and cleanup uses scan_xy."""
+
+    from panelcad.importer.cleanup import apply_ocr_transformer_secondary_rails
+    from panelcad.importer.ladder_synth import _make_synth_component
+    from panelcad.library.catalog import default_catalog
+
+    facts = {
+        "standard": "NEMA/ANSI",
+        "devices": [
+            {
+                "tag": "FU3",
+                "library_id": "nema.protection.fuse_10a",
+                "role": "secondary_fuse",
+                "x": 160.0,
+                "y": 30.0,
+                "confidence": 0.95,
+            },
+            {
+                "tag": "X1-1",
+                "library_id": "nema.terminals.feed_through",
+                "wire_top": "201",
+                "wire_bottom": "301",
+                "ground": True,
+                "x": 300.0,
+                "y": 140.0,
+                "confidence": 0.95,
+            },
+        ],
+        "wires": [],
+    }
+    sched = extract_import_from_to(facts)
+    reloaded = ImportFromToSchedule.from_dict(sched.to_dict())
+    by_tag = {d.tag: d for d in reloaded.devices}
+    assert by_tag["FU3"].extra_props.get("role") == "secondary_fuse"
+    assert by_tag["X1-1"].extra_props.get("wire_top") == "201"
+    assert by_tag["X1-1"].extra_props.get("wire_bottom") == "301"
+    assert by_tag["X1-1"].extra_props.get("ground") == "yes"
+
+    cat = default_catalog()
+    fu3_comp = _make_synth_component(by_tag["FU3"], 200.0, 30.0, cat)
+    x1_comp = _make_synth_component(by_tag["X1-1"], 350.0, 140.0, cat)
+    assert fu3_comp.properties.get("role") == "secondary_fuse"
+    assert x1_comp.properties.get("wire_top") == "201"
+    assert x1_comp.properties.get("wire_bottom") == "301"
+    assert x1_comp.properties.get("ground") == "yes"
+
+    # apply_ocr_transformer_secondary_rails matches OCR items in scan frame
+    # even when T1 was moved by synth, and completes FU3.2 -> L1 when X1 -> FU3.1 exists.
+    session = Session.create("Sec rails", sheet_id="elementary", title="Elementary")
+    session.set_title_block(standard="NEMA/ANSI", drawing_style="ladder")
+    sh = session.project.sheet("elementary")
+    sh.drawing_style = "ladder"
+    sh.rail_hot = "L1"
+    sh.rail_return = "L2"
+    t1 = session.place(
+        "nema.power.control_transformer",
+        ref="T1",
+        x=260.0,
+        y=30.0,
+        snap=False,
+        properties={"print_import_x": "60.0", "print_import_y": "20.0"},
+    )
+    session.place(
+        "nema.protection.fuse_10a",
+        ref="FU3",
+        x=320.0,
+        y=35.0,
+        snap=False,
+        properties={"role": "secondary_fuse", "print_import_x": "120.0", "print_import_y": "25.0"},
+    )
+    session.wire("T1.X1", "FU3.1", number="100")
+    session.project.properties["print_import"] = {
+        "items": [
+            {"kind": "wire", "text": "104", "sheet": "elementary", "x": 100.0, "y": 68.0},
+            {"kind": "wire", "text": "102", "sheet": "elementary", "x": 132.0, "y": 32.0},
+        ]
+    }
+    assert t1.id == "T1"
+    added = apply_ocr_transformer_secondary_rails(session)
+    assert added >= 2
+    edges = {frozenset({str(w.frm), str(w.to)}): str(w.number) for w in sh.wires}
+    assert edges.get(frozenset({"T1.X2", "L2"})) == "104"
+    assert edges.get(frozenset({"FU3.2", "L1"})) == "102"
+
+
+def test_parallel_seal_in_with_jittered_x_stays_parallel_and_clean() -> None:
+    """Jittered M1-13.x < PB1.x must stay parallel below PB1 and never bypass series logic."""
+
+    from panelcad.core.checks import run_checks
+    from panelcad.core.elementary_layout import elementary_layout_issues
+    from panelcad.importer.ladder_synth import (
+        _partition_rung_devices,
+        _resolve_rung_wire_endpoints_and_points,
+    )
+    from panelcad.library.catalog import default_catalog
+
+    cat = default_catalog()
+    facts = {
+        "title_block": {"standard": "NEMA/ANSI", "rail_hot": "L1", "rail_return": "L2"},
+        "devices": [
+            {"tag": "ES1", "library_id": "nema.operators.estop", "x": 40.0, "y": 80.0},
+            {"tag": "PB2", "library_id": "nema.operators.pb_nc", "x": 80.0, "y": 80.0},
+            {"tag": "PB1", "library_id": "nema.operators.pb_no", "x": 117.0, "y": 80.0},
+            {
+                "tag": "M1-13",
+                "library_id": "nema.contactors.aux_no",
+                "x": 116.2,
+                "y": 118.0,
+            },
+            {"tag": "M1", "library_id": "nema.contactors.coil", "x": 200.0, "y": 80.0},
+            {"tag": "OL1", "library_id": "nema.protection.ol_contact", "x": 260.0, "y": 80.0},
+        ],
+        "wires": [
+            {"from": "L1", "to": "ES1.1", "number": "102"},
+            {"from": "ES1.2", "to": "PB2.1", "number": "105"},
+            {"from": "PB2.2", "to": "PB1.3", "number": "106"},
+            {"from": "PB2.2", "to": "M1-13.3", "number": "106"},
+            {"from": "M1-13.4", "to": "PB1.4", "number": "107"},
+            {"from": "PB1.4", "to": "M1.A1", "number": "107"},
+            {"from": "M1.A2", "to": "OL1.95", "number": "108"},
+            {"from": "OL1.96", "to": "L2", "number": "104"},
+        ],
+    }
+    sched = extract_import_from_to(facts, catalog=cat)
+    ctrl_devs = [d for d in sched.devices if d.sheet_id == "page-001"]
+    main_contacts, parallel_map, _all, _xf, _loads, _rol, _terms = _partition_rung_devices(
+        ctrl_devs, sched.from_to_rows, "L1", "L2"
+    )
+    assert [d.tag for d in main_contacts] == ["ES1", "PB2", "PB1"]
+    assert "M1-13" in parallel_map and parallel_map["M1-13"].tag == "PB1"
+
+    synth = synthesize_imported_ladder(facts, schedule=sched, catalog=cat)
+    sh = synth.project.sheet("page-001")
+    pb1 = sh.component("PB1")
+    m13 = sh.component("M1-13")
+    assert abs(float(m13.x) - float(pb1.x)) <= 8.0
+    assert float(m13.y) > float(pb1.y)
+
+    # Verify M1-13.4 -> PB1.4 routing exits right rather than cutting backwards through M1-13.
+    seal_row = next(
+        r for r in sched.from_to_rows if {r.from_tag, r.to_tag} == {"M1-13", "PB1"}
+    )
+    _frm, _to, pts = _resolve_rung_wire_endpoints_and_points(
+        row=seal_row,
+        comp_by_tag={c.id: c for c in sh.components},
+        rail_hot="L1",
+        rail_ret="L2",
+        left_rail_x=38.0,
+        right_rail_x=394.0,
+        rung_y=float(pb1.y) + 24.0,
+        parallel_tags={"M1-13"},
+        catalog=cat,
+    )
+    assert len(pts) == 4
+    m13_right = float(m13.x) + float(cat.get(m13.library_id).schematic_width)
+    assert pts[1].x > m13_right - 1e-6
+
+    assert elementary_layout_issues(synth, sh) == []
+    codes = {f.code for f in run_checks(synth.project, synth.catalog)}
+    assert not (codes & _PRINT_SANITY_CODES), codes
+
+
+def test_cpt_secondary_hookup_ignores_noise_4448_and_never_lands_primary() -> None:
+    """CPT T1 + FU1/FU2/FU3 + stray 4448 noise wires X1->FU3->L1 and X2->L2 cleanly."""
+
+    from panelcad.core.elementary_layout import elementary_layout_issues
+    from panelcad.importer.electrical_rules import validate_transformer_control_rules
+    from panelcad.library.catalog import default_catalog
+
+    cat = default_catalog()
+    facts = {
+        "title_block": {"standard": "NEMA/ANSI", "rail_hot": "L1", "rail_return": "L2"},
+        "devices": [
+            {
+                "tag": "FU1",
+                "library_id": "nema.protection.fuse_10a",
+                "x": 58.0,
+                "y": 24.0,
+                "confidence": 0.9,
+            },
+            {
+                "tag": "FU2",
+                "library_id": "nema.protection.fuse_10a",
+                "x": 58.0,
+                "y": 62.0,
+                "confidence": 0.9,
+            },
+            {
+                "tag": "T1",
+                "library_id": "nema.power.control_transformer",
+                "x": 100.0,
+                "y": 20.0,
+                "confidence": 0.9,
+            },
+            {
+                "tag": "FU3",
+                "library_id": "nema.protection.fuse_10a",
+                "role": "secondary_fuse",
+                "x": 160.0,
+                "y": 28.0,
+                "confidence": 0.9,
+            },
+            {"tag": "OFF1", "library_id": "iec.connection.offpage_ref", "x": 20.0, "y": 24.0},
+            {"tag": "OFF2", "library_id": "iec.connection.offpage_ref", "x": 20.0, "y": 62.0},
+            {"tag": "PB1", "library_id": "nema.operators.pb_no", "x": 80.0, "y": 110.0},
+            {"tag": "M1", "library_id": "nema.contactors.coil", "x": 200.0, "y": 110.0},
+        ],
+        "wires": [
+            {"from": "OFF1.A", "to": "FU1.1", "number": ""},
+            {"from": "FU1.2", "to": "T1.H1", "number": "103"},
+            {"from": "OFF2.A", "to": "FU2.1", "number": ""},
+            {"from": "FU2.2", "to": "T1.H4", "number": "101"},
+            {"number": "4448", "x": 135.0, "y": 65.0, "confidence": 0.55},
+            {"from": "L1", "to": "PB1.3", "number": "102"},
+            {"from": "PB1.4", "to": "M1.A1", "number": "107"},
+            {"from": "M1.A2", "to": "L2", "number": "104"},
+        ],
+    }
+    sched = extract_import_from_to(facts, catalog=cat)
+    assert not any(str(r.wire_number) == "4448" for r in sched.from_to_rows)
+
+    synth = synthesize_imported_ladder(facts, schedule=sched, catalog=cat)
+    sh = synth.project.sheet("page-001")
+    assert validate_transformer_control_rules(sh) == []
+    assert elementary_layout_issues(synth, sh) == []
+
+    edges = {frozenset({str(w.frm), str(w.to)}): str(w.number) for w in sh.wires}
+    assert not any(str(w.number) == "4448" for w in sh.wires)
+    assert frozenset({"T1.X1", "FU3.1"}) in edges
+    assert edges.get(frozenset({"FU3.2", "L1"})) == "102"
+    assert edges.get(frozenset({"T1.X2", "L2"})) == "104"
+    # Primary pins and primary fuses never land on L1/L2.
+    for w in sh.wires:
+        ends = {str(w.frm), str(w.to)}
+        assert not (ends & {"L1", "L2"} and ends & {"FU1.1", "FU1.2", "FU2.1", "FU2.2"})
+        assert not (ends & {"L1", "L2"} and any(e.startswith("T1.H") for e in ends))
+
+
+def test_multi_rung_sheet_all_rung_starts_land_on_l1() -> None:
+    """ES1, M1-23, and CR1-13 with only output-side OCR wires all land cleanly on L1."""
+
+    from panelcad.core.elementary_layout import elementary_layout_issues
+    from panelcad.library.catalog import default_catalog
+
+    cat = default_catalog()
+    facts = {
+        "title_block": {"standard": "NEMA/ANSI", "rail_hot": "L1", "rail_return": "L2"},
+        "devices": [
+            {"tag": "ES1", "library_id": "nema.operators.estop", "x": 40.0, "y": 40.0},
+            {"tag": "M1", "library_id": "nema.contactors.coil", "x": 200.0, "y": 40.0},
+            {"tag": "M1-23", "library_id": "nema.contactors.aux_no", "x": 40.0, "y": 90.0},
+            {"tag": "CR1", "library_id": "nema.relays.cr", "x": 200.0, "y": 90.0},
+            {"tag": "CR1-13", "library_id": "nema.contactors.aux_no", "x": 40.0, "y": 140.0},
+            {"tag": "PL1", "library_id": "nema.operators.pilot_light", "x": 200.0, "y": 140.0},
+        ],
+        "wires": [
+            {"number": "102", "x": 28.0, "y": 46.0, "confidence": 0.9},
+            {"from": "ES1.2", "to": "M1.A1", "number": "105"},
+            {"from": "M1.A2", "to": "L2", "number": "104"},
+            {"from": "M1-23.4", "to": "CR1.A1", "number": "109"},
+            {"from": "CR1.A2", "to": "L2", "number": "104"},
+            {"from": "CR1-13.4", "to": "PL1.X1", "number": "110"},
+            {"from": "PL1.X2", "to": "L2", "number": "104"},
+        ],
+    }
+    synth = synthesize_imported_ladder(facts, catalog=cat)
+    sh = synth.project.sheet("page-001")
+    edges = {frozenset({str(w.frm), str(w.to)}): str(w.number) for w in sh.wires}
+    assert edges.get(frozenset({"L1", "ES1.1"})) == "102"
+    assert edges.get(frozenset({"L1", "M1-23.3"})) == "102"
+    assert edges.get(frozenset({"L1", "CR1-13.3"})) == "102"
+    assert elementary_layout_issues(synth, sh) == []
+
+
+def test_full_demo_shape_synthetic_ladder_passes_print_sanity_checks() -> None:
+    """Full CPT + FU1..FU3 + parallel M1-13 + CR1 + PL1 + X1 ladder passes all checks."""
+
+    from panelcad.core.checks import run_checks
+    from panelcad.core.elementary_layout import elementary_layout_issues
+    from panelcad.importer.electrical_rules import validate_transformer_control_rules
+    from panelcad.library.catalog import default_catalog
+
+    cat = default_catalog()
+    facts = {
+        "title_block": {"standard": "NEMA/ANSI", "rail_hot": "L1", "rail_return": "L2"},
+        "devices": [
+            {"tag": "FU1", "library_id": "nema.protection.fuse_10a", "x": 58.0, "y": 24.0},
+            {"tag": "FU2", "library_id": "nema.protection.fuse_10a", "x": 58.0, "y": 62.0},
+            {"tag": "T1", "library_id": "nema.power.control_transformer", "x": 100.0, "y": 20.0},
+            {
+                "tag": "FU3",
+                "library_id": "nema.protection.fuse_10a",
+                "role": "secondary_fuse",
+                "x": 160.0,
+                "y": 28.0,
+            },
+            {"tag": "OFF1", "library_id": "iec.connection.offpage_ref", "x": 20.0, "y": 24.0},
+            {"tag": "OFF2", "library_id": "iec.connection.offpage_ref", "x": 20.0, "y": 62.0},
+            {"tag": "ES1", "library_id": "nema.operators.estop", "x": 40.0, "y": 90.0},
+            {"tag": "PB2", "library_id": "nema.operators.pb_nc", "x": 80.0, "y": 90.0},
+            {"tag": "PB1", "library_id": "nema.operators.pb_no", "x": 117.0, "y": 90.0},
+            {"tag": "M1-13", "library_id": "nema.contactors.aux_no", "x": 116.2, "y": 124.0},
+            {"tag": "M1", "library_id": "nema.contactors.coil", "x": 200.0, "y": 90.0},
+            {"tag": "OL1", "library_id": "nema.protection.ol_contact", "x": 260.0, "y": 90.0},
+            {"tag": "M1-23", "library_id": "nema.contactors.aux_no", "x": 40.0, "y": 156.0},
+            {"tag": "CR1", "library_id": "nema.relays.cr", "x": 200.0, "y": 156.0},
+            {"tag": "CR1-13", "library_id": "nema.contactors.aux_no", "x": 40.0, "y": 190.0},
+            {"tag": "PL1", "library_id": "nema.operators.pilot_light", "x": 200.0, "y": 190.0},
+            {"tag": "M1-33", "library_id": "nema.contactors.aux_no", "x": 40.0, "y": 224.0},
+            {
+                "tag": "X1-1",
+                "library_id": "nema.terminals.feed_through",
+                "wire_top": "201",
+                "x": 140.0,
+                "y": 224.0,
+            },
+            {"tag": "CR2", "library_id": "nema.relays.cr", "x": 240.0, "y": 224.0},
+        ],
+        "wires": [
+            {"from": "OFF1.A", "to": "FU1.1", "number": ""},
+            {"from": "FU1.2", "to": "T1.H1", "number": "103"},
+            {"from": "OFF2.A", "to": "FU2.1", "number": ""},
+            {"from": "FU2.2", "to": "T1.H4", "number": "101"},
+            {"number": "4448", "x": 135.0, "y": 65.0, "confidence": 0.55},
+            {"number": "102", "x": 28.0, "y": 96.0, "confidence": 0.9},
+            {"from": "ES1.2", "to": "PB2.1", "number": "105"},
+            {"from": "PB2.2", "to": "PB1.3", "number": "106"},
+            {"from": "PB2.2", "to": "M1-13.3", "number": "106"},
+            {"from": "M1-13.4", "to": "PB1.4", "number": "107"},
+            {"from": "PB1.4", "to": "M1.A1", "number": "107"},
+            {"from": "M1.A2", "to": "OL1.95", "number": "108"},
+            {"from": "OL1.96", "to": "L2", "number": "104"},
+            {"from": "M1-23.4", "to": "CR1.A1", "number": "109"},
+            {"from": "CR1.A2", "to": "L2", "number": "104"},
+            {"from": "CR1-13.4", "to": "PL1.X1", "number": "110"},
+            {"from": "PL1.X2", "to": "L2", "number": "104"},
+            {"from": "M1-33.4", "to": "X1-1.A", "number": "201"},
+            {"from": "X1-1.B", "to": "CR2.A1", "number": "202"},
+            {"from": "CR2.A2", "to": "L2", "number": "104"},
+        ],
+    }
+    synth = synthesize_imported_ladder(facts, catalog=cat)
+    assert synth.validate() == []
+    for sh in synth.project.sheets:
+        assert validate_transformer_control_rules(sh) == []
+        assert not any(str(w.number) == "4448" for w in sh.wires)
+    assert elementary_layout_issues(synth, synth.project.sheet("page-001")) == []
+    x1_wires = [
+        w
+        for sh in synth.project.sheets
+        for w in sh.wires
+        if "X1-1." in str(w.frm) or "X1-1." in str(w.to)
+    ]
+    assert len(x1_wires) >= 2
+    codes = {f.code for f in run_checks(synth.project, synth.catalog)}
+    assert not (codes & _PRINT_SANITY_CODES), codes
+
+
+@pytest.mark.parametrize("variant", ["clean_300", "dpi_150"])
+def test_scan_ladder_clean_300_and_dpi_150_placement_and_hookup(
+    variant: str, tmp_path: Path
+) -> None:
+    """Scan rebuild keeps M1-13 parallel, primary off L1/L2, and no 4448 noise wire."""
+
+    from panelcad.importer.electrical_rules import validate_transformer_control_rules
+    from panelcad.ocr.backend import page_engine_ready
+
+    if not page_engine_ready():
+        pytest.skip("electrical OCR models not available")
+    img = (
+        Path(__file__).resolve().parent
+        / "fixtures"
+        / "scan_ladder"
+        / "schematic"
+        / f"{variant}.png"
+    )
+    if not img.is_file():
+        pytest.skip(f"missing scan_ladder fixture: {variant}.png")
+
+    job = ImportJob.start([img], tmp_path / variant, backend="raster")
+    built = job.build(layout_mode="ladder", target_standard="NEMA/ANSI")
+    for sh in built.project.sheets:
+        if sh.kind != "schematic":
+            continue
+        assert not any(str(w.number) == "4448" for w in sh.wires)
+        assert validate_transformer_control_rules(sh) == []
+        by_id = {c.id: c for c in sh.components}
+        if "M1-13" in by_id and "PB1" in by_id:
+            assert float(by_id["M1-13"].y) > float(by_id["PB1"].y)
+
