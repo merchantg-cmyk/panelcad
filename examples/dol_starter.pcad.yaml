@@ -21,7 +21,7 @@ title_block:
   revisions:
   - rev: C
     date: '2026-08-19'
-    description: 'Grok 4.6: I/O page — drop A3/A4, add S3 K2 X20'
+    description: 'Motor starter control, power, and I/O sheets'
     drawn: PanelCAD
     checked: ''
     approved: ''
