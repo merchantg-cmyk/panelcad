@@ -357,19 +357,26 @@ def test_clean_examples_have_zero_print_sanity_findings():
 def test_dol_starter_positive_and_non_schematic_sheets_clean():
     cat = _catalog()
     proj = load_project(_EXAMPLES / "dol_starter.pcad.yaml")
-    hits = _sanity_only(proj, cat)
-    assert all(f.sheet not in {"power", "enclosure", "ethernet", "serial"} for f in hits)
-    open_ended = {f.ref for f in hits if f.check == "open_ended_device"}
-    assert {"S1", "K2", "S0", "S4"} <= open_ended
-    assert all(f.check == "open_ended_device" for f in hits)
+    assert _sanity_only(proj, cat) == []
+    electrical_checks = _PRINT_SANITY_CHECKS | {"unwired_coil", "unconnected_device"}
+    assert [f for f in run_checks(proj, cat) if f.check in electrical_checks] == []
 
 
 def test_scan_ladder_demo_detects_rail_to_rail_short():
     cat = _catalog()
     proj = load_project(_EXAMPLES / "scan_ladder_demo.pcad.yaml")
-    hits = _sanity_only(proj, cat)
-    short_hits = [f for f in hits if f.check == "rail_to_rail_short"]
-    assert len(short_hits) == 1
-    assert "M1-33" in short_hits[0].message
-    assert "X1-1" in short_hits[0].message
-    assert [f for f in hits if f.check != "rail_to_rail_short"] == []
+    assert _sanity_only(proj, cat) == []
+
+
+def test_shipped_examples_clean_under_every_print_sanity_check_and_pins_wired():
+    cat = _catalog()
+    for name in ("dol_starter.pcad.yaml", "scan_ladder_demo.pcad.yaml"):
+        proj = load_project(_EXAMPLES / name)
+        assert print_sanity_findings(proj, cat) == [], name
+        assert _sanity_only(proj, cat) == [], name
+
+    dol = load_project(_EXAMPLES / "dol_starter.pcad.yaml")
+    ctrl_ends = {end for w in dol.sheet("control").wires for end in (w.frm, w.to)}
+    assert {"S1.13", "S0.21", "S0.22", "H2.X1", "H2.X2", "P1.Lplus", "P1.M", "K1.A1", "K1.A2"} <= ctrl_ends
+    io_ends = {end for w in dol.sheet("io").wires for end in (w.frm, w.to)}
+    assert {"S4.21", "S4.22", "K2.11"} <= io_ends

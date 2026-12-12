@@ -1933,9 +1933,14 @@ def test_dol_starter_control_sheet_clamps_above_title_block_and_tidies_waypoints
 
     by_id = {c.id: c for c in ctrl.components}
     assert by_id["PL1"].x - (by_id["PB2"].x + 24.0) >= 14.0
-    assert by_id["PL2"].x - (by_id["PL1"].x + 26.0) >= 14.0
+    assert by_id["PL2"].y >= by_id["PL1"].y + 28.0
     w13 = next(w for w in ctrl.wires if w.id == "w13")
     assert w13.points == []
+    from panelcad.render.painter import is_control_coil
+
     res = resolve_labels(session.project, session.catalog, ctrl)
-    assert len(res.tags) == len(ctrl.components)
+    expected_tagged = [
+        c for c in ctrl.components if not is_control_coil(session.catalog.get(c.library_id), c.library_id)
+    ]
+    assert len(res.tags) == len(expected_tagged)
     assert all(pt.y <= ty - 2.0 for pts in res.routes.values() for pt in pts)

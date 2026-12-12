@@ -209,12 +209,12 @@ def test_wire_by_wire_schedule_sheet_and_csv_export(tmp_path: Path):
 
     sched = build_wire_by_wire_schedule(session, "enclosure")
     assert isinstance(sched, WireByWireSchedule)
-    assert sched.total_wires == 12
+    assert sched.total_wires == 16
     assert sched.total_length_mm > 0
     assert sched.total_length_in > 0
 
     dicts = sched.to_dicts()
-    assert len(dicts) == 12
+    assert len(dicts) == 16
     first = dicts[0]
     for key in (
         "step_index",
@@ -236,7 +236,7 @@ def test_wire_by_wire_schedule_sheet_and_csv_export(tmp_path: Path):
     assert csv_path.is_file()
     with csv_path.open("r", encoding="utf-8") as fh:
         rows = list(csv.DictReader(fh))
-    assert len(rows) == 12
+    assert len(rows) == 16
     assert float(rows[0]["cut_length_mm"]) > 0
     assert float(rows[0]["cut_length_in"]) > 0
 
@@ -262,7 +262,7 @@ def test_walkthrough_stepping_headless_and_gui(tmp_path: Path):
 
     # Headless walkthrough stepping 0 .. N-1
     total = len(route_panel_wires(session, "enclosure"))
-    assert total == 12
+    assert total == 16
     for idx in range(total):
         active = set_walkthrough_step(session, idx, "enclosure")
         assert active is not None
@@ -296,7 +296,7 @@ def test_walkthrough_stepping_headless_and_gui(tmp_path: Path):
     win = MainWindow(session)
     try:
         panel = win.show_wiring_walkthrough()
-        assert panel.table.rowCount() == 12
+        assert panel.table.rowCount() == 16
 
         # Select Technician Walkthrough mode and step with Next / Prev buttons
         panel.select_wire_step(0)
@@ -309,7 +309,7 @@ def test_walkthrough_stepping_headless_and_gui(tmp_path: Path):
         # Clicking row 5 in the Wire-by-Wire table jumps the layout view to step 5
         panel._on_table_row_clicked(5, 0)
         assert get_walkthrough_step(session.sheet("enclosure")) == 5
-        assert "Wire 6 of 12" in panel.step_label.text()
+        assert "Wire 6 of 16" in panel.step_label.text()
 
         # Interactive zip-tie slice commit on LayoutView
         ties_before = len(list_zip_tie_waypoints(session, "enclosure"))
@@ -332,7 +332,7 @@ def test_no_sharp_90_degree_corners_on_panel_layout_and_schematic_untouched():
 
     # 1. Standard Panduit wireway routing on backpanel layout: every curve step is smooth (< 25 deg)
     routes_duct = route_panel_wires(session, "enclosure")
-    assert len(routes_duct) == 12
+    assert len(routes_duct) == 16
     for r in routes_duct:
         turn_deg = max_turn_angle_deg(r.points)
         assert turn_deg < 25.0, f"Wire {r.wire_number} has sharp turn {turn_deg}°"
@@ -367,7 +367,7 @@ def test_wires_travel_into_nearest_tray_and_path_strictly_inside_trays():
     # 1. Verify 100% in-tray containment without zip-ties
     chk_plain = verify_routes_inside_trays(session, "enclosure")
     assert chk_plain["ok"], f"In-tray violations (no ties): {chk_plain['violations']}"
-    assert chk_plain["wire_count"] == 12
+    assert chk_plain["wire_count"] == 16
     assert chk_plain["tray_count"] == 5
     for w in chk_plain["wires"]:
         assert w["outside_tray_points"] == 0

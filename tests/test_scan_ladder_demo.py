@@ -50,6 +50,12 @@ def test_demo_sheets_pass_ansi_and_sit_on_rails_clear_of_duct():
     ]
     assert [item["ref"] for item in blocks] == ["X1-1", "X1-2", "X1-3", "X1-4"]
     assert blocks[-1]["pe"] is True
-    for item in blocks:
-        assert item["internal"] and item["external"]
-        assert item["internal"] != item["external"]
+    by_ref = {item["ref"]: item for item in blocks}
+    assert by_ref["X1-1"]["internal"] == "201"
+    assert by_ref["X1-1"]["external"] == "301"
+    assert by_ref["X1-1"]["internal"] != by_ref["X1-1"]["external"]
+    for spare_ref in ("X1-2", "X1-3"):
+        assert by_ref[spare_ref]["spare"] is True
+        assert not by_ref[spare_ref]["internal"] and not by_ref[spare_ref]["external"]
+    assert by_ref["X1-4"]["pe"] is True
+    assert not by_ref["X1-4"]["internal"] and not by_ref["X1-4"]["external"]
