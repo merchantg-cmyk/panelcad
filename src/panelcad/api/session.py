@@ -88,6 +88,7 @@ from panelcad.library.ports import (
 )
 from panelcad.library.catalog import Catalog, default_catalog
 from panelcad.library.parts import PartsCatalog, default_parts_catalog
+from panelcad.api.session_camera_check import SessionCameraCheckMixin
 from panelcad.api.session_ports import SessionPortsMixin
 from panelcad.api.session_reconstruct import SessionReconstructMixin
 from panelcad.api.session_troubleshoot import SessionTroubleshootMixin
@@ -292,7 +293,12 @@ def _rail_click(sheet, project, catalog, ref: str, other: str, raw: Any):
     return explicit_rail_landing(sheet, ref, other, point, project=project, catalog=catalog)
 
 
-class Session(SessionTroubleshootMixin, SessionReconstructMixin, SessionPortsMixin):
+class Session(
+    SessionCameraCheckMixin,
+    SessionTroubleshootMixin,
+    SessionReconstructMixin,
+    SessionPortsMixin,
+):
     """Single façade for GUI, CLI, Python, and the JSONL agent."""
 
     def __init__(

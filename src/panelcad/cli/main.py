@@ -4271,6 +4271,11 @@ def cutouts_set_cmd(
     typer.echo(f"cutout {result['id']}  sheets {', '.join(result['sheets'])}")
 
 
+from panelcad.cli.camera_check import camera_check_app  # noqa: E402
+
+app.add_typer(camera_check_app, name="camera-check")
+
+
 recon_app = typer.Typer(help="Reconstruct a panel from real photos (prints are a secondary cross-check)")
 app.add_typer(recon_app, name="reconstruct")
 
