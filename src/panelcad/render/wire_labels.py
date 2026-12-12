@@ -242,13 +242,19 @@ def _ref_obstacles(
             boxes.append(mark_box(comp.x, y_cap, line, align="start", size=2.2))
             y_cap -= 3.1 * s
         from panelcad.core.ink import text_box
-        from panelcad.core.pins import rating_caption_positions
+        from panelcad.core.pins import rating_caption_positions, terminal_status_caption
 
         for cx, cy, line in rating_caption_positions(
             comp, device.schematic_height, s, device.schematic_width
         ):
             # draw_device prints these start-aligned, running out to the right.
             box = text_box(cx, cy, line, 2.2, "start")
+            if box is not None:
+                boxes.append(box)
+        tcap = terminal_status_caption(comp, device, s)
+        if tcap is not None:
+            cx, cy, calign, csize, line = tcap
+            box = text_box(cx, cy, line, csize, calign)
             if box is not None:
                 boxes.append(box)
     return boxes

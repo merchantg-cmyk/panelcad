@@ -131,6 +131,60 @@ def io_terminal_caption(
     )
 
 
+_SPARE_FLAGS = {"1", "true", "yes", "y", "spare"}
+_PE_TYPES = {"PE", "GND", "GROUND", "EARTH"}
+
+
+def terminal_status_caption(
+    component: Component,
+    device: object,
+    scale: float = 1.0,
+) -> tuple[float, float, str, float, str] | None:
+    """Centered 'SPARE' or 'PE' caption under an elementary/schematic terminal.
+
+    Applies to schematic terminal blocks explicitly marked as spare
+    (``spare: true`` or ``label: SPARE``) or protective earth (``type: PE``)
+    when not already carrying an I/O field-terminal screw caption.
+    """
+
+    cat = str(getattr(device, "category", "") or "").lower()
+    if "terminal" not in cat:
+        return None
+    if str(component.properties.get("io_role") or "") == "terminal":
+        return None
+    s = scale if scale > 0 else 1.0
+    width = float(getattr(device, "schematic_width", 0.0) or 0.0)
+    height = float(getattr(device, "schematic_height", 0.0) or 0.0)
+    if width <= 0.0 or height <= 0.0:
+        return None
+    if io_terminal_caption(component, width, height, s) is not None:
+        return None
+
+    raw_spare = component.properties.get("spare")
+    spare_flag = str(raw_spare if raw_spare is not None else "").strip().lower()
+    label_text = str(component.properties.get("label") or "").strip()
+    comp_type = str(component.properties.get("type") or "").strip().upper()
+
+    if spare_flag in _SPARE_FLAGS or label_text.upper() == "SPARE":
+        text = "SPARE"
+    elif comp_type in _PE_TYPES:
+        text = "PE"
+    else:
+        return None
+
+    from panelcad.core.route import component_aabb
+
+    x0, _y0, x1, y1 = component_aabb(
+        component.x,
+        component.y,
+        width * s,
+        height * s,
+        int(component.rotation or 0),
+        bool(component.mirror),
+    )
+    return ((x0 + x1) * 0.5, y1 + max(2.4 * s, 2.5), "middle", 2.2, text)
+
+
 def _num_text(value: object) -> str:
     try:
         number = float(value)  # type: ignore[arg-type]

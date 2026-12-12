@@ -189,7 +189,7 @@ def _ink_text_boxes(
     """
 
     from panelcad.core.ink import device_ref_layout, text_box
-    from panelcad.core.pins import rating_caption_positions
+    from panelcad.core.pins import rating_caption_positions, terminal_status_caption
     from panelcad.render.sheet_labels import caption_layouts, pin_caption_boxes
 
     boxes: list[tuple[float, float, float, float]] = []
@@ -216,6 +216,12 @@ def _ink_text_boxes(
             rating = text_box(cx, cy, line, 2.2, "start")
             if rating is not None:
                 boxes.append(rating)
+        tcap = terminal_status_caption(comp, device, scale)
+        if tcap is not None:
+            cx, cy, calign, csize, line = tcap
+            tbox = text_box(cx, cy, line, csize, calign)
+            if tbox is not None:
+                boxes.append(tbox)
     return boxes
 
 

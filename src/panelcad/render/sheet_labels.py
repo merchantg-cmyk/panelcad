@@ -650,7 +650,7 @@ def sheet_text_boxes(
 ) -> list[tuple[str, tuple[float, float, float, float]]]:
     """Tags, wire numbers, xrefs/mirrors, and rung line numbers as drawn."""
 
-    from panelcad.core.pins import rating_caption_positions
+    from panelcad.core.pins import rating_caption_positions, terminal_status_caption
     from panelcad.render.label_avoid import resolve_labels
 
     items: list[tuple[str, tuple[float, float, float, float]]] = []
@@ -679,6 +679,12 @@ def sheet_text_boxes(
             box = text_box(cx, cy, line, 2.2, "start")
             if box is not None:
                 items.append((f"rating:{comp.id}:{line}", box))
+        tcap = terminal_status_caption(comp, device, s)
+        if tcap is not None:
+            cx, cy, calign, csize, line = tcap
+            box = text_box(cx, cy, line, csize, calign)
+            if box is not None:
+                items.append((f"caption:{comp.id}:{line}", box))
 
     routes = resolved.routes
     from panelcad.render.wire_labels import bundle_spec_plan, mark_box

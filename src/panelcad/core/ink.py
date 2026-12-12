@@ -14,7 +14,12 @@ from panelcad.core.geometry import rotate_point
 from panelcad.core.ladder import is_aux_library
 from panelcad.core.models import Component, Device
 from panelcad.core.pin_geometry import pin_side_world, pin_world
-from panelcad.core.pins import extra_captions, pin_caption, rating_caption_positions
+from panelcad.core.pins import (
+    extra_captions,
+    pin_caption,
+    rating_caption_positions,
+    terminal_status_caption,
+)
 from panelcad.core.primitives import Primitive, arc_polyline
 from panelcad.core.route import Rect, component_aabb
 
@@ -446,6 +451,10 @@ def schematic_ink_rect(
             y_cap -= 3.1 * s
         for cx, cy, line in rating_caption_positions(component, height / s if s else height, s):
             include(text_box(cx, cy, line, 2.2, "end"))
+        tcap = terminal_status_caption(component, device, s)
+        if tcap is not None:
+            cx, cy, calign, csize, line = tcap
+            include(text_box(cx, cy, line, csize, calign))
     _include_pins(device, x, y, s, rotation, mirror, component, include)
     if not xs:
         return (x, y, x + width, y + height)

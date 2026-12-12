@@ -59,3 +59,22 @@ def test_demo_sheets_pass_ansi_and_sit_on_rails_clear_of_duct():
         assert not by_ref[spare_ref]["internal"] and not by_ref[spare_ref]["external"]
     assert by_ref["X1-4"]["pe"] is True
     assert not by_ref["X1-4"]["internal"] and not by_ref["X1-4"]["external"]
+
+
+def test_elementary_draws_spare_and_pe_terminal_captions_without_collisions():
+    from panelcad.render.sheet_labels import colliding_sheet_labels, sheet_text_boxes
+    from panelcad.render.svg import sheet_to_svg
+
+    session = build_scan_ladder_demo()
+    elementary = session.project.sheet("elementary")
+
+    svg = sheet_to_svg(elementary, session.catalog, project=session.project)
+    assert svg.count(">SPARE</text>") == 2
+    assert ">PE</text>" in svg
+
+    labels = dict(sheet_text_boxes(session.project, session.catalog, elementary, ladder=True))
+    assert "caption:X1-2:SPARE" in labels
+    assert "caption:X1-3:SPARE" in labels
+    assert "caption:X1-4:PE" in labels
+    assert not any(name.startswith("caption:X1-1:") for name in labels)
+    assert colliding_sheet_labels(session.project, session.catalog, elementary, ladder=True) == []
