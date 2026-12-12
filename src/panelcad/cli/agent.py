@@ -339,6 +339,8 @@ OPS = {
     "reconstruct_photo_region",
     "reconstruct_unconfirmed",
     "reconstruct_status",
+    "camera_check_spec",
+    "camera_check_run",
 }
 
 # Short contracts so an AI can discover the API without reading source.
@@ -635,6 +637,17 @@ OP_HELP: dict[str, dict[str, str]] = {
     "reconstruct_photo_region": "Photo crop linked to an observed item or placed ref. Args: item_id? or ref?",
     "reconstruct_unconfirmed": "Items that must not go on the layout yet.",
     "reconstruct_status": "Photos, items, checklist, prints, mismatches.",
+    "camera_check_spec": (
+        "Build the true-mm CheckSpec for a panel_layout sheet (corner holes, devices, "
+        "rails, ducts, excluded). Args: sheet (or sheet_id), hole_inset_mm?=21.46, "
+        "hole_dia_mm?=19.05, stage?=before|after."
+    ),
+    "camera_check_run": (
+        "Verify a built backplate photo against a panel_layout sheet. "
+        "Args: sheet (or sheet_id), photo, out? (or out_dir), stage?=before|after, "
+        "lens? (JSON profile path), taps? (list of 4 corner taps or path to taps JSON), "
+        "hole_inset_mm?=21.46, hole_dia_mm?=19.05, ok_max_mm?=2.0, warn_max_mm?=5.0."
+    ),
 }
 
 
@@ -3017,6 +3030,80 @@ class Agent:
 
     def op_reconstruct_status(self, msg: dict[str, Any]) -> dict[str, Any]:
         return self._need().reconstruct_status()
+
+    def op_camera_check_spec(self, msg: dict[str, Any]) -> dict[str, Any]:
+        sheet_id = str(msg.get("sheet") or msg.get("sheet_id") or "").strip()
+        if not sheet_id:
+            raise ValueError("camera_check_spec needs sheet")
+        kwargs: dict[str, Any] = {}
+        for key in ("hole_inset_mm", "hole_dia_mm"):
+            val = msg.get(key)
+            if val is not None and val != "":
+                if isinstance(val, bool):
+                    raise ValueError(f"{key} must be a number")
+                kwargs[key] = float(val)
+        if msg.get("stage") not in (None, ""):
+            kwargs["stage"] = str(msg["stage"])
+        return self._need().camera_check_spec(sheet_id, **kwargs)
+
+    def op_camera_check_run(self, msg: dict[str, Any]) -> dict[str, Any]:
+        sheet_id = str(msg.get("sheet") or msg.get("sheet_id") or "").strip()
+        if not sheet_id:
+            raise ValueError("camera_check_run needs sheet")
+        photo = str(msg.get("photo") or "").strip()
+        if not photo:
+            raise ValueError("camera_check_run needs photo")
+
+        out_dir = msg.get("out") if msg.get("out") not in (None, "") else msg.get("out_dir")
+        if out_dir is not None and str(out_dir).strip() == "":
+            out_dir = None
+
+        lens = msg.get("lens")
+        if lens is not None and str(lens).strip() == "":
+            lens = None
+
+        raw_taps = msg.get("taps")
+        taps: list[dict[str, Any]] | None
+        if raw_taps is None or raw_taps == "":
+            taps = None
+        elif isinstance(raw_taps, list):
+            taps = raw_taps
+        elif isinstance(raw_taps, (str, Path)):
+            taps_path = Path(raw_taps)
+            if not taps_path.is_file():
+                raise FileNotFoundError(f"taps file not found: {taps_path}")
+            loaded = json.loads(taps_path.read_text(encoding="utf-8"))
+            if isinstance(loaded, list):
+                taps = loaded
+            elif isinstance(loaded, dict) and isinstance(loaded.get("taps"), list):
+                taps = loaded["taps"]
+            else:
+                raise ValueError(
+                    f"taps JSON in {taps_path.name} must be a list or {{\"taps\": [...]}}"
+                )
+        elif isinstance(raw_taps, dict) and isinstance(raw_taps.get("taps"), list):
+            taps = raw_taps["taps"]
+        else:
+            raise ValueError("taps must be a list of tap dicts or a path to a taps JSON file")
+
+        kwargs: dict[str, Any] = {}
+        for key in ("hole_inset_mm", "hole_dia_mm", "ok_max_mm", "warn_max_mm"):
+            val = msg.get(key)
+            if val is not None and val != "":
+                if isinstance(val, bool):
+                    raise ValueError(f"{key} must be a number")
+                kwargs[key] = float(val)
+        if msg.get("stage") not in (None, ""):
+            kwargs["stage"] = str(msg["stage"])
+
+        return self._need().camera_check_run(
+            sheet_id,
+            photo,
+            out_dir=out_dir,
+            lens=lens,
+            taps=taps,
+            **kwargs,
+        )
 
     def op_nameplate_build(self, msg: dict[str, Any]) -> dict[str, Any]:
         return self._need().nameplate_build()
