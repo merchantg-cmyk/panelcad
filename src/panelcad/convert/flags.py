@@ -38,6 +38,7 @@ def sheet_flags(session: Any, sheet_id: str) -> list[dict[str, Any]]:
     found.extend(_overflow(session, sheet))
     found.extend(_component_and_rail_collisions(session, sheet))
     found.extend(_wire_overlaps(session, sheet))
+    found.extend(_wire_through_symbol(session, sheet))
     found.extend(_crossings(session, sheet))
     found.extend(_text_and_mirrors(session, sheet))
     return found
@@ -424,6 +425,76 @@ def _wire_overlaps(session: Any, sheet: Any) -> list[dict[str, Any]]:
                             f"{wa.id} and {wb.id} share a collinear vertical segment ({ov:.1f} mm)",
                             ref=wa.id,
                             target=wb.id,
+                            sheet=sheet.id,
+                        )
+                    )
+    return rows
+
+
+def _wire_through_symbol(session: Any, sheet: Any) -> list[dict[str, Any]]:
+    """Flag routed wires whose segments cut through a symbol body (including backward own-pin exits)."""
+    from panelcad.core.route import _clean_ortho_points
+    from panelcad.render.wiring import component_obstacle, route_sheet_wires
+
+    rows: list[dict[str, Any]] = []
+    if str(getattr(sheet, "kind", "") or "") not in {"schematic", "io"}:
+        return rows
+    try:
+        routes = route_sheet_wires(sheet, session.catalog, project=session.project)
+    except Exception:
+        return rows
+
+    boxes: dict[str, tuple[float, float, float, float]] = {}
+    for comp in sheet.components:
+        if "offpage" in str(comp.library_id or "").lower():
+            continue
+        try:
+            boxes[comp.id] = component_obstacle(sheet, session.catalog, comp, pad=0.0)
+        except Exception:
+            continue
+
+    seen: set[tuple[str, str]] = set()
+    for wire in sheet.wires:
+        pts = routes.get(wire.id) or []
+        if len(pts) < 2:
+            continue
+        clean = _clean_ortho_points(pts)
+        n_segs = len(clean) - 1
+        ends = {str(wire.frm).split(".", 1)[0], str(wire.to).split(".", 1)[0]}
+        for seg_idx, (a, b) in enumerate(zip(clean, clean[1:])):
+            sx0, sx1 = sorted((float(a.x), float(b.x)))
+            sy0, sy1 = sorted((float(a.y), float(b.y)))
+            for cid, (x0, y0, x1, y1) in boxes.items():
+                if (wire.id, cid) in seen:
+                    continue
+                if cid in ends:
+                    ix0, iy0, ix1, iy1 = x0 + 1.5, y0 + 1.5, x1 - 1.5, y1 - 1.5
+                    if ix0 >= ix1 or iy0 >= iy1:
+                        continue
+                    if sx0 < ix1 and sx1 > ix0 and sy0 < iy1 and sy1 > iy0:
+                        inside = max(
+                            min(sx1, ix1) - max(sx0, ix0),
+                            min(sy1, iy1) - max(sy0, iy0),
+                        )
+                        if (0 < seg_idx < n_segs - 1) or inside > 2.0:
+                            seen.add((wire.id, cid))
+                            rows.append(
+                                _issue(
+                                    "wire_through_symbol",
+                                    f"{wire.id} cuts through {cid}",
+                                    ref=wire.id,
+                                    target=cid,
+                                    sheet=sheet.id,
+                                )
+                            )
+                elif sx0 < x1 - 1.0 and sx1 > x0 + 1.0 and sy0 < y1 - 1.0 and sy1 > y0 + 1.0:
+                    seen.add((wire.id, cid))
+                    rows.append(
+                        _issue(
+                            "wire_through_symbol",
+                            f"{wire.id} cuts through {cid}",
+                            ref=wire.id,
+                            target=cid,
                             sheet=sheet.id,
                         )
                     )

@@ -479,3 +479,40 @@ def test_different_net_touch_flags_false_junction_and_foreign_pin_and_allows_cle
     proj_ok = Project(name="CleanCross", title_block=TitleBlock(standard="IEC"), sheets=[sheet_ok])
     ok_hits = [f for f in print_sanity_findings(proj_ok, cat) if f.check == "different_net_touch"]
     assert ok_hits == [], ok_hits
+
+
+def test_converted_layout_gate_flags_wire_cutting_through_own_endpoint_symbol():
+    """A wire exiting backward through its own endpoint body must fail check_converted_sheet_layout."""
+    from panelcad.convert import check_converted_sheet_layout
+    from panelcad.core.geometry import Point
+
+    cat = _catalog()
+    sheet = Sheet(
+        id="elementary",
+        title="Elementary",
+        kind="schematic",
+        drawing_style="ladder",
+        rail_hot="L1",
+        rail_return="L2",
+        components=[
+            Component(id="CR1", library_id="nema.relays.cr", x=347.0, y=121.0),
+            Component(id="X1-1", library_id="nema.terminals.feed_through", x=351.0, y=155.0),
+        ],
+        wires=[
+            Wire(
+                id="w_bad",
+                frm="CR1.A2",
+                to="X1-1.A",
+                number="105",
+                points=[Point(x=363.0, y=135.0), Point(x=363.0, y=165.0)],
+            )
+        ],
+    )
+    proj = Project(
+        name="SelfThrough",
+        title_block=TitleBlock(standard="NEMA/ANSI", drawing_style="ladder"),
+        sheets=[sheet],
+    )
+    flags = check_converted_sheet_layout(proj, catalog=cat)
+    hits = [f for f in flags if f.get("flag") == "wire_through_symbol"]
+    assert any(f.get("ref") == "w_bad" and f.get("target") in {"CR1", "X1-1"} for f in hits), flags

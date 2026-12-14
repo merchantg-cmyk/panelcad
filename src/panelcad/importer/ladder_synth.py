@@ -3921,6 +3921,68 @@ def _place_control_rung(
     left_main_contacts = [d for d in main_contacts if d.tag not in sec_tags]
     sec_main_contacts = [d for d in main_contacts if d.tag in sec_tags]
 
+    # When a control transformer sits on this rung, align any primary fuse wired
+    # to a lower primary pin (e.g. H4) vertically beneath the upper primary fuse
+    # (H1) instead of lining them up horizontally on the H1 row.
+    lower_pri_fuses: list[tuple[ImportDeviceEntry, float]] = []
+    lower_pri_offpages: dict[str, list[ImportDeviceEntry]] = {}
+    upper_pri_fuse_tag = ""
+    if xfmr_outputs and left_main_contacts:
+        first_xfmr = xfmr_outputs[0]
+        try:
+            t_lib = catalog.get(first_xfmr.library_id)
+            h_pins = {
+                str(p.id).upper(): float(p.y)
+                for p in t_lib.pins
+                if str(p.side or "").lower() == "left" and str(p.id).upper().startswith("H")
+            }
+        except KeyError:
+            h_pins = {}
+        if len(h_pins) >= 2:
+            top_h_y = min(h_pins.values())
+            left_by_tag = {d.tag: d for d in left_main_contacts}
+            pri_pin_for_tag: dict[str, str] = {}
+            for r in c_rows:
+                ft, fp = r.from_tag, str(r.from_pin or "").upper()
+                tt, tp = r.to_tag, str(r.to_pin or "").upper()
+                if ft == first_xfmr.tag and fp in h_pins and tt in left_by_tag:
+                    pri_pin_for_tag[tt] = fp
+                elif tt == first_xfmr.tag and tp in h_pins and ft in left_by_tag:
+                    pri_pin_for_tag[ft] = tp
+            lower_tags: set[str] = set()
+            for d in left_main_contacts:
+                if "fuse" not in str(d.library_id or "").lower():
+                    continue
+                pin_name = pri_pin_for_tag.get(d.tag, "")
+                if not pin_name:
+                    continue
+                dy = h_pins[pin_name] - top_h_y
+                if dy > 10.0:
+                    lower_pri_fuses.append((d, dy))
+                    lower_tags.add(d.tag)
+                elif not upper_pri_fuse_tag:
+                    upper_pri_fuse_tag = d.tag
+            if lower_tags:
+                # Move any offpage arrow wired solely to a lower primary fuse onto that row too.
+                offpage_tags: set[str] = set()
+                for d in left_main_contacts:
+                    if d.tag in lower_tags:
+                        continue
+                    if "offpage" not in str(d.library_id or "").lower():
+                        continue
+                    nbrs_d = {
+                        r.to_tag if r.from_tag == d.tag else r.from_tag
+                        for r in c_rows
+                        if r.from_tag == d.tag or r.to_tag == d.tag
+                    }
+                    hit = nbrs_d & lower_tags
+                    if len(hit) == 1 and len(nbrs_d) == 1:
+                        target_fuse = next(iter(hit))
+                        lower_pri_offpages.setdefault(target_fuse, []).append(d)
+                        offpage_tags.add(d.tag)
+                drop_tags = lower_tags | offpage_tags
+                left_main_contacts = [d for d in left_main_contacts if d.tag not in drop_tags]
+
     def _layout_contacts(
         items: list[ImportDeviceEntry], start_x: float, min_pitch: float, min_gap: float
     ) -> tuple[dict[str, float], float]:
@@ -3955,6 +4017,41 @@ def _place_control_rung(
         contacts_bottom_y = max(contacts_bottom_y, cy + dh)
         parent_bottom_by_tag[d.tag] = cy + dh
         contacts_right_x = max(contacts_right_x, cx + dw)
+
+    # Lower primary fuses (e.g. FU2 on T1.H4) stack directly below the upper
+    # primary fuse, aligned with their target transformer primary pin row.
+    if lower_pri_fuses:
+        pri_x = contact_x_by_tag.get(upper_pri_fuse_tag, wx + 46.0)
+        pri_bot = parent_bottom_by_tag.get(upper_pri_fuse_tag, rung_y + 7.0)
+        xfmr_base_y = (
+            max(body_top, rung_y - _default_pin_y(catalog, xfmr_outputs[0].library_id))
+            if xfmr_outputs
+            else rung_y
+        )
+        try:
+            t_lib0 = catalog.get(xfmr_outputs[0].library_id)
+            h_ys0 = [
+                float(p.y)
+                for p in t_lib0.pins
+                if str(p.side or "").lower() == "left" and str(p.id).upper().startswith("H")
+            ]
+            h1_world_y = xfmr_base_y + (min(h_ys0) if h_ys0 else _default_pin_y(catalog, xfmr_outputs[0].library_id))
+        except (KeyError, IndexError):
+            h1_world_y = rung_y
+        for lf_dev, dy in sorted(lower_pri_fuses, key=lambda item: (item[1], item[0].tag)):
+            fw, fh = _dev_schematic_size(catalog, lf_dev.library_id)
+            target_pin_y = h1_world_y + dy
+            cy = max(pri_bot + stack_gap, target_pin_y - _default_pin_y(catalog, lf_dev.library_id))
+            placements.append((lf_dev, pri_x, cy))
+            pri_bot = cy + fh
+            contacts_bottom_y = max(contacts_bottom_y, cy + fh)
+            contacts_right_x = max(contacts_right_x, pri_x + fw)
+            for off_d in lower_pri_offpages.get(lf_dev.tag, ()):
+                ow, oh = _dev_schematic_size(catalog, off_d.library_id)
+                off_x = max(left_rail_x + 4.0, pri_x - ow - 8.0)
+                off_y = max(body_top, target_pin_y - _default_pin_y(catalog, off_d.library_id))
+                placements.append((off_d, off_x, off_y))
+                contacts_bottom_y = max(contacts_bottom_y, off_y + oh)
 
     # Parallel branch contacts directly below their parent contact, stacked cleanly.
     for par_tag, parent_d in parallel_map.items():
@@ -4066,6 +4163,33 @@ def _place_control_rung(
         right_col_bottom_y = max(right_col_bottom_y, cy + ol_h)
         right_col_x_spans.append((ret_ol_x, ret_ol_x + ol_w))
 
+    # Track any horizontal transformer return wire (e.g. T1.X2 -> L2) that runs
+    # across the right-hand terminal column so stacked terminals clear it.
+    xfmr_ret_wire_ys: list[float] = []
+    if xfmr_outputs:
+        xfmr_tags_set = {x.tag for x in xfmr_outputs}
+        rail_ret_up = rail_ret.upper()
+        for r in c_rows:
+            ft, fp = r.from_tag, str(r.from_pin or "").upper()
+            tt, tp = r.to_tag, str(r.to_pin or "").upper()
+            hit_tag, hit_pin = "", ""
+            if ft in xfmr_tags_set and tt.upper() in (_RAIL_RET_TOKENS | {rail_ret_up}):
+                hit_tag, hit_pin = ft, fp
+            elif tt in xfmr_tags_set and ft.upper() in (_RAIL_RET_TOKENS | {rail_ret_up}):
+                hit_tag, hit_pin = tt, tp
+            if not hit_tag:
+                continue
+            placed_x = next((p for p in placements if p[0].tag == hit_tag), None)
+            if placed_x is None:
+                continue
+            try:
+                t_lib_r = catalog.get(placed_x[0].library_id)
+                pin_r = next((p for p in t_lib_r.pins if str(p.id).upper() == hit_pin), None)
+                if pin_r is not None:
+                    xfmr_ret_wire_ys.append(placed_x[2] + float(pin_r.y))
+            except KeyError:
+                pass
+
     # Terminal strip: right-hand column, never polluted by left-column transformers
     # and never clamped onto the same coordinate when multiple terminals stack.
     terminals_bottom_y = rung_y
@@ -4089,6 +4213,9 @@ def _place_control_rung(
                     cy = max(body_top, rung_y - _default_pin_y(catalog, term_d.library_id))
             else:
                 cy = (prev_term_bot if prev_term_bot is not None else rung_y) + term_gap
+            for wire_y in xfmr_ret_wire_ys:
+                if cy - 3.0 < wire_y < cy + th + 3.0:
+                    cy = wire_y + 3.5
             # If a single rung holds more terminals than fit vertically in one
             # column on a fresh page, spill cleanly into an adjacent column to
             # the left rather than clamping two terminals onto the same y.
@@ -4427,10 +4554,50 @@ def _resolve_rung_wire_endpoints_and_points(
                 jx = round(0.5 * (ax + bx), 2)
             pts = [Point(x=ax, y=ay), Point(x=jx, y=ay), Point(x=jx, y=by), Point(x=bx, y=by)]
         else:
+            f_side = _pin_side(f_comp, f_pin_actual, catalog)
+            t_side = _pin_side(t_comp, t_pin_actual, catalog)
             jx = round(0.5 * (ax + bx), 2)
-            pts = [Point(x=ax, y=ay), Point(x=jx, y=ay), Point(x=jx, y=by), Point(x=bx, y=by)]
+            f_ok = not (
+                (f_side == "right" and jx < ax - 0.1)
+                or (f_side == "left" and jx > ax + 0.1)
+            )
+            t_ok = not (
+                (t_side == "right" and jx < bx - 0.1)
+                or (t_side == "left" and jx > bx + 0.1)
+            )
+            if f_ok and t_ok and _jog_clears_components(ax, ay, bx, by, jx, comp_by_tag, catalog):
+                pts = [Point(x=ax, y=ay), Point(x=jx, y=ay), Point(x=jx, y=by), Point(x=bx, y=by)]
 
     return frm_ref, to_ref, pts
+
+
+def _jog_clears_components(
+    ax: float,
+    ay: float,
+    bx: float,
+    by: float,
+    jx: float,
+    comp_by_tag: dict[str, Component],
+    catalog: Catalog,
+) -> bool:
+    """True when a 3-segment orthogonal jog clears every placed component body."""
+    segs = (
+        (min(ax, jx), min(ay, ay), max(ax, jx), max(ay, ay)),
+        (min(jx, jx), min(ay, by), max(jx, jx), max(ay, by)),
+        (min(jx, bx), min(by, by), max(jx, bx), max(by, by)),
+    )
+    for comp in comp_by_tag.values():
+        cw, ch = _dev_schematic_size(catalog, comp.library_id)
+        x0 = float(comp.x) + 1.0
+        y0 = float(comp.y) + 1.0
+        x1 = float(comp.x) + cw - 1.0
+        y1 = float(comp.y) + ch - 1.0
+        if x0 >= x1 or y0 >= y1:
+            continue
+        for sx0, sy0, sx1, sy1 in segs:
+            if sx0 < x1 and sx1 > x0 and sy0 < y1 and sy1 > y0:
+                return False
+    return True
 
 
 def check_converted_sheet_layout(

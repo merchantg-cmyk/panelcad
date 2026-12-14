@@ -29,7 +29,7 @@ from panelcad.core.ladder import (
     rail_names,
 )
 from panelcad.core.models import Component, Device, Project, Sheet, Wire
-from panelcad.core.pin_geometry import parse_pin_ref
+from panelcad.core.pin_geometry import parse_pin_ref, pin_world
 from panelcad.library.catalog import Catalog
 
 if TYPE_CHECKING:
@@ -674,9 +674,11 @@ def _check_open_ended_devices(ctx: _SheetContext) -> list[Finding]:
 
 def _check_incomplete_rungs(ctx: _SheetContext) -> list[Finding]:
     from panelcad.core.checks import Finding
+    from panelcad.core.layout import is_generated_io_sheet
 
     if not ctx.has_rails:
         return []
+    gen_io = is_generated_io_sheet(ctx.sheet)
     findings: list[Finding] = []
     hot_node = ("RAIL", ctx.hot_up)
     ret_node = ("RAIL", ctx.ret_up)
@@ -692,6 +694,8 @@ def _check_incomplete_rungs(ctx: _SheetContext) -> list[Finding]:
             and not is_drawing_only_mark(ctx.dev_map.get(c.id), c)
         ]
         if not non_passive:
+            continue
+        if gen_io and all(bool((c.properties or {}).get("io_module")) for c in non_passive):
             continue
         has_hot = False
         has_ret = False
@@ -1081,7 +1085,6 @@ def _check_different_net_touches(
     from panelcad.core.route import _clean_ortho_points
     from panelcad.render.io_ladder import io_pin_layout, is_io_module
     from panelcad.render.junctions import _point_on, junction_points, sheet_wire_nets
-    from panelcad.render.sheet import pin_world
     from panelcad.render.wiring import _ROUTE_CACHE, _route_key, route_sheet_wires
 
     if not ctx.sheet.wires:

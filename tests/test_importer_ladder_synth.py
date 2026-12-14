@@ -1200,3 +1200,64 @@ def test_scan_ladder_clean_300_and_dpi_150_placement_and_hookup(
         if "M1-13" in by_id and "PB1" in by_id:
             assert float(by_id["M1-13"].y) > float(by_id["PB1"].y)
 
+
+def test_primary_fuses_stack_aligned_with_h1_h4_and_no_through_body_jog() -> None:
+    """FU1/FU2 stack vertically on T1.H1/H4, terminals clear T1.X2, and CR1->X1-1 never cuts bodies."""
+
+    from panelcad.core.elementary_layout import elementary_layout_issues
+    from panelcad.core.models import Project
+    from panelcad.core.sheet_quality import sheet_quality
+    from panelcad.importer.ladder_synth import _build_clean_control_ladder_sheets
+    from panelcad.library.catalog import default_catalog
+
+    cat = default_catalog()
+    project = Project(name="PrimaryFuseAndSafeJog")
+    ctrl_devs = [
+        ImportDeviceEntry(tag="FU1", library_id="nema.protection.fuse_10a", pins=["1", "2"], x=60, y=28, role="control_contact"),
+        ImportDeviceEntry(tag="FU2", library_id="nema.protection.fuse_10a", pins=["1", "2"], x=60, y=66, role="control_contact"),
+        ImportDeviceEntry(tag="T1", library_id="nema.power.control_transformer", pins=["H1", "H2", "H3", "H4", "X1", "X2"], x=100, y=22, role="control_output"),
+        ImportDeviceEntry(tag="FU3", library_id="nema.protection.fuse_10a", pins=["1", "2"], x=155, y=28, role="control_contact"),
+        ImportDeviceEntry(tag="X1-2", library_id="nema.terminals.feed_through", pins=["A", "B"], x=280, y=85, role="control_terminal"),
+        ImportDeviceEntry(tag="X1-3", library_id="nema.terminals.feed_through", pins=["A", "B"], x=310, y=85, role="control_terminal"),
+        ImportDeviceEntry(tag="M1-23", library_id="nema.contactors.aux_no", pins=["3", "4"], x=40, y=168, role="control_contact"),
+        ImportDeviceEntry(tag="CR1", library_id="nema.relays.cr", pins=["A1", "A2"], x=360, y=164, role="control_output"),
+        ImportDeviceEntry(tag="X1-1", library_id="nema.terminals.feed_through", pins=["A", "B"], x=360, y=195, role="control_terminal"),
+    ]
+    ctrl_rows = [
+        ImportFromToRow(wire_number="103", from_tag="FU1", from_pin="2", to_tag="T1", to_pin="H1", rung=1),
+        ImportFromToRow(wire_number="101", from_tag="T1", from_pin="H4", to_tag="FU2", to_pin="2", rung=1),
+        ImportFromToRow(wire_number="100", from_tag="FU3", from_pin="1", to_tag="T1", to_pin="X1", rung=1),
+        ImportFromToRow(wire_number="104", from_tag="T1", from_pin="X2", to_tag="L2", to_pin="", rung=1),
+        ImportFromToRow(wire_number="102", from_tag="FU3", from_pin="2", to_tag="L1", to_pin="", rung=1),
+        ImportFromToRow(wire_number="102", from_tag="M1-23", from_pin="3", to_tag="L1", to_pin="", rung=2),
+        ImportFromToRow(wire_number="109", from_tag="M1-23", from_pin="4", to_tag="CR1", to_pin="A1", rung=2),
+        ImportFromToRow(wire_number="105", from_tag="CR1", from_pin="A2", to_tag="X1-1", to_pin="A", rung=2),
+    ]
+    _build_clean_control_ladder_sheets(
+        project=project,
+        base_sheet_id="elementary",
+        base_sheet_name="Elementary",
+        ctrl_devs=ctrl_devs,
+        ctrl_rows=ctrl_rows,
+        std="NEMA/ANSI",
+        rail_hot="L1",
+        rail_ret="L2",
+        catalog=cat,
+    )
+    session = Session(project=project, catalog=cat)
+    sh = project.sheets[0]
+    fu1, fu2, t1 = sh.component("FU1"), sh.component("FU2"), sh.component("T1")
+    assert abs(float(fu1.x) - float(fu2.x)) < 0.5
+    assert float(fu2.y) > float(fu1.y) + 20.0
+    assert float(fu1.x) < float(t1.x)
+
+    q = sheet_quality(sh, cat, project)
+    assert q["overlaps"] == 0
+    assert q["through"] == 0
+    assert q["crossings"] == 0
+    issues = elementary_layout_issues(session, sh)
+    assert not any("runs through a symbol" in item for item in issues), issues
+    assert not any("collides with a rung wire" in item for item in issues), issues
+    flags = check_converted_sheet_layout(session, sh.id)
+    assert not any(f.get("flag") == "wire_through_symbol" for f in flags), flags
+
