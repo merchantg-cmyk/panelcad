@@ -1261,3 +1261,161 @@ def test_primary_fuses_stack_aligned_with_h1_h4_and_no_through_body_jog() -> Non
     flags = check_converted_sheet_layout(session, sh.id)
     assert not any(f.get("flag") == "wire_through_symbol" for f in flags), flags
 
+
+def test_block_control_and_io_synth_preserves_nets_and_avoids_through_symbol() -> None:
+    """Block/signal-flow and compact I/O rebuilds preserve named nets and route clear of symbols."""
+
+    from panelcad.core.models import Component, Project, Sheet, Wire
+    from panelcad.core.sheet_quality import sheet_quality
+    from panelcad.library.catalog import default_catalog
+
+    cat = default_catalog()
+    # Synthetic two-sheet PLC + compact I/O project using named nets (not ladder wire numbers).
+    ctrl = Sheet(
+        id="control",
+        title="Control",
+        kind="schematic",
+        components=[
+            Component(id="G1", library_id="iec.power.psu_24v_5a", x=30.0, y=30.0),
+            Component(id="S1", library_id="iec.operators.pb_no", x=120.0, y=90.0),
+            Component(id="A1", library_id="iec.plc.compact_16dio", x=220.0, y=80.0),
+            Component(id="H1", library_id="iec.operators.pilot_light", x=340.0, y=90.0),
+        ],
+        wires=[
+            Wire(id="w1", frm="G1.plus", to="S1.13", net="24V"),
+            Wire(id="w2", frm="G1.plus", to="A1.Lplus", net="24V"),
+            Wire(id="w3", frm="S1.14", to="A1.I0_0", net="START"),
+            Wire(id="w4", frm="A1.Q0_0", to="H1.X1", net="RUN_LT"),
+            Wire(id="w5", frm="H1.X2", to="G1.minus", net="0V"),
+            Wire(id="w6", frm="G1.minus", to="A1.M", net="0V"),
+        ],
+    )
+    io_sh = Sheet(
+        id="io",
+        title="I/O",
+        kind="io",
+        components=[
+            Component(id="S4", library_id="iec.operators.estop", x=40.0, y=70.0),
+            Component(id="A2", library_id="adc.click.c2_03cpu", x=120.0, y=50.0),
+            Component(id="H3", library_id="iec.operators.pilot_light", x=260.0, y=90.0),
+        ],
+        wires=[
+            Wire(id="w7", frm="A2.Lplus", to="S4.11", net="24V"),
+            Wire(id="w8", frm="S4.12", to="A2.X1", net="ESTOP"),
+            Wire(id="w9", frm="A2.Y1", to="H3.X1", net="RUN_LT"),
+            Wire(id="w10", frm="H3.X2", to="A2.M", net="0V"),
+        ],
+    )
+    src = Session(project=Project(name="Block IO Synth", sheets=[ctrl, io_sh]), catalog=cat)
+    sched = extract_import_from_to(src)
+    assert sched.sheet_kinds.get("io") == "io"
+    assert any(r.net == "RUN_LT" for r in sched.from_to_rows)
+
+    synth = synthesize_imported_ladder(src, schedule=sched)
+    assert synth.validate() == []
+    dc_errors = [
+        d
+        for d in synth.design_checks()
+        if (d.get("severity") if isinstance(d, dict) else getattr(d, "severity", "")) == "error"
+    ]
+    assert dc_errors == []
+
+    rebuilt_ctrl = synth.project.sheet("control")
+    rebuilt_io = synth.project.sheet("io")
+    assert rebuilt_io.kind == "io"
+    assert rebuilt_ctrl.drawing_style != "iec"
+    assert rebuilt_io.drawing_style != "iec"
+
+    for sh in (rebuilt_ctrl, rebuilt_io):
+        assert check_converted_sheet_layout(synth, sh.id) == []
+        q = sheet_quality(sh, cat, synth.project)
+        assert q["overlaps"] == 0, (sh.id, q)
+        assert q["through"] == 0, (sh.id, q)
+        for w in sh.wires:
+            assert str(w.number or "") != "?", (sh.id, w.id, w.net, w.number)
+            assert str(w.label or "") != "?", (sh.id, w.id, w.net, w.label)
+
+    io_nets = {str(w.net or "") for w in rebuilt_io.wires}
+    assert {"24V", "0V", "ESTOP", "RUN_LT"} <= io_nets
+
+    # Also verify dol_starter rebuild preserves named nets with zero '?' labels and zero through hits.
+    dol = Session.open(Path(__file__).resolve().parents[1] / "examples" / "dol_starter.pcad.yaml")
+    dol_synth = synthesize_imported_ladder(dol)
+    for sid in ("power", "control", "io"):
+        sh = dol_synth.project.sheet(sid)
+        assert check_converted_sheet_layout(dol_synth, sid) == []
+        q = sheet_quality(sh, dol_synth.catalog, dol_synth.project)
+        assert q["overlaps"] == 0 and q["through"] == 0, (sid, q)
+        assert all(str(w.number or "") != "?" for w in sh.wires), sid
+    assert dol_synth.project.sheet("io").kind == "io"
+    assert {"24V", "0V", "ESTOP", "RUN_LT"} <= {
+        str(w.net or "") for w in dol_synth.project.sheet("io").wires
+    }
+
+
+def test_flags_crossings_deduplicates_shared_net_bus_without_weakening_distinct_nets(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Co-routed same-net bus wires at one point count as 1 crossing; >8 distinct crossings still flag."""
+
+    from panelcad.convert.flags import _crossings
+    from panelcad.core.models import Point, Project, Sheet, Wire
+    from panelcad.library.catalog import default_catalog
+
+    cat = default_catalog()
+    monkeypatch.setattr(
+        "panelcad.render.wiring.route_sheet_wires",
+        lambda sheet, _catalog, project=None: {w.id: list(w.points) for w in sheet.wires},
+    )
+    # 4 co-routed wires on net 24V crossing 4 co-routed wires on net 0V at (100, 100) = 1 crossing.
+    bus_wires = [
+        Wire(
+            id=f"h{i}",
+            frm=f"A.P{i}",
+            to=f"B.P{i}",
+            net="24V",
+            points=[Point(x=40.0, y=100.0), Point(x=160.0, y=100.0)],
+        )
+        for i in range(4)
+    ] + [
+        Wire(
+            id=f"v{i}",
+            frm=f"C.P{i}",
+            to=f"D.P{i}",
+            net="0V",
+            points=[Point(x=100.0, y=40.0), Point(x=100.0, y=160.0)],
+        )
+        for i in range(4)
+    ]
+    sh_bus = Sheet(id="bus", title="Bus", kind="schematic", wires=bus_wires)
+    sess_bus = Session(project=Project(name="Bus", sheets=[sh_bus]), catalog=cat)
+    assert _crossings(sess_bus, sh_bus) == []
+
+    # 3 distinct horizontal nets crossing 3 distinct vertical nets = 9 crossings (> limit 8) MUST flag.
+    grid_wires = [
+        Wire(
+            id=f"gh{i}",
+            frm=f"H{i}.1",
+            to=f"H{i}.2",
+            net=f"HN{i}",
+            points=[Point(x=40.0, y=60.0 + i * 20.0), Point(x=180.0, y=60.0 + i * 20.0)],
+        )
+        for i in range(3)
+    ] + [
+        Wire(
+            id=f"gv{j}",
+            frm=f"V{j}.1",
+            to=f"V{j}.2",
+            net=f"VN{j}",
+            points=[Point(x=70.0 + j * 25.0, y=30.0), Point(x=70.0 + j * 25.0, y=140.0)],
+        )
+        for j in range(3)
+    ]
+    sh_grid = Sheet(id="grid", title="Grid", kind="schematic", wires=grid_wires)
+    sess_grid = Session(project=Project(name="Grid", sheets=[sh_grid]), catalog=cat)
+    grid_flags = _crossings(sess_grid, sh_grid)
+    assert len(grid_flags) == 1
+    assert grid_flags[0]["flag"] == "crossings"
+    assert "9 wire crossings" in grid_flags[0]["detail"]
+
+

@@ -104,6 +104,33 @@ def _overflow(session: Any, sheet: Any) -> list[dict[str, Any]]:
     return rows
 
 
+def _wire_net_ids(sheet: Any) -> dict[str, str]:
+    """Map each wire id on ``sheet`` to its connected electrical net id."""
+    parent: dict[str, str] = {}
+
+    def find(x: str) -> str:
+        parent.setdefault(x, x)
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    def union(a: str, b: str) -> None:
+        ra, rb = find(a), find(b)
+        if ra != rb:
+            parent[ra] = rb
+
+    for w in sheet.wires:
+        a, b = str(w.frm or ""), str(w.to or "")
+        if a and b:
+            union(a, b)
+        key = str(w.net or w.number or "").strip()
+        if key and a:
+            union(f"net:{key}", a)
+
+    return {w.id: find(str(w.frm or w.to or w.id)) for w in sheet.wires}
+
+
 def _crossings(session: Any, sheet: Any) -> list[dict[str, Any]]:
     from math import hypot
 
@@ -113,20 +140,24 @@ def _crossings(session: Any, sheet: Any) -> list[dict[str, Any]]:
         routes = route_sheet_wires(sheet, session.catalog, project=session.project)
     except Exception:
         return []
-    segs: list[tuple[Any, Any, Any]] = []
+    net_ids = _wire_net_ids(sheet)
+    segs: list[tuple[Any, str, Any, Any]] = []
     for wire in sheet.wires:
         pts = routes.get(wire.id) or []
+        net_id = net_ids.get(wire.id, wire.id)
         for a, b in zip(pts, pts[1:]):
             if hypot(b.x - a.x, b.y - a.y) < 0.4:
                 continue
-            segs.append((wire, a, b))
-    count = 0
-    for index, (wa, a1, a2) in enumerate(segs):
-        for wb, b1, b2 in segs[index + 1 :]:
-            if wa.id == wb.id:
+            segs.append((wire, net_id, a, b))
+    seen_points: set[tuple[float, float, frozenset[str]]] = set()
+    for index, (wa, na, a1, a2) in enumerate(segs):
+        for wb, nb, b1, b2 in segs[index + 1 :]:
+            if wa.id == wb.id or na == nb:
                 continue
-            if _cross(a1, a2, b1, b2):
-                count += 1
+            pt = _cross_point(a1, a2, b1, b2)
+            if pt is not None:
+                seen_points.add((round(pt[0], 1), round(pt[1], 1), frozenset((na, nb))))
+    count = len(seen_points)
     limit = _crossing_limit(sheet)
     if count > limit:
         return [
@@ -148,13 +179,19 @@ def _crossing_limit(sheet: Any) -> int:
     return 8
 
 
-def _cross(a1: Any, a2: Any, b1: Any, b2: Any) -> bool:
+def _cross_point(a1: Any, a2: Any, b1: Any, b2: Any) -> tuple[float, float] | None:
     denom = (a2.x - a1.x) * (b2.y - b1.y) - (a2.y - a1.y) * (b2.x - b1.x)
     if abs(denom) < 1e-6:
-        return False
+        return None
     t = ((b1.x - a1.x) * (b2.y - b1.y) - (b1.y - a1.y) * (b2.x - b1.x)) / denom
     u = ((b1.x - a1.x) * (a2.y - a1.y) - (b1.y - a1.y) * (a2.x - a1.x)) / denom
-    return 0.04 < t < 0.96 and 0.04 < u < 0.96
+    if 0.04 < t < 0.96 and 0.04 < u < 0.96:
+        return (a1.x + t * (a2.x - a1.x), a1.y + t * (a2.y - a1.y))
+    return None
+
+
+def _cross(a1: Any, a2: Any, b1: Any, b2: Any) -> bool:
+    return _cross_point(a1, a2, b1, b2) is not None
 
 
 def _text_and_mirrors(session: Any, sheet: Any) -> list[dict[str, Any]]:
@@ -364,33 +401,11 @@ def _wire_overlaps(session: Any, sheet: Any) -> list[dict[str, Any]]:
     except Exception:
         return rows
 
-    parent: dict[str, str] = {}
-
-    def find(x: str) -> str:
-        parent.setdefault(x, x)
-        while parent[x] != x:
-            parent[x] = parent[parent[x]]
-            x = parent[x]
-        return x
-
-    def union(a: str, b: str) -> None:
-        ra, rb = find(a), find(b)
-        if ra != rb:
-            parent[ra] = rb
-
-    for w in sheet.wires:
-        a, b = str(w.frm or ""), str(w.to or "")
-        if a and b:
-            union(a, b)
-        key = str(w.net or w.number or "").strip()
-        if key and a:
-            union(f"net:{key}", a)
-
+    net_ids = _wire_net_ids(sheet)
     segs: list[tuple[Any, str, Any, Any]] = []
     for w in sheet.wires:
         pts = routes.get(w.id) or []
-        a_end = str(w.frm or w.to or w.id)
-        net_id = find(a_end)
+        net_id = net_ids.get(w.id, w.id)
         for p1, p2 in zip(pts, pts[1:]):
             segs.append((w, net_id, p1, p2))
 

@@ -71,6 +71,7 @@ class ImportFromToRow:
     confidence: float = 1.0
     source: str = "extracted"
     needs_review: bool = False
+    net: str = ""
 
     @property
     def from_endpoint(self) -> str:
@@ -85,7 +86,7 @@ class ImportFromToRow:
         return f"{self.to_tag}.{self.to_pin}"
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        out: dict[str, Any] = {
             "wire_number": self.wire_number,
             "from_tag": self.from_tag,
             "from_pin": self.from_pin,
@@ -99,6 +100,9 @@ class ImportFromToRow:
             "source": self.source,
             "needs_review": bool(self.needs_review),
         }
+        if self.net:
+            out["net"] = self.net
+        return out
 
 
 @dataclass
@@ -113,9 +117,10 @@ class ImportFromToSchedule:
     rungs: list[dict[str, Any]] = field(default_factory=list)
     power_columns: list[dict[str, Any]] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
+    sheet_kinds: dict[str, str] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        out: dict[str, Any] = {
             "standard": self.standard,
             "rail_hot": self.rail_hot,
             "rail_return": self.rail_return,
@@ -127,6 +132,9 @@ class ImportFromToSchedule:
             "needs_review_count": sum(1 for r in self.from_to_rows if r.needs_review)
             + sum(1 for d in self.devices if d.needs_review),
         }
+        if self.sheet_kinds:
+            out["sheet_kinds"] = dict(self.sheet_kinds)
+        return out
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "ImportFromToSchedule":
@@ -192,8 +200,15 @@ class ImportFromToSchedule:
                         confidence=float(raw_r.get("confidence", 1.0)),
                         source=str(raw_r.get("source") or "extracted"),
                         needs_review=bool(raw_r.get("needs_review", False)),
+                        net=str(raw_r.get("net") or ""),
                     )
                 )
+        raw_kinds = data.get("sheet_kinds")
+        sheet_kinds = (
+            {str(k): str(v) for k, v in raw_kinds.items() if str(k).strip() and str(v).strip()}
+            if isinstance(raw_kinds, dict)
+            else {}
+        )
         return cls(
             standard=str(data.get("standard") or "NEMA/ANSI"),
             rail_hot=str(data.get("rail_hot") or "L1"),
@@ -203,6 +218,7 @@ class ImportFromToSchedule:
             rungs=list(data.get("rungs") or []),
             power_columns=list(data.get("power_columns") or []),
             warnings=list(data.get("warnings") or []),
+            sheet_kinds=sheet_kinds,
         )
 
 
@@ -648,7 +664,9 @@ def _project_to_facts_dict(project: Project, catalog: Catalog) -> dict[str, Any]
             wires.append(
                 {
                     "id": wire.id,
-                    "number": str(wire.number or wire.label or wire.net or ""),
+                    "number": str(wire.number or ""),
+                    "label": str(wire.label or ""),
+                    "net": str(wire.net or ""),
                     "from": str(wire.frm or ""),
                     "to": str(wire.to or ""),
                     "page_id": sheet.id,
@@ -748,6 +766,7 @@ def extract_import_from_to(
     raw_devices: list[dict[str, Any]] = []
     raw_wires: list[dict[str, Any]] = []
     page_width_by_sheet: dict[str, float] = {}
+    sheet_kinds: dict[str, str] = {}
     sheets_list = [s for s in (facts.get("sheets") or facts.get("pages") or []) if isinstance(s, dict)]
     if sheets_list:
         for sh in sheets_list:
@@ -755,6 +774,8 @@ def extract_import_from_to(
             if kind not in {"schematic", "io", ""}:
                 continue
             sid_sh = _norm_sheet_id(str(sh.get("id") or sh.get("page_id") or "page-001"))
+            if kind in {"schematic", "io"}:
+                sheet_kinds[sid_sh] = kind
             w_mm = float(sh.get("width_mm") or 0.0)
             if w_mm <= 0.0 and sh.get("width") and sh.get("dpi"):
                 try:
@@ -1077,6 +1098,7 @@ def extract_import_from_to(
                 tp_raw = ""
             to = f"{w['to_tag']}.{tp_raw}".rstrip(".")
         wnum = str(w.get("number") or w.get("wire_number") or w.get("label") or "").strip()
+        wnet = str(w.get("net") or "").strip()
         conf = float(w.get("confidence", 0.9))
         src = str(w.get("source") or "extracted")
         # Ambiguous marks an uncertain number, not missing ends. A hop that
@@ -1106,7 +1128,7 @@ def extract_import_from_to(
             ):
                 continue
             row = ImportFromToRow(
-                wire_number=wnum or f"W{w_idx}",
+                wire_number=wnum or wnet or f"W{w_idx}",
                 from_tag=f_tag,
                 from_pin=f_pin,
                 to_tag=t_tag,
@@ -1118,6 +1140,7 @@ def extract_import_from_to(
                 needs_review=bool(
                     w.get("needs_review", conf < confidence_threshold) or w.get("ambiguous")
                 ),
+                net=wnet,
             )
             from_to_rows.append(row)
             explicit_pairs_by_sheet.setdefault(sid, set()).add(frozenset({f_tag.split("-")[0], t_tag.split("-")[0]}))
@@ -1261,6 +1284,7 @@ def extract_import_from_to(
         rungs=rungs_meta,
         power_columns=power_cols_meta,
         warnings=warnings,
+        sheet_kinds=sheet_kinds,
     )
 
 
@@ -2775,6 +2799,17 @@ def synthesize_imported_ladder(
         if raw_tb.get(tb_key) and hasattr(tb, tb_key):
             setattr(tb, tb_key, str(raw_tb[tb_key]))
 
+    fact_sheet_kinds: dict[str, str] = {}
+    for sh_info in (facts.get("sheets") or facts.get("pages") or []):
+        if isinstance(sh_info, dict):
+            k_sh = str(sh_info.get("kind") or "").strip().lower()
+            s_sh = _norm_sheet_id(str(sh_info.get("id") or sh_info.get("page_id") or ""))
+            if s_sh and k_sh in {"schematic", "io"}:
+                fact_sheet_kinds[s_sh] = k_sh
+    for k_sid, k_kind in (schedule.sheet_kinds or {}).items():
+        if k_sid and k_kind in {"schematic", "io"}:
+            fact_sheet_kinds[k_sid] = k_kind
+
     # Group devices and From-To rows by source sheet_id
     source_sheets = list(dict.fromkeys(d.sheet_id for d in schedule.devices))
     if not source_sheets:
@@ -2916,6 +2951,7 @@ def synthesize_imported_ladder(
                 rail_hot=rail_hot,
                 rail_ret=rail_ret,
                 catalog=cat,
+                sheet_kind=fact_sheet_kinds.get(src_sid, "schematic"),
             )
 
     # Ensure no duplicate wire numbers across disconnected nets (prevents wire_number_conflict errors).
@@ -3112,19 +3148,39 @@ def _build_clean_power_sheet(
             if (frm_ref, to_ref) in wired_Compile:
                 continue
             wired_Compile.add((frm_ref, to_ref))
-            wnum = r.wire_number or f"P{wire_seq}"
+            wnum, wlbl, wnet = _wire_fields_for_row(r, f"P{wire_seq}", allow_net_only=True)
             sheet.wires.append(
                 Wire(
                     id=f"{sheet_id}_pw_{wire_seq}",
                     frm=frm_ref,
                     to=to_ref,
                     number=wnum,
-                    label=wnum,
+                    label=wlbl,
+                    net=wnet or None,
                 )
             )
             wire_seq += 1
 
+    from panelcad.core.signal_layout import align_phase_pins_x
+
+    align_phase_pins_x(sheet, catalog)
     return sheet
+
+
+def _wire_fields_for_row(
+    row: ImportFromToRow, fallback_num: str, *, allow_net_only: bool = False
+) -> tuple[str, str, str]:
+    """Return (number, label, net) for a synthesized Wire without mangling net names."""
+    wnet = str(row.net or "").strip()
+    wnum = str(row.wire_number or "").strip()
+    if wnet:
+        if wnum and wnum != wnet:
+            return wnum, wnum, wnet
+        return "", "", wnet
+    if allow_net_only and wnum and wnum.upper() in (_RAIL_HOT_TOKENS | _RAIL_RET_TOKENS):
+        return "", "", wnum
+    eff = wnum or fallback_num
+    return eff, eff, ""
 
 
 def _build_clean_block_control_sheet(
@@ -3135,13 +3191,15 @@ def _build_clean_block_control_sheet(
     ctrl_devs: list[ImportDeviceEntry],
     ctrl_rows: list[ImportFromToRow],
     catalog: Catalog,
+    sheet_kind: str = "schematic",
 ) -> Sheet:
     """Build a collision-free block + operator control/I-O sheet (PLC, PSU, HMI, VFD I/O)."""
+    eff_kind = "io" if sheet_kind == "io" else "schematic"
     sheet = Sheet(
         id=sheet_id,
         name=sheet_name,
-        kind="schematic",
-        drawing_style="iec",
+        kind=eff_kind,
+        drawing_style="" if eff_kind == "io" else "freeform",
         rail_hot="",
         rail_return="",
     )
@@ -3217,55 +3275,43 @@ def _build_clean_block_control_sheet(
 
     wire_seq = 1
     seen_pairs: set[tuple[str, str]] = set()
-    seen_start_x: set[float] = set()
-    all_blocks_only = not inline_devs
     for r in ctrl_rows:
         fc = comp_by_tag.get(r.from_tag)
         tc = comp_by_tag.get(r.to_tag)
         if fc is None or tc is None:
             continue
-        f_pin, x1, y1 = _pin_world_xy(fc, r.from_pin or "2", catalog)
-        t_pin, x2, y2 = _pin_world_xy(tc, r.to_pin or "1", catalog)
+        f_pin, _x1, _y1 = _pin_world_xy(fc, r.from_pin or "2", catalog)
+        t_pin, _x2, _y2 = _pin_world_xy(tc, r.to_pin or "1", catalog)
         frm_ref = f"{fc.id}.{f_pin}"
         to_ref = f"{tc.id}.{t_pin}"
         if (frm_ref, to_ref) in seen_pairs:
             continue
         seen_pairs.add((frm_ref, to_ref))
-        wnum = r.wire_number or f"W{wire_seq}"
-        pts: list[Point] = []
-        if not all_blocks_only and not has_top_left_block and round(x1, 1) in seen_start_x:
-            pts = [
-                Point(x=x1, y=y1),
-                Point(x=x1 + 8.0, y=y1),
-                Point(x=x1 + 8.0, y=y2),
-                Point(x=x2, y=y2),
-            ]
-        seen_start_x.add(round(x1, 1))
-        if all_blocks_only:
-            f_rel_x = x1 - float(fc.x)
-            t_rel_x = x2 - float(tc.x)
-            dx1 = -(6.0 + 3.0 * wire_seq) if f_rel_x <= 4.0 else (6.0 + 3.0 * wire_seq)
-            dx2 = -(6.0 + 3.0 * wire_seq) if t_rel_x <= 4.0 else (6.0 + 3.0 * wire_seq)
-            y_chan = 136.0 + 5.0 * wire_seq
-            pts = [
-                Point(x=x1, y=y1),
-                Point(x=x1 + dx1, y=y1),
-                Point(x=x1 + dx1, y=y_chan),
-                Point(x=x2 + dx2, y=y_chan),
-                Point(x=x2 + dx2, y=y2),
-                Point(x=x2, y=y2),
-            ]
+        wnum, wlbl, wnet = _wire_fields_for_row(r, f"W{wire_seq}", allow_net_only=True)
         sheet.wires.append(
             Wire(
                 id=f"{sheet.id}_bw_{wire_seq}",
                 frm=frm_ref,
                 to=to_ref,
                 number=wnum,
-                label=wnum,
-                points=pts,
+                label=wlbl,
+                net=wnet or None,
+                points=[],
             )
         )
         wire_seq += 1
+
+    from panelcad.core.signal_layout import (
+        arrange_io_signal_flow,
+        arrange_signal_flow,
+        is_compact_io_signal_sheet,
+        is_signal_flow_sheet,
+    )
+
+    if is_compact_io_signal_sheet(sheet, catalog):
+        arrange_io_signal_flow(sheet, catalog)
+    elif is_signal_flow_sheet(sheet, catalog):
+        arrange_signal_flow(sheet, catalog)
 
     return sheet
 
@@ -3281,6 +3327,7 @@ def _build_clean_control_ladder_sheets(
     rail_hot: str,
     rail_ret: str,
     catalog: Catalog,
+    sheet_kind: str = "schematic",
 ) -> list[Sheet]:
     """Build one or more clean, collision-free control ladder sheets (paginated so 0 title-block overlaps)."""
     if any(d.role == "control_block" for d in ctrl_devs):
@@ -3292,6 +3339,7 @@ def _build_clean_control_ladder_sheets(
                 ctrl_devs=ctrl_devs,
                 ctrl_rows=ctrl_rows,
                 catalog=catalog,
+                sheet_kind=sheet_kind,
             )
         ]
     dev_map: dict[str, ImportDeviceEntry] = {d.tag: d for d in ctrl_devs}
@@ -4623,7 +4671,7 @@ def check_converted_sheet_layout(
     target_sheets = [
         sh
         for sh in session.project.sheets
-        if sh.kind == "schematic" and (sheet_id is None or sh.id == sheet_id)
+        if sh.kind in {"schematic", "io"} and (sheet_id is None or sh.id == sheet_id)
     ]
     all_flags: list[dict[str, Any]] = []
     for sh in target_sheets:
@@ -4669,7 +4717,7 @@ def verify_imported_from_to(
     actual_pairs: set[frozenset[str]] = set()
     total_schematic_wires = 0
     for sh in session.project.sheets:
-        if sh.kind != "schematic":
+        if sh.kind not in {"schematic", "io"}:
             continue
         for w in sh.wires:
             total_schematic_wires += 1
