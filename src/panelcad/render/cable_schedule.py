@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any
 
 from panelcad.core.cables import gland_text, pull_length, pull_rows, shield_label, termination_rows
+from panelcad.core.coerce import format_fixed as _num
 from panelcad.core.models import Cable, Project
 from panelcad.render.qt_painter import QtPainter
 from panelcad.version import __version__
@@ -224,15 +225,6 @@ def _length_text(cable: Cable) -> str:
     if cable.slack_pct:
         return f"{run} {unit} +{ _num(cable.slack_pct)}% ({_num(pull)} pull)"
     return f"{run} {unit}"
-
-
-def _num(value: float | None) -> str:
-    if value is None:
-        return ""
-    rounded = round(float(value), 2)
-    if abs(rounded - int(rounded)) < 1e-9:
-        return str(int(round(rounded)))
-    return f"{rounded:.2f}".rstrip("0").rstrip(".")
 
 
 def _widths(columns: list[tuple[str, float]]) -> list[float]:

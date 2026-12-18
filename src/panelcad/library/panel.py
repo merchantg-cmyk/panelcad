@@ -13,6 +13,7 @@ from collections.abc import Callable
 from datetime import datetime, timezone
 from typing import Any
 
+from panelcad.core.coerce import lenient_float as _num
 from panelcad.core.models import Component, Device, DimSource, MountKind, PanelFootprint
 
 # Tag of a contact that belongs to a parent device: F1-95, K1-13, OL1-96, U1-14.
@@ -455,15 +456,6 @@ def effective_footprint(device: Device, component: Component | None = None) -> P
         if _truthy(component.properties.get(CATALOG_DEPTH_MISSING_KEY)) is True:
             data["depth_from_generic"] = True
     return PanelFootprint.model_validate(data)
-
-
-def _num(value: Any) -> float | None:
-    if value is None or value == "":
-        return None
-    try:
-        return float(value)
-    except (TypeError, ValueError):
-        return None
 
 
 def _finite_num(value: Any) -> float | None:
