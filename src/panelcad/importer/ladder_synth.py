@@ -640,7 +640,21 @@ def _project_to_facts_dict(project: Project, catalog: Catalog) -> dict[str, Any]
             ]
             dev_props = {
                 str(k): str(props[k])
-                for k in ("role", "wire_top", "wire_bottom", "ground", "feeds", "type", "strip")
+                for k in (
+                    "role",
+                    "wire_top",
+                    "wire_bottom",
+                    "ground",
+                    "feeds",
+                    "type",
+                    "strip",
+                    "spare",
+                    "label",
+                    "ref_side",
+                    "hide_tag",
+                    "callout",
+                    "tag",
+                )
                 if props.get(k) not in (None, "")
             }
             devices.append(
@@ -1049,10 +1063,15 @@ def extract_import_from_to(
             extra_props["role"] = d_role
         if d.get("ground"):
             extra_props["ground"] = "yes"
-        for mark_k in ("wire_top", "wire_bottom"):
+        if d.get("spare"):
+            extra_props["spare"] = "true"
+            extra_props.setdefault("label", "SPARE")
+        for mark_k in ("wire_top", "wire_bottom", "label", "ref_side"):
             mark_v = str(d.get(mark_k) or "").strip()
             if mark_v:
                 extra_props[mark_k] = mark_v
+        if role == "control_terminal" and str(d.get("type") or "").strip().upper() in {"PE", "GND", "GROUND", "EARTH"}:
+            extra_props["type"] = "PE"
 
         entry = ImportDeviceEntry(
             tag=unique_tag,
@@ -1127,8 +1146,14 @@ def extract_import_from_to(
                 for r in from_to_rows
             ):
                 continue
+            is_primary_offpage = any(
+                "offpage" in str(m.library_id or "").lower()
+                and str((m.extra_props or {}).get("role") or "").lower() == "primary_feed"
+                for end_tag in (f_tag, t_tag)
+                for m in (dev_by_sheet_and_tag.get((sid, end_tag)) or [])
+            )
             row = ImportFromToRow(
-                wire_number=wnum or wnet or f"W{w_idx}",
+                wire_number="" if (is_primary_offpage and not wnum and not wnet) else (wnum or wnet or f"W{w_idx}"),
                 from_tag=f_tag,
                 from_pin=f_pin,
                 to_tag=t_tag,
@@ -3468,7 +3493,8 @@ def _build_clean_control_ladder_sheets(
             next((group for group in rung_groups if any(dev.tag in strip_tags for dev in group[2])), None),
         )
         if host is not None:
-            kept = []
+            # Two-pass collection so orphan strip terminals (X1-2/3/4) attach to
+            # host (X1-1) regardless of whether host precedes them in rung_groups.
             held_devs: list = []
             held_rows: list[ImportFromToRow] = []
             for group in rung_groups:
@@ -3480,6 +3506,15 @@ def _build_clean_control_ladder_sheets(
                 if only_strip and group is not host:
                     held_devs.extend(group[2])
                     held_rows.extend(group[3])
+            kept = []
+            attached_to_host = False
+            for group in rung_groups:
+                only_strip = group[2] and all(
+                    "terminal" in (dev.library_id or "").lower()
+                    or re.match(r"^(TB|X)\d*(-\d+)?$", (dev.tag or "").upper())
+                    for dev in group[2]
+                )
+                if only_strip and group is not host:
                     continue
                 devices = list(group[2])
                 rows = list(group[3])
@@ -3487,10 +3522,9 @@ def _build_clean_control_ladder_sheets(
                     have = {dev.tag for dev in devices}
                     devices.extend(dev for dev in held_devs if dev.tag not in have)
                     rows.extend(held_rows)
-                    held_devs = []
-                    held_rows = []
+                    attached_to_host = True
                 kept.append((group[0], group[1], devices, rows))
-            if held_devs and kept:
+            if held_devs and not attached_to_host and kept:
                 # No host match — pin the strip onto the first control sheet.
                 have = {dev.tag for dev in kept[0][2]}
                 kept[0] = (
@@ -3969,6 +4003,29 @@ def _place_control_rung(
     left_main_contacts = [d for d in main_contacts if d.tag not in sec_tags]
     sec_main_contacts = [d for d in main_contacts if d.tag in sec_tags]
 
+    # Outgoing off-page arrows wired solely to a terminal block (e.g. X1-1.B -> OFF3)
+    # sit to the right of that terminal, never in the left-hand contact column.
+    term_right_offpages: dict[str, list[ImportDeviceEntry]] = {}
+    if terminals and left_main_contacts:
+        term_tags_set = {t.tag for t in terminals}
+        drop_term_off: set[str] = set()
+        for d in left_main_contacts:
+            if "offpage" not in str(d.library_id or "").lower():
+                continue
+            off_role = str((d.extra_props or {}).get("role") or "").strip().lower()
+            nbrs_d = {
+                r.to_tag if r.from_tag == d.tag else r.from_tag
+                for r in c_rows
+                if r.from_tag == d.tag or r.to_tag == d.tag
+            }
+            hit = nbrs_d & term_tags_set
+            if len(hit) == 1 and len(nbrs_d) == 1 and (off_role == "to" or "offpage_ref" not in str(d.library_id or "").lower()):
+                target_term = next(iter(hit))
+                term_right_offpages.setdefault(target_term, []).append(d)
+                drop_term_off.add(d.tag)
+        if drop_term_off:
+            left_main_contacts = [d for d in left_main_contacts if d.tag not in drop_term_off]
+
     # When a control transformer sits on this rung, align any primary fuse wired
     # to a lower primary pin (e.g. H4) vertically beneath the upper primary fuse
     # (H1) instead of lining them up horizontally on the H1 row.
@@ -4238,8 +4295,9 @@ def _place_control_rung(
             except KeyError:
                 pass
 
-    # Terminal strip: right-hand column, never polluted by left-column transformers
-    # and never clamped onto the same coordinate when multiple terminals stack.
+    # Terminal strip: place horizontally on the rung row (clear of both contacts
+    # and the L2 rail) when the rung holds a terminal strip without right-column
+    # loads or L2 rail landings; otherwise stack cleanly in the right-hand column.
     terminals_bottom_y = rung_y
     if terminals:
         max_term_w = max((_dev_schematic_size(catalog, t.library_id)[0] for t in terminals), default=16.0)
@@ -4249,39 +4307,110 @@ def _place_control_rung(
             not (span_r + 2.0 <= term_left or term_right + 2.0 <= span_l)
             for span_l, span_r in right_col_x_spans
         )
-        col_idx = 0
-        col_x = term_base_x
-        prev_term_bot: float | None = None
-        for t_idx, term_d in enumerate(terminals):
-            tw, th = _dev_schematic_size(catalog, term_d.library_id)
-            if t_idx == 0:
-                if right_col_occupied:
-                    cy = right_col_bottom_y + 6.0
+        rail_ret_tokens = _RAIL_RET_TOKENS | {rail_ret.upper()}
+        term_tags_all = {t.tag for t in terminals}
+        term_wired_tags: set[str] = set()
+        term_lands_on_ret = False
+        for r in c_rows:
+            ft_u, tt_u = r.from_tag.upper(), r.to_tag.upper()
+            if r.from_tag in term_tags_all:
+                term_wired_tags.add(r.from_tag)
+                if tt_u in rail_ret_tokens:
+                    term_lands_on_ret = True
+            if r.to_tag in term_tags_all:
+                term_wired_tags.add(r.to_tag)
+                if ft_u in rail_ret_tokens:
+                    term_lands_on_ret = True
+
+        def _term_sort_key(d: ImportDeviceEntry) -> tuple[int, str, int, str]:
+            m = re.match(r"^([A-Za-z]+\d*)-(\d+)$", d.tag)
+            if m:
+                return (0 if d.tag in term_wired_tags else 1, m.group(1).upper(), int(m.group(2)), d.tag)
+            return (0 if d.tag in term_wired_tags else 1, d.tag.upper(), 0, d.tag)
+
+        ordered_terms = sorted(terminals, key=_term_sort_key)
+        use_horiz_strip = (
+            not right_col_occupied
+            and not load_outputs
+            and not ret_ol
+            and not xfmr_outputs
+            and not term_lands_on_ret
+        )
+        placed_horiz = False
+        if use_horiz_strip:
+            # Keep >= 42 mm from any left contact (elementary terminal-row gate) and
+            # >= 46 mm clear of right_rail_x so unwired terminals never trigger L2 rail-gap.
+            strip_left_min = (contacts_right_x + 42.0) if left_main_contacts else (left_rail_x + 46.0)
+            strip_right_max = right_rail_x - 46.0
+            step_x = max(max_term_w + 14.0, 30.0)
+            # Reserve horizontal span for each terminal plus any outgoing right-side offpage arrow.
+            slot_widths: list[float] = []
+            for t_d in ordered_terms:
+                tw, _th = _dev_schematic_size(catalog, t_d.library_id)
+                extra_off = 0.0
+                for off_d in term_right_offpages.get(t_d.tag, ()):
+                    ow, _oh = _dev_schematic_size(catalog, off_d.library_id)
+                    extra_off += 32.0 + ow + 18.0
+                slot_widths.append(max(step_x, tw + 14.0) + extra_off)
+            total_span = sum(slot_widths) - 14.0
+            if strip_left_min + total_span <= strip_right_max:
+                cursor_x = strip_left_min
+                for t_idx, term_d in enumerate(ordered_terms):
+                    tw, th = _dev_schematic_size(catalog, term_d.library_id)
+                    cy = max(body_top, rung_y - _default_pin_y(catalog, term_d.library_id))
+                    placements.append((term_d, cursor_x, cy))
+                    terminals_bottom_y = max(terminals_bottom_y, cy + th)
+                    off_cursor = cursor_x + tw + 30.0
+                    for off_d in term_right_offpages.get(term_d.tag, ()):
+                        ow, oh = _dev_schematic_size(catalog, off_d.library_id)
+                        off_y = max(body_top, rung_y - _default_pin_y(catalog, off_d.library_id))
+                        placements.append((off_d, off_cursor, off_y))
+                        terminals_bottom_y = max(terminals_bottom_y, off_y + oh)
+                        off_cursor += ow + 18.0
+                    cursor_x += slot_widths[t_idx]
+                placed_horiz = True
+
+        if not placed_horiz:
+            col_idx = 0
+            col_x = term_base_x if term_lands_on_ret else min(term_base_x, right_rail_x - max_term_w - 46.0)
+            prev_term_bot: float | None = None
+            for t_idx, term_d in enumerate(ordered_terms):
+                tw, th = _dev_schematic_size(catalog, term_d.library_id)
+                if t_idx == 0:
+                    if right_col_occupied:
+                        cy = right_col_bottom_y + 6.0
+                    else:
+                        cy = max(body_top, rung_y - _default_pin_y(catalog, term_d.library_id))
                 else:
-                    cy = max(body_top, rung_y - _default_pin_y(catalog, term_d.library_id))
-            else:
-                cy = (prev_term_bot if prev_term_bot is not None else rung_y) + term_gap
-            for wire_y in xfmr_ret_wire_ys:
-                if cy - 3.0 < wire_y < cy + th + 3.0:
-                    cy = wire_y + 3.5
-            # If a single rung holds more terminals than fit vertically in one
-            # column on a fresh page, spill cleanly into an adjacent column to
-            # the left rather than clamping two terminals onto the same y.
-            if prev_rung_y is None and t_idx > 0 and cy + th > max_body_bottom:
-                next_col_x = term_base_x - (col_idx + 1) * (max_term_w + 8.0)
-                min_safe_x = max(contacts_right_x, xfmr_right_x) + 10.0 if (main_contacts or xfmr_outputs) else (left_rail_x + 12.0)
-                if next_col_x >= min_safe_x:
-                    col_idx += 1
-                    col_x = next_col_x
-                    cy = max(body_top, rung_y - _default_pin_y(catalog, term_d.library_id))
-                    if any(
-                        not (span_r + 2.0 <= col_x or col_x + tw + 2.0 <= span_l)
-                        for span_l, span_r in right_col_x_spans
-                    ):
-                        cy = max(cy, right_col_bottom_y + 6.0)
-            placements.append((term_d, col_x, cy))
-            prev_term_bot = cy + th
-            terminals_bottom_y = max(terminals_bottom_y, cy + th)
+                    cy = (prev_term_bot if prev_term_bot is not None else rung_y) + term_gap
+                for wire_y in xfmr_ret_wire_ys:
+                    if cy - 3.0 < wire_y < cy + th + 3.0:
+                        cy = wire_y + 3.5
+                # If a single rung holds more terminals than fit vertically in one
+                # column on a fresh page, spill cleanly into an adjacent column to
+                # the left rather than clamping two terminals onto the same y.
+                if prev_rung_y is None and t_idx > 0 and cy + th > max_body_bottom:
+                    next_col_x = col_x - (max_term_w + 8.0)
+                    min_safe_x = max(contacts_right_x, xfmr_right_x) + 10.0 if (main_contacts or xfmr_outputs) else (left_rail_x + 12.0)
+                    if next_col_x >= min_safe_x:
+                        col_idx += 1
+                        col_x = next_col_x
+                        cy = max(body_top, rung_y - _default_pin_y(catalog, term_d.library_id))
+                        if any(
+                            not (span_r + 2.0 <= col_x or col_x + tw + 2.0 <= span_l)
+                            for span_l, span_r in right_col_x_spans
+                        ):
+                            cy = max(cy, right_col_bottom_y + 6.0)
+                placements.append((term_d, col_x, cy))
+                prev_term_bot = cy + th
+                terminals_bottom_y = max(terminals_bottom_y, cy + th)
+                off_cursor = col_x + tw + 16.0
+                for off_d in term_right_offpages.get(term_d.tag, ()):
+                    ow, oh = _dev_schematic_size(catalog, off_d.library_id)
+                    off_y = max(body_top, cy + _default_pin_y(catalog, term_d.library_id) - _default_pin_y(catalog, off_d.library_id))
+                    placements.append((off_d, off_cursor, off_y))
+                    terminals_bottom_y = max(terminals_bottom_y, off_y + oh)
+                    off_cursor += ow + 8.0
 
     rung_bottom_y = max(
         rung_y,
@@ -4410,8 +4539,20 @@ def _layout_and_wire_control_sheet(
             )
             if not frm_ref or not to_ref:
                 continue
-            wnum = r.wire_number or f"W{wire_seq}"
-            lbl = "" if wnum.upper() in {rail_hot.upper(), rail_ret.upper()} else wnum
+            from_comp = comp_by_tag.get(r.from_tag)
+            to_comp = comp_by_tag.get(r.to_tag)
+            is_primary_offpage = any(
+                c is not None
+                and "offpage" in str(c.library_id or "").lower()
+                and str((c.properties or {}).get("role") or "").lower() == "primary_feed"
+                for c in (from_comp, to_comp)
+            )
+            if is_primary_offpage and not str(r.wire_number or "").strip():
+                wnum = ""
+                lbl = ""
+            else:
+                wnum = r.wire_number or f"W{wire_seq}"
+                lbl = "" if wnum.upper() in {rail_hot.upper(), rail_ret.upper()} else wnum
             sheet.wires.append(
                 Wire(
                     id=f"{sheet.id}_w{wire_seq}",
@@ -4442,7 +4583,12 @@ def _make_synth_component(dev: ImportDeviceEntry, x: float, y: float, catalog: C
         props["print_open_stubs"] = ",".join(stubs)
     for k, v in (dev.extra_props or {}).items():
         if k and v is not None and str(v) != "":
-            props.setdefault(str(k), str(v))
+            key_s = str(k)
+            val_s = str(v)
+            if key_s in {"hide_tag", "spare"} and val_s.strip().lower() in {"true", "1", "yes"}:
+                props.setdefault(key_s, True)
+            else:
+                props.setdefault(key_s, val_s)
     try:
         lib_dev = catalog.get(dev.library_id)
         valid_pin_ids = [str(p.id) for p in lib_dev.pins]

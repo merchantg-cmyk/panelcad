@@ -82,11 +82,13 @@ def available() -> bool:
     return True
 
 
-def read_print(image: np.ndarray) -> list[OcrSpan] | None:
+def read_print(image: np.ndarray, *, upright: bool = False) -> list[OcrSpan] | None:
     """Read a full print. None means the local engine cannot load.
 
     A missing wheel or a missing weight file is None. This does not download
     a model to fill the gap. Runtime failures are logged rather than swallowed.
+    When ``upright=True``, 180-degree textline flipping is disabled so already-
+    upright schematic tags (``PL1``, ``OL1``, ``106``, ``107``) are not inverted.
     """
 
     global _LAST_ERROR
@@ -104,7 +106,7 @@ def read_print(image: np.ndarray) -> list[OcrSpan] | None:
     try:
         spans = []
         for limit in limits:
-            spans.extend(_predict(_page(), image, limit))
+            spans.extend(_predict(_page(), image, limit, upright=upright))
         _LAST_ERROR = ""
     except Exception as exc:
         _LAST_ERROR = f"{type(exc).__name__}: {exc}"
@@ -112,7 +114,7 @@ def read_print(image: np.ndarray) -> list[OcrSpan] | None:
         return None
     for origin, crop, scale in _fine_crops(image):
         try:
-            detail = _predict(_detail(), crop, 2000)
+            detail = _predict(_detail(), crop, 2000, upright=upright)
         except Exception as exc:
             log.warning("electrical PP-OCR fine-crop read failed at %s: %s: %s", origin, type(exc).__name__, exc)
             continue
@@ -121,8 +123,12 @@ def read_print(image: np.ndarray) -> list[OcrSpan] | None:
     return spans
 
 
-def read_crop(image: np.ndarray) -> list[OcrSpan] | None:
+def read_crop(image: np.ndarray, *, upright: bool = False) -> list[OcrSpan] | None:
     """Read a tight, already-oriented crop using the bundled detail ONNX reader.
+
+    When ``upright=True``, textline 180-degree orientation flipping is disabled
+    so short upright schematic tags (e.g. ``PL1``, ``OL1``, ``106``) are not
+    inverted into misreads (``17D``, ``170``, ``901``).
 
     Returns None when the ONNX runtime or shipped weights are unavailable so
     callers can fall back to the glyph matcher without downloading anything.
@@ -150,7 +156,7 @@ def read_crop(image: np.ndarray) -> list[OcrSpan] | None:
             value=border,
         )
         try:
-            return _predict(_detail(), padded, 2000)
+            return _predict(_detail(), padded, 2000, upright=upright)
         except Exception:
             return None
 
@@ -237,13 +243,124 @@ def _reader_image(image: np.ndarray) -> np.ndarray:
     return arr
 
 
-def _predict(reader: Any, image: np.ndarray, limit: int) -> list[OcrSpan]:
-    result = reader.predict(
-        _reader_image(image),
-        text_det_limit_side_len=limit,
-        text_det_limit_type="max",
+def _predict(reader: Any, image: np.ndarray, limit: int, *, upright: bool = False) -> list[OcrSpan]:
+    rgb = _reader_image(image)
+    kwargs: dict[str, Any] = {
+        "text_det_limit_side_len": limit,
+        "text_det_limit_type": "max",
+    }
+    used_upright = False
+    if upright:
+        kwargs["use_textline_orientation"] = False
+        used_upright = True
+    try:
+        result = reader.predict(rgb, **kwargs)
+    except TypeError:
+        kwargs.pop("use_textline_orientation", None)
+        used_upright = False
+        result = reader.predict(rgb, **kwargs)
+    spans = _spans(result)
+    if used_upright and spans and rgb.ndim == 3:
+        spans = _reorient_vertical_spans(reader, rgb, spans)
+    return spans
+
+
+def _reorient_vertical_spans(
+    reader: Any,
+    rgb: np.ndarray,
+    spans: list[OcrSpan],
+    *,
+    max_boxes: int = 40,
+) -> list[OcrSpan]:
+    """Re-read tall vertical text boxes rotated 90 deg CW and CCW as horizontal text.
+
+    Horizontal text on an upright engineering drawing is never upside down, so
+    disabling textline orientation avoids 180-degree flips of short tags
+    (``PL1`` -> ``17D``, ``106`` -> ``901``). Rotated 90-degree labels (such as
+    vertical terminal-strip tags on panel layouts) can read bottom-to-top or
+    top-to-bottom; rotating those tall boxes both ways into horizontal strips
+    recovers the upright reading without relying on the textline orientation
+    classifier.
+    """
+
+    height, width = rgb.shape[:2]
+    if height < 16 or width < 16:
+        return spans
+    # Do not reorient vertical text on a sideways (90/270-deg) page such as an
+    # auto_rotate orientation probe, where most text lines on the sheet are vertical.
+    vert_count = sum(
+        1
+        for span in spans
+        if span.height > span.width * 1.35 and span.width >= 6 and span.height >= 12
     )
-    return _spans(result)
+    if vert_count == 0:
+        return spans
+    horiz_count = sum(1 for span in spans if span.width >= span.height)
+    if len(spans) >= 8 and vert_count > horiz_count:
+        return spans
+    out: list[OcrSpan] = []
+    checked = 0
+    for span in spans:
+        if (
+            checked < max_boxes
+            and span.height > span.width * 1.35
+            and span.width >= 6
+            and span.height >= 12
+        ):
+            checked += 1
+            pad = max(4, int(round(0.25 * min(span.width, span.height))))
+            x0 = max(0, span.left - pad)
+            y0 = max(0, span.top - pad)
+            x1 = min(width, span.left + span.width + pad)
+            y1 = min(height, span.top + span.height + pad)
+            if x1 > x0 + 4 and y1 > y0 + 8:
+                crop = rgb[y0:y1, x0:x1]
+                best_span: OcrSpan | None = None
+                best_key: tuple[float, int, int] = (-1.0, -1, -1)
+                # Try 90 deg CW first (standard ANSI/IEC bottom-to-top vertical text),
+                # then 90 deg CCW (top-to-bottom), both recognized strictly upright.
+                for pref, rot_code in ((1, cv2.ROTATE_90_CLOCKWISE), (0, cv2.ROTATE_90_COUNTERCLOCKWISE)):
+                    horiz = cv2.rotate(crop, rot_code)
+                    if horiz.shape[0] < 48:
+                        horiz = cv2.resize(horiz, None, fx=2, fy=2, interpolation=cv2.INTER_CUBIC)
+                    padded = cv2.copyMakeBorder(
+                        horiz, 24, 24, 24, 24, cv2.BORDER_CONSTANT, value=(255, 255, 255)
+                    )
+                    try:
+                        re_res = reader.predict(
+                            padded,
+                            text_det_limit_side_len=1024,
+                            text_det_limit_type="max",
+                            use_textline_orientation=False,
+                        )
+                        re_spans = _spans(re_res)
+                    except Exception:
+                        re_spans = []
+                    if not re_spans:
+                        continue
+                    re_spans.sort(key=lambda item: item.left)
+                    text = "".join(item.text for item in re_spans).strip()
+                    conf = min(item.confidence for item in re_spans)
+                    if not text:
+                        continue
+                    # Quantize confidence to 0.03 buckets so near-ties favor standard CW (bottom-to-top).
+                    key = (round(conf / 0.03) * 0.03, pref, len(text))
+                    if key > best_key:
+                        best_key = key
+                        best_span = OcrSpan(
+                            text=text,
+                            left=span.left,
+                            top=span.top,
+                            width=span.width,
+                            height=span.height,
+                            confidence=round(conf, 4),
+                            rotation=span.rotation,
+                            source=span.source,
+                        )
+                if best_span is not None and best_span.confidence >= 0.50:
+                    span = best_span
+        out.append(span)
+    return out
 
 
 def _spans(result: Any) -> list[OcrSpan]:

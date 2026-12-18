@@ -88,7 +88,10 @@ class ElectricalOcr:
         if mode == "page" and min(arr.shape[:2]) >= 900:
             from panelcad.ocr.ppocr import read_print
 
-            printed = read_print(arr)
+            try:
+                printed = read_print(arr, upright=(tuple(rotations) == (0,)))
+            except TypeError:
+                printed = read_print(arr)
             if printed is not None:
                 if allowed is not None:
                     printed = [span for span in printed if any(ch.upper() in allowed for ch in span.text)]
