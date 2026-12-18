@@ -1110,7 +1110,7 @@ def _tokens_in_band(
 
     up = cv2.resize(band, None, fx=2, fy=2, interpolation=cv2.INTER_CUBIC)
     output_type = pytesseract.Output.DICT if pytesseract is not None else None
-    data = image_to_data(up, output_type=output_type, config="--psm 11")
+    data = image_to_data(up, output_type=output_type, config="--psm 11", upright=True)
     found: list[dict[str, Any]] = []
     for index, raw in enumerate(data["text"]):
         try:

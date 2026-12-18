@@ -63,8 +63,9 @@ def image_to_data(
     """
 
     cfg = config or str(kwargs.pop("config", "") or "")
+    upright = bool(kwargs.pop("upright", False))
     if not tesseract_required():
-        return _electrical_dict(image, cfg)
+        return _electrical_dict(image, cfg, upright=upright)
     import pytesseract
 
     from panelcad.ocr.tesseract_runtime import configure_tesseract
@@ -101,8 +102,13 @@ def image_to_string(
     return str(pytesseract.image_to_string(image, **kwargs) or "")
 
 
-def _electrical_dict(image: np.ndarray | Image.Image, config: str) -> dict[str, list[Any]]:
-    spans = _electrical_spans(image, config)
+def _electrical_dict(
+    image: np.ndarray | Image.Image,
+    config: str,
+    *,
+    upright: bool = False,
+) -> dict[str, list[Any]]:
+    spans = _electrical_spans(image, config, upright=upright)
     rows: dict[str, list[Any]] = {key: [] for key in _DATA_KEYS}
     for index, span in enumerate(spans, start=1):
         rows["level"].append(5)
@@ -132,7 +138,12 @@ def _electrical_string(image: np.ndarray | Image.Image, config: str) -> str:
     return "\n".join(texts)
 
 
-def _electrical_spans(image: np.ndarray | Image.Image, config: str) -> list[OcrSpan]:
+def _electrical_spans(
+    image: np.ndarray | Image.Image,
+    config: str,
+    *,
+    upright: bool = False,
+) -> list[OcrSpan]:
     psm, whitelist = parse_tesseract_config(config)
     image = _page_canvas(image, psm)
     rotations = _rotations_for(image, psm)
@@ -140,7 +151,13 @@ def _electrical_spans(image: np.ndarray | Image.Image, config: str) -> list[OcrS
     best: list[OcrSpan] = []
     best_score = -1.0
     for rotation in rotations:
-        spans = engine.recognize(image, psm=psm, whitelist=whitelist, rotations=(rotation,))
+        spans = engine.recognize(
+            image,
+            psm=psm,
+            whitelist=whitelist,
+            rotations=(rotation,),
+            upright=upright and rotation == 0,
+        )
         score = sum(span.confidence for span in spans)
         if score > best_score:
             best = spans

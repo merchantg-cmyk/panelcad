@@ -79,6 +79,7 @@ class ElectricalOcr:
         psm: int = 6,
         whitelist: str | None = None,
         rotations: tuple[int, ...] = (0,),
+        upright: bool = False,
     ) -> list[OcrSpan]:
         arr = _as_array(image)
         if arr.size == 0 or min(arr.shape[:2]) < 6:
@@ -89,7 +90,7 @@ class ElectricalOcr:
             from panelcad.ocr.ppocr import read_print
 
             try:
-                printed = read_print(arr, upright=(tuple(rotations) == (0,)))
+                printed = read_print(arr, upright=bool(upright) and tuple(rotations) == (0,))
             except TypeError:
                 printed = read_print(arr)
             if printed is not None:
