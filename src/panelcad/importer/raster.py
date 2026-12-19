@@ -283,10 +283,25 @@ def read_pixels(
         for tok in labeled["tags"]
     ]
     del score_cache
+    canvas = _ocr_canvas(gray, rgb)
     if not is_layout and not ocr_error:
         devices.extend(_coils_from_ink(gray, binary, devices, ppm, catalog, standard, match_ink=match_ink))
         devices.extend(_fuses_from_ink(gray, match_ink, devices, ppm, catalog, standard))
         _land_body_symbols(binary, devices, ppm, catalog, standard)
+        _recover_prefix_mismatch_tags(
+            devices,
+            canvas,
+            ppm,
+            catalog,
+            allow_ocr=using_electrical and not ocr_skipped,
+        )
+        _dedupe_same_symbol_peaks(
+            devices,
+            canvas,
+            ppm,
+            catalog,
+            allow_ocr=using_electrical and not ocr_skipped,
+        )
         _mark_secondary_fuses(devices)
         _drop_ocr_ghosts_on_transformers(devices, standard=standard)
     _sibling_terminal_captions(gray, devices, ppm, catalog)
@@ -296,6 +311,27 @@ def read_pixels(
     orient_ladder_devices(devices, catalog, spread=False)
     wires = _trace_wires(labeled["wires"], binary, rgb, devices, catalog, ppm, width_mm, height_mm)
     wires.extend(_unstored_sheet_lines(tokens, wires, devices, catalog))
+    if not is_layout and not ocr_error:
+        _detect_terminal_statuses(
+            canvas,
+            devices,
+            wires,
+            tokens,
+            ppm,
+            catalog,
+            allow_ocr=using_electrical and not ocr_skipped,
+        )
+        _detect_offpage_arrows(
+            canvas,
+            binary,
+            rgb,
+            devices,
+            wires,
+            ppm,
+            width_mm,
+            catalog,
+            allow_ocr=using_electrical and not ocr_skipped,
+        )
     record_open_stubs(devices, catalog, binary, ppm, wires)
     orient_ladder_devices(devices, catalog, spread=True, page_width=width_mm)
     from panelcad.importer.strip_scan import read_terminal_strip
@@ -581,19 +617,28 @@ def detect_frame_insets(
         limit = min(55.0, span_mm * 0.22)
         return [value for value in found if 4.0 <= value <= limit]
 
-    def paired(one: list[float], other: list[float]) -> float | None:
-        """Distance of a rectangular frame. A line with no opposite side is a wire."""
+    def paired(one: list[float], other: list[float]) -> tuple[float, bool] | None:
+        """Distance of a rectangular frame and whether an inner border was found.
 
+        Each line on one side pairs only with its nearest counterpart on the
+        opposite side within 6 mm so a top zone line never pairs with a bottom
+        title-block rule deeper into the page.
+        """
+
+        if not one or not other:
+            return None
         matches: list[float] = []
         for left in one:
-            for right in other:
-                if abs(left - right) <= 12.0:
-                    matches.append((left + right) / 2.0)
+            right = min(other, key=lambda val: abs(left - val))
+            if abs(left - right) <= 6.0:
+                matches.append(min(left, right))
         if not matches:
             return None
         outer = min(matches)
         inner = [value for value in matches if outer + 4.0 < value <= outer + 28.0]
-        return max(inner) if inner else outer
+        if inner:
+            return max(inner), True
+        return outer, False
 
     lefts = centers(ink.sum(axis=0), height_px, ppm_x, width_mm)
     rights = centers(ink.sum(axis=0)[::-1], height_px, ppm_x, width_mm)
@@ -606,10 +651,16 @@ def detect_frame_insets(
         centers(ink.sum(axis=1)[::-1], width_px, ppm_y, height_mm),
     )
 
-    def pad(frame: float | None, span: float, floor: float) -> float:
-        if frame is None:
+    def pad(frame_info: tuple[float, bool] | None, span: float, floor: float) -> float:
+        if frame_info is None:
             return floor
-        inset = frame + 10.0
+        frame, has_inner = frame_info
+        # An outer-only frame still needs +10 mm to clear the zone grid just
+        # inside it. When an inner frame line is already detected, the zone
+        # grid sits between outer and inner, so a 3 mm margin clears the border
+        # without clipping top-rung symbols (FU1/T1) inside the working area.
+        margin = 3.0 if has_inner else 10.0
+        inset = frame + margin
         cap = min(span * 0.22, 50.0)
         return max(floor, min(inset, cap))
 
@@ -729,7 +780,14 @@ def _ocr_tokens(
     except Exception as exc:
         _reraise_tesseract(exc)
         raise
-    return _dedupe_tokens(tokens, width_mm, height_mm)
+    return _dedupe_tokens(
+        tokens,
+        width_mm,
+        height_mm,
+        canvas=canvas if pytesseract is None else None,
+        ppm=ppm,
+        catalog=catalog,
+    )
 
 
 _DIGIT_TO_LETTER = {"0": "O", "1": "I", "2": "B", "5": "S", "6": "G", "8": "B"}
@@ -916,7 +974,7 @@ def _merge_fine_tag_reads(
         if x1 - x0 < 4 or y1 - y0 < 4:
             continue
         crop = _thicken_hairline_crop(canvas[y0:y1, x0:x1])
-        spans = read_crop(crop)
+        spans = read_crop(crop, upright=True)
         if not spans:
             continue
         spans = sorted(spans, key=lambda span: span.left)
@@ -1052,7 +1110,7 @@ def _tokens_in_band(
 
     up = cv2.resize(band, None, fx=2, fy=2, interpolation=cv2.INTER_CUBIC)
     output_type = pytesseract.Output.DICT if pytesseract is not None else None
-    data = image_to_data(up, output_type=output_type, config="--psm 11")
+    data = image_to_data(up, output_type=output_type, config="--psm 11", upright=True)
     found: list[dict[str, Any]] = []
     for index, raw in enumerate(data["text"]):
         try:
@@ -1285,15 +1343,146 @@ def _fix_token(raw: str, *, catalog: Any = None) -> str:
     return ""
 
 
-def _dedupe_tokens(tokens: list[dict[str, Any]], width_mm: float, height_mm: float) -> list[dict[str, Any]]:
-    kept: list[dict[str, Any]] = []
+def _upright_crop_texts(
+    canvas: np.ndarray | None,
+    ppm: float,
+    x0_mm: float,
+    y0_mm: float,
+    x1_mm: float,
+    y1_mm: float,
+    *,
+    catalog: Any = None,
+    fix_tokens: bool = True,
+    min_conf: float = 0.65,
+) -> list[tuple[str, float]]:
+    """Read a tight region with 180-degree textline flipping disabled."""
+
+    if canvas is None or ppm <= 0 or canvas.size == 0:
+        return []
+    from panelcad.ocr import ppocr
+
+    height, width = canvas.shape[:2]
+    px0 = max(0, int(round(x0_mm * ppm)))
+    py0 = max(0, int(round(y0_mm * ppm)))
+    px1 = min(width, int(round(x1_mm * ppm)))
+    py1 = min(height, int(round(y1_mm * ppm)))
+    if px1 - px0 < 4 or py1 - py0 < 4:
+        return []
+    crop = _thicken_hairline_crop(canvas[py0:py1, px0:px1])
+    spans = ppocr.read_crop(crop, upright=True)
+    if not spans:
+        return []
+    out: list[tuple[str, float]] = []
+    for span in sorted(spans, key=lambda s: (s.top, s.left)):
+        conf = float(span.confidence or 0.0)
+        if conf < min_conf:
+            continue
+        raw = str(span.text or "").strip()
+        if not raw:
+            continue
+        val = (
+            _fix_token(raw, catalog=catalog)
+            if fix_tokens
+            else " ".join(re.sub(r"[^A-Za-z0-9\-\s]", "", raw).upper().split())
+        )
+        if val:
+            out.append((val, conf))
+    return out
+
+
+def _dedupe_tokens(
+    tokens: list[dict[str, Any]],
+    width_mm: float,
+    height_mm: float,
+    *,
+    canvas: np.ndarray | None = None,
+    ppm: float = 0.0,
+    catalog: Any = None,
+) -> list[dict[str, Any]]:
+    """Collapse duplicate and co-located conflicting OCR tokens on the same glyph.
+
+    Overlapping band/detail passes often read the exact same printed glyph twice
+    with conflicting confusable text (for example ``ES1`` vs ``ES3``, ``M1-33``
+    vs ``M1-23``, ``OL1`` vs ``170``, ``106`` vs ``901``, ``104`` vs ``101``).
+    Resolve co-located conflicts using upright crop verification and sheet-wide
+    uniqueness rather than emitting both reads.
+    """
+
+    exact: list[dict[str, Any]] = []
     for tok in tokens:
         if not (0 <= float(tok["x"]) <= width_mm and 0 <= float(tok["y"]) <= height_mm):
             continue
-        if any(other["text"] == tok["text"] and abs(other["x"] - tok["x"]) < 2.5 and abs(other["y"] - tok["y"]) < 2.5 for other in kept):
+        matched = False
+        for idx, other in enumerate(exact):
+            if (
+                other["text"] == tok["text"]
+                and abs(float(other["x"]) - float(tok["x"])) < 2.5
+                and abs(float(other["y"]) - float(tok["y"])) < 2.5
+            ):
+                if float(tok.get("confidence") or 0.0) > float(other.get("confidence") or 0.0):
+                    exact[idx] = tok
+                matched = True
+                break
+        if not matched:
+            exact.append(tok)
+
+    if len(exact) < 2:
+        return exact
+
+    # Cluster tokens that sit on the exact same printed glyph box (< 2.2 x 1.8 mm).
+    clusters: list[list[dict[str, Any]]] = []
+    for tok in exact:
+        tx, ty = float(tok["x"]), float(tok["y"])
+        placed = False
+        for cluster in clusters:
+            if any(abs(float(m["x"]) - tx) < 2.2 and abs(float(m["y"]) - ty) < 1.8 for m in cluster):
+                cluster.append(tok)
+                placed = True
+                break
+        if not placed:
+            clusters.append([tok])
+
+    # Count occurrences of each text across distinct clusters on the sheet.
+    cluster_counts: dict[str, int] = {}
+    for cluster in clusters:
+        for text in {str(item.get("text") or "") for item in cluster}:
+            cluster_counts[text] = cluster_counts.get(text, 0) + 1
+
+    from panelcad.importer.read import is_device_tag
+
+    resolved: list[dict[str, Any]] = []
+    for cluster in clusters:
+        if len(cluster) == 1:
+            resolved.append(cluster[0])
             continue
-        kept.append(tok)
-    return kept
+        upright_conf: dict[str, float] = {}
+        if canvas is not None and ppm > 0:
+            x0 = min(float(t["x"]) - float(t.get("w") or 4.0) * 0.5 for t in cluster) - 2.0
+            x1 = max(float(t["x"]) + float(t.get("w") or 4.0) * 0.5 for t in cluster) + 2.0
+            y0 = min(float(t["y"]) - float(t.get("h") or 3.0) * 0.5 for t in cluster) - 2.0
+            y1 = max(float(t["y"]) + float(t.get("h") or 3.0) * 0.5 for t in cluster) + 2.0
+            for utext, uconf in _upright_crop_texts(canvas, ppm, x0, y0, x1, y1, catalog=catalog):
+                if uconf > upright_conf.get(utext, 0.0):
+                    upright_conf[utext] = uconf
+
+        def _rank(tok: dict[str, Any]) -> tuple[int, float, int, float, int]:
+            text = str(tok.get("text") or "")
+            u_score = upright_conf.get(text, 0.0)
+            is_tag = bool(is_device_tag(text, catalog)) and not text.isdigit()
+            # A device tag already claimed elsewhere on the sheet loses to a
+            # unique device tag competing for this same printed glyph.
+            unique_tag = 1 if (is_tag and cluster_counts.get(text, 0) == 1) else 0
+            return (
+                1 if u_score > 0.0 else 0,
+                u_score,
+                unique_tag,
+                float(tok.get("confidence") or 0.0),
+                1 if is_tag else 0,
+            )
+
+        best = max(cluster, key=_rank)
+        resolved.append(best)
+    return resolved
 
 
 def _ruled_numbers(
@@ -2651,6 +2840,532 @@ def _land_body_symbols(
             nearest["needs_review"] = True
             nearest["review_note"] = "the letters do not match the symbol prefix"
         used.add(nearest_i)
+
+
+def _recover_prefix_mismatch_tags(
+    devices: list[dict[str, Any]],
+    canvas: np.ndarray | None,
+    ppm: float,
+    catalog: Any,
+    *,
+    allow_ocr: bool = True,
+) -> None:
+    """Re-read upright captions on confirmed symbols whose tag failed prefix check.
+
+    When textline orientation flips a short tag 180 degrees (e.g. ``PL1`` read as
+    ``17D`` on a confirmed pilot-light symbol), re-reading the tight caption
+    crop upright recovers the true printed tag directly from scan pixels. If the
+    tag still cannot be read consistently with the symbol prefix, mark it ``?``
+    and unreadable rather than publishing a phantom misread tag.
+    """
+
+    from panelcad.importer.read import contact_tag_parts, is_device_tag
+
+    taken = {
+        str(d.get("tag") or "").upper()
+        for d in devices
+        if d.get("library_id") and not d.get("guess") and not d.get("unreadable")
+    }
+    for device in devices:
+        if str(device.get("source") or "") != "symbol":
+            continue
+        if str(device.get("review_note") or "") != "the letters do not match the symbol prefix":
+            continue
+        lib = str(device.get("library_id") or "")
+        if not lib or catalog is None:
+            continue
+        try:
+            part = catalog.get(lib)
+        except KeyError:
+            continue
+        ref = str(getattr(part, "ref_prefix", "") or "").upper()
+        if not ref:
+            continue
+        ox = float(device.get("x") or 0.0)
+        oy = float(device.get("y") or 0.0)
+        w = float(getattr(part, "schematic_width", 20.0) or 20.0)
+        h = float(getattr(part, "schematic_height", 20.0) or 20.0)
+        recovered = ""
+        if allow_ocr and canvas is not None and ppm > 0:
+            windows = (
+                (ox - 4.0, oy - 9.0, ox + w + 10.0, oy + 6.0),
+                (ox - 4.0, oy - 3.0, ox + w + 10.0, oy + h + 5.0),
+            )
+            best_conf = 0.0
+            for x0, y0, x1, y1 in windows:
+                for cand, conf in _upright_crop_texts(canvas, ppm, x0, y0, x1, y1, catalog=catalog, min_conf=0.70):
+                    if not is_device_tag(cand, catalog):
+                        continue
+                    is_contact = contact_tag_parts(cand, catalog) is not None and "aux" in lib.lower()
+                    if tag_prefix(cand) != ref and not is_contact:
+                        continue
+                    if cand.upper() in taken:
+                        continue
+                    if conf > best_conf:
+                        best_conf = conf
+                        recovered = cand
+                if recovered:
+                    break
+        if recovered:
+            device["tag"] = recovered
+            device["guess"] = False
+            device["needs_review"] = False
+            device["unreadable"] = False
+            device.pop("review_note", None)
+            taken.add(recovered.upper())
+        else:
+            raw_tag = str(device.get("tag") or "").strip()
+            if raw_tag and raw_tag != "?":
+                device["ocr_raw_tag"] = raw_tag
+            device["tag"] = "?"
+            device["unreadable"] = True
+            device["guess"] = True
+            device["needs_review"] = True
+
+
+def _dedupe_same_symbol_peaks(
+    devices: list[dict[str, Any]],
+    canvas: np.ndarray | None,
+    ppm: float,
+    catalog: Any,
+    *,
+    allow_ocr: bool = True,
+) -> None:
+    """Drop duplicate symbol detections that matched the exact same physical symbol peak.
+
+    Two OCR passes reading different confusable tags (e.g. ``ES1`` vs ``ES3`` or
+    ``M1-33`` vs ``M1-23``) can match the same template peak ``(x, y, library_id)``.
+    Keep only the single best-evidenced tag for each physical symbol.
+    """
+
+    symbol_idxs = [
+        idx
+        for idx, d in enumerate(devices)
+        if str(d.get("source") or "") == "symbol" and str(d.get("library_id") or "")
+    ]
+    if len(symbol_idxs) < 2:
+        return
+
+    groups: list[list[int]] = []
+    for idx in symbol_idxs:
+        dev = devices[idx]
+        dx, dy, lib = float(dev.get("x") or 0.0), float(dev.get("y") or 0.0), str(dev.get("library_id") or "")
+        placed = False
+        for group in groups:
+            ref = devices[group[0]]
+            if (
+                str(ref.get("library_id") or "") == lib
+                and abs(float(ref.get("x") or 0.0) - dx) < 2.5
+                and abs(float(ref.get("y") or 0.0) - dy) < 2.5
+            ):
+                group.append(idx)
+                placed = True
+                break
+        if not placed:
+            groups.append([idx])
+
+    tag_group_counts: dict[str, int] = {}
+    for group in groups:
+        for tag in {str(devices[i].get("tag") or "").upper() for i in group if str(devices[i].get("tag") or "")}:
+            tag_group_counts[tag] = tag_group_counts.get(tag, 0) + 1
+
+    drop_idxs: set[int] = set()
+    for group in groups:
+        if len(group) < 2:
+            continue
+        rep = devices[group[0]]
+        ox, oy = float(rep.get("x") or 0.0), float(rep.get("y") or 0.0)
+        w, h = 24.0, 20.0
+        if catalog is not None:
+            try:
+                part = catalog.get(str(rep.get("library_id") or ""))
+                w = float(getattr(part, "schematic_width", 24.0) or 24.0)
+                h = float(getattr(part, "schematic_height", 20.0) or 20.0)
+            except KeyError:
+                pass
+        upright_conf: dict[str, float] = {}
+        if allow_ocr and canvas is not None and ppm > 0:
+            for utext, uconf in _upright_crop_texts(
+                canvas, ppm, ox - 4.0, oy - 9.0, ox + w + 10.0, oy + h + 6.0, catalog=catalog
+            ):
+                key = utext.upper()
+                if uconf > upright_conf.get(key, 0.0):
+                    upright_conf[key] = uconf
+
+        def _peak_rank(idx: int) -> tuple[int, int, float, int, float]:
+            d = devices[idx]
+            tag_u = str(d.get("tag") or "").upper()
+            clean = 1 if (tag_u and tag_u != "?" and not d.get("unreadable") and not d.get("guess")) else 0
+            u_score = upright_conf.get(tag_u, 0.0)
+            unique = 1 if (tag_u and tag_group_counts.get(tag_u, 0) == 1) else 0
+            return (clean, 1 if u_score > 0.0 else 0, u_score, unique, float(d.get("confidence") or 0.0))
+
+        winner = max(group, key=_peak_rank)
+        for idx in group:
+            if idx != winner:
+                drop_idxs.add(idx)
+
+    if drop_idxs:
+        devices[:] = [d for idx, d in enumerate(devices) if idx not in drop_idxs]
+
+
+def _detect_terminal_statuses(
+    canvas: np.ndarray | None,
+    devices: list[dict[str, Any]],
+    wires: list[dict[str, Any]],
+    tokens: list[dict[str, Any]],
+    ppm: float,
+    catalog: Any,
+    *,
+    allow_ocr: bool = True,
+) -> None:
+    """Detect printed ``SPARE`` or ``PE`` captions directly beneath unwired terminal blocks.
+
+    Marks verified spare terminals with ``properties['spare'] = 'true'`` /
+    ``label = 'SPARE'`` and protective-earth terminals with ``properties['type'] = 'PE'``,
+    removing any unattached ``PE`` wire token that was actually the terminal caption.
+    """
+
+    wired_tags: set[str] = set()
+    for wire in wires:
+        if wire.get("ambiguous"):
+            continue
+        ft = str(wire.get("from_tag") or "").strip()
+        tt = str(wire.get("to_tag") or "").strip()
+        if ft and tt:
+            wired_tags.add(ft)
+            wired_tags.add(tt)
+
+    pe_caption_boxes: list[tuple[float, float, float, float]] = []
+    for device in devices:
+        tag = str(device.get("tag") or "").strip()
+        lib = str(device.get("library_id") or "").lower()
+        sym = str(device.get("symbol") or device.get("type") or "").lower()
+        if not tag or tag in wired_tags:
+            continue
+        if "terminal" not in lib and sym != "terminal":
+            continue
+        ox = float(device.get("x") or 0.0)
+        oy = float(device.get("y") or 0.0)
+        w, h = 16.0, 16.0
+        if catalog is not None and device.get("library_id"):
+            try:
+                part = catalog.get(str(device["library_id"]))
+                w = float(getattr(part, "schematic_width", 16.0) or 16.0)
+                h = float(getattr(part, "schematic_height", 16.0) or 16.0)
+            except KeyError:
+                pass
+        x0, y0, x1, y1 = ox - 4.0, oy + h - 1.0, ox + w + 8.0, oy + h + 14.0
+        found_words: list[str] = []
+        for tok in tokens:
+            try:
+                tx, ty = float(tok.get("x") or 0.0), float(tok.get("y") or 0.0)
+            except (TypeError, ValueError):
+                continue
+            if x0 <= tx <= x1 and y0 <= ty <= y1:
+                word = re.sub(r"[^A-Za-z]", "", str(tok.get("text") or "")).upper()
+                if word in {"SPARE", "PE", "GND", "GROUND", "EARTH"}:
+                    found_words.append(word)
+        if not found_words and allow_ocr and canvas is not None and ppm > 0:
+            for utext, uconf in _upright_crop_texts(
+                canvas, ppm, x0, y0, x1, y1, catalog=catalog, fix_tokens=False, min_conf=0.70
+            ):
+                word = re.sub(r"[^A-Za-z]", "", utext).upper()
+                if word in {"SPARE", "PE", "GND", "GROUND", "EARTH"} and uconf >= 0.70:
+                    found_words.append(word)
+        if not found_words:
+            continue
+        props = device.setdefault("properties", {})
+        if not isinstance(props, dict):
+            props = {}
+            device["properties"] = props
+        if "SPARE" in found_words:
+            props["spare"] = "true"
+            props["label"] = "SPARE"
+            device["spare"] = True
+            device["label"] = "SPARE"
+        elif any(w_tok in {"PE", "GND", "GROUND", "EARTH"} for w_tok in found_words):
+            props["type"] = "PE"
+            device["ground"] = True
+            pe_caption_boxes.append((x0, y0, x1, y1))
+
+    if pe_caption_boxes:
+        kept_wires: list[dict[str, Any]] = []
+        for wire in wires:
+            num = str(wire.get("number") or "").strip().upper()
+            if wire.get("ambiguous") and not wire.get("from_tag") and not wire.get("to_tag") and num in {"PE", "GND", "EARTH"}:
+                try:
+                    wx, wy = float(wire.get("x") or 0.0), float(wire.get("y") or 0.0)
+                except (TypeError, ValueError):
+                    wx, wy = -1.0, -1.0
+                if any(bx0 <= wx <= bx1 and by0 <= wy <= by1 for bx0, by0, bx1, by1 in pe_caption_boxes):
+                    continue
+            kept_wires.append(wire)
+        wires[:] = kept_wires
+
+
+def _detect_offpage_arrows(
+    canvas: np.ndarray | None,
+    binary: np.ndarray,
+    rgb: np.ndarray,
+    devices: list[dict[str, Any]],
+    wires: list[dict[str, Any]],
+    ppm: float,
+    width_mm: float,
+    catalog: Any,
+    *,
+    allow_ocr: bool = True,
+) -> None:
+    """Detect verified printed off-page feed and outgoing arrows on open pins.
+
+    - Primary fuses feeding a transformer primary (``H*``) whose open line-side
+      pin has a printed external-feed callout (``EXT``, ``LINE``, ``FROM``) in
+      the scan pixels receive an ``iec.connection.offpage_ref`` primary-feed
+      arrow wired to pin ``1``.
+    - Wired terminals whose open right-hand pin has horizontal conductor ink
+      leading to a printed ``TO <destination>`` off-page callout receive an
+      ``iec.connection.offpage`` destination arrow wired with the printed wire
+      number sitting on that conductor.
+
+    Nothing is invented when the scan pixels do not print an off-page callout.
+    """
+
+    if not allow_ocr or canvas is None or ppm <= 0 or catalog is None:
+        return
+
+    attached_pins: set[tuple[str, str]] = set()
+    xfmr_primary_fuses: set[str] = set()
+    xfmr_tags = {
+        str(d.get("tag") or "")
+        for d in devices
+        if "transformer" in str(d.get("library_id") or "").lower()
+    }
+    for wire in wires:
+        if wire.get("ambiguous"):
+            continue
+        ft = str(wire.get("from_tag") or "").strip()
+        fp = str(wire.get("from_pin") or "").strip()
+        tt = str(wire.get("to_tag") or "").strip()
+        tp = str(wire.get("to_pin") or "").strip()
+        if ft and fp:
+            attached_pins.add((ft, fp))
+        if tt and tp:
+            attached_pins.add((tt, tp))
+        if ft in xfmr_tags and fp.upper().startswith("H") and tt:
+            xfmr_primary_fuses.add(tt)
+        elif tt in xfmr_tags and tp.upper().startswith("H") and ft:
+            xfmr_primary_fuses.add(ft)
+
+    existing_off_nums = [
+        int(m.group(1))
+        for d in devices
+        if (m := re.fullmatch(r"OFF(\d+)", str(d.get("tag") or "").upper()))
+    ]
+    next_off = (max(existing_off_nums) if existing_off_nums else 0) + 1
+
+    # 1. Primary-fuse incoming feed arrows (e.g. EXT left of FU1.1 / FU2.1).
+    primary_fuses = sorted(
+        (
+            d
+            for d in devices
+            if str(d.get("tag") or "") in xfmr_primary_fuses
+            and "fuse" in str(d.get("library_id") or "").lower()
+            and not d.get("guess")
+        ),
+        key=lambda d: (float(d.get("y") or 0.0), float(d.get("x") or 0.0)),
+    )
+    for fuse in primary_fuses:
+        tag = str(fuse.get("tag") or "")
+        if (tag, "1") in attached_pins:
+            continue
+        try:
+            part = catalog.get(str(fuse["library_id"]))
+            pin1 = next((p for p in part.pins if str(p.id) == "1"), None)
+        except KeyError:
+            pin1 = None
+        if pin1 is None:
+            continue
+        px = float(fuse.get("x") or 0.0) + float(pin1.x)
+        py = float(fuse.get("y") or 0.0) + float(pin1.y)
+        reads = _upright_crop_texts(
+            canvas, ppm, px - 24.0, py - 8.0, px + 2.0, py + 8.0, catalog=catalog, fix_tokens=False, min_conf=0.75
+        )
+        callout = ""
+        for text, _conf in reads:
+            words = text.split()
+            for token in words:
+                if token in {"EXT", "EXTERNAL", "LINE", "FROM", "480V", "240V", "120V"}:
+                    callout = "EXT" if token == "EXTERNAL" else token
+                    break
+            if callout:
+                break
+        if not callout:
+            continue
+        off_tag = f"OFF{next_off}"
+        next_off += 1
+        devices.append(
+            {
+                "tag": off_tag,
+                "type": "offpage",
+                "symbol": "offpage",
+                "library_id": "iec.connection.offpage_ref",
+                "pins": ["A"],
+                "x": round(max(12.0, px - 12.0), 2),
+                "y": round(py - 2.5, 2),
+                "confidence": 0.88,
+                "unreadable": False,
+                "guess": False,
+                "pin_frame": "schematic",
+                "scale": 1.0,
+                "source": "symbol",
+                "role": "primary_feed",
+                "properties": {
+                    "role": "primary_feed",
+                    "hide_tag": "true",
+                    "callout": callout,
+                    "tag": callout,
+                },
+            }
+        )
+        wires.append(
+            {
+                "number": "",
+                "x": round(px - 6.0, 2),
+                "y": round(py, 2),
+                "from_tag": off_tag,
+                "from_pin": "A",
+                "to_tag": tag,
+                "to_pin": "1",
+                "confidence": 0.88,
+                "unreadable": False,
+                "ambiguous": False,
+                "source": "ocr",
+            }
+        )
+        attached_pins.add((tag, "1"))
+
+    # 2. Outgoing off-page arrows on wired terminal blocks (e.g. X1-1.B --301--> TO REMOTE RUN).
+    wired_terminals = sorted(
+        (
+            d
+            for d in devices
+            if ("terminal" in str(d.get("library_id") or "").lower() or str(d.get("symbol") or "").lower() == "terminal")
+            and not d.get("guess")
+            and not d.get("spare")
+            and str((d.get("properties") or {}).get("type") or "").upper() != "PE"
+        ),
+        key=lambda d: (float(d.get("y") or 0.0), float(d.get("x") or 0.0)),
+    )
+    if not wired_terminals:
+        return
+    mask = _wire_mask(binary, rgb, devices, catalog, ppm)
+    consumed_wire_idxs: set[int] = set()
+    for term in wired_terminals:
+        tag = str(term.get("tag") or "")
+        if not (tag, "A") in attached_pins or (tag, "B") in attached_pins:
+            continue
+        try:
+            part = catalog.get(str(term["library_id"]))
+            pin_b = next((p for p in part.pins if str(p.id).upper() == "B"), None)
+        except KeyError:
+            pin_b = None
+        if pin_b is None:
+            continue
+        px = float(term.get("x") or 0.0) + float(pin_b.x)
+        py = float(term.get("y") or 0.0) + float(pin_b.y)
+        # Walk right from pin B along ink; an off-page arrow stops well clear of L2.
+        end, dist, going = _walk_ink(mask, ppm, (px + 1.0, py), 1.0, 0.0, limit=70.0)
+        if going or dist < 12.0 or end[0] >= width_mm - 44.0:
+            continue
+        reads = _upright_crop_texts(
+            canvas,
+            ppm,
+            max(px + 2.0, end[0] - 38.0),
+            py - 10.0,
+            min(width_mm - 12.0, end[0] + 32.0),
+            py + 14.0,
+            catalog=catalog,
+            fix_tokens=False,
+            min_conf=0.75,
+        )
+        has_to = any(text == "TO" or text.startswith("TO ") for text, _c in reads)
+        if not has_to:
+            continue
+        dest_parts: list[str] = []
+        for text, _conf in reads:
+            if text == "TO" or text.isdigit() or len(text) <= 1 or text.upper() == tag.upper():
+                continue
+            cleaned = text[3:].strip() if text.startswith("TO ") else text
+            if cleaned and not cleaned.isdigit() and cleaned not in dest_parts:
+                dest_parts.append(cleaned)
+        callout = " ".join(dest_parts).strip() or "EXT"
+        # Find an unattached wire number printed along the horizontal stub from pin B.
+        wnum = ""
+        best_wi = -1
+        best_dist = 18.0
+        for wi, w in enumerate(wires):
+            if wi in consumed_wire_idxs or not w.get("ambiguous") or w.get("from_tag") or w.get("to_tag"):
+                continue
+            num = str(w.get("number") or "").strip()
+            if not (num.isdigit() and 2 <= len(num) <= 4):
+                continue
+            try:
+                wx_w, wy_w = float(w.get("x") or 0.0), float(w.get("y") or 0.0)
+            except (TypeError, ValueError):
+                continue
+            if px - 2.0 <= wx_w <= end[0] + 4.0 and abs(wy_w - py) <= 8.0:
+                d_mid = abs(wx_w - 0.5 * (px + end[0])) + abs(wy_w - py)
+                if d_mid < best_dist:
+                    best_dist = d_mid
+                    best_wi = wi
+                    wnum = num
+        if best_wi >= 0:
+            consumed_wire_idxs.add(best_wi)
+        off_tag = f"OFF{next_off}"
+        next_off += 1
+        devices.append(
+            {
+                "tag": off_tag,
+                "type": "offpage",
+                "symbol": "offpage",
+                "library_id": "iec.connection.offpage",
+                "pins": ["A"],
+                "x": round(end[0], 2),
+                "y": round(py - 4.0, 2),
+                "confidence": 0.88,
+                "unreadable": False,
+                "guess": False,
+                "pin_frame": "schematic",
+                "scale": 1.0,
+                "source": "symbol",
+                "role": "to",
+                "properties": {
+                    "role": "to",
+                    "hide_tag": "true",
+                    "callout": callout,
+                    "tag": callout,
+                },
+            }
+        )
+        wires.append(
+            {
+                "number": wnum or "?",
+                "x": round(0.5 * (px + end[0]), 2),
+                "y": round(py - 2.0, 2),
+                "from_tag": tag,
+                "from_pin": "B",
+                "to_tag": off_tag,
+                "to_pin": "A",
+                "confidence": 0.88,
+                "unreadable": False,
+                "ambiguous": False,
+                "source": "ocr",
+            }
+        )
+        attached_pins.add((tag, "B"))
+
+    if consumed_wire_idxs:
+        wires[:] = [w for wi, w in enumerate(wires) if wi not in consumed_wire_idxs]
 
 
 def _sibling_terminal_captions(
@@ -5129,28 +5844,55 @@ def _stacked_coil_xref(
             if same_line or stacked:
                 return True
         return False
+    coil_boxes = _coil_xref_boxes(devices, catalog)
     if re.fullmatch(r"\d{3}", token):
-        for other in numbers:
-            other_text = str(other.get("text") or "").strip().replace("–", "-").replace("—", "-")
-            if other_text == token and abs(float(other.get("x") or 0) - x) < 0.2 and abs(float(other.get("y") or 0) - y) < 0.2:
-                continue
-            try:
-                ox = float(other.get("x"))
-                oy = float(other.get("y"))
-            except (TypeError, ValueError):
-                continue
-            if not (
-                re.fullmatch(r"\d{1,2}-\d{1,2}", other_text)
-                or re.fullmatch(r"\d{1,2}-\d{1,2}\s+\d{3}", other_text)
-            ):
-                continue
-            # "3-4 109" is one text line. The digits sit to the right of the line
-            # reference, often more than 8 mm from its origin.
-            same_line = abs(oy - y) <= 3.5 and 0.0 <= (x - ox) <= 24.0
-            stacked = abs(ox - x) <= 8.0 and abs(oy - y) <= 24.0
-            if same_line or stacked:
-                return True
-    return _unhyphenated_coil_xref(token, x, y, numbers, _coil_xref_boxes(devices, catalog))
+        # A 3-digit wire number sitting on or above a coil's rung band (e.g.
+        # M1.A2 -> OL1.95) is a conductor label, not a cross-reference under the coil.
+        on_coil_rung = any(
+            (bx - 16.0) <= x <= (bx + bw + 24.0) and (by - 6.0) <= y < (by + bh - 2.0)
+            for bx, by, bw, bh in coil_boxes
+        )
+        if not on_coil_rung:
+            for other in numbers:
+                other_text = str(other.get("text") or "").strip().replace("–", "-").replace("—", "-")
+                if other_text == token and abs(float(other.get("x") or 0) - x) < 0.2 and abs(float(other.get("y") or 0) - y) < 0.2:
+                    continue
+                try:
+                    ox = float(other.get("x"))
+                    oy = float(other.get("y"))
+                except (TypeError, ValueError):
+                    continue
+                if not (
+                    re.fullmatch(r"\d{1,2}-\d{1,2}", other_text)
+                    or re.fullmatch(r"\d{1,2}-\d{1,2}\s+\d{3}", other_text)
+                ):
+                    continue
+                # "3-4 109" is one text line. The digits sit to the right of the line
+                # reference, often more than 8 mm from its origin.
+                same_line = abs(oy - y) <= 3.5 and 0.0 <= (x - ox) <= 24.0
+                stacked = abs(ox - x) <= 8.0 and abs(oy - y) <= 24.0
+                if same_line or stacked:
+                    return True
+    elif re.fullmatch(r"\d{4}", token) and coil_boxes:
+        # A 4-digit garbled cross-reference line sitting directly beneath a coil
+        # (e.g. glued contact/line-ref digits under M1) next to another xref entry.
+        in_coil_xref_zone = any(
+            (bx - 12.0) <= x <= (bx + bw + 20.0) and (by + bh - 2.0) <= y <= (by + bh + 36.0)
+            for bx, by, bw, bh in coil_boxes
+        )
+        if in_coil_xref_zone:
+            for other in numbers:
+                other_text = str(other.get("text") or "").strip().replace("–", "-").replace("—", "-")
+                if other_text == token and abs(float(other.get("x") or 0) - x) < 0.2 and abs(float(other.get("y") or 0) - y) < 0.2:
+                    continue
+                try:
+                    ox = float(other.get("x"))
+                    oy = float(other.get("y"))
+                except (TypeError, ValueError):
+                    continue
+                if abs(oy - y) <= 6.0 and abs(ox - x) <= 12.0 and re.fullmatch(r"(?:\d{2,5}|\d{1,2}-\d{1,2})", other_text):
+                    return True
+    return _unhyphenated_coil_xref(token, x, y, numbers, coil_boxes)
 
 
 def _unstored_sheet_lines(
@@ -5253,15 +5995,29 @@ def _port_rail_runs(
                 continue
             if not _run_is_clear((pin[2], pin[3]), end, pins, ident):
                 continue
-            _up, up_dist, _ug = _walk_ink(mask, ppm, end, 0.0, -1.0, limit=28.0)
-            _down, down_dist, _dg = _walk_ink(mask, ppm, end, 0.0, 1.0, limit=28.0)
-            if up_dist + down_dist < 16.0:
+            # Horizontal walking in 0.8 mm steps can land 1 step past the center of
+            # the vertical rail stroke. Probe the junction back along the walk too.
+            best_vert = 0.0
+            rail_end = end
+            for back in (0.0, 0.8, 1.6):
+                probe = (end[0] - direction * back, end[1])
+                if direction < 0 and probe[0] > 36.0:
+                    continue
+                if direction > 0 and probe[0] < width_mm - 40.0:
+                    continue
+                _up, up_dist, _ug = _walk_ink(mask, ppm, probe, 0.0, -1.0, limit=28.0)
+                _down, down_dist, _dg = _walk_ink(mask, ppm, probe, 0.0, 1.0, limit=28.0)
+                span = up_dist + down_dist
+                if span > best_vert:
+                    best_vert = span
+                    rail_end = probe
+            if best_vert < 16.0:
                 continue
             rail = (rail_name, rail_name)
             pair = tuple(sorted((ident, rail)))
             if pair in seen:
                 continue
-            found.append((ident, rail, (pin[2], pin[3]), end))
+            found.append((ident, rail, (pin[2], pin[3]), rail_end))
             seen.add(pair)
             occupied.add(ident)
             break

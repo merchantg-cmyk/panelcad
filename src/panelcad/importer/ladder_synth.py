@@ -71,6 +71,7 @@ class ImportFromToRow:
     confidence: float = 1.0
     source: str = "extracted"
     needs_review: bool = False
+    net: str = ""
 
     @property
     def from_endpoint(self) -> str:
@@ -85,7 +86,7 @@ class ImportFromToRow:
         return f"{self.to_tag}.{self.to_pin}"
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        out: dict[str, Any] = {
             "wire_number": self.wire_number,
             "from_tag": self.from_tag,
             "from_pin": self.from_pin,
@@ -99,6 +100,9 @@ class ImportFromToRow:
             "source": self.source,
             "needs_review": bool(self.needs_review),
         }
+        if self.net:
+            out["net"] = self.net
+        return out
 
 
 @dataclass
@@ -113,9 +117,10 @@ class ImportFromToSchedule:
     rungs: list[dict[str, Any]] = field(default_factory=list)
     power_columns: list[dict[str, Any]] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
+    sheet_kinds: dict[str, str] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        out: dict[str, Any] = {
             "standard": self.standard,
             "rail_hot": self.rail_hot,
             "rail_return": self.rail_return,
@@ -127,6 +132,9 @@ class ImportFromToSchedule:
             "needs_review_count": sum(1 for r in self.from_to_rows if r.needs_review)
             + sum(1 for d in self.devices if d.needs_review),
         }
+        if self.sheet_kinds:
+            out["sheet_kinds"] = dict(self.sheet_kinds)
+        return out
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "ImportFromToSchedule":
@@ -192,8 +200,15 @@ class ImportFromToSchedule:
                         confidence=float(raw_r.get("confidence", 1.0)),
                         source=str(raw_r.get("source") or "extracted"),
                         needs_review=bool(raw_r.get("needs_review", False)),
+                        net=str(raw_r.get("net") or ""),
                     )
                 )
+        raw_kinds = data.get("sheet_kinds")
+        sheet_kinds = (
+            {str(k): str(v) for k, v in raw_kinds.items() if str(k).strip() and str(v).strip()}
+            if isinstance(raw_kinds, dict)
+            else {}
+        )
         return cls(
             standard=str(data.get("standard") or "NEMA/ANSI"),
             rail_hot=str(data.get("rail_hot") or "L1"),
@@ -203,6 +218,7 @@ class ImportFromToSchedule:
             rungs=list(data.get("rungs") or []),
             power_columns=list(data.get("power_columns") or []),
             warnings=list(data.get("warnings") or []),
+            sheet_kinds=sheet_kinds,
         )
 
 
@@ -624,7 +640,21 @@ def _project_to_facts_dict(project: Project, catalog: Catalog) -> dict[str, Any]
             ]
             dev_props = {
                 str(k): str(props[k])
-                for k in ("role", "wire_top", "wire_bottom", "ground", "feeds", "type", "strip")
+                for k in (
+                    "role",
+                    "wire_top",
+                    "wire_bottom",
+                    "ground",
+                    "feeds",
+                    "type",
+                    "strip",
+                    "spare",
+                    "label",
+                    "ref_side",
+                    "hide_tag",
+                    "callout",
+                    "tag",
+                )
                 if props.get(k) not in (None, "")
             }
             devices.append(
@@ -648,7 +678,9 @@ def _project_to_facts_dict(project: Project, catalog: Catalog) -> dict[str, Any]
             wires.append(
                 {
                     "id": wire.id,
-                    "number": str(wire.number or wire.label or wire.net or ""),
+                    "number": str(wire.number or ""),
+                    "label": str(wire.label or ""),
+                    "net": str(wire.net or ""),
                     "from": str(wire.frm or ""),
                     "to": str(wire.to or ""),
                     "page_id": sheet.id,
@@ -748,6 +780,7 @@ def extract_import_from_to(
     raw_devices: list[dict[str, Any]] = []
     raw_wires: list[dict[str, Any]] = []
     page_width_by_sheet: dict[str, float] = {}
+    sheet_kinds: dict[str, str] = {}
     sheets_list = [s for s in (facts.get("sheets") or facts.get("pages") or []) if isinstance(s, dict)]
     if sheets_list:
         for sh in sheets_list:
@@ -755,6 +788,8 @@ def extract_import_from_to(
             if kind not in {"schematic", "io", ""}:
                 continue
             sid_sh = _norm_sheet_id(str(sh.get("id") or sh.get("page_id") or "page-001"))
+            if kind in {"schematic", "io"}:
+                sheet_kinds[sid_sh] = kind
             w_mm = float(sh.get("width_mm") or 0.0)
             if w_mm <= 0.0 and sh.get("width") and sh.get("dpi"):
                 try:
@@ -1028,10 +1063,15 @@ def extract_import_from_to(
             extra_props["role"] = d_role
         if d.get("ground"):
             extra_props["ground"] = "yes"
-        for mark_k in ("wire_top", "wire_bottom"):
+        if d.get("spare"):
+            extra_props["spare"] = "true"
+            extra_props.setdefault("label", "SPARE")
+        for mark_k in ("wire_top", "wire_bottom", "label", "ref_side"):
             mark_v = str(d.get(mark_k) or "").strip()
             if mark_v:
                 extra_props[mark_k] = mark_v
+        if role == "control_terminal" and str(d.get("type") or "").strip().upper() in {"PE", "GND", "GROUND", "EARTH"}:
+            extra_props["type"] = "PE"
 
         entry = ImportDeviceEntry(
             tag=unique_tag,
@@ -1077,6 +1117,7 @@ def extract_import_from_to(
                 tp_raw = ""
             to = f"{w['to_tag']}.{tp_raw}".rstrip(".")
         wnum = str(w.get("number") or w.get("wire_number") or w.get("label") or "").strip()
+        wnet = str(w.get("net") or "").strip()
         conf = float(w.get("confidence", 0.9))
         src = str(w.get("source") or "extracted")
         # Ambiguous marks an uncertain number, not missing ends. A hop that
@@ -1105,8 +1146,14 @@ def extract_import_from_to(
                 for r in from_to_rows
             ):
                 continue
+            is_primary_offpage = any(
+                "offpage" in str(m.library_id or "").lower()
+                and str((m.extra_props or {}).get("role") or "").lower() == "primary_feed"
+                for end_tag in (f_tag, t_tag)
+                for m in (dev_by_sheet_and_tag.get((sid, end_tag)) or [])
+            )
             row = ImportFromToRow(
-                wire_number=wnum or f"W{w_idx}",
+                wire_number="" if (is_primary_offpage and not wnum and not wnet) else (wnum or wnet or f"W{w_idx}"),
                 from_tag=f_tag,
                 from_pin=f_pin,
                 to_tag=t_tag,
@@ -1118,6 +1165,7 @@ def extract_import_from_to(
                 needs_review=bool(
                     w.get("needs_review", conf < confidence_threshold) or w.get("ambiguous")
                 ),
+                net=wnet,
             )
             from_to_rows.append(row)
             explicit_pairs_by_sheet.setdefault(sid, set()).add(frozenset({f_tag.split("-")[0], t_tag.split("-")[0]}))
@@ -1261,6 +1309,7 @@ def extract_import_from_to(
         rungs=rungs_meta,
         power_columns=power_cols_meta,
         warnings=warnings,
+        sheet_kinds=sheet_kinds,
     )
 
 
@@ -2775,6 +2824,17 @@ def synthesize_imported_ladder(
         if raw_tb.get(tb_key) and hasattr(tb, tb_key):
             setattr(tb, tb_key, str(raw_tb[tb_key]))
 
+    fact_sheet_kinds: dict[str, str] = {}
+    for sh_info in (facts.get("sheets") or facts.get("pages") or []):
+        if isinstance(sh_info, dict):
+            k_sh = str(sh_info.get("kind") or "").strip().lower()
+            s_sh = _norm_sheet_id(str(sh_info.get("id") or sh_info.get("page_id") or ""))
+            if s_sh and k_sh in {"schematic", "io"}:
+                fact_sheet_kinds[s_sh] = k_sh
+    for k_sid, k_kind in (schedule.sheet_kinds or {}).items():
+        if k_sid and k_kind in {"schematic", "io"}:
+            fact_sheet_kinds[k_sid] = k_kind
+
     # Group devices and From-To rows by source sheet_id
     source_sheets = list(dict.fromkeys(d.sheet_id for d in schedule.devices))
     if not source_sheets:
@@ -2916,6 +2976,7 @@ def synthesize_imported_ladder(
                 rail_hot=rail_hot,
                 rail_ret=rail_ret,
                 catalog=cat,
+                sheet_kind=fact_sheet_kinds.get(src_sid, "schematic"),
             )
 
     # Ensure no duplicate wire numbers across disconnected nets (prevents wire_number_conflict errors).
@@ -3112,19 +3173,39 @@ def _build_clean_power_sheet(
             if (frm_ref, to_ref) in wired_Compile:
                 continue
             wired_Compile.add((frm_ref, to_ref))
-            wnum = r.wire_number or f"P{wire_seq}"
+            wnum, wlbl, wnet = _wire_fields_for_row(r, f"P{wire_seq}", allow_net_only=True)
             sheet.wires.append(
                 Wire(
                     id=f"{sheet_id}_pw_{wire_seq}",
                     frm=frm_ref,
                     to=to_ref,
                     number=wnum,
-                    label=wnum,
+                    label=wlbl,
+                    net=wnet or None,
                 )
             )
             wire_seq += 1
 
+    from panelcad.core.signal_layout import align_phase_pins_x
+
+    align_phase_pins_x(sheet, catalog)
     return sheet
+
+
+def _wire_fields_for_row(
+    row: ImportFromToRow, fallback_num: str, *, allow_net_only: bool = False
+) -> tuple[str, str, str]:
+    """Return (number, label, net) for a synthesized Wire without mangling net names."""
+    wnet = str(row.net or "").strip()
+    wnum = str(row.wire_number or "").strip()
+    if wnet:
+        if wnum and wnum != wnet:
+            return wnum, wnum, wnet
+        return "", "", wnet
+    if allow_net_only and wnum and wnum.upper() in (_RAIL_HOT_TOKENS | _RAIL_RET_TOKENS):
+        return "", "", wnum
+    eff = wnum or fallback_num
+    return eff, eff, ""
 
 
 def _build_clean_block_control_sheet(
@@ -3135,13 +3216,15 @@ def _build_clean_block_control_sheet(
     ctrl_devs: list[ImportDeviceEntry],
     ctrl_rows: list[ImportFromToRow],
     catalog: Catalog,
+    sheet_kind: str = "schematic",
 ) -> Sheet:
     """Build a collision-free block + operator control/I-O sheet (PLC, PSU, HMI, VFD I/O)."""
+    eff_kind = "io" if sheet_kind == "io" else "schematic"
     sheet = Sheet(
         id=sheet_id,
         name=sheet_name,
-        kind="schematic",
-        drawing_style="iec",
+        kind=eff_kind,
+        drawing_style="" if eff_kind == "io" else "freeform",
         rail_hot="",
         rail_return="",
     )
@@ -3217,55 +3300,43 @@ def _build_clean_block_control_sheet(
 
     wire_seq = 1
     seen_pairs: set[tuple[str, str]] = set()
-    seen_start_x: set[float] = set()
-    all_blocks_only = not inline_devs
     for r in ctrl_rows:
         fc = comp_by_tag.get(r.from_tag)
         tc = comp_by_tag.get(r.to_tag)
         if fc is None or tc is None:
             continue
-        f_pin, x1, y1 = _pin_world_xy(fc, r.from_pin or "2", catalog)
-        t_pin, x2, y2 = _pin_world_xy(tc, r.to_pin or "1", catalog)
+        f_pin, _x1, _y1 = _pin_world_xy(fc, r.from_pin or "2", catalog)
+        t_pin, _x2, _y2 = _pin_world_xy(tc, r.to_pin or "1", catalog)
         frm_ref = f"{fc.id}.{f_pin}"
         to_ref = f"{tc.id}.{t_pin}"
         if (frm_ref, to_ref) in seen_pairs:
             continue
         seen_pairs.add((frm_ref, to_ref))
-        wnum = r.wire_number or f"W{wire_seq}"
-        pts: list[Point] = []
-        if not all_blocks_only and not has_top_left_block and round(x1, 1) in seen_start_x:
-            pts = [
-                Point(x=x1, y=y1),
-                Point(x=x1 + 8.0, y=y1),
-                Point(x=x1 + 8.0, y=y2),
-                Point(x=x2, y=y2),
-            ]
-        seen_start_x.add(round(x1, 1))
-        if all_blocks_only:
-            f_rel_x = x1 - float(fc.x)
-            t_rel_x = x2 - float(tc.x)
-            dx1 = -(6.0 + 3.0 * wire_seq) if f_rel_x <= 4.0 else (6.0 + 3.0 * wire_seq)
-            dx2 = -(6.0 + 3.0 * wire_seq) if t_rel_x <= 4.0 else (6.0 + 3.0 * wire_seq)
-            y_chan = 136.0 + 5.0 * wire_seq
-            pts = [
-                Point(x=x1, y=y1),
-                Point(x=x1 + dx1, y=y1),
-                Point(x=x1 + dx1, y=y_chan),
-                Point(x=x2 + dx2, y=y_chan),
-                Point(x=x2 + dx2, y=y2),
-                Point(x=x2, y=y2),
-            ]
+        wnum, wlbl, wnet = _wire_fields_for_row(r, f"W{wire_seq}", allow_net_only=True)
         sheet.wires.append(
             Wire(
                 id=f"{sheet.id}_bw_{wire_seq}",
                 frm=frm_ref,
                 to=to_ref,
                 number=wnum,
-                label=wnum,
-                points=pts,
+                label=wlbl,
+                net=wnet or None,
+                points=[],
             )
         )
         wire_seq += 1
+
+    from panelcad.core.signal_layout import (
+        arrange_io_signal_flow,
+        arrange_signal_flow,
+        is_compact_io_signal_sheet,
+        is_signal_flow_sheet,
+    )
+
+    if is_compact_io_signal_sheet(sheet, catalog):
+        arrange_io_signal_flow(sheet, catalog)
+    elif is_signal_flow_sheet(sheet, catalog):
+        arrange_signal_flow(sheet, catalog)
 
     return sheet
 
@@ -3281,6 +3352,7 @@ def _build_clean_control_ladder_sheets(
     rail_hot: str,
     rail_ret: str,
     catalog: Catalog,
+    sheet_kind: str = "schematic",
 ) -> list[Sheet]:
     """Build one or more clean, collision-free control ladder sheets (paginated so 0 title-block overlaps)."""
     if any(d.role == "control_block" for d in ctrl_devs):
@@ -3292,6 +3364,7 @@ def _build_clean_control_ladder_sheets(
                 ctrl_devs=ctrl_devs,
                 ctrl_rows=ctrl_rows,
                 catalog=catalog,
+                sheet_kind=sheet_kind,
             )
         ]
     dev_map: dict[str, ImportDeviceEntry] = {d.tag: d for d in ctrl_devs}
@@ -3420,7 +3493,8 @@ def _build_clean_control_ladder_sheets(
             next((group for group in rung_groups if any(dev.tag in strip_tags for dev in group[2])), None),
         )
         if host is not None:
-            kept = []
+            # Two-pass collection so orphan strip terminals (X1-2/3/4) attach to
+            # host (X1-1) regardless of whether host precedes them in rung_groups.
             held_devs: list = []
             held_rows: list[ImportFromToRow] = []
             for group in rung_groups:
@@ -3432,6 +3506,15 @@ def _build_clean_control_ladder_sheets(
                 if only_strip and group is not host:
                     held_devs.extend(group[2])
                     held_rows.extend(group[3])
+            kept = []
+            attached_to_host = False
+            for group in rung_groups:
+                only_strip = group[2] and all(
+                    "terminal" in (dev.library_id or "").lower()
+                    or re.match(r"^(TB|X)\d*(-\d+)?$", (dev.tag or "").upper())
+                    for dev in group[2]
+                )
+                if only_strip and group is not host:
                     continue
                 devices = list(group[2])
                 rows = list(group[3])
@@ -3439,10 +3522,9 @@ def _build_clean_control_ladder_sheets(
                     have = {dev.tag for dev in devices}
                     devices.extend(dev for dev in held_devs if dev.tag not in have)
                     rows.extend(held_rows)
-                    held_devs = []
-                    held_rows = []
+                    attached_to_host = True
                 kept.append((group[0], group[1], devices, rows))
-            if held_devs and kept:
+            if held_devs and not attached_to_host and kept:
                 # No host match — pin the strip onto the first control sheet.
                 have = {dev.tag for dev in kept[0][2]}
                 kept[0] = (
@@ -3921,6 +4003,91 @@ def _place_control_rung(
     left_main_contacts = [d for d in main_contacts if d.tag not in sec_tags]
     sec_main_contacts = [d for d in main_contacts if d.tag in sec_tags]
 
+    # Outgoing off-page arrows wired solely to a terminal block (e.g. X1-1.B -> OFF3)
+    # sit to the right of that terminal, never in the left-hand contact column.
+    term_right_offpages: dict[str, list[ImportDeviceEntry]] = {}
+    if terminals and left_main_contacts:
+        term_tags_set = {t.tag for t in terminals}
+        drop_term_off: set[str] = set()
+        for d in left_main_contacts:
+            if "offpage" not in str(d.library_id or "").lower():
+                continue
+            off_role = str((d.extra_props or {}).get("role") or "").strip().lower()
+            nbrs_d = {
+                r.to_tag if r.from_tag == d.tag else r.from_tag
+                for r in c_rows
+                if r.from_tag == d.tag or r.to_tag == d.tag
+            }
+            hit = nbrs_d & term_tags_set
+            if len(hit) == 1 and len(nbrs_d) == 1 and (off_role == "to" or "offpage_ref" not in str(d.library_id or "").lower()):
+                target_term = next(iter(hit))
+                term_right_offpages.setdefault(target_term, []).append(d)
+                drop_term_off.add(d.tag)
+        if drop_term_off:
+            left_main_contacts = [d for d in left_main_contacts if d.tag not in drop_term_off]
+
+    # When a control transformer sits on this rung, align any primary fuse wired
+    # to a lower primary pin (e.g. H4) vertically beneath the upper primary fuse
+    # (H1) instead of lining them up horizontally on the H1 row.
+    lower_pri_fuses: list[tuple[ImportDeviceEntry, float]] = []
+    lower_pri_offpages: dict[str, list[ImportDeviceEntry]] = {}
+    upper_pri_fuse_tag = ""
+    if xfmr_outputs and left_main_contacts:
+        first_xfmr = xfmr_outputs[0]
+        try:
+            t_lib = catalog.get(first_xfmr.library_id)
+            h_pins = {
+                str(p.id).upper(): float(p.y)
+                for p in t_lib.pins
+                if str(p.side or "").lower() == "left" and str(p.id).upper().startswith("H")
+            }
+        except KeyError:
+            h_pins = {}
+        if len(h_pins) >= 2:
+            top_h_y = min(h_pins.values())
+            left_by_tag = {d.tag: d for d in left_main_contacts}
+            pri_pin_for_tag: dict[str, str] = {}
+            for r in c_rows:
+                ft, fp = r.from_tag, str(r.from_pin or "").upper()
+                tt, tp = r.to_tag, str(r.to_pin or "").upper()
+                if ft == first_xfmr.tag and fp in h_pins and tt in left_by_tag:
+                    pri_pin_for_tag[tt] = fp
+                elif tt == first_xfmr.tag and tp in h_pins and ft in left_by_tag:
+                    pri_pin_for_tag[ft] = tp
+            lower_tags: set[str] = set()
+            for d in left_main_contacts:
+                if "fuse" not in str(d.library_id or "").lower():
+                    continue
+                pin_name = pri_pin_for_tag.get(d.tag, "")
+                if not pin_name:
+                    continue
+                dy = h_pins[pin_name] - top_h_y
+                if dy > 10.0:
+                    lower_pri_fuses.append((d, dy))
+                    lower_tags.add(d.tag)
+                elif not upper_pri_fuse_tag:
+                    upper_pri_fuse_tag = d.tag
+            if lower_tags:
+                # Move any offpage arrow wired solely to a lower primary fuse onto that row too.
+                offpage_tags: set[str] = set()
+                for d in left_main_contacts:
+                    if d.tag in lower_tags:
+                        continue
+                    if "offpage" not in str(d.library_id or "").lower():
+                        continue
+                    nbrs_d = {
+                        r.to_tag if r.from_tag == d.tag else r.from_tag
+                        for r in c_rows
+                        if r.from_tag == d.tag or r.to_tag == d.tag
+                    }
+                    hit = nbrs_d & lower_tags
+                    if len(hit) == 1 and len(nbrs_d) == 1:
+                        target_fuse = next(iter(hit))
+                        lower_pri_offpages.setdefault(target_fuse, []).append(d)
+                        offpage_tags.add(d.tag)
+                drop_tags = lower_tags | offpage_tags
+                left_main_contacts = [d for d in left_main_contacts if d.tag not in drop_tags]
+
     def _layout_contacts(
         items: list[ImportDeviceEntry], start_x: float, min_pitch: float, min_gap: float
     ) -> tuple[dict[str, float], float]:
@@ -3955,6 +4122,41 @@ def _place_control_rung(
         contacts_bottom_y = max(contacts_bottom_y, cy + dh)
         parent_bottom_by_tag[d.tag] = cy + dh
         contacts_right_x = max(contacts_right_x, cx + dw)
+
+    # Lower primary fuses (e.g. FU2 on T1.H4) stack directly below the upper
+    # primary fuse, aligned with their target transformer primary pin row.
+    if lower_pri_fuses:
+        pri_x = contact_x_by_tag.get(upper_pri_fuse_tag, wx + 46.0)
+        pri_bot = parent_bottom_by_tag.get(upper_pri_fuse_tag, rung_y + 7.0)
+        xfmr_base_y = (
+            max(body_top, rung_y - _default_pin_y(catalog, xfmr_outputs[0].library_id))
+            if xfmr_outputs
+            else rung_y
+        )
+        try:
+            t_lib0 = catalog.get(xfmr_outputs[0].library_id)
+            h_ys0 = [
+                float(p.y)
+                for p in t_lib0.pins
+                if str(p.side or "").lower() == "left" and str(p.id).upper().startswith("H")
+            ]
+            h1_world_y = xfmr_base_y + (min(h_ys0) if h_ys0 else _default_pin_y(catalog, xfmr_outputs[0].library_id))
+        except (KeyError, IndexError):
+            h1_world_y = rung_y
+        for lf_dev, dy in sorted(lower_pri_fuses, key=lambda item: (item[1], item[0].tag)):
+            fw, fh = _dev_schematic_size(catalog, lf_dev.library_id)
+            target_pin_y = h1_world_y + dy
+            cy = max(pri_bot + stack_gap, target_pin_y - _default_pin_y(catalog, lf_dev.library_id))
+            placements.append((lf_dev, pri_x, cy))
+            pri_bot = cy + fh
+            contacts_bottom_y = max(contacts_bottom_y, cy + fh)
+            contacts_right_x = max(contacts_right_x, pri_x + fw)
+            for off_d in lower_pri_offpages.get(lf_dev.tag, ()):
+                ow, oh = _dev_schematic_size(catalog, off_d.library_id)
+                off_x = max(left_rail_x + 4.0, pri_x - ow - 8.0)
+                off_y = max(body_top, target_pin_y - _default_pin_y(catalog, off_d.library_id))
+                placements.append((off_d, off_x, off_y))
+                contacts_bottom_y = max(contacts_bottom_y, off_y + oh)
 
     # Parallel branch contacts directly below their parent contact, stacked cleanly.
     for par_tag, parent_d in parallel_map.items():
@@ -4066,8 +4268,36 @@ def _place_control_rung(
         right_col_bottom_y = max(right_col_bottom_y, cy + ol_h)
         right_col_x_spans.append((ret_ol_x, ret_ol_x + ol_w))
 
-    # Terminal strip: right-hand column, never polluted by left-column transformers
-    # and never clamped onto the same coordinate when multiple terminals stack.
+    # Track any horizontal transformer return wire (e.g. T1.X2 -> L2) that runs
+    # across the right-hand terminal column so stacked terminals clear it.
+    xfmr_ret_wire_ys: list[float] = []
+    if xfmr_outputs:
+        xfmr_tags_set = {x.tag for x in xfmr_outputs}
+        rail_ret_up = rail_ret.upper()
+        for r in c_rows:
+            ft, fp = r.from_tag, str(r.from_pin or "").upper()
+            tt, tp = r.to_tag, str(r.to_pin or "").upper()
+            hit_tag, hit_pin = "", ""
+            if ft in xfmr_tags_set and tt.upper() in (_RAIL_RET_TOKENS | {rail_ret_up}):
+                hit_tag, hit_pin = ft, fp
+            elif tt in xfmr_tags_set and ft.upper() in (_RAIL_RET_TOKENS | {rail_ret_up}):
+                hit_tag, hit_pin = tt, tp
+            if not hit_tag:
+                continue
+            placed_x = next((p for p in placements if p[0].tag == hit_tag), None)
+            if placed_x is None:
+                continue
+            try:
+                t_lib_r = catalog.get(placed_x[0].library_id)
+                pin_r = next((p for p in t_lib_r.pins if str(p.id).upper() == hit_pin), None)
+                if pin_r is not None:
+                    xfmr_ret_wire_ys.append(placed_x[2] + float(pin_r.y))
+            except KeyError:
+                pass
+
+    # Terminal strip: place horizontally on the rung row (clear of both contacts
+    # and the L2 rail) when the rung holds a terminal strip without right-column
+    # loads or L2 rail landings; otherwise stack cleanly in the right-hand column.
     terminals_bottom_y = rung_y
     if terminals:
         max_term_w = max((_dev_schematic_size(catalog, t.library_id)[0] for t in terminals), default=16.0)
@@ -4077,36 +4307,110 @@ def _place_control_rung(
             not (span_r + 2.0 <= term_left or term_right + 2.0 <= span_l)
             for span_l, span_r in right_col_x_spans
         )
-        col_idx = 0
-        col_x = term_base_x
-        prev_term_bot: float | None = None
-        for t_idx, term_d in enumerate(terminals):
-            tw, th = _dev_schematic_size(catalog, term_d.library_id)
-            if t_idx == 0:
-                if right_col_occupied:
-                    cy = right_col_bottom_y + 6.0
+        rail_ret_tokens = _RAIL_RET_TOKENS | {rail_ret.upper()}
+        term_tags_all = {t.tag for t in terminals}
+        term_wired_tags: set[str] = set()
+        term_lands_on_ret = False
+        for r in c_rows:
+            ft_u, tt_u = r.from_tag.upper(), r.to_tag.upper()
+            if r.from_tag in term_tags_all:
+                term_wired_tags.add(r.from_tag)
+                if tt_u in rail_ret_tokens:
+                    term_lands_on_ret = True
+            if r.to_tag in term_tags_all:
+                term_wired_tags.add(r.to_tag)
+                if ft_u in rail_ret_tokens:
+                    term_lands_on_ret = True
+
+        def _term_sort_key(d: ImportDeviceEntry) -> tuple[int, str, int, str]:
+            m = re.match(r"^([A-Za-z]+\d*)-(\d+)$", d.tag)
+            if m:
+                return (0 if d.tag in term_wired_tags else 1, m.group(1).upper(), int(m.group(2)), d.tag)
+            return (0 if d.tag in term_wired_tags else 1, d.tag.upper(), 0, d.tag)
+
+        ordered_terms = sorted(terminals, key=_term_sort_key)
+        use_horiz_strip = (
+            not right_col_occupied
+            and not load_outputs
+            and not ret_ol
+            and not xfmr_outputs
+            and not term_lands_on_ret
+        )
+        placed_horiz = False
+        if use_horiz_strip:
+            # Keep >= 42 mm from any left contact (elementary terminal-row gate) and
+            # >= 46 mm clear of right_rail_x so unwired terminals never trigger L2 rail-gap.
+            strip_left_min = (contacts_right_x + 42.0) if left_main_contacts else (left_rail_x + 46.0)
+            strip_right_max = right_rail_x - 46.0
+            step_x = max(max_term_w + 14.0, 30.0)
+            # Reserve horizontal span for each terminal plus any outgoing right-side offpage arrow.
+            slot_widths: list[float] = []
+            for t_d in ordered_terms:
+                tw, _th = _dev_schematic_size(catalog, t_d.library_id)
+                extra_off = 0.0
+                for off_d in term_right_offpages.get(t_d.tag, ()):
+                    ow, _oh = _dev_schematic_size(catalog, off_d.library_id)
+                    extra_off += 32.0 + ow + 18.0
+                slot_widths.append(max(step_x, tw + 14.0) + extra_off)
+            total_span = sum(slot_widths) - 14.0
+            if strip_left_min + total_span <= strip_right_max:
+                cursor_x = strip_left_min
+                for t_idx, term_d in enumerate(ordered_terms):
+                    tw, th = _dev_schematic_size(catalog, term_d.library_id)
+                    cy = max(body_top, rung_y - _default_pin_y(catalog, term_d.library_id))
+                    placements.append((term_d, cursor_x, cy))
+                    terminals_bottom_y = max(terminals_bottom_y, cy + th)
+                    off_cursor = cursor_x + tw + 30.0
+                    for off_d in term_right_offpages.get(term_d.tag, ()):
+                        ow, oh = _dev_schematic_size(catalog, off_d.library_id)
+                        off_y = max(body_top, rung_y - _default_pin_y(catalog, off_d.library_id))
+                        placements.append((off_d, off_cursor, off_y))
+                        terminals_bottom_y = max(terminals_bottom_y, off_y + oh)
+                        off_cursor += ow + 18.0
+                    cursor_x += slot_widths[t_idx]
+                placed_horiz = True
+
+        if not placed_horiz:
+            col_idx = 0
+            col_x = term_base_x if term_lands_on_ret else min(term_base_x, right_rail_x - max_term_w - 46.0)
+            prev_term_bot: float | None = None
+            for t_idx, term_d in enumerate(ordered_terms):
+                tw, th = _dev_schematic_size(catalog, term_d.library_id)
+                if t_idx == 0:
+                    if right_col_occupied:
+                        cy = right_col_bottom_y + 6.0
+                    else:
+                        cy = max(body_top, rung_y - _default_pin_y(catalog, term_d.library_id))
                 else:
-                    cy = max(body_top, rung_y - _default_pin_y(catalog, term_d.library_id))
-            else:
-                cy = (prev_term_bot if prev_term_bot is not None else rung_y) + term_gap
-            # If a single rung holds more terminals than fit vertically in one
-            # column on a fresh page, spill cleanly into an adjacent column to
-            # the left rather than clamping two terminals onto the same y.
-            if prev_rung_y is None and t_idx > 0 and cy + th > max_body_bottom:
-                next_col_x = term_base_x - (col_idx + 1) * (max_term_w + 8.0)
-                min_safe_x = max(contacts_right_x, xfmr_right_x) + 10.0 if (main_contacts or xfmr_outputs) else (left_rail_x + 12.0)
-                if next_col_x >= min_safe_x:
-                    col_idx += 1
-                    col_x = next_col_x
-                    cy = max(body_top, rung_y - _default_pin_y(catalog, term_d.library_id))
-                    if any(
-                        not (span_r + 2.0 <= col_x or col_x + tw + 2.0 <= span_l)
-                        for span_l, span_r in right_col_x_spans
-                    ):
-                        cy = max(cy, right_col_bottom_y + 6.0)
-            placements.append((term_d, col_x, cy))
-            prev_term_bot = cy + th
-            terminals_bottom_y = max(terminals_bottom_y, cy + th)
+                    cy = (prev_term_bot if prev_term_bot is not None else rung_y) + term_gap
+                for wire_y in xfmr_ret_wire_ys:
+                    if cy - 3.0 < wire_y < cy + th + 3.0:
+                        cy = wire_y + 3.5
+                # If a single rung holds more terminals than fit vertically in one
+                # column on a fresh page, spill cleanly into an adjacent column to
+                # the left rather than clamping two terminals onto the same y.
+                if prev_rung_y is None and t_idx > 0 and cy + th > max_body_bottom:
+                    next_col_x = col_x - (max_term_w + 8.0)
+                    min_safe_x = max(contacts_right_x, xfmr_right_x) + 10.0 if (main_contacts or xfmr_outputs) else (left_rail_x + 12.0)
+                    if next_col_x >= min_safe_x:
+                        col_idx += 1
+                        col_x = next_col_x
+                        cy = max(body_top, rung_y - _default_pin_y(catalog, term_d.library_id))
+                        if any(
+                            not (span_r + 2.0 <= col_x or col_x + tw + 2.0 <= span_l)
+                            for span_l, span_r in right_col_x_spans
+                        ):
+                            cy = max(cy, right_col_bottom_y + 6.0)
+                placements.append((term_d, col_x, cy))
+                prev_term_bot = cy + th
+                terminals_bottom_y = max(terminals_bottom_y, cy + th)
+                off_cursor = col_x + tw + 16.0
+                for off_d in term_right_offpages.get(term_d.tag, ()):
+                    ow, oh = _dev_schematic_size(catalog, off_d.library_id)
+                    off_y = max(body_top, cy + _default_pin_y(catalog, term_d.library_id) - _default_pin_y(catalog, off_d.library_id))
+                    placements.append((off_d, off_cursor, off_y))
+                    terminals_bottom_y = max(terminals_bottom_y, off_y + oh)
+                    off_cursor += ow + 8.0
 
     rung_bottom_y = max(
         rung_y,
@@ -4235,8 +4539,20 @@ def _layout_and_wire_control_sheet(
             )
             if not frm_ref or not to_ref:
                 continue
-            wnum = r.wire_number or f"W{wire_seq}"
-            lbl = "" if wnum.upper() in {rail_hot.upper(), rail_ret.upper()} else wnum
+            from_comp = comp_by_tag.get(r.from_tag)
+            to_comp = comp_by_tag.get(r.to_tag)
+            is_primary_offpage = any(
+                c is not None
+                and "offpage" in str(c.library_id or "").lower()
+                and str((c.properties or {}).get("role") or "").lower() == "primary_feed"
+                for c in (from_comp, to_comp)
+            )
+            if is_primary_offpage and not str(r.wire_number or "").strip():
+                wnum = ""
+                lbl = ""
+            else:
+                wnum = r.wire_number or f"W{wire_seq}"
+                lbl = "" if wnum.upper() in {rail_hot.upper(), rail_ret.upper()} else wnum
             sheet.wires.append(
                 Wire(
                     id=f"{sheet.id}_w{wire_seq}",
@@ -4267,7 +4583,12 @@ def _make_synth_component(dev: ImportDeviceEntry, x: float, y: float, catalog: C
         props["print_open_stubs"] = ",".join(stubs)
     for k, v in (dev.extra_props or {}).items():
         if k and v is not None and str(v) != "":
-            props.setdefault(str(k), str(v))
+            key_s = str(k)
+            val_s = str(v)
+            if key_s in {"hide_tag", "spare"} and val_s.strip().lower() in {"true", "1", "yes"}:
+                props.setdefault(key_s, True)
+            else:
+                props.setdefault(key_s, val_s)
     try:
         lib_dev = catalog.get(dev.library_id)
         valid_pin_ids = [str(p.id) for p in lib_dev.pins]
@@ -4427,10 +4748,50 @@ def _resolve_rung_wire_endpoints_and_points(
                 jx = round(0.5 * (ax + bx), 2)
             pts = [Point(x=ax, y=ay), Point(x=jx, y=ay), Point(x=jx, y=by), Point(x=bx, y=by)]
         else:
+            f_side = _pin_side(f_comp, f_pin_actual, catalog)
+            t_side = _pin_side(t_comp, t_pin_actual, catalog)
             jx = round(0.5 * (ax + bx), 2)
-            pts = [Point(x=ax, y=ay), Point(x=jx, y=ay), Point(x=jx, y=by), Point(x=bx, y=by)]
+            f_ok = not (
+                (f_side == "right" and jx < ax - 0.1)
+                or (f_side == "left" and jx > ax + 0.1)
+            )
+            t_ok = not (
+                (t_side == "right" and jx < bx - 0.1)
+                or (t_side == "left" and jx > bx + 0.1)
+            )
+            if f_ok and t_ok and _jog_clears_components(ax, ay, bx, by, jx, comp_by_tag, catalog):
+                pts = [Point(x=ax, y=ay), Point(x=jx, y=ay), Point(x=jx, y=by), Point(x=bx, y=by)]
 
     return frm_ref, to_ref, pts
+
+
+def _jog_clears_components(
+    ax: float,
+    ay: float,
+    bx: float,
+    by: float,
+    jx: float,
+    comp_by_tag: dict[str, Component],
+    catalog: Catalog,
+) -> bool:
+    """True when a 3-segment orthogonal jog clears every placed component body."""
+    segs = (
+        (min(ax, jx), min(ay, ay), max(ax, jx), max(ay, ay)),
+        (min(jx, jx), min(ay, by), max(jx, jx), max(ay, by)),
+        (min(jx, bx), min(by, by), max(jx, bx), max(by, by)),
+    )
+    for comp in comp_by_tag.values():
+        cw, ch = _dev_schematic_size(catalog, comp.library_id)
+        x0 = float(comp.x) + 1.0
+        y0 = float(comp.y) + 1.0
+        x1 = float(comp.x) + cw - 1.0
+        y1 = float(comp.y) + ch - 1.0
+        if x0 >= x1 or y0 >= y1:
+            continue
+        for sx0, sy0, sx1, sy1 in segs:
+            if sx0 < x1 and sx1 > x0 and sy0 < y1 and sy1 > y0:
+                return False
+    return True
 
 
 def check_converted_sheet_layout(
@@ -4456,7 +4817,7 @@ def check_converted_sheet_layout(
     target_sheets = [
         sh
         for sh in session.project.sheets
-        if sh.kind == "schematic" and (sheet_id is None or sh.id == sheet_id)
+        if sh.kind in {"schematic", "io"} and (sheet_id is None or sh.id == sheet_id)
     ]
     all_flags: list[dict[str, Any]] = []
     for sh in target_sheets:
@@ -4502,7 +4863,7 @@ def verify_imported_from_to(
     actual_pairs: set[frozenset[str]] = set()
     total_schematic_wires = 0
     for sh in session.project.sheets:
-        if sh.kind != "schematic":
+        if sh.kind not in {"schematic", "io"}:
             continue
         for w in sh.wires:
             total_schematic_wires += 1

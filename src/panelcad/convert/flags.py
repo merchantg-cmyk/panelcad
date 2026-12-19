@@ -38,6 +38,7 @@ def sheet_flags(session: Any, sheet_id: str) -> list[dict[str, Any]]:
     found.extend(_overflow(session, sheet))
     found.extend(_component_and_rail_collisions(session, sheet))
     found.extend(_wire_overlaps(session, sheet))
+    found.extend(_wire_through_symbol(session, sheet))
     found.extend(_crossings(session, sheet))
     found.extend(_text_and_mirrors(session, sheet))
     return found
@@ -103,6 +104,33 @@ def _overflow(session: Any, sheet: Any) -> list[dict[str, Any]]:
     return rows
 
 
+def _wire_net_ids(sheet: Any) -> dict[str, str]:
+    """Map each wire id on ``sheet`` to its connected electrical net id."""
+    parent: dict[str, str] = {}
+
+    def find(x: str) -> str:
+        parent.setdefault(x, x)
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    def union(a: str, b: str) -> None:
+        ra, rb = find(a), find(b)
+        if ra != rb:
+            parent[ra] = rb
+
+    for w in sheet.wires:
+        a, b = str(w.frm or ""), str(w.to or "")
+        if a and b:
+            union(a, b)
+        key = str(w.net or w.number or "").strip()
+        if key and a:
+            union(f"net:{key}", a)
+
+    return {w.id: find(str(w.frm or w.to or w.id)) for w in sheet.wires}
+
+
 def _crossings(session: Any, sheet: Any) -> list[dict[str, Any]]:
     from math import hypot
 
@@ -112,20 +140,24 @@ def _crossings(session: Any, sheet: Any) -> list[dict[str, Any]]:
         routes = route_sheet_wires(sheet, session.catalog, project=session.project)
     except Exception:
         return []
-    segs: list[tuple[Any, Any, Any]] = []
+    net_ids = _wire_net_ids(sheet)
+    segs: list[tuple[Any, str, Any, Any]] = []
     for wire in sheet.wires:
         pts = routes.get(wire.id) or []
+        net_id = net_ids.get(wire.id, wire.id)
         for a, b in zip(pts, pts[1:]):
             if hypot(b.x - a.x, b.y - a.y) < 0.4:
                 continue
-            segs.append((wire, a, b))
-    count = 0
-    for index, (wa, a1, a2) in enumerate(segs):
-        for wb, b1, b2 in segs[index + 1 :]:
-            if wa.id == wb.id:
+            segs.append((wire, net_id, a, b))
+    seen_points: set[tuple[float, float, frozenset[str]]] = set()
+    for index, (wa, na, a1, a2) in enumerate(segs):
+        for wb, nb, b1, b2 in segs[index + 1 :]:
+            if wa.id == wb.id or na == nb:
                 continue
-            if _cross(a1, a2, b1, b2):
-                count += 1
+            pt = _cross_point(a1, a2, b1, b2)
+            if pt is not None:
+                seen_points.add((round(pt[0], 1), round(pt[1], 1), frozenset((na, nb))))
+    count = len(seen_points)
     limit = _crossing_limit(sheet)
     if count > limit:
         return [
@@ -147,13 +179,19 @@ def _crossing_limit(sheet: Any) -> int:
     return 8
 
 
-def _cross(a1: Any, a2: Any, b1: Any, b2: Any) -> bool:
+def _cross_point(a1: Any, a2: Any, b1: Any, b2: Any) -> tuple[float, float] | None:
     denom = (a2.x - a1.x) * (b2.y - b1.y) - (a2.y - a1.y) * (b2.x - b1.x)
     if abs(denom) < 1e-6:
-        return False
+        return None
     t = ((b1.x - a1.x) * (b2.y - b1.y) - (b1.y - a1.y) * (b2.x - b1.x)) / denom
     u = ((b1.x - a1.x) * (a2.y - a1.y) - (b1.y - a1.y) * (a2.x - a1.x)) / denom
-    return 0.04 < t < 0.96 and 0.04 < u < 0.96
+    if 0.04 < t < 0.96 and 0.04 < u < 0.96:
+        return (a1.x + t * (a2.x - a1.x), a1.y + t * (a2.y - a1.y))
+    return None
+
+
+def _cross(a1: Any, a2: Any, b1: Any, b2: Any) -> bool:
+    return _cross_point(a1, a2, b1, b2) is not None
 
 
 def _text_and_mirrors(session: Any, sheet: Any) -> list[dict[str, Any]]:
@@ -363,33 +401,11 @@ def _wire_overlaps(session: Any, sheet: Any) -> list[dict[str, Any]]:
     except Exception:
         return rows
 
-    parent: dict[str, str] = {}
-
-    def find(x: str) -> str:
-        parent.setdefault(x, x)
-        while parent[x] != x:
-            parent[x] = parent[parent[x]]
-            x = parent[x]
-        return x
-
-    def union(a: str, b: str) -> None:
-        ra, rb = find(a), find(b)
-        if ra != rb:
-            parent[ra] = rb
-
-    for w in sheet.wires:
-        a, b = str(w.frm or ""), str(w.to or "")
-        if a and b:
-            union(a, b)
-        key = str(w.net or w.number or "").strip()
-        if key and a:
-            union(f"net:{key}", a)
-
+    net_ids = _wire_net_ids(sheet)
     segs: list[tuple[Any, str, Any, Any]] = []
     for w in sheet.wires:
         pts = routes.get(w.id) or []
-        a_end = str(w.frm or w.to or w.id)
-        net_id = find(a_end)
+        net_id = net_ids.get(w.id, w.id)
         for p1, p2 in zip(pts, pts[1:]):
             segs.append((w, net_id, p1, p2))
 
@@ -424,6 +440,76 @@ def _wire_overlaps(session: Any, sheet: Any) -> list[dict[str, Any]]:
                             f"{wa.id} and {wb.id} share a collinear vertical segment ({ov:.1f} mm)",
                             ref=wa.id,
                             target=wb.id,
+                            sheet=sheet.id,
+                        )
+                    )
+    return rows
+
+
+def _wire_through_symbol(session: Any, sheet: Any) -> list[dict[str, Any]]:
+    """Flag routed wires whose segments cut through a symbol body (including backward own-pin exits)."""
+    from panelcad.core.route import _clean_ortho_points
+    from panelcad.render.wiring import component_obstacle, route_sheet_wires
+
+    rows: list[dict[str, Any]] = []
+    if str(getattr(sheet, "kind", "") or "") not in {"schematic", "io"}:
+        return rows
+    try:
+        routes = route_sheet_wires(sheet, session.catalog, project=session.project)
+    except Exception:
+        return rows
+
+    boxes: dict[str, tuple[float, float, float, float]] = {}
+    for comp in sheet.components:
+        if "offpage" in str(comp.library_id or "").lower():
+            continue
+        try:
+            boxes[comp.id] = component_obstacle(sheet, session.catalog, comp, pad=0.0)
+        except Exception:
+            continue
+
+    seen: set[tuple[str, str]] = set()
+    for wire in sheet.wires:
+        pts = routes.get(wire.id) or []
+        if len(pts) < 2:
+            continue
+        clean = _clean_ortho_points(pts)
+        n_segs = len(clean) - 1
+        ends = {str(wire.frm).split(".", 1)[0], str(wire.to).split(".", 1)[0]}
+        for seg_idx, (a, b) in enumerate(zip(clean, clean[1:])):
+            sx0, sx1 = sorted((float(a.x), float(b.x)))
+            sy0, sy1 = sorted((float(a.y), float(b.y)))
+            for cid, (x0, y0, x1, y1) in boxes.items():
+                if (wire.id, cid) in seen:
+                    continue
+                if cid in ends:
+                    ix0, iy0, ix1, iy1 = x0 + 1.5, y0 + 1.5, x1 - 1.5, y1 - 1.5
+                    if ix0 >= ix1 or iy0 >= iy1:
+                        continue
+                    if sx0 < ix1 and sx1 > ix0 and sy0 < iy1 and sy1 > iy0:
+                        inside = max(
+                            min(sx1, ix1) - max(sx0, ix0),
+                            min(sy1, iy1) - max(sy0, iy0),
+                        )
+                        if (0 < seg_idx < n_segs - 1) or inside > 2.0:
+                            seen.add((wire.id, cid))
+                            rows.append(
+                                _issue(
+                                    "wire_through_symbol",
+                                    f"{wire.id} cuts through {cid}",
+                                    ref=wire.id,
+                                    target=cid,
+                                    sheet=sheet.id,
+                                )
+                            )
+                elif sx0 < x1 - 1.0 and sx1 > x0 + 1.0 and sy0 < y1 - 1.0 and sy1 > y0 + 1.0:
+                    seen.add((wire.id, cid))
+                    rows.append(
+                        _issue(
+                            "wire_through_symbol",
+                            f"{wire.id} cuts through {cid}",
+                            ref=wire.id,
+                            target=cid,
                             sheet=sheet.id,
                         )
                     )
