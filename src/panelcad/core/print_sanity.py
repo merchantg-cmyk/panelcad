@@ -29,7 +29,7 @@ from panelcad.core.ladder import (
     rail_names,
 )
 from panelcad.core.models import Component, Device, Project, Sheet, Wire
-from panelcad.core.pin_geometry import parse_pin_ref, pin_world
+from panelcad.core.pin_geometry import parse_pin_ref
 from panelcad.library.catalog import Catalog
 
 if TYPE_CHECKING:
