@@ -1,6 +1,6 @@
 from panelcad import Session
 from panelcad.core.route import coincident_run_length, path_hits_obstacles, set_run_channel
-from panelcad.core.geometry import Point
+from panelcad.core.geometry import Point, point_to_segment_dist
 from panelcad.render.sheet import iter_wire_points
 from panelcad.render.wiring import component_obstacle, sheet_obstacles
 
@@ -694,19 +694,6 @@ def _sheet_pin_coords(sheet, catalog) -> list[tuple[str, str, float, float]]:
     return pins
 
 
-def _point_to_seg_dist(
-    px: float, py: float, x1: float, y1: float, x2: float, y2: float
-) -> float:
-    from math import hypot
-
-    dx, dy = x2 - x1, y2 - y1
-    len2 = dx * dx + dy * dy
-    if len2 < 1e-9:
-        return hypot(px - x1, py - y1)
-    t = max(0.0, min(1.0, ((px - x1) * dx + (py - y1) * dy) / len2))
-    return hypot(px - (x1 + t * dx), py - (y1 + t * dy))
-
-
 def test_shipped_examples_have_no_false_junctions_or_foreign_pin_touches():
     """Different-net wires never share a drawn junction dot or touch a foreign pin/endpoint."""
 
@@ -765,7 +752,7 @@ def test_shipped_examples_have_no_false_junctions_or_foreign_pin_touches():
                             is_end = vidx == 0 or vidx == len(src_pts) - 1
                             limit = 1.0 if is_end else 0.45
                             for a, b in zip(dst_pts, dst_pts[1:]):
-                                if _point_to_seg_dist(pt.x, pt.y, a.x, a.y, b.x, b.y) <= limit:
+                                if point_to_segment_dist(pt.x, pt.y, a.x, a.y, b.x, b.y) <= limit:
                                     kind = "endpoint" if is_end else "vertex"
                                     tag = f"{path.name}:{sheet.id}"
                                     violations.append(
@@ -786,7 +773,7 @@ def test_shipped_examples_have_no_false_junctions_or_foreign_pin_touches():
                     if ref in own:
                         continue
                     for a, b in zip(pts, pts[1:]):
-                        if _point_to_seg_dist(px, py, a.x, a.y, b.x, b.y) <= 1.0:
+                        if point_to_segment_dist(px, py, a.x, a.y, b.x, b.y) <= 1.0:
                             tag = f"{path.name}:{sheet.id}"
                             violations.append(
                                 f"{tag}: {wid} passes through foreign pin {ref} ({px:.2f}, {py:.2f})"

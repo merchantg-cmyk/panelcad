@@ -784,12 +784,14 @@ def test_box_route_distance_uses_a_spatial_index(monkeypatch):
         return best
 
     def brute_point(x, y, exclude):
+        from panelcad.core.geometry import point_to_segment_dist
+
         best = 1.0e9
         for wid, (segs, _ends) in parts.items():
             if wid in exclude:
                 continue
             for a, b in segs:
-                best = min(best, wire_labels._point_segment_distance(x, y, a, b))
+                best = min(best, point_to_segment_dist(x, y, a.x, a.y, b.x, b.y))
         return best
 
     queries = (
@@ -932,14 +934,14 @@ def test_wire_overlap_index_matches_a_full_scan():
         cy = (box[1] + box[3]) * 0.5
 
         def _point_best(px: float = cx, py: float = cy) -> float:
-            from panelcad.render.wire_labels import _point_segment_distance
+            from panelcad.core.geometry import point_to_segment_dist
 
             best = 1.0e9
             for wid, (segs, _ends) in parts.items():
                 if wid in exclude:
                     continue
                 for a, b in segs:
-                    best = min(best, _point_segment_distance(px, py, a, b))
+                    best = min(best, point_to_segment_dist(px, py, a.x, a.y, b.x, b.y))
             return best
 
         assert index.nearest_point(cx, cy, exclude) == _point_best()

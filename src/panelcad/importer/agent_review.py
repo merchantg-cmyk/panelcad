@@ -10,6 +10,8 @@ from __future__ import annotations
 import math
 from typing import Any
 
+from panelcad.core.geometry import point_to_segment_dist
+
 # A wire number is "on" a conductor when its text centre is this close to a stroke.
 NEAR_MM = 8.0
 # A device touches that conductor when the stroke meets its bbox, plus this pad.
@@ -113,7 +115,7 @@ def review_wire(
         except (KeyError, TypeError, ValueError):
             continue
         for index, line in enumerate(lines):
-            if _point_seg_dist(px, py, line) <= NEAR_MM:
+            if _line_dist(px, py, line) <= NEAR_MM:
                 seeds.append(index)
     if not seeds:
         return "wire number is not near a traced conductor"
@@ -245,22 +247,17 @@ def _trace(lines: list[dict[str, Any]], seeds: list[int]) -> set[int]:
 
 def _seg_gap(left: dict[str, Any], right: dict[str, Any]) -> float:
     return min(
-        _point_seg_dist(float(left["x0"]), float(left["y0"]), right),
-        _point_seg_dist(float(left["x1"]), float(left["y1"]), right),
-        _point_seg_dist(float(right["x0"]), float(right["y0"]), left),
-        _point_seg_dist(float(right["x1"]), float(right["y1"]), left),
+        _line_dist(float(left["x0"]), float(left["y0"]), right),
+        _line_dist(float(left["x1"]), float(left["y1"]), right),
+        _line_dist(float(right["x0"]), float(right["y0"]), left),
+        _line_dist(float(right["x1"]), float(right["y1"]), left),
     )
 
 
-def _point_seg_dist(px: float, py: float, line: dict[str, Any]) -> float:
-    x0, y0 = float(line["x0"]), float(line["y0"])
-    x1, y1 = float(line["x1"]), float(line["y1"])
-    dx, dy = x1 - x0, y1 - y0
-    length = dx * dx + dy * dy
-    if length <= 1e-9:
-        return math.hypot(px - x0, py - y0)
-    tee = max(0.0, min(1.0, ((px - x0) * dx + (py - y0) * dy) / length))
-    return math.hypot(px - (x0 + tee * dx), py - (y0 + tee * dy))
+def _line_dist(px: float, py: float, line: dict[str, Any]) -> float:
+    return point_to_segment_dist(
+        px, py, float(line["x0"]), float(line["y0"]), float(line["x1"]), float(line["y1"])
+    )
 
 
 def _segment_hits_box(line: dict[str, Any], box: tuple[float, float, float, float], pad: float) -> bool:

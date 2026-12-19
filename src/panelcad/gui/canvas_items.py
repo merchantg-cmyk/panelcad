@@ -32,6 +32,7 @@ from PySide6.QtWidgets import (
 )
 
 from panelcad.api.session import Session
+from panelcad.core.geometry import point_to_segment_dist
 from panelcad.core.layout import clip_offset, rail_height
 from panelcad.library.ports import effective_ports, network_node_caption
 from panelcad.render.io_ladder import io_card_size, io_pin_layout
@@ -234,16 +235,6 @@ def handle_hit_radius_scene(view) -> float:
     return min(WIRE_HANDLE_HIT_MAX_MM, max(WIRE_HANDLE_HIT_MM, WIRE_HANDLE_HIT_PX / scale))
 
 
-def _segment_distance(px: float, py: float, ax: float, ay: float, bx: float, by: float) -> float:
-    dx = bx - ax
-    dy = by - ay
-    length_sq = dx * dx + dy * dy
-    if length_sq <= 1e-12:
-        return math.hypot(px - ax, py - ay)
-    t = max(0.0, min(1.0, ((px - ax) * dx + (py - ay) * dy) / length_sq))
-    return math.hypot(px - (ax + t * dx), py - (ay + t * dy))
-
-
 def _path_distance(path: QPainterPath, x: float, y: float) -> float:
     """Distance from a point to a wire polyline, including hop curves."""
 
@@ -259,7 +250,7 @@ def _path_distance(path: QPainterPath, x: float, y: float) -> float:
             index += 1
             continue
         if kind == QPainterPath.ElementType.LineToElement and cx is not None:
-            best = min(best, _segment_distance(x, y, cx, cy, element.x, element.y))
+            best = min(best, point_to_segment_dist(x, y, cx, cy, element.x, element.y))
             cx, cy = element.x, element.y
             index += 1
             continue

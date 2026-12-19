@@ -18,7 +18,7 @@ import numpy as np
 from PIL import Image
 
 from panelcad.core.cache import FingerprintCache
-from panelcad.core.geometry import rotate_point
+from panelcad.core.geometry import point_to_segment_dist, rotate_point
 from panelcad.importer.models import CONVENTIONAL_WIRES
 from panelcad.importer.read import (
     HYPHEN_WIRE_RE,
@@ -4900,22 +4900,6 @@ def _pixel_segments(
     return segments
 
 
-def _segment_distance(
-    px: float,
-    py: float,
-    start: tuple[float, float],
-    end: tuple[float, float],
-) -> float:
-    ax, ay = start
-    bx, by = end
-    dx, dy = bx - ax, by - ay
-    length2 = dx * dx + dy * dy
-    if length2 <= 1e-9:
-        return math.hypot(px - ax, py - ay)
-    tee = max(0.0, min(1.0, ((px - ax) * dx + (py - ay) * dy) / length2))
-    return math.hypot(px - (ax + tee * dx), py - (ay + tee * dy))
-
-
 def _best_segment(
     point: tuple[float, float],
     segments: list[tuple[tuple[float, float], tuple[float, float]]],
@@ -5216,7 +5200,7 @@ def _copy_pixel_pins(
             continue
         near = min(
             math.hypot(qx - px, qy - py),
-            _segment_distance(qx, qy, segment[0], segment[1]),
+            point_to_segment_dist(qx, qy, segment[0][0], segment[0][1], segment[1][0], segment[1][1]),
         )
         if near <= best_d:
             best_d = near
