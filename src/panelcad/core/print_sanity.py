@@ -1078,10 +1078,10 @@ def _check_different_net_touches(
 
     from panelcad.core.checks import Finding
     from panelcad.core.layout import is_generated_io_sheet, is_io_sheet
+    from panelcad.core.pin_geometry import pin_world
     from panelcad.core.route import _clean_ortho_points
     from panelcad.render.io_ladder import io_pin_layout, is_io_module
     from panelcad.render.junctions import _point_on, junction_points, sheet_wire_nets
-    from panelcad.render.sheet import pin_world
     from panelcad.render.wiring import _ROUTE_CACHE, _route_key, route_sheet_wires
 
     if not ctx.sheet.wires:
