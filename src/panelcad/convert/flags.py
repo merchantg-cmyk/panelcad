@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import logging
 from typing import Any
+
+log = logging.getLogger(__name__)
 
 
 def suggest_cleanup(issues: list[dict[str, Any]]) -> str:
@@ -457,6 +460,7 @@ def _wire_through_symbol(session: Any, sheet: Any) -> list[dict[str, Any]]:
     try:
         routes = route_sheet_wires(sheet, session.catalog, project=session.project)
     except Exception:
+        log.debug("wire_through_symbol routing failed for sheet %s", sheet.id, exc_info=True)
         return rows
 
     boxes: dict[str, tuple[float, float, float, float]] = {}
@@ -466,6 +470,12 @@ def _wire_through_symbol(session: Any, sheet: Any) -> list[dict[str, Any]]:
         try:
             boxes[comp.id] = component_obstacle(sheet, session.catalog, comp, pad=0.0)
         except Exception:
+            log.debug(
+                "wire_through_symbol obstacle lookup failed for %s on sheet %s",
+                comp.id,
+                sheet.id,
+                exc_info=True,
+            )
             continue
 
     seen: set[tuple[str, str]] = set()
