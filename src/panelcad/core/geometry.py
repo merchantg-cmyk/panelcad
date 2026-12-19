@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+from math import hypot
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict
@@ -138,3 +140,48 @@ def manhattan_route(
             continue
         cleaned.append(p)
     return cleaned
+
+
+def collapse_collinear(
+    pts: Sequence[tuple[float, float]],
+    *,
+    tol: float = 0.05,
+) -> list[tuple[float, float]]:
+    """Drop near-duplicate vertices and axis-aligned collinear interior points."""
+
+    dedup: list[tuple[float, float]] = []
+    for point in pts:
+        if dedup and hypot(point[0] - dedup[-1][0], point[1] - dedup[-1][1]) < tol:
+            continue
+        dedup.append(point)
+    if len(dedup) < 3:
+        return dedup
+    out: list[tuple[float, float]] = [dedup[0]]
+    for idx in range(1, len(dedup) - 1):
+        a, b, c = out[-1], dedup[idx], dedup[idx + 1]
+        col_h = abs(a[1] - b[1]) <= tol and abs(b[1] - c[1]) <= tol
+        col_v = abs(a[0] - b[0]) <= tol and abs(b[0] - c[0]) <= tol
+        if col_h or col_v:
+            continue
+        out.append(b)
+    out.append(dedup[-1])
+    return out
+
+
+def point_to_segment_dist(
+    px: float,
+    py: float,
+    x1: float,
+    y1: float,
+    x2: float,
+    y2: float,
+) -> float:
+    """Euclidean distance from ``(px, py)`` to the closed segment ``(x1, y1)-(x2, y2)``."""
+
+    dx = x2 - x1
+    dy = y2 - y1
+    len_sq = dx * dx + dy * dy
+    if len_sq <= 1e-12:
+        return hypot(px - x1, py - y1)
+    t = max(0.0, min(1.0, ((px - x1) * dx + (py - y1) * dy) / len_sq))
+    return hypot(px - (x1 + t * dx), py - (y1 + t * dy))

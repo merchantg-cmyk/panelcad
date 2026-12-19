@@ -7,7 +7,7 @@ from math import hypot
 import pytest
 
 from panelcad import Session
-from panelcad.core.geometry import rotate_point
+from panelcad.core.geometry import point_to_segment_dist, rotate_point
 from panelcad.core.ink import device_ref_layout, pin_label_anchor, stacked_power_tuck, text_box
 from panelcad.core.ladder import sheet_drawing_style
 from panelcad.core.pins import pin_caption
@@ -242,21 +242,12 @@ def _boxes_hit(a: tuple[float, float, float, float], b: tuple[float, float, floa
     return a[0] < b[2] - 0.05 and b[0] < a[2] - 0.05 and a[1] < b[3] - 0.05 and b[1] < a[3] - 0.05
 
 
-def _seg_dist(x: float, y: float, a, b) -> float:
-    ax, ay = _xy(a)
-    bx, by = _xy(b)
-    dx, dy = bx - ax, by - ay
-    span = dx * dx + dy * dy
-    if span < 1e-9:
-        return hypot(x - ax, y - ay)
-    t = max(0.0, min(1.0, ((x - ax) * dx + (y - ay) * dy) / span))
-    return hypot(x - (ax + t * dx), y - (ay + t * dy))
-
-
 def _route_dist(x: float, y: float, pts) -> float:
     best = 1e9
     for a, b in zip(pts, pts[1:]):
-        best = min(best, _seg_dist(x, y, a, b))
+        ax, ay = _xy(a)
+        bx, by = _xy(b)
+        best = min(best, point_to_segment_dist(x, y, ax, ay, bx, by))
     return best
 
 

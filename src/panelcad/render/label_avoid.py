@@ -14,7 +14,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from math import hypot
 
-from panelcad.core.geometry import Point
+from panelcad.core.geometry import Point, point_to_segment_dist
 from panelcad.core.ink import text_box
 from panelcad.core.models import Project, Sheet
 from panelcad.library.catalog import Catalog
@@ -1120,13 +1120,7 @@ def _clamped_route_distance(x: float, y: float, pts: list[Point]) -> float:
 
     best = 10**9
     for a, b in zip(pts, pts[1:]):
-        dx, dy = b.x - a.x, b.y - a.y
-        length2 = dx * dx + dy * dy
-        if length2 <= 1e-6:
-            best = min(best, hypot(x - a.x, y - a.y))
-            continue
-        t = max(0.0, min(1.0, ((x - a.x) * dx + (y - a.y) * dy) / length2))
-        best = min(best, hypot(x - (a.x + t * dx), y - (a.y + t * dy)))
+        best = min(best, point_to_segment_dist(x, y, a.x, a.y, b.x, b.y))
     return best
 
 

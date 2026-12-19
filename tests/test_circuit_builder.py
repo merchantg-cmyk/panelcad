@@ -7,6 +7,7 @@ import pytest
 from panelcad import Session
 from panelcad.cli.agent import Agent
 from panelcad.core.electrical import family_key
+from panelcad.core.geometry import point_to_segment_dist
 from panelcad.core.ink import schematic_ink_rect
 from panelcad.core.route import component_aabb
 from panelcad.io.bom import instance_rows
@@ -1783,20 +1784,9 @@ def _pin_world(session: Session, sheet_id: str, ref: str, pin_id: str) -> tuple[
     return pin_world(comp, session.catalog.get(comp.library_id).pin(pin_id))
 
 
-def _pt_seg_dist(px: float, py: float, a, b) -> float:
-    from math import hypot
-
-    dx, dy = b.x - a.x, b.y - a.y
-    length = hypot(dx, dy)
-    if length < 1e-6:
-        return hypot(px - a.x, py - a.y)
-    t = max(0.0, min(1.0, ((px - a.x) * dx + (py - a.y) * dy) / (length * length)))
-    return hypot(px - (a.x + t * dx), py - (a.y + t * dy))
-
-
 def _seg_touch_point(a1, a2, b1, b2, *, tol: float) -> tuple[float, float] | None:
     for p, s, t in ((a1, b1, b2), (a2, b1, b2), (b1, a1, a2), (b2, a1, a2)):
-        if _pt_seg_dist(p.x, p.y, s, t) <= tol:
+        if point_to_segment_dist(p.x, p.y, s.x, s.y, t.x, t.y) <= tol:
             return (p.x, p.y)
     def _side(p, q, r) -> float:
         return (q.x - p.x) * (r.y - p.y) - (q.y - p.y) * (r.x - p.x)
@@ -1907,7 +1897,7 @@ def _assert_drawn_segments_match_pins(
             for wire in attached:
                 pts = routes.get(wire.id) or []
                 for a, b in zip(pts, pts[1:]):
-                    if _pt_seg_dist(wx, wy, a, b) <= 1.2:
+                    if point_to_segment_dist(wx, wy, a.x, a.y, b.x, b.y) <= 1.2:
                         touched = True
                         break
                 if touched:
@@ -1930,7 +1920,7 @@ def _assert_drawn_segments_match_pins(
                     continue
                 wx, wy = pin_world(comp, pin)
                 touched = any(
-                    _pt_seg_dist(wx, wy, a, b) <= 1.2
+                    point_to_segment_dist(wx, wy, a.x, a.y, b.x, b.y) <= 1.2
                     for wire in attached
                     for a, b in zip(routes.get(wire.id) or [], (routes.get(wire.id) or [])[1:])
                 )
@@ -2612,7 +2602,7 @@ def _assert_conductors_land(session: Session) -> None:
                 if other == wid:
                     continue
                 for a, b in zip(pts, pts[1:]):
-                    if _pt_seg_dist(x, y, a, b) <= 0.4:
+                    if point_to_segment_dist(x, y, a.x, a.y, b.x, b.y) <= 0.4:
                         return True
             return False
 

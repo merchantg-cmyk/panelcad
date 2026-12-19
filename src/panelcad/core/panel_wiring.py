@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
 
+from panelcad.core.geometry import point_to_segment_dist
 from panelcad.core.layout import (
     footprint_size,
     is_layout_sheet,
@@ -1058,7 +1059,7 @@ def _route_via_zip_ties(
         for s_idx in range(seg_count):
             ax, ay = skel_pts[s_idx + 1]
             bx, by = skel_pts[s_idx + 2]
-            d = _point_to_segment_dist(float(tie.x), float(tie.y), ax, ay, bx, by)
+            d = point_to_segment_dist(float(tie.x), float(tie.y), ax, ay, bx, by)
             if d < best_dist:
                 best_dist = d
                 best_seg = s_idx
@@ -1444,18 +1445,6 @@ def _segments_intersect(
     return False
 
 
-def _point_to_segment_dist(px: float, py: float, x1: float, y1: float, x2: float, y2: float) -> float:
-    dx = x2 - x1
-    dy = y2 - y1
-    len_sq = dx * dx + dy * dy
-    if len_sq <= 1e-9:
-        return math.hypot(px - x1, py - y1)
-    t = max(0.0, min(1.0, ((px - x1) * dx + (py - y1) * dy) / len_sq))
-    proj_x = x1 + t * dx
-    proj_y = y1 + t * dy
-    return math.hypot(px - proj_x, py - proj_y)
-
-
 def _polyline_intersects_slice(
     pts: list[tuple[float, float]],
     x1: float,
@@ -1474,7 +1463,7 @@ def _polyline_intersects_slice(
     for i in range(len(pts) - 1):
         ax, ay = pts[i]
         bx, by = pts[i + 1]
-        if _point_to_segment_dist(mx, my, ax, ay, bx, by) <= capture_radius:
+        if point_to_segment_dist(mx, my, ax, ay, bx, by) <= capture_radius:
             return True
     return False
 
@@ -1519,7 +1508,7 @@ def add_zip_tie_slice(
         ranked = sorted(
             routes,
             key=lambda r: min(
-                (_point_to_segment_dist(mx, my, r.points[i][0], r.points[i][1], r.points[i + 1][0], r.points[i + 1][1]) for i in range(len(r.points) - 1)),
+                (point_to_segment_dist(mx, my, r.points[i][0], r.points[i][1], r.points[i + 1][0], r.points[i + 1][1]) for i in range(len(r.points) - 1)),
                 default=float("inf"),
             ),
         )

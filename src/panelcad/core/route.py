@@ -6,7 +6,7 @@ import heapq
 import math
 from typing import Iterable
 
-from panelcad.core.geometry import Point, Side, manhattan_route, stub_end
+from panelcad.core.geometry import Point, Side, manhattan_route, point_to_segment_dist, stub_end
 
 GRID = 2.5
 PAD = 2.5
@@ -287,21 +287,11 @@ def nearest_run(points: list[Point], x: float, y: float, max_dist: float = 4.0) 
         kind = _seg_kind(a, b)
         if not kind:
             continue
-        d = _point_seg_dist(x, y, a, b)
+        d = point_to_segment_dist(x, y, a.x, a.y, b.x, b.y)
         if d < best_d:
             best_d = d
             best = (i, kind)
     return best
-
-
-def _point_seg_dist(x: float, y: float, a: Point, b: Point) -> float:
-    dx, dy = b.x - a.x, b.y - a.y
-    len2 = dx * dx + dy * dy
-    if len2 < 1e-9:
-        return ((x - a.x) ** 2 + (y - a.y) ** 2) ** 0.5
-    t = max(0.0, min(1.0, ((x - a.x) * dx + (y - a.y) * dy) / len2))
-    px, py = a.x + t * dx, a.y + t * dy
-    return ((x - px) ** 2 + (y - py) ** 2) ** 0.5
 
 
 _ORTHO_TOL = 1e-3
@@ -1118,7 +1108,7 @@ def touches_foreign(
             for idx, pt in enumerate(src):
                 limit = end_tol if (idx == 0 or idx == last_idx) else tol
                 for a, b in zip(dst, dst[1:]):
-                    if _point_seg_dist(pt.x, pt.y, a, b) <= limit:
+                    if point_to_segment_dist(pt.x, pt.y, a.x, a.y, b.x, b.y) <= limit:
                         return True
     return False
 
@@ -1141,7 +1131,7 @@ def _hits_foreign_pins(
         if math.hypot(px - ax, py - ay) <= 0.25 or math.hypot(px - bx, py - by) <= 0.25:
             continue
         for a, b in zip(clean_p, clean_p[1:]):
-            if _point_seg_dist(px, py, a, b) <= tol:
+            if point_to_segment_dist(px, py, a.x, a.y, b.x, b.y) <= tol:
                 return True
     return False
 

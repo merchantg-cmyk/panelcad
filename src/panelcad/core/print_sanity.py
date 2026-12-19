@@ -20,6 +20,7 @@ from panelcad.core.electrical import (
     is_drawing_only_mark,
     symbol_role,
 )
+from panelcad.core.geometry import point_to_segment_dist
 from panelcad.core.ladder import (
     is_iec_column_sheet,
     is_ladder_sheet,
@@ -1064,17 +1065,6 @@ def _check_seal_in_wiring(ctx: _SheetContext) -> list[Finding]:
     return findings
 
 
-def _pt_seg_dist(px: float, py: float, x1: float, y1: float, x2: float, y2: float) -> float:
-    from math import hypot
-
-    dx, dy = x2 - x1, y2 - y1
-    len2 = dx * dx + dy * dy
-    if len2 < 1e-9:
-        return hypot(px - x1, py - y1)
-    t = max(0.0, min(1.0, ((px - x1) * dx + (py - y1) * dy) / len2))
-    return hypot(px - (x1 + t * dx), py - (y1 + t * dy))
-
-
 def _check_different_net_touches(
     ctx: _SheetContext, *, compute_routes: bool = True
 ) -> list[Finding]:
@@ -1177,7 +1167,7 @@ def _check_different_net_touches(
                 for idx, pt in enumerate(src_pts):
                     limit = 1.0 if (idx == 0 or idx == last_idx) else 0.45
                     for a, b in zip(dst_pts, dst_pts[1:]):
-                        if _pt_seg_dist(pt.x, pt.y, a.x, a.y, b.x, b.y) <= limit:
+                        if point_to_segment_dist(pt.x, pt.y, a.x, a.y, b.x, b.y) <= limit:
                             hit_xy = (pt.x, pt.y)
                             break
                     if hit_xy is not None:
@@ -1212,7 +1202,7 @@ def _check_different_net_touches(
             if ref in own:
                 continue
             for a, b in zip(pts, pts[1:]):
-                if _pt_seg_dist(px, py, a.x, a.y, b.x, b.y) <= 1.0:
+                if point_to_segment_dist(px, py, a.x, a.y, b.x, b.y) <= 1.0:
                     findings.append(
                         Finding(
                             "different_net_touch",

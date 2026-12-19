@@ -12,7 +12,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from math import floor, hypot
 
-from panelcad.core.geometry import Point
+from panelcad.core.geometry import Point, point_to_segment_dist
 from panelcad.core.models import Project, Sheet
 from panelcad.library.catalog import Catalog
 
@@ -1234,7 +1234,7 @@ class _RouteIndex:
 
     def nearest_point(self, x: float, y: float, exclude: set[str]) -> float:
         def measure(seg: _Seg) -> float:
-            return _point_segment_distance(x, y, seg.a, seg.b)
+            return point_to_segment_dist(x, y, seg.a.x, seg.a.y, seg.b.x, seg.b.y)
 
         best = self._walk_axis(
             self._vsegs,
@@ -2813,7 +2813,7 @@ def box_route_distance(
             return 0.0
         best = min(best, _point_box_distance(a.x, a.y, box), _point_box_distance(b.x, b.y, box))
         for x, y in corners:
-            best = min(best, _point_segment_distance(x, y, a, b))
+            best = min(best, point_to_segment_dist(x, y, a.x, a.y, b.x, b.y))
     return best
 
 
@@ -2821,15 +2821,6 @@ def _point_box_distance(x: float, y: float, box: tuple[float, float, float, floa
     dx = 0.0 if box[0] <= x <= box[2] else (box[0] - x if x < box[0] else x - box[2])
     dy = 0.0 if box[1] <= y <= box[3] else (box[1] - y if y < box[1] else y - box[3])
     return hypot(dx, dy)
-
-
-def _point_segment_distance(x: float, y: float, a: Point, b: Point) -> float:
-    dx, dy = b.x - a.x, b.y - a.y
-    span = dx * dx + dy * dy
-    if span < 1e-9:
-        return hypot(x - a.x, y - a.y)
-    t = max(0.0, min(1.0, ((x - a.x) * dx + (y - a.y) * dy) / span))
-    return hypot(x - (a.x + t * dx), y - (a.y + t * dy))
 
 
 def _segment_meets_box(a: Point, b: Point, box: tuple[float, float, float, float]) -> bool:
