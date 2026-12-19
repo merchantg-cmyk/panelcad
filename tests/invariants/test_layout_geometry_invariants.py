@@ -24,7 +24,7 @@ from panelcad.api.session import Session
 from panelcad.core.checks import _label_covered, _on_title_block
 from panelcad.core.circuit_builder import build_motor_circuit
 from panelcad.core.elementary_layout import elementary_layout_issues
-from panelcad.core.geometry import PAGE_SIZES_MM, Page, manhattan_route, match_page_size, rotate_point
+from panelcad.core.geometry import PAGE_SIZES_MM, Page, Point, manhattan_route, match_page_size, rotate_point
 from panelcad.core.ladder import (
     endpoint_is_rail,
     is_ladder_sheet,
@@ -50,9 +50,9 @@ from panelcad.core.route import (
     CROSSING_COST,
     FOREIGN_TOUCH_COST,
     SEPARATION_COST,
+    GRID,
     STUB,
     _astar,
-    _clean_ortho_points,
     component_aabb,
     path_hits_obstacles,
     route_orthogonal,
@@ -713,11 +713,28 @@ ROUTE_CROSSINGS = {
 }
 
 
+def _dedupe_consecutive(points) -> list:
+    """Drop a vertex that repeats the previous one. Keep every real corner."""
+
+    kept: list = []
+    for point in points:
+        if kept and abs(kept[-1].x - point.x) <= 1e-3 and abs(kept[-1].y - point.y) <= 1e-3:
+            continue
+        kept.append(point)
+    return kept
+
+
 def _hairpin_and_stub(points) -> tuple[int, int]:
-    clean = _clean_ortho_points(points)
+    """Count 180° reversals and off-grid parallel double-bar stubs.
+
+    Raw points only. ``_clean_ortho_points`` drops the interior vertex of a
+    collinear reversal, which is the hairpin this check has to see.
+    """
+
+    pts = _dedupe_consecutive(points)
     hairpins = 0
     stubs = 0
-    for a, b, c in zip(clean, clean[1:], clean[2:]):
+    for a, b, c in zip(pts, pts[1:], pts[2:]):
         dx1, dy1 = b.x - a.x, b.y - a.y
         dx2, dy2 = c.x - b.x, c.y - b.y
         leg1 = abs(dx1) + abs(dy1)
@@ -730,7 +747,55 @@ def _hairpin_and_stub(points) -> tuple[int, int]:
             hairpins += 1
             if min(leg1, leg2) <= STUB:
                 stubs += 1
+    # Off-grid stub: a leg, a perpendicular snap of at most one grid step,
+    # then an immediate reversal onto a parallel track.
+    for a, b, c, d in zip(pts, pts[1:], pts[2:], pts[3:]):
+        dx1, dy1 = b.x - a.x, b.y - a.y
+        dx2, dy2 = c.x - b.x, c.y - b.y
+        dx3, dy3 = d.x - c.x, d.y - c.y
+        leg1 = abs(dx1) + abs(dy1)
+        offset = abs(dx2) + abs(dy2)
+        leg3 = abs(dx3) + abs(dy3)
+        if leg1 <= 1e-3 or leg3 <= 1e-3 or offset <= 1e-3 or offset > GRID:
+            continue
+        horizontal = abs(dy1) <= 1e-3 and abs(dx1) > 1e-3 and abs(dx2) <= 1e-3 and abs(dy3) <= 1e-3
+        vertical = abs(dx1) <= 1e-3 and abs(dy1) > 1e-3 and abs(dy2) <= 1e-3 and abs(dx3) <= 1e-3
+        reversed_parallel = (horizontal and dx1 * dx3 < 0) or (vertical and dy1 * dy3 < 0)
+        if reversed_parallel:
+            hairpins += 1
+            if min(leg1, leg3) <= STUB:
+                stubs += 1
     return hairpins, stubs
+
+
+def test_hairpin_detector_sees_the_pre_217587e_zero_gap_path():
+    """The pre-217587e facing-pin path reverses on the stub. Cleaning must not hide it."""
+
+    path = [
+        Point(x=48.0, y=205.0),
+        Point(x=48.0, y=211.0),
+        Point(x=48.0, y=205.0),
+        Point(x=50.5, y=205.0),
+        Point(x=50.5, y=199.0),
+        Point(x=50.5, y=205.0),
+    ]
+    hairpins, stubs = _hairpin_and_stub(path)
+    assert hairpins == 2, (hairpins, stubs, path)
+    assert stubs == 2, (hairpins, stubs, path)
+
+
+def test_hairpin_detector_sees_a_parallel_double_bar_stub():
+    """217587e: an off-grid stub that snaps sideways and reverses is a double-bar hairpin."""
+
+    path = [
+        Point(x=0.0, y=0.0),
+        Point(x=4.0, y=0.0),
+        Point(x=4.0, y=1.0),
+        Point(x=0.0, y=1.0),
+    ]
+    hairpins, stubs = _hairpin_and_stub(path)
+    assert hairpins >= 1, (hairpins, stubs, path)
+    assert stubs >= 1, (hairpins, stubs, path)
 
 
 def test_example_routes_have_no_hairpin_and_crossings_match_baseline():
