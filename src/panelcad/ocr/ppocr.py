@@ -335,6 +335,12 @@ def _reorient_vertical_spans(
                         )
                         re_spans = _spans(re_res)
                     except Exception:
+                        log.debug(
+                            "electrical PP-OCR vertical span reorient failed at (%s, %s)",
+                            span.left,
+                            span.top,
+                            exc_info=True,
+                        )
                         re_spans = []
                     if not re_spans:
                         continue
