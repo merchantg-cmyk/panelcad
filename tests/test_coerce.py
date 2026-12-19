@@ -54,7 +54,7 @@ def _local_coercions(root: Path) -> dict[str, ast.AST]:
     for path in sorted(root.rglob("*.py")):
         if path.name == "coerce.py":
             continue
-        rel = str(path.relative_to(SRC.parent))
+        rel = path.relative_to(SRC.parent).as_posix()
         walk(ast.parse(path.read_text(encoding="utf-8"), filename=str(path)), "", rel)
     return found
 
@@ -208,5 +208,10 @@ def test_iter_parts_reads_a_mapping_that_is_not_a_dict() -> None:
 def test_no_parts_pool_is_checked_as_a_dict() -> None:
     hits: list[str] = []
     for path in sorted(SRC.rglob("*.py")):
-        hits.extend(parts_pool_checked_as_dict(path.read_text(encoding="utf-8"), str(path.relative_to(SRC.parent))))
+        hits.extend(
+            parts_pool_checked_as_dict(
+                path.read_text(encoding="utf-8"),
+                path.relative_to(SRC.parent).as_posix(),
+            )
+        )
     assert hits == []
