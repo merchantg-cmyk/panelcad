@@ -13,6 +13,11 @@ PAD = 2.5
 STUB = 6.0
 TURN = 2.0
 CHANNEL_PAD = 4.0
+CROSSING_COST = 120.0
+SEPARATION_COST = 500.0
+FOREIGN_TOUCH_COST = 800.0
+ASTAR_CROSS_COST = 24.0
+ASTAR_PARALLEL_COST = 10.0
 
 Rect = tuple[float, float, float, float]
 
@@ -1586,13 +1591,13 @@ def _path_cost_bounded(
 ) -> float:
     cost = _path_cost(points)
     if foreign_paths:
-        cost += _count_crossings(points, foreign_paths, same_paths) * 120.0
+        cost += _count_crossings(points, foreign_paths, same_paths) * CROSSING_COST
         if needs_separation(points, foreign_paths):
-            cost += 500.0
+            cost += SEPARATION_COST
         if touches_foreign(points, foreign_paths):
-            cost += 800.0
+            cost += FOREIGN_TOUCH_COST
     if foreign_pins and _hits_foreign_pins(points, foreign_pins):
-        cost += 800.0
+        cost += FOREIGN_TOUCH_COST
     if obstacles:
         cost += _hug_penalty(points, obstacles)
     if bounds is None or len(points) < 2:
@@ -2217,8 +2222,6 @@ def _astar(
     end_off_perp = (
         abs(egy - ey) > 1e-6 if b_side in ("left", "right") else abs(egx - ex) > 1e-6
     )
-    cross_cost = 24.0
-    parallel_cost = 10.0
     has_foreign = bool(foreign_paths)
     heap: list[tuple[float, float, int, int, int | None]] = [
         (float(abs(si - ei) + abs(sj - ej)), 0.0, si, sj, None)
@@ -2260,13 +2263,13 @@ def _astar(
                         if v_list:
                             for lo, hi in v_list:
                                 if lo < ny < hi:
-                                    step_cross += cross_cost
+                                    step_cross += ASTAR_CROSS_COST
                     h_list = foreign_h_near.get(nj)
                     if h_list:
                         nx = ni * GRID
                         for fy, x0, x1 in h_list:
                             if abs(ny - fy) < LANE_GAP - 1e-6 and x0 - 0.5 <= nx <= x1 + 0.5:
-                                step_cross += parallel_cost
+                                step_cross += ASTAR_PARALLEL_COST
                                 break
                 else:
                     nx = ni * GRID
@@ -2275,13 +2278,13 @@ def _astar(
                         if h_list2:
                             for lo, hi in h_list2:
                                 if lo < nx < hi:
-                                    step_cross += cross_cost
+                                    step_cross += ASTAR_CROSS_COST
                     v_list2 = foreign_v_near.get(ni)
                     if v_list2:
                         ny = nj * GRID
                         for fx, y0, y1 in v_list2:
                             if abs(nx - fx) < LANE_GAP - 1e-6 and y0 - 0.5 <= ny <= y1 + 0.5:
-                                step_cross += parallel_cost
+                                step_cross += ASTAR_PARALLEL_COST
                                 break
             step_hug = 1.5 if ncell in near_obs_cells else 0.0
             if foreign_near_end_cells and ncell in foreign_near_end_cells:

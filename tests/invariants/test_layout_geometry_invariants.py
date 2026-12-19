@@ -24,7 +24,7 @@ from panelcad.api.session import Session
 from panelcad.core.checks import _label_covered, _on_title_block
 from panelcad.core.circuit_builder import build_motor_circuit
 from panelcad.core.elementary_layout import elementary_layout_issues
-from panelcad.core.geometry import PAGE_SIZES_MM, Page, manhattan_route, match_page_size, rotate_point
+from panelcad.core.geometry import PAGE_SIZES_MM, Page, Point, manhattan_route, match_page_size, rotate_point
 from panelcad.core.ladder import (
     endpoint_is_rail,
     is_ladder_sheet,
@@ -44,7 +44,19 @@ from panelcad.core.layout import (
 from panelcad.core.models import Component, Device, PanelFootprint, PinDef, Project, Rail, Sheet, Wire
 from panelcad.core.models import WireTray
 from panelcad.core.pin_geometry import pin_side_world, pin_world
-from panelcad.core.route import _astar, component_aabb, path_hits_obstacles, route_orthogonal
+from panelcad.core.route import (
+    ASTAR_CROSS_COST,
+    ASTAR_PARALLEL_COST,
+    CROSSING_COST,
+    FOREIGN_TOUCH_COST,
+    SEPARATION_COST,
+    GRID,
+    STUB,
+    _astar,
+    component_aabb,
+    path_hits_obstacles,
+    route_orthogonal,
+)
 from panelcad.core.sheet_quality import sheet_quality
 from panelcad.core.zones import MAX_RUNG_INDEX, ZoneGrid, nema_line_from_index, rung_y, zone_axes, zone_grid
 from panelcad.importer.electrical_rules import validate_transformer_control_rules
@@ -688,6 +700,144 @@ def test_bounded_panel_layout_and_hypothesis_pack_nudge():
                     assert not rects_overlap(c1.x, c1.y, w1, h1, c2.x, c2.y, w2, h2, tol=0.2)
 
     _hyp_nudge()
+
+
+# Sheets whose routed crossings are not zero. A lower count has to lower this
+# number. Every other schematic or I/O sheet in the examples and builders is 0.
+ROUTE_CROSSINGS = {
+    ("dol_starter.pcad.yaml", "control"): 2,
+    ("sample_catalog.pcad.yaml", "control"): 3,
+    ("scan_ladder_demo.pcad.yaml", "elementary"): 1,
+    ("builder:reversing_nema", "main"): 6,
+    ("builder:star_delta_nema", "main"): 9,
+}
+
+
+def _dedupe_consecutive(points) -> list:
+    """Drop a vertex that repeats the previous one. Keep every real corner."""
+
+    kept: list = []
+    for point in points:
+        if kept and abs(kept[-1].x - point.x) <= 1e-3 and abs(kept[-1].y - point.y) <= 1e-3:
+            continue
+        kept.append(point)
+    return kept
+
+
+def _hairpin_and_stub(points) -> tuple[int, int]:
+    """Count 180° reversals and off-grid parallel double-bar stubs.
+
+    Raw points only. ``_clean_ortho_points`` drops the interior vertex of a
+    collinear reversal, which is the hairpin this check has to see.
+    """
+
+    pts = _dedupe_consecutive(points)
+    hairpins = 0
+    stubs = 0
+    for a, b, c in zip(pts, pts[1:], pts[2:]):
+        dx1, dy1 = b.x - a.x, b.y - a.y
+        dx2, dy2 = c.x - b.x, c.y - b.y
+        leg1 = abs(dx1) + abs(dy1)
+        leg2 = abs(dx2) + abs(dy2)
+        if leg1 <= 1e-3 or leg2 <= 1e-3:
+            continue
+        dot = dx1 * dx2 + dy1 * dy2
+        cross = abs(dx1 * dy2 - dy1 * dx2)
+        if dot < -1e-3 and cross <= 1e-3:
+            hairpins += 1
+            if min(leg1, leg2) <= STUB:
+                stubs += 1
+    # Off-grid stub: a leg, a perpendicular snap of at most one grid step,
+    # then an immediate reversal onto a parallel track.
+    for a, b, c, d in zip(pts, pts[1:], pts[2:], pts[3:]):
+        dx1, dy1 = b.x - a.x, b.y - a.y
+        dx2, dy2 = c.x - b.x, c.y - b.y
+        dx3, dy3 = d.x - c.x, d.y - c.y
+        leg1 = abs(dx1) + abs(dy1)
+        offset = abs(dx2) + abs(dy2)
+        leg3 = abs(dx3) + abs(dy3)
+        if leg1 <= 1e-3 or leg3 <= 1e-3 or offset <= 1e-3 or offset > GRID:
+            continue
+        horizontal = abs(dy1) <= 1e-3 and abs(dx1) > 1e-3 and abs(dx2) <= 1e-3 and abs(dy3) <= 1e-3
+        vertical = abs(dx1) <= 1e-3 and abs(dy1) > 1e-3 and abs(dy2) <= 1e-3 and abs(dx3) <= 1e-3
+        reversed_parallel = (horizontal and dx1 * dx3 < 0) or (vertical and dy1 * dy3 < 0)
+        if reversed_parallel:
+            hairpins += 1
+            if min(leg1, leg3) <= STUB:
+                stubs += 1
+    return hairpins, stubs
+
+
+def test_hairpin_detector_sees_the_pre_217587e_zero_gap_path():
+    """The pre-217587e facing-pin path reverses on the stub. Cleaning must not hide it."""
+
+    path = [
+        Point(x=48.0, y=205.0),
+        Point(x=48.0, y=211.0),
+        Point(x=48.0, y=205.0),
+        Point(x=50.5, y=205.0),
+        Point(x=50.5, y=199.0),
+        Point(x=50.5, y=205.0),
+    ]
+    hairpins, stubs = _hairpin_and_stub(path)
+    assert hairpins == 2, (hairpins, stubs, path)
+    assert stubs == 2, (hairpins, stubs, path)
+
+
+def test_hairpin_detector_sees_a_parallel_double_bar_stub():
+    """217587e: an off-grid stub that snaps sideways and reverses is a double-bar hairpin."""
+
+    path = [
+        Point(x=0.0, y=0.0),
+        Point(x=4.0, y=0.0),
+        Point(x=4.0, y=1.0),
+        Point(x=0.0, y=1.0),
+    ]
+    hairpins, stubs = _hairpin_and_stub(path)
+    assert hairpins >= 1, (hairpins, stubs, path)
+    assert stubs >= 1, (hairpins, stubs, path)
+
+
+def test_example_routes_have_no_hairpin_and_crossings_match_baseline():
+    """217587e clamped a zero-gap facing stub. f53ec38, fc28ad6, be97f81, and 3e0f601
+    kept dol_starter free of hairpins. The same rules hold on every example and builder.
+    """
+
+    straight = manhattan_route(48.0, 205.0, "bottom", 50.5, 205.0, "top", stub=6.0)
+    assert [(p.x, p.y) for p in straight] == [(48.0, 205.0), (50.5, 205.0)]
+    assert _hairpin_and_stub(straight) == (0, 0)
+
+    cat = default_catalog()
+    measured: dict[tuple[str, str], int] = {}
+    for label, proj in _all_examples_and_builders():
+        for sheet in proj.sheets:
+            if sheet.kind not in ("schematic", "io") or not sheet.wires:
+                continue
+            clear_route_cache()
+            routes = route_sheet_wires(sheet, cat, project=proj)
+            for wid, points in routes.items():
+                hairpins, stubs = _hairpin_and_stub(points)
+                assert hairpins == 0, (label, sheet.id, wid, points)
+                assert stubs == 0, (label, sheet.id, wid, points)
+            measured[(label, sheet.id)] = sheet_quality(sheet, cat, proj)["crossings"]
+    nonzero = {key: count for key, count in measured.items() if count}
+    assert nonzero == ROUTE_CROSSINGS
+
+
+def test_routing_penalties_are_the_named_constants():
+    """3e0f601 raised the crossing penalties in place (65 -> 120, 16 -> 24)."""
+
+    text = (REPO_ROOT / "src" / "panelcad" / "core" / "route.py").read_text(encoding="utf-8")
+    assert "* 120.0" not in text
+    assert "cross_cost = " not in text
+    assert "parallel_cost = " not in text
+    assert (CROSSING_COST, SEPARATION_COST, FOREIGN_TOUCH_COST, ASTAR_CROSS_COST, ASTAR_PARALLEL_COST) == (
+        120.0,
+        500.0,
+        800.0,
+        24.0,
+        10.0,
+    )
 
 
 # ---------------------------------------------------------------------------
