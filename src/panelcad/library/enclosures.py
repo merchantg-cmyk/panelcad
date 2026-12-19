@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from panelcad.core.coerce import lenient_float as _num
 from panelcad.library import yaml_load as _lib_yaml
 from panelcad.library.paths import builtin_library_dir, repo_root, user_library_dir
 
@@ -120,15 +121,6 @@ class EnclosureLibrary:
 def _in(value: float) -> str:
     text = f"{value:.2f}".rstrip("0").rstrip(".")
     return text or "0"
-
-
-def _num(value: Any) -> float | None:
-    if value is None or value == "":
-        return None
-    try:
-        return float(value)
-    except (TypeError, ValueError):
-        return None
 
 
 def _inch_or_mm(raw: dict[str, Any], inch_key: str, mm_key: str) -> float:

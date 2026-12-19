@@ -14,6 +14,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
+from panelcad.core.coerce import strict_optional_float as _optional_float
 from panelcad.core.ink import schematic_ink_rect
 from panelcad.core.refs import resolve_drawing_standard, resolve_ref_prefix
 from panelcad.core.route import component_aabb
@@ -1405,12 +1406,6 @@ def _as_bool(value: Any) -> bool:
     if isinstance(value, str):
         return value.strip().lower() in {"1", "true", "yes", "y", "on"}
     return bool(value)
-
-
-def _optional_float(value: Any) -> float | None:
-    if value is None or value == "":
-        return None
-    return float(value)
 
 
 def _rating_kw(kind: str, spec: dict[str, Any] | None, kw: float | None, hp: float | None) -> float:

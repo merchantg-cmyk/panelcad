@@ -22,6 +22,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from panelcad.core.coerce import format_fixed as _num
+from panelcad.core.coerce import strict_optional_float as _optional_float
 from panelcad.core.models import Cable, CableConductor, Project, Wire
 
 # Same conservative chassis ampacity core.checks uses when a gauge is already set.
@@ -1686,12 +1688,6 @@ def _need(project: Project, tag: str) -> Cable:
     raise KeyError(f"no cable '{key}'")
 
 
-def _optional_float(value: Any) -> float | None:
-    if value is None or value == "":
-        return None
-    return float(value)
-
-
 def _as_bool(value: Any) -> bool:
     if isinstance(value, str):
         return value.strip().lower() not in {"", "0", "false", "no"}
@@ -1703,16 +1699,6 @@ def _round_up(count: int, choices: tuple[int, ...]) -> int:
         if size >= count:
             return size
     return count
-
-
-def _num(value: float | None) -> str:
-    if value is None:
-        return ""
-    rounded = round(float(value), 2)
-    if abs(rounded - int(rounded)) < 1e-9:
-        return str(int(round(rounded)))
-    text = f"{rounded:.2f}".rstrip("0").rstrip(".")
-    return text
 
 
 def _norm_desc(text: str) -> str:
