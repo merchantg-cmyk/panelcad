@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any, TextIO
 
 from panelcad.api.session import Session
+from panelcad.core.coerce import first_float
 from panelcad.core.circuit_builder import (
     INSERT_CIRCUIT_SCHEMA,
     _phase_count,
@@ -1439,16 +1440,6 @@ class Agent:
         return out
 
     def op_insert_circuit(self, msg: dict[str, Any]) -> dict[str, Any]:
-        def _num(*keys: str) -> float | None:
-            for key in keys:
-                if key not in msg:
-                    continue
-                val = msg[key]
-                if val is None or val == "":
-                    return None
-                return float(val)
-            return None
-
         sheet = msg.get("sheet", msg.get("sheet_id"))
         if sheet is not None and not str(sheet).strip():
             sheet = None
@@ -1464,20 +1455,20 @@ class Agent:
             branch=str(msg.get("branch") or "breaker"),
             line_contactor=_json_bool(msg.get("line_contactor"), False) if "line_contactor" in msg else False,
             control=str(msg.get("control") or "none"),
-            kw=_num("kw", "kW"),
-            hp=_num("hp"),
+            kw=first_float(msg, "kw", "kW"),
+            hp=first_float(msg, "hp"),
             sheet_id=None if sheet is None else str(sheet),
             new_sheet=_json_bool(msg.get("new_sheet"), False) if "new_sheet" in msg else False,
             x=float(msg.get("x", 40)),
             y=float(msg.get("y", 22)),
-            voltage=_num("voltage"),
-            control_voltage=_num("control_voltage", "controlVoltage"),
-            fla=_num("fla", "FLA"),
+            voltage=first_float(msg, "voltage"),
+            control_voltage=first_float(msg, "control_voltage", "controlVoltage"),
+            fla=first_float(msg, "fla", "FLA"),
             pilot_lights=_json_bool(msg.get("pilot_lights"), False) if "pilot_lights" in msg else False,
             bypass=_json_bool(msg.get("bypass"), False) if "bypass" in msg else False,
             control_wiring=str(msg.get("control_wiring") or "3wire"),
             starter=str(msg.get("starter") or "dol"),
-            timer_seconds=_num("timer_seconds", "timer"),
+            timer_seconds=first_float(msg, "timer_seconds", "timer"),
             overload_placement=str(msg.get("overload_placement") or "windings"),
             hoa=_json_bool(msg.get("hoa"), True) if "hoa" in msg else True,
             plc_model=msg.get("plc_model"),
@@ -2183,29 +2174,22 @@ class Agent:
         from panelcad.core.motor_apply import apply_sizing_to_motor
         from panelcad.core.motor_sizing import size_motor_circuit
 
-        def _num(*keys: str) -> float | None:
-            for key in keys:
-                if key not in msg or msg[key] in (None, ""):
-                    continue
-                return float(msg[key])
-            return None
-
         phases = msg.get("phases", 3)
         temp = msg.get("temp_c", msg.get("temp"))
         marked = msg.get("termination_c", temp)
         result = size_motor_circuit(
-            hp=_num("hp"),
-            kw=_num("kw", "kW"),
-            volts=_num("volts", "voltage"),
+            hp=first_float(msg, "hp"),
+            kw=first_float(msg, "kw", "kW"),
+            volts=first_float(msg, "volts", "voltage"),
             phases=int(phases or 3),
-            fla=_num("fla", "FLA"),
+            fla=first_float(msg, "fla", "FLA"),
             standard=str(msg.get("standard") or "NEMA/ANSI"),
             device=str(msg.get("device") or "inverse_time_breaker"),
             motor_type=msg.get("motor_type"),
             wire_table=str(msg.get("wire_table") or "auto"),
             temp_c=None if marked in (None, "") else int(marked),
-            service_factor=_num("service_factor"),
-            temp_rise_c=_num("temp_rise_c"),
+            service_factor=first_float(msg, "service_factor"),
+            temp_rise_c=first_float(msg, "temp_rise_c"),
             allow_nearest_hp=bool(msg.get("allow_nearest_hp")),
             overload_factor=float(msg.get("overload_factor") or 1.0),
         )
