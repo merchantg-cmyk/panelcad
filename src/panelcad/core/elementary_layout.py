@@ -517,6 +517,7 @@ def elementary_layout_issues(session: Session, sheet: Sheet) -> list[str]:
         issues.extend(_rail_gaps(session, sheet, catalog, by_id=by_id, devices=devices, rails=rails))
         issues.extend(_shorted_numbers(session, sheet, by_id=by_id, rails=rails))
         issues.extend(_return_pin_shorts(session, sheet, rails=rails))
+        issues.extend(_redundant_wire_cycles(sheet, rails=rails))
         issues.extend(_transformer_control_rules(session, sheet, rails=rails))
         return issues
 
@@ -2755,6 +2756,50 @@ def _own_pin_wires(sheet: Sheet, *, rails: tuple[str, str] | None = None) -> lis
         if not a_ref or a_ref != b_ref or a_ref in rail_set:
             continue
         issues.append(f"{sheet.id}: {wire.id} connects {a_ref}'s own pins")
+    return issues
+
+
+def _redundant_wire_cycles(sheet: Sheet, *, rails: tuple[str, str] | None = None) -> list[str]:
+    """A 3-pin closed wire triangle on one ladder node is a redundant looping jumper."""
+
+    from panelcad.core.ladder import rail_names
+    from panelcad.core.pin_geometry import parse_pin_ref
+
+    hot, ret = rails if rails is not None else rail_names(sheet, None)
+    rail_set = {hot, ret, "L1", "L2", "L3", "N", "X1", "X2"}
+    adj: dict[str, set[str]] = {}
+    for wire in sheet.wires:
+        try:
+            a_ref, a_pin = parse_pin_ref(wire.frm)
+            b_ref, b_pin = parse_pin_ref(wire.to)
+        except ValueError:
+            continue
+        if not a_ref or not b_ref or not a_pin or not b_pin:
+            continue
+        if a_ref in rail_set or b_ref in rail_set:
+            continue
+        a = f"{a_ref}.{a_pin}"
+        b = f"{b_ref}.{b_pin}"
+        if a == b:
+            continue
+        adj.setdefault(a, set()).add(b)
+        adj.setdefault(b, set()).add(a)
+    issues: list[str] = []
+    seen: set[tuple[str, str, str]] = set()
+    for a, nbrs_a in sorted(adj.items()):
+        for b in sorted(nbrs_a):
+            if b <= a:
+                continue
+            common = sorted(nbrs_a & adj.get(b, set()))
+            for c in common:
+                if c <= b:
+                    continue
+                tri = (a, b, c)
+                if tri not in seen:
+                    seen.add(tri)
+                    issues.append(
+                        f"{sheet.id}: redundant closed-loop wire cycle between {a}, {b}, {c}"
+                    )
     return issues
 
 

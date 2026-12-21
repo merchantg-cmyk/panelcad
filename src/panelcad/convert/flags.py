@@ -44,6 +44,7 @@ def sheet_flags(session: Any, sheet_id: str) -> list[dict[str, Any]]:
     found.extend(_wire_through_symbol(session, sheet))
     found.extend(_crossings(session, sheet))
     found.extend(_text_and_mirrors(session, sheet))
+    found.extend(_wire_label_order(session, sheet))
     return found
 
 
@@ -523,5 +524,77 @@ def _wire_through_symbol(session: Any, sheet: Any) -> list[dict[str, Any]]:
                             sheet=sheet.id,
                         )
                     )
+    return rows
+
+
+def _wire_label_order(session: Any, sheet: Any) -> list[dict[str, Any]]:
+    """Flag parallel vertical conductors whose resolved wire labels swap left-to-right order.
+
+    When stacked 3-phase symbols leave too narrow a vertical gap, label avoidance can
+    eject a middle-phase mark (L2/T2/V1) past the outer conductor (L3/T3/W1), printing
+    'L1 | L3 | L2' or 'U1 | W1 | V1'.
+    """
+    from panelcad.core.ladder import is_iec_column_sheet, is_ladder_sheet
+    from panelcad.render.label_avoid import resolve_labels
+    from panelcad.render.wire_labels import mark_box
+
+    rows: list[dict[str, Any]] = []
+    if str(getattr(sheet, "kind", "") or "") not in {"schematic", "io"}:
+        return rows
+    ladder = is_ladder_sheet(sheet, session.project) or is_iec_column_sheet(sheet)
+    try:
+        resolved = resolve_labels(session.project, session.catalog, sheet, ladder=ladder)
+    except (KeyError, ValueError, TypeError):
+        return rows
+
+    specs = resolved.specs or {}
+    # Collect pure vertical wires with their resolved label centers.
+    v_items: list[tuple[str, str, float, float, float, float, float]] = []
+    for wire in sheet.wires:
+        pts = resolved.routes.get(wire.id) or []
+        mark = resolved.marks.get(wire.id)
+        if len(pts) < 2 or mark is None:
+            continue
+        xs = [float(p.x) for p in pts]
+        ys = [float(p.y) for p in pts]
+        if max(xs) - min(xs) > 0.25:
+            continue
+        y_lo, y_hi = min(ys), max(ys)
+        if y_hi - y_lo < 0.8:
+            continue
+        text = str(wire.drawn_mark(ladder=ladder) or "").strip()
+        if not text:
+            continue
+        mx, my, align = mark
+        box = mark_box(float(mx), float(my), text, align=str(align), spec=str(specs.get(wire.id) or ""))
+        label_cx = (box[0] + box[2]) * 0.5
+        label_cy = (box[1] + box[3]) * 0.5
+        v_items.append((wire.id, text, (min(xs) + max(xs)) * 0.5, y_lo, y_hi, label_cx, label_cy))
+
+    v_items.sort(key=lambda item: item[2])
+    seen: set[tuple[str, str]] = set()
+    for i, (id_a, txt_a, x_a, lo_a, hi_a, cx_a, cy_a) in enumerate(v_items):
+        for id_b, txt_b, x_b, lo_b, hi_b, cx_b, cy_b in v_items[i + 1 :]:
+            dx = x_b - x_a
+            if dx < 3.0 or dx > 25.0:
+                continue
+            if min(hi_a, hi_b) - max(lo_a, lo_b) < 0.8:
+                continue
+            if abs(cy_a - cy_b) > 4.0:
+                continue
+            if cx_a > cx_b + 0.5:
+                pair = (id_a, id_b)
+                if pair in seen:
+                    continue
+                seen.add(pair)
+                rows.append(
+                    _issue(
+                        "wire_label_order",
+                        f"wire labels '{txt_a}' ({id_a}) and '{txt_b}' ({id_b}) are swapped left-to-right",
+                        ref=id_a,
+                        target=id_b,
+                        sheet=sheet.id,
+                    )
+                )
     return rows
 

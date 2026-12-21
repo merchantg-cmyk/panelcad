@@ -935,3 +935,19 @@ def test_device_tag_within_1mm_or_off_own_symbol_fails_elementary_gate() -> None
     sh_of.component("PL1").properties["ref_dx"] = -25.0
     issues_of = elementary_layout_issues(s_off, sh_of)
     assert any("PL1" in item and "placed off its own symbol" in item for item in issues_of), issues_of
+
+
+def test_redundant_closed_loop_wire_cycle_fails_gate() -> None:
+    """A 3-pin closed wire cycle (looping jumper triangle) on a ladder node must fail the gate."""
+
+    from panelcad.examples.xref_demo import build_nema_seal_in
+
+    s = build_nema_seal_in()
+    sh = s.project.sheet("control")
+    layout_elementary(s, sh)
+    assert elementary_layout_issues(s, sh) == []
+    # Add redundant PB1.2 -> M1-13.3 on top of existing PB1.2 -> PB2.3 and PB2.3 -> M1-13.3.
+    s.wire("PB1.2", "M1-13.3", number="102", sheet_id="control")
+    issues = elementary_layout_issues(s, sh)
+    assert any("redundant closed-loop wire cycle" in item for item in issues), issues
+

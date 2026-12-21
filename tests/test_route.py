@@ -781,3 +781,50 @@ def test_shipped_examples_have_no_false_junctions_or_foreign_pin_touches():
                             break
 
     assert violations == [], "\n".join(violations)
+
+
+def test_route_orthogonal_avoids_false_junction_across_tight_channel() -> None:
+    """Facing pins across a 9 mm channel on different nets must not collide on a shared grid stub."""
+
+    from panelcad.core.geometry import Point
+    from panelcad.core.print_sanity import print_sanity_findings
+    from panelcad.core.route import route_orthogonal, touches_foreign
+    from panelcad.examples.dol import build_dol
+
+    # Existing foreign net enters (165.0, 48.0) from the left via (160.0, 48.0).
+    foreign = [
+        [
+            Point(x=250.0, y=48.0),
+            Point(x=245.0, y=48.0),
+            Point(x=245.0, y=117.5),
+            Point(x=160.0, y=117.5),
+            Point(x=160.0, y=48.0),
+            Point(x=165.0, y=48.0),
+        ]
+    ]
+    obstacles = [
+        (88.0, 32.0, 156.0, 120.0),
+        (165.0, 32.0, 233.0, 120.0),
+    ]
+    routed = route_orthogonal(
+        233.0,
+        48.0,
+        "right",
+        156.0,
+        48.0,
+        "right",
+        obstacles,
+        bounds=(14.0, 14.0, 406.0, 248.0),
+        foreign_paths=foreign,
+    )
+    assert not touches_foreign(routed, foreign), routed
+
+    # End-to-end: build_dol() I/O sheet has zero different_net_touch false junctions.
+    dol = build_dol()
+    touches = [
+        f
+        for f in print_sanity_findings(dol.project, dol.catalog)
+        if f.check == "different_net_touch"
+    ]
+    assert touches == [], touches
+
