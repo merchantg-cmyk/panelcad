@@ -1419,3 +1419,66 @@ def test_flags_crossings_deduplicates_shared_net_bus_without_weakening_distinct_
     assert "9 wire crossings" in grid_flags[0]["detail"]
 
 
+def test_power_sheet_synth_keeps_three_phase_labels_in_order_and_flags_swapped() -> None:
+    """Stacked 3-phase power rebuilds keep L1/L2/L3, T1/T2/T3, U1/V1/W1 left-to-right and flag swaps."""
+
+    from panelcad.render.label_avoid import resolve_labels
+    from panelcad.render.wire_labels import mark_box
+
+    dol = Session.open(Path(__file__).resolve().parents[1] / "examples" / "dol_starter.pcad.yaml")
+    synth = synthesize_imported_ladder(dol)
+    power = synth.project.sheet("power")
+    assert check_converted_sheet_layout(synth, "power") == []
+
+    resolved = resolve_labels(synth.project, synth.catalog, power, ladder=False)
+    specs = resolved.specs or {}
+    label_cx: dict[str, float] = {}
+    for w in power.wires:
+        mark = resolved.marks.get(w.id)
+        txt = str(w.drawn_mark(ladder=False) or "").strip()
+        if mark is not None and txt:
+            box = mark_box(mark[0], mark[1], txt, align=mark[2], spec=str(specs.get(w.id) or ""))
+            label_cx[txt] = (box[0] + box[2]) * 0.5
+    for a, b, c in (("L1", "L2", "L3"), ("T1", "T2", "T3"), ("U1", "V1", "W1")):
+        assert label_cx[a] < label_cx[b] < label_cx[c], (a, b, c, label_cx)
+
+    # Squeezing the stack to 2 mm gaps triggers wire_label_order on the tightened checker.
+    power.component("Q1").y = 22.0
+    power.component("K1").y = 79.0
+    power.component("F1").y = 151.0
+    power.component("M1").y = 203.0
+    flags = check_converted_sheet_layout(synth, "power")
+    assert any(f.get("flag") == "wire_label_order" for f in flags), flags
+
+
+def test_nema_seal_in_synth_preserves_offpage_links_wire_number_and_no_loop() -> None:
+    """NEMA seal-in rebuild preserves off-page link/wire 107 and never duplicates the seal-in branch."""
+
+    from panelcad.core.elementary_layout import elementary_layout_issues
+
+    seal = Session.open(Path(__file__).resolve().parents[1] / "examples" / "xref_nema_seal_in.pcad.yaml")
+    synth = synthesize_imported_ladder(seal)
+    ctrl = synth.project.sheet("control")
+    aux = synth.project.sheet("aux")
+
+    op1 = ctrl.component("OP1")
+    op2 = aux.component("OP2")
+    assert op1.properties.get("dest_sheet") == "aux"
+    assert op1.properties.get("dest_ref") == "CR1-21"
+    assert op2.properties.get("dest_sheet") == "control"
+    assert op2.properties.get("dest_ref") == "CR1-13"
+
+    # Cross-sheet off-page conductor keeps wire number 107 on both sheets (never renumbered to 100).
+    op1_wire = next(w for w in ctrl.wires if "OP1.A" in {w.frm, w.to})
+    op2_wire = next(w for w in aux.wires if "OP2.A" in {w.frm, w.to})
+    assert op1_wire.number == "107"
+    assert op2_wire.number == "107"
+
+    # No duplicate PB1.2 -> M1-13.3 closed-loop seal-in triangle.
+    assert len(ctrl.wires) == 12
+    for sh in (ctrl, aux):
+        assert elementary_layout_issues(synth, sh) == []
+        assert check_converted_sheet_layout(synth, sh.id) == []
+
+
+

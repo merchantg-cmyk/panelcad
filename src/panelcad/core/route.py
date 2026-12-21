@@ -1950,7 +1950,13 @@ def route_orthogonal(
                 foreign_pins=foreign_pins,
             ),
         )
-        return shown(best_alt)
+        if not foreign_paths or not touches_foreign(best_alt, foreign_paths) or stub <= 2.0 + 1e-6:
+            return shown(best_alt)
+        # Facing pins across a tight channel can snap to the exact same grid stub
+        # on two different nets; fall through to evaluate shorter-stub detours.
+        alt_fallback = [best_alt]
+    else:
+        alt_fallback = []
     short_stub = min(2.0, stub)
     if short_stub < stub - 0.2:
         short_raw = manhattan_route(ax, ay, a_side, bx, by, b_side, stub=short_stub)
@@ -2019,21 +2025,60 @@ def route_orthogonal(
             for pts in _channel_routes(ax, ay, a_side, bx, by, b_side, obstacles, stub, bounds=bounds)
             if (clear(pts) or clear(pts, allow_lane=True)) and on_sheet(pts)
         )
+    if alt_fallback:
+        candidates.extend(alt_fallback)
     if not candidates:
         return naive
-    return shown(
-        min(
-            candidates,
-            key=lambda pts: _path_cost_bounded(
-                pts,
-                bounds,
-                foreign_paths=foreign_paths,
-                obstacles=obstacles,
-                same_paths=same_paths,
-                foreign_pins=foreign_pins,
-            ),
+
+    def _route_score(pts: list[Point]) -> float:
+        return _path_cost_bounded(
+            pts,
+            bounds,
+            foreign_paths=foreign_paths,
+            obstacles=obstacles,
+            same_paths=same_paths,
+            foreign_pins=foreign_pins,
         )
-    )
+
+    best = min(candidates, key=_route_score)
+    if (
+        foreign_paths
+        and (touches_foreign(best, foreign_paths) or (foreign_pins and _hits_foreign_pins(best, foreign_pins)))
+        and stub > 2.0 + 1e-6
+    ):
+        # Two facing pins across a tight channel (e.g. 9 mm between I/O cards) can
+        # snap their nominal stubs onto the exact same grid coordinate, creating a
+        # false junction on different nets. Retry with shorter stubs to separate them.
+        retry_stubs = [2.0] if stub <= 2.5 + 1e-6 else [2.0, 2.5]
+        extra: list[list[Point]] = []
+        for rstub in retry_stubs:
+            for pts in _local_detours(ax, ay, a_side, bx, by, b_side, obstacles, rstub):
+                if clear(pts) and on_sheet(pts):
+                    extra.append(polish(pts))
+            for pts in _channel_routes(ax, ay, a_side, bx, by, b_side, obstacles, rstub, bounds=bounds):
+                if clear(pts) and on_sheet(pts):
+                    extra.append(polish(pts))
+            if allow_astar:
+                routed_s = _astar(
+                    ax,
+                    ay,
+                    a_side,
+                    bx,
+                    by,
+                    b_side,
+                    obstacles,
+                    bounds,
+                    rstub,
+                    lanes=lane_boxes,
+                    foreign_paths=foreign_paths,
+                    same_paths=same_paths,
+                    foreign_pins=foreign_pins,
+                )
+                if routed_s and clear(routed_s) and on_sheet(routed_s):
+                    extra.append(polish(routed_s))
+        if extra:
+            best = min([best, *extra], key=_route_score)
+    return shown(best)
 
 
 def _astar(

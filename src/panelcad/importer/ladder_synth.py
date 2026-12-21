@@ -654,6 +654,13 @@ def _project_to_facts_dict(project: Project, catalog: Catalog) -> dict[str, Any]
                     "hide_tag",
                     "callout",
                     "tag",
+                    "dest_sheet",
+                    "dest_ref",
+                    "dest_pin",
+                    "src_sheet",
+                    "src_ref",
+                    "src_pin",
+                    "link",
                 )
                 if props.get(k) not in (None, "")
             }
@@ -2135,9 +2142,11 @@ def _infer_sheet_control_rungs(
                 left_wnum = wire_between.get((prev_dev.tag, under_dev.tag), f"{seq_num}")
 
             left_is_hot = str(left_tag or "").upper() in _RAIL_HOT_TOKENS
-            par_ocr = bool(used_pins_by_tag.get(par_dev.tag))
+            par_used_in = used_pins_by_tag.get(par_dev.tag, set())
+            par_ocr = bool(par_used_in)
             if (
                 frozenset({left_tag, par_dev.tag}) not in connected_endpoints
+                and par_in not in par_used_in
                 and not (par_dev.role == "control_contact" and left_is_hot and par_ocr)
             ):
                 inferred.append(
@@ -2155,6 +2164,7 @@ def _infer_sheet_control_rungs(
                     )
                 )
                 connected_endpoints.add(frozenset({left_tag, par_dev.tag}))
+                used_pins_by_tag.setdefault(par_dev.tag, set()).add(par_in)
 
             if u_idx + 1 < len(ordered_chain):
                 next_dev = ordered_chain[u_idx + 1]
@@ -3106,14 +3116,26 @@ def _build_clean_power_sheet(
     )
     project.sheets.append(sheet)
 
+    from panelcad.render.titleblock import title_block_rect
+
     cols = _group_power_columns(power_devs)
+    _tx, title_y, _tw, _th = title_block_rect(sheet)
+    max_bottom = float(title_y) - 4.0
+    start_y = 21.0
+    label_gap = 4.0
     role_y = {
-        "power_breaker": 22.0,
-        "power_contactor": 79.0,
-        "power_vfd": 79.0,
-        "power_overload": 151.0,
-        "power_motor": 203.0,
+        "power_breaker": start_y,
+        "power_contactor": 80.0,
+        "power_vfd": 80.0,
+        "power_overload": 154.0,
+        "power_motor": 208.0,
     }
+
+    def _dev_height(entry: ImportDeviceEntry) -> float:
+        try:
+            return float(catalog.get(entry.library_id).schematic_height)
+        except KeyError:
+            return 52.0
 
     placed_by_tag: dict[str, Component] = {}
     for col_idx, col_devs in enumerate(cols):
@@ -3121,8 +3143,18 @@ def _build_clean_power_sheet(
         # Keep power columns left of the bottom-right title block (x < 215 if y > 180)
         if base_x >= 210.0:
             base_x = 60.0 + (col_idx % 2) * 85.0
-        next_min_y = 22.0
-        for dev in col_devs:
+        heights = [_dev_height(d) for d in col_devs]
+        # Guarantee enough vertical gap (>= 3.5 mm) between stacked 3-phase symbols so
+        # wire-number labels stay in-order beside each phase instead of getting ejected
+        # across neighboring conductors by label avoidance.
+        total_h = sum(heights)
+        gaps = max(0, len(col_devs) - 1)
+        avail_for_gaps = max_bottom - start_y - total_h
+        eff_gap = label_gap
+        if gaps > 0 and avail_for_gaps < label_gap * gaps:
+            eff_gap = max(3.5, avail_for_gaps / gaps)
+        next_min_y = start_y
+        for dev, dev_h in zip(col_devs, heights):
             # Align 3-pole contactor L1/L2/L3 pins (dx=10,20,30) and IEC motor pins (dx=6,16,26) with breaker/overload pins (dx=8,18,28)
             if "ac3_" in dev.library_id:
                 comp_x = base_x - 2.0
@@ -3130,10 +3162,13 @@ def _build_clean_power_sheet(
                 comp_x = base_x + 2.0
             else:
                 comp_x = base_x
-            comp_y = max(role_y.get(dev.role, next_min_y), next_min_y)
-            if dev.role == "power_motor" and comp_y > 204.0:
-                comp_y = 203.0
-            next_min_y = comp_y + (57.0 if dev.role == "power_contactor" else 52.0)
+            if next_min_y <= start_y + 1e-6:
+                comp_y = max(role_y.get(dev.role, start_y), next_min_y)
+            else:
+                comp_y = max(role_y.get(dev.role, next_min_y), next_min_y)
+            if comp_y + dev_h > max_bottom:
+                comp_y = max(next_min_y, max_bottom - dev_h)
+            next_min_y = comp_y + dev_h + eff_gap
             base_tag = dev.tag.split("-")[0]
             props: dict[str, Any] = {
                 "print_tag": base_tag,
@@ -4560,6 +4595,7 @@ def _layout_and_wire_control_sheet(
                     to=to_ref,
                     number=wnum,
                     label=lbl,
+                    net=str(r.net or "").strip() or None,
                     points=pts,
                 )
             )
