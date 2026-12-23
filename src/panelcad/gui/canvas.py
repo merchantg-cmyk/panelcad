@@ -47,6 +47,7 @@ from panelcad.gui.canvas_items import (
     BOM_MIME as BOM_MIME,
     ComponentItem,
     EnclosureItem,
+    FaultCalloutItem,
     FindingMarker,
     LIBRARY_MIME as LIBRARY_MIME,
     LogoSlotItem,
@@ -66,6 +67,7 @@ from panelcad.gui.canvas_items import (
     SheetZoneOverlayItem,
     TitleBlockItem,
     TraceHalo,
+    TraceTerminalDot,
     TraceWireMark,
     TrayItem,
     WIRE_HIT_MM as WIRE_HIT_MM,
@@ -234,6 +236,7 @@ class SchematicView(QGraphicsView):
         self.hover_badge.show()
         self.obstacles_legend = ReviewObstaclesLegend(self.viewport())
         self.obstacles_legend.hide()
+        self._focus_mode: str = "normal"
         self.setBackgroundBrush(QBrush(_qc("paper")))
         self.setAcceptDrops(True)
         self.viewport().setAcceptDrops(True)
@@ -3498,6 +3501,28 @@ class SchematicView(QGraphicsView):
             if isinstance(item, ComponentItem):
                 item.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsMovable, movable)
 
+    def focus_mode(self) -> str:
+        return self._focus_mode
+
+    def set_focus_mode(self, mode: str) -> None:
+        from panelcad.core.focus_view import normalize_focus_mode
+
+        self._focus_mode = normalize_focus_mode(mode).value
+        if self._trace_highlight is not None:
+            self._trace_highlight["focus_mode"] = self._focus_mode
+        self._draw_trace_highlight()
+
+    def item_opacities(self) -> dict[str, float]:
+        """Return current opacity per component tag and wire id on the active sheet."""
+
+        out: dict[str, float] = {}
+        for item in list(self._items):
+            if isinstance(item, ComponentItem):
+                out[item.component_id] = float(item.opacity())
+            elif isinstance(item, WireItem) and item.wire_id:
+                out[item.wire_id] = float(item.opacity())
+        return out
+
     def highlight_trace(
         self,
         devices: list[str],
@@ -3507,9 +3532,18 @@ class SchematicView(QGraphicsView):
         focus: str = "",
         focus_wire: str = "",
         sheet_id: str = "",
+        focus_mode: str | None = None,
+        suspect_devices: list[str] | None = None,
+        suspect_wires: list[str] | None = None,
+        fault_callout: str = "",
+        endpoints: list[dict] | None = None,
     ) -> None:
         """Mark the troubleshooting path. A reload keeps the same marks."""
 
+        from panelcad.core.focus_view import normalize_focus_mode
+
+        if focus_mode is not None:
+            self._focus_mode = normalize_focus_mode(focus_mode).value
         self._trace_highlight = {
             "devices": [str(item) for item in devices if item],
             "wires": [str(item) for item in wires if item],
@@ -3517,6 +3551,11 @@ class SchematicView(QGraphicsView):
             "focus": str(focus or ""),
             "focus_wire": str(focus_wire or ""),
             "sheet": str(sheet_id or ""),
+            "focus_mode": self._focus_mode,
+            "suspect_devices": [str(item) for item in (suspect_devices or []) if item],
+            "suspect_wires": [str(item) for item in (suspect_wires or []) if item],
+            "fault_callout": str(fault_callout or ""),
+            "endpoints": list(endpoints or []),
         }
         self._draw_trace_highlight()
         if focus:
@@ -3528,12 +3567,25 @@ class SchematicView(QGraphicsView):
 
     def _remove_trace_marks(self) -> None:
         for item in list(self._items):
-            if isinstance(item, (TraceHalo, TraceWireMark)):
+            if isinstance(item, (TraceHalo, TraceWireMark, TraceTerminalDot, FaultCalloutItem)):
                 if item.scene() is not None:
                     self.scene.removeItem(item)
                 self._items.remove(item)
+            elif isinstance(
+                item,
+                (ComponentItem, WireItem, RailItem, TrayItem, EnclosureItem, PanelWiringOverlayItem),
+            ):
+                if item.opacity() != 1.0:
+                    item.setOpacity(1.0)
 
     def _draw_trace_highlight(self) -> None:
+        from panelcad.core.focus_view import (
+            FOCUS_MODE_SPECS,
+            FocusMode,
+            expand_device_tags,
+            normalize_focus_mode,
+        )
+
         self._remove_trace_marks()
         spec = self._trace_highlight
         if not spec:
@@ -3542,25 +3594,152 @@ class SchematicView(QGraphicsView):
         wanted_sheet = str(spec.get("sheet") or "")
         if wanted_sheet and wanted_sheet != sheet.id:
             return
-        devices = {name.casefold() for name in spec.get("devices") or []}
+
+        mode = normalize_focus_mode(spec.get("focus_mode") or self._focus_mode)
+        mode_spec = FOCUS_MODE_SPECS[mode]
+        raw_devices = [str(name) for name in spec.get("devices") or [] if name]
+        raw_suspects = [str(name) for name in spec.get("suspect_devices") or [] if name]
+        devices = {name.casefold() for name in expand_device_tags(raw_devices)}
+        suspect_set = {name.casefold() for name in expand_device_tags(raw_suspects)}
+        focus_expanded = {name.casefold() for name in expand_device_tags([str(spec.get("focus") or "")])}
         focus = str(spec.get("focus") or "").casefold()
         numbers = {str(item) for item in spec.get("wires") or [] if item}
+        suspect_wires = {str(item) for item in spec.get("suspect_wires") or [] if item}
         wire_id_set = {str(item) for item in spec.get("wire_ids") or [] if item}
         focus_wire = str(spec.get("focus_wire") or "")
         by_id = {wire.id: str(wire.number or "").strip() for wire in sheet.wires}
+
+        focused_comp_rects: dict[str, QRectF] = {}
+        all_comp_rects: list[QRectF] = []
+
         for item in list(self._items):
-            if isinstance(item, ComponentItem) and item.component_id.casefold() in devices:
+            if isinstance(item, ComponentItem):
+                cid_cf = item.component_id.casefold()
                 rect = device_drawn_scene_bounds(item)
                 if rect.isValid() and rect.width() > 0 and rect.height() > 0:
-                    self._add(TraceHalo(rect, focus=item.component_id.casefold() == focus))
+                    all_comp_rects.append(rect)
+                is_suspect = mode is FocusMode.FAULT_PATH and cid_cf in suspect_set
+                is_focused = cid_cf in devices or is_suspect
+                if mode is FocusMode.NORMAL:
+                    item.setOpacity(1.0)
+                    if cid_cf in devices and rect.isValid() and rect.width() > 0 and rect.height() > 0:
+                        self._add(TraceHalo(rect, focus=cid_cf == focus))
+                else:
+                    item.setOpacity(1.0 if is_focused else mode_spec.non_focus_opacity)
+                    if is_focused and rect.isValid() and rect.width() > 0 and rect.height() > 0:
+                        focused_comp_rects[cid_cf] = rect
+                        role = "fault" if is_suspect else "focus"
+                        self._add(TraceHalo(rect, focus=(cid_cf in focus_expanded or is_suspect), role=role))
             elif isinstance(item, WireItem) and item.wire_id:
                 number = by_id.get(item.wire_id, "")
-                if (number and number in numbers) or item.wire_id in wire_id_set:
-                    is_focus = bool(
-                        (number and number == focus_wire)
-                        or (not focus_wire and item.wire_id in wire_id_set)
+                is_match = bool((number and number in numbers) or item.wire_id in wire_id_set)
+                is_suspect_w = mode is FocusMode.FAULT_PATH and bool(number and number in suspect_wires)
+                if mode is FocusMode.NORMAL:
+                    item.setOpacity(1.0)
+                    if is_match:
+                        is_focus = bool(
+                            (number and number == focus_wire)
+                            or (not focus_wire and item.wire_id in wire_id_set)
+                        )
+                        self._add(TraceWireMark(item.path(), focus=is_focus))
+                else:
+                    item.setOpacity(1.0 if (is_match or is_suspect_w) else mode_spec.non_focus_opacity)
+                    if is_match or is_suspect_w:
+                        role = "fault" if is_suspect_w else "focus"
+                        is_focus = bool(
+                            is_suspect_w
+                            or (number and number == focus_wire)
+                            or (not focus_wire and item.wire_id in wire_id_set)
+                        )
+                        self._add(TraceWireMark(item.path(), focus=is_focus, role=role))
+            elif isinstance(item, (RailItem, TrayItem, PanelWiringOverlayItem)):
+                item.setOpacity(1.0 if mode is FocusMode.NORMAL else mode_spec.furniture_opacity)
+            elif isinstance(item, EnclosureItem):
+                item.setOpacity(1.0 if mode is FocusMode.NORMAL else mode_spec.enclosure_opacity)
+
+        if mode is FocusMode.NORMAL:
+            return
+
+        # Terminal landing rings on schematic sheets for focused endpoints.
+        if not is_layout_sheet(sheet):
+            from panelcad.render.sheet import pin_world as _pin_world
+
+            seen_dots: set[tuple[str, str]] = set()
+            comp_by_cf = {comp.id.casefold(): comp for comp in sheet.components}
+            for ep in spec.get("endpoints") or []:
+                if not isinstance(ep, dict):
+                    continue
+                if str(ep.get("sheet") or "") != sheet.id:
+                    continue
+                ref = str(ep.get("ref") or "").strip()
+                pin_id = str(ep.get("pin") or "").strip()
+                if not ref or not pin_id:
+                    continue
+                key = (ref.casefold(), pin_id.casefold())
+                if key in seen_dots:
+                    continue
+                comp = comp_by_cf.get(ref.casefold())
+                if comp is None:
+                    continue
+                try:
+                    dev = self.session.catalog.get(comp.library_id)
+                except KeyError:
+                    continue
+                pin_obj = next((p for p in dev.pins if p.id.casefold() == pin_id.casefold()), None)
+                if pin_obj is None:
+                    continue
+                px, py = _pin_world(comp, pin_obj)
+                seen_dots.add(key)
+                self._add(
+                    TraceTerminalDot(
+                        px,
+                        py,
+                        label=str(ep.get("display") or ""),
+                        fault=(mode is FocusMode.FAULT_PATH and ref.casefold() in suspect_set),
                     )
-                    self._add(TraceWireMark(item.path(), focus=is_focus))
+                )
+        else:
+            # Highlight routed panel-layout wires belonging to the traced circuit.
+            try:
+                from panelcad.core.panel_wiring import route_panel_wires
+
+                routes = route_panel_wires(self.session.project, sheet_id=sheet.id, catalog=self.session.catalog)
+            except (KeyError, ValueError):
+                routes = []
+            for rt in routes:
+                wn = str(rt.wire_number or "").strip()
+                wid = str(rt.wire_id or "").strip()
+                match_w = (wn and wn in numbers) or (wid and wid in wire_id_set)
+                match_s = mode is FocusMode.FAULT_PATH and bool(wn and wn in suspect_wires)
+                if not (match_w or match_s) or len(rt.points) < 2:
+                    continue
+                path = QPainterPath()
+                path.moveTo(rt.points[0][0], rt.points[0][1])
+                for px, py in rt.points[1:]:
+                    path.lineTo(px, py)
+                role = "fault" if match_s else "focus"
+                self._add(TraceWireMark(path, focus=True, role=role))
+
+        # Single non-overlapping fault callout in Fault Path mode.
+        callout_text = str(spec.get("fault_callout") or "").strip()
+        if mode is FocusMode.FAULT_PATH and callout_text and focused_comp_rects:
+            anchor_rect = None
+            for cand in [*raw_suspects, str(spec.get("focus") or ""), *raw_devices]:
+                key = cand.casefold()
+                if key in focused_comp_rects:
+                    anchor_rect = focused_comp_rects[key]
+                    break
+            if anchor_rect is None:
+                anchor_rect = next(iter(focused_comp_rects.values()))
+            avoid = [r for r in all_comp_rects if r != anchor_rect]
+            self._add(
+                FaultCalloutItem(
+                    anchor_rect,
+                    callout_text,
+                    scene_rect=self.scene.sceneRect(),
+                    avoid_rects=avoid,
+                )
+            )
 
     def jump_to_finding(self, row: dict[str, str]) -> None:
         ref = str(row.get("ref") or "")

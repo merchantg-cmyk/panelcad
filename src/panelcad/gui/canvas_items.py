@@ -2464,17 +2464,33 @@ class XrefLabelItem(QGraphicsItem):
 
 
 class TraceHalo(QGraphicsRectItem):
-    """Dashed box around a device on the troubleshooting path. Not selectable."""
+    """Box around a device on the troubleshooting path. Not selectable."""
 
-    def __init__(self, rect: QRectF, *, focus: bool) -> None:
-        pad = 2.2 if focus else 1.2
-        super().__init__(rect.adjusted(-pad, -pad, pad, pad))
-        pen = QPen(_qc("highlight"), 0.8 if focus else 0.4)
-        if not focus:
-            pen.setStyle(Qt.PenStyle.DashLine)
-        self.setPen(pen)
-        self.setBrush(Qt.BrushStyle.NoBrush)
-        self.setZValue(35 if focus else 32)
+    def __init__(self, rect: QRectF, *, focus: bool, role: str = "trace") -> None:
+        self.role = str(role or "trace")
+        if self.role == "fault":
+            pad = 2.6
+            super().__init__(rect.adjusted(-pad, -pad, pad, pad))
+            pen = QPen(QColor("#dc2626"), 1.15)
+            self.setPen(pen)
+            self.setBrush(QBrush(QColor(220, 38, 38, 34)))
+            self.setZValue(38)
+        elif self.role == "focus":
+            pad = 2.2
+            super().__init__(rect.adjusted(-pad, -pad, pad, pad))
+            pen = QPen(QColor("#0284c7"), 1.0)
+            self.setPen(pen)
+            self.setBrush(QBrush(QColor(2, 132, 199, 24)))
+            self.setZValue(36)
+        else:
+            pad = 2.2 if focus else 1.2
+            super().__init__(rect.adjusted(-pad, -pad, pad, pad))
+            pen = QPen(_qc("highlight"), 0.8 if focus else 0.4)
+            if not focus:
+                pen.setStyle(Qt.PenStyle.DashLine)
+            self.setPen(pen)
+            self.setBrush(QBrush(Qt.BrushStyle.NoBrush))
+            self.setZValue(35 if focus else 32)
         self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsSelectable, False)
         self.setAcceptedMouseButtons(Qt.MouseButton.NoButton)
 
@@ -2482,16 +2498,28 @@ class TraceHalo(QGraphicsRectItem):
 class TraceWireMark(QGraphicsPathItem):
     """Highlight along a wire number that is on the troubleshooting path."""
 
-    def __init__(self, path: QPainterPath, *, focus: bool) -> None:
+    def __init__(self, path: QPainterPath, *, focus: bool, role: str = "trace") -> None:
         super().__init__(path)
-        pen = QPen(_qc("highlight"), 1.3 if focus else 0.75)
-        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
-        pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
-        if not focus:
-            pen.setStyle(Qt.PenStyle.DashLine)
+        self.role = str(role or "trace")
+        if self.role == "fault":
+            pen = QPen(QColor("#dc2626"), 1.6)
+            pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+            pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+            self.setZValue(23)
+        elif self.role == "focus":
+            pen = QPen(QColor("#0284c7"), 1.45 if focus else 1.15)
+            pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+            pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+            self.setZValue(22)
+        else:
+            pen = QPen(_qc("highlight"), 1.3 if focus else 0.75)
+            pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+            pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+            if not focus:
+                pen.setStyle(Qt.PenStyle.DashLine)
+            self.setZValue(19)
         self.setPen(pen)
-        self.setBrush(Qt.BrushStyle.NoBrush)
-        self.setZValue(19)
+        self.setBrush(QBrush(Qt.BrushStyle.NoBrush))
         self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsSelectable, False)
         self.setAcceptedMouseButtons(Qt.MouseButton.NoButton)
 
@@ -2781,6 +2809,135 @@ class ReviewObstaclesOverlayItem(QGraphicsItem):
         _draw_group(data.wire_mark_obstacles, "obstacle_wire_mark", 28, 1.15, Qt.PenStyle.DashDotLine)
         _draw_group(data.pin_caption_boxes, "obstacle_pin_caption", 38, 1.15, Qt.PenStyle.SolidLine)
         painter.restore()
+
+
+class TraceTerminalDot(QGraphicsItem):
+    """High-contrast ring marking a focused terminal landing."""
+
+    def __init__(self, x: float, y: float, label: str = "", *, fault: bool = False) -> None:
+        super().__init__()
+        self._x = float(x)
+        self._y = float(y)
+        self._label = str(label or "")
+        self._fault = bool(fault)
+        self.setZValue(39)
+        self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsSelectable, False)
+        self.setAcceptedMouseButtons(Qt.MouseButton.NoButton)
+
+    def boundingRect(self) -> QRectF:
+        return QRectF(self._x - 2.2, self._y - 2.2, 4.4, 4.4)
+
+    def paint(self, painter: QPainter, option: QStyleOptionGraphicsItem, widget: QWidget | None = None) -> None:
+        del option, widget
+        color = QColor("#dc2626" if self._fault else "#0284c7")
+        painter.save()
+        painter.setPen(QPen(color, 0.55))
+        painter.setBrush(QBrush(QColor("#ffffff")))
+        painter.drawEllipse(QPointF(self._x, self._y), 1.45, 1.45)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QBrush(color))
+        painter.drawEllipse(QPointF(self._x, self._y), 0.7, 0.7)
+        painter.restore()
+
+
+class FaultCalloutItem(QGraphicsItem):
+    """Non-overlapping dark-slate fault callout banner anchored to a suspect device."""
+
+    def __init__(
+        self,
+        anchor_rect: QRectF,
+        text: str,
+        *,
+        scene_rect: QRectF | None = None,
+        avoid_rects: list[QRectF] | None = None,
+    ) -> None:
+        super().__init__()
+        self._anchor = QRectF(anchor_rect)
+        self._text = str(text or "").strip()
+        self._text_mm = 2.6
+        self._pad_x = 2.8
+        self._pad_y = 1.6
+        est_w = max(24.0, len(self._text) * self._text_mm * 0.58 + self._pad_x * 2.0 + 2.4)
+        est_h = self._text_mm + self._pad_y * 2.0 + 1.0
+        self._box = self._place_box(est_w, est_h, scene_rect, avoid_rects or [])
+        self.setZValue(45)
+        self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsSelectable, False)
+        self.setAcceptedMouseButtons(Qt.MouseButton.NoButton)
+
+    def _place_box(
+        self,
+        box_w: float,
+        box_h: float,
+        scene_rect: QRectF | None,
+        avoid_rects: list[QRectF],
+    ) -> QRectF:
+        gap = 5.0
+        candidates = [
+            QRectF(self._anchor.center().x() - box_w / 2.0, self._anchor.top() - gap - box_h, box_w, box_h),
+            QRectF(self._anchor.center().x() - box_w / 2.0, self._anchor.bottom() + gap, box_w, box_h),
+            QRectF(self._anchor.right() + gap, self._anchor.center().y() - box_h / 2.0, box_w, box_h),
+            QRectF(self._anchor.left() - gap - box_w, self._anchor.center().y() - box_h / 2.0, box_w, box_h),
+        ]
+        bounds = scene_rect if scene_rect is not None and not scene_rect.isEmpty() else None
+        best = candidates[0]
+        best_penalty = 1e9
+        for cand in candidates:
+            rect = QRectF(cand)
+            if bounds is not None:
+                dx = 0.0
+                dy = 0.0
+                if rect.left() < bounds.left() + 8.0:
+                    dx = bounds.left() + 8.0 - rect.left()
+                elif rect.right() > bounds.right() - 8.0:
+                    dx = bounds.right() - 8.0 - rect.right()
+                if rect.top() < bounds.top() + 8.0:
+                    dy = bounds.top() + 8.0 - rect.top()
+                elif rect.bottom() > bounds.bottom() - 40.0:
+                    dy = bounds.bottom() - 40.0 - rect.bottom()
+                rect.translate(dx, dy)
+            penalty = 0.0
+            for other in avoid_rects:
+                if rect.intersects(other):
+                    inter = rect.intersected(other)
+                    penalty += inter.width() * inter.height()
+            if penalty < best_penalty:
+                best_penalty = penalty
+                best = rect
+                if penalty == 0.0:
+                    break
+        return best
+
+    def boundingRect(self) -> QRectF:
+        return self._box.united(self._anchor).adjusted(-2.0, -2.0, 2.0, 2.0)
+
+    def callout_rect(self) -> QRectF:
+        return QRectF(self._box)
+
+    def paint(self, painter: QPainter, option: QStyleOptionGraphicsItem, widget: QWidget | None = None) -> None:
+        del option, widget
+        if not self._text:
+            return
+        painter.save()
+        painter.setPen(QPen(QColor("#dc2626"), 0.65))
+        painter.drawLine(self._anchor.center(), self._box.center())
+        painter.setPen(QPen(QColor("#dc2626"), 0.65))
+        painter.setBrush(QBrush(QColor("#0f172a")))
+        painter.drawRoundedRect(self._box, 1.4, 1.4)
+        accent = QRectF(self._box.left(), self._box.top(), 1.6, self._box.height())
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QBrush(QColor("#dc2626")))
+        painter.drawRect(accent)
+        painter.restore()
+        draw_world_text(
+            painter,
+            self._box.left() + self._pad_x + 1.2,
+            self._box.center().y() + self._text_mm * 0.34,
+            self._text,
+            self._text_mm,
+            align="start",
+            bold=True,
+            color="#f8fafc",
+        )
 
 
 @dataclass
