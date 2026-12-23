@@ -649,23 +649,23 @@ def test_terminal_numbers_are_rotated(tmp_path):
     )
     assert "ES-r-din-1-R" not in plan_terminal_labels(panel, session.catalog)
     rects = []
-    above = below = 0
     for comp in shop:
         label = labels[comp.id]
         device = session.catalog.get(comp.library_id)
-        _w, height = footprint_size(device, comp)
+        width, height = footprint_size(device, comp)
+        body_left = comp.x
+        body_right = comp.x + width
         body_top = comp.y
         body_bot = comp.y + height
         assert label.rotate == -90.0
-        if label.rect[1] + label.rect[3] <= body_top + 0.2:
-            above += 1
-        elif label.rect[1] >= body_bot - 0.2:
-            below += 1
-        else:
-            raise AssertionError(f"{comp.id} label intersects the terminal body")
-        assert label.size >= 1.8
+        assert label.rect[0] >= body_left - 1e-6 and label.rect[0] + label.rect[2] <= body_right + 1e-6, (
+            f"{comp.id} label overflows terminal block X bounds"
+        )
+        assert label.rect[1] >= body_top - 1e-6 and label.rect[1] + label.rect[3] <= body_bot + 1e-6, (
+            f"{comp.id} label overflows terminal block Y bounds"
+        )
+        assert label.size >= 1.0
         rects.append(label.rect)
-    assert above >= 2 and below >= 2
     for index, left in enumerate(rects):
         for right in rects[index + 1 :]:
             assert not rects_overlap(*left, *right)
@@ -692,7 +692,8 @@ def test_terminal_numbers_are_rotated(tmp_path):
     session.export_svg(dest, sheet_id=panel.id)
     svg = dest.read_text(encoding="utf-8")
     assert "rotate(-90" in svg
-    assert shop[0].id in svg
+    term_shop = [comp for comp in shop if "terminals" in comp.library_id]
+    assert term_shop and term_shop[0].id in svg
     assert all(comp.id not in svg for comp in furniture)
 
 

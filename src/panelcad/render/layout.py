@@ -9,7 +9,6 @@ from dataclasses import dataclass
 from panelcad.core.layout import (
     NAME_STRIP_MM,
     RAIL_HEIGHT_MM,
-    clip_offset,
     enclosure_drawn_size,
     footprint_size,
     format_draw_ratio,
@@ -25,28 +24,37 @@ from panelcad.library.panel import display_footprint_size, effective_footprint
 from panelcad.core.models import Component, Device, Enclosure, Rail, Sheet, WireTray
 from panelcad.library.catalog import Catalog
 from panelcad.render.painter import Painter
+from panelcad.render.panel_silhouettes import (
+    FINE_LW,
+    INK_DETAIL,
+    INK_FINE,
+    INK_OUTLINE,
+    body_fill_for,
+    draw_cad_footprint,
+    draw_category_silhouette,
+    draw_operator_silhouette,
+    draw_overall_dimensions,
+    resolve_part_footprint_draw,
+    silhouette_label_band,
+)
 from panelcad.render.titleblock import resolve_logo
 
 _FILL = {
-    "protection": "#f3d6d6",
-    "switching": "#d6e4f4",
-    "control": "#d9ead3",
-    "power": "#fce5cd",
-    "operator": "#fff2cc",
-    "hmi": "#d0e2f3",
-    "plc": "#d9ead3",
-    "drive": "#ead1dc",
-    "terminal": "#e0e0e0",
+    "protection": "#eef0f3",
+    "switching": "#edf1f5",
+    "control": "#e9eef2",
+    "power": "#edf0f3",
+    "operator": "#e9edf1",
+    "hmi": "#dce2e8",
+    "plc": "#e9eef2",
+    "drive": "#e6eaef",
+    "terminal": "#eef1f4",
     "load": "#eeeeee",
 }
 
 
 def _fill_for(device: Device) -> str:
-    cat = (device.category or "").lower()
-    for key, color in _FILL.items():
-        if key in cat:
-            return color
-    return "#e8eef4"
+    return body_fill_for(device)
 
 
 def _on_screen(painter: Painter) -> bool:
@@ -65,28 +73,132 @@ def _screen_scale(painter: Painter) -> float | None:
     return scale or None
 
 
-def draw_enclosure(painter: Painter, enc: Enclosure) -> None:
+_MOUNTING_HOLE_CROSSHAIR_RATIO = 1.45
+
+
+def enclosure_mounting_holes(enc: Enclosure) -> list[tuple[float, float, float, float]]:
+    """Return ``(cx, cy, radius, crosshair_tick)`` for each drawn corner mounting hole."""
     dw, dh, scale = enclosure_drawn_size(enc)
+    panel_w = float(getattr(enc, "panel_width_mm", 0.0) or 0.0) * scale
+    panel_h = float(getattr(enc, "panel_height_mm", 0.0) or 0.0) * scale
+    has_subpanel = (
+        panel_w > 1.0 and panel_h > 1.0 and (panel_w < dw - 0.5 or panel_h < dh - 0.5)
+    )
+    if has_subpanel:
+        sx = enc.x + (dw - panel_w) / 2.0
+        sy = enc.y + (dh - panel_h) / 2.0
+        mh_ins = min(4.0, max(1.8, min(panel_w, panel_h) * 0.025))
+        mh_r = min(1.4, max(0.55, min(panel_w, panel_h) * 0.006))
+        centers = (
+            (sx + mh_ins, sy + mh_ins),
+            (sx + panel_w - mh_ins, sy + mh_ins),
+            (sx + mh_ins, sy + panel_h - mh_ins),
+            (sx + panel_w - mh_ins, sy + panel_h - mh_ins),
+        )
+    elif dw >= 30.0 and dh >= 30.0:
+        mh_ins = min(3.5, max(1.6, min(dw, dh) * 0.02))
+        mh_r = min(1.2, max(0.5, min(dw, dh) * 0.0055))
+        centers = (
+            (enc.x + mh_ins, enc.y + mh_ins),
+            (enc.x + dw - mh_ins, enc.y + mh_ins),
+            (enc.x + mh_ins, enc.y + dh - mh_ins),
+            (enc.x + dw - mh_ins, enc.y + dh - mh_ins),
+        )
+    else:
+        return []
+    if mh_r < 0.35:
+        return []
+    tick = mh_r * _MOUNTING_HOLE_CROSSHAIR_RATIO
+    return [(cx, cy, mh_r, tick) for cx, cy in centers]
+
+
+def _draw_mounting_hole(painter: Painter, cx: float, cy: float, r: float) -> None:
+    """Corner mounting hole with subtle crosshair center marks."""
+    if r < 0.35:
+        return
+    painter.set_fill("#ffffff" if not _on_screen(painter) else None)
+    painter.set_stroke(INK_DETAIL, 0.22)
+    painter.circle(cx, cy, r)
+    painter.set_fill(None)
+    painter.set_stroke(INK_FINE, 0.14)
+    tick = r * _MOUNTING_HOLE_CROSSHAIR_RATIO
+    painter.line(cx - tick, cy, cx + tick, cy)
+    painter.line(cx, cy - tick, cx, cy + tick)
+
+
+def draw_enclosure(
+    painter: Painter,
+    enc: Enclosure,
+    *,
+    page_bounds: tuple[float, float, float, float] | None = None,
+) -> None:
+    dw, dh, scale = enclosure_drawn_size(enc)
+    on_screen = _on_screen(painter)
     painter.set_layer("OUTLINE")
     label_color = None
-    if _on_screen(painter):
+    dim_color = "#38414b"
+    if on_screen:
         from panelcad.theme import canvas_hex, get_canvas
 
         mode = get_canvas()
         painter.set_fill(canvas_hex("enclosure_backplate", mode))
-        painter.set_stroke(canvas_hex("enclosure_wall", mode), 0.7)
+        painter.set_stroke(canvas_hex("enclosure_wall", mode), 0.75)
         label_color = canvas_hex("ink", mode)
+        dim_color = canvas_hex("ink", mode)
     else:
         painter.set_fill("#f3f1ea")
-        painter.set_stroke("#5c5c5c", 0.7)
+        painter.set_stroke("#1e2329", 0.75)
+    # Outer enclosure wall (heaviest weight in hierarchy)
     painter.rect(enc.x, enc.y, dw, dh)
+
+    # Inner enclosure flange line (tight so top header strip stays completely clear)
+    flange = min(1.0, max(0.55, min(dw, dh) * 0.005))
+    painter.set_fill(None)
+    painter.set_stroke("#7a838e", 0.16)
+    if dw > flange * 6.0 and dh > flange * 6.0:
+        painter.rect(enc.x + flange, enc.y + flange, dw - 2.0 * flange, dh - 2.0 * flange)
+
     panel_w = float(getattr(enc, "panel_width_mm", 0.0) or 0.0) * scale
     panel_h = float(getattr(enc, "panel_height_mm", 0.0) or 0.0) * scale
-    if panel_w > 1.0 and panel_h > 1.0 and (panel_w < dw - 0.5 or panel_h < dh - 0.5):
-        # Subpanel at true size, centered the way it mounts in the box.
+    has_subpanel = (
+        panel_w > 1.0 and panel_h > 1.0 and (panel_w < dw - 0.5 or panel_h < dh - 0.5)
+    )
+    holes = enclosure_mounting_holes(enc)
+    if has_subpanel:
+        # Subpanel / backplate at true size, centered inside the enclosure.
+        sx = enc.x + (dw - panel_w) / 2.0
+        sy = enc.y + (dh - panel_h) / 2.0
+        painter.set_fill("#faf9f5" if not on_screen else None)
+        painter.set_stroke("#2c3238", 0.55)
+        painter.rect(sx, sy, panel_w, panel_h)
+        # Subtle usable-area line inset inside subpanel
+        u_ins = min(3.2, max(1.0, min(panel_w, panel_h) * 0.018))
         painter.set_fill(None)
-        painter.set_stroke("#2a2a2a", 0.55)
-        painter.rect(enc.x + (dw - panel_w) / 2.0, enc.y + (dh - panel_h) / 2.0, panel_w, panel_h)
+        painter.set_stroke("#9aa3ad", 0.16)
+        if panel_w > u_ins * 4.0 and panel_h > u_ins * 4.0:
+            painter.rect(sx + u_ins, sy + u_ins, panel_w - 2.0 * u_ins, panel_h - 2.0 * u_ins)
+    elif dw >= 30.0 and dh >= 30.0:
+        # Unfilled usable-area inset + corner mounting holes (preserves center fill sample)
+        u_ins = min(4.0, max(1.8, min(dw, dh) * 0.022))
+        painter.set_fill(None)
+        painter.set_stroke("#9aa3ad", 0.16)
+        painter.rect(enc.x + u_ins, enc.y + u_ins, dw - 2.0 * u_ins, dh - 2.0 * u_ins)
+    for cx, cy, mh_r, _tick in holes:
+        _draw_mounting_hole(painter, cx, cy, mh_r)
+
+    # Overall dimension arrows (width above, height right)
+    draw_overall_dimensions(
+        painter,
+        enc.x,
+        enc.y,
+        dw,
+        dh,
+        float(enc.width_mm),
+        float(enc.height_mm),
+        page_bounds=page_bounds,
+        color=dim_color,
+    )
+
     painter.set_fill(None)
     painter.set_layer("TEXT")
     label = enc.name or f"{enc.width_mm:.0f} × {enc.height_mm:.0f} × {enc.depth_mm:.0f} mm"
@@ -94,14 +206,37 @@ def draw_enclosure(painter: Painter, enc: Enclosure) -> None:
         label = f"{label}  (drawn {format_draw_ratio(scale)})"
     strip = NAME_STRIP_MM * scale
     extras = {"color": label_color} if label_color and hasattr(painter, "qp") else {}
-    painter.text(
-        enc.x + 3,
-        enc.y + min(6.0, max(2.4, strip * 0.6)),
-        label,
-        min(3.2, max(2.0, strip * 0.4)),
-        align="start",
-        **extras,
-    )
+    txt_size = min(2.8, max(1.85, strip * 0.36))
+    text_y = enc.y + max(3.6, min(5.4, strip * 0.66))
+    # Ensure text top sits cleanly below the inner flange line
+    text_y = max(text_y, enc.y + flange + txt_size + 0.6)
+    # Offset header cleanly past any top mounting hole circle + crosshair
+    text_x = enc.x + 3.5
+    text_right = enc.x + dw - 3.5
+    hdr_top = text_y - txt_size * 0.95
+    hdr_bot = text_y + txt_size * 0.30
+    mid_x = enc.x + dw * 0.5
+    for cx, cy, _mh_r, tick in holes:
+        if cy + tick >= hdr_top - 0.6 and cy - tick <= hdr_bot + 0.6:
+            if cx < mid_x:
+                text_x = max(text_x, cx + tick + 1.8)
+            else:
+                text_right = min(text_right, cx - tick - 1.8)
+    # Keep header neatly clipped inside clear top-strip width
+    max_lbl_w = max(12.0, text_right - text_x)
+    shown_lbl = _clip_line(label, max_lbl_w, txt_size) or label
+    try:
+        painter.text(
+            text_x,
+            text_y,
+            shown_lbl,
+            txt_size,
+            align="start",
+            bold=True,
+            **extras,
+        )
+    except TypeError:
+        painter.text(text_x, text_y, shown_lbl, txt_size, align="start", **extras)
 
 
 def _tray_label_mm(painter: Painter, nominal: float) -> float:
@@ -119,35 +254,68 @@ def draw_tray(
     mm_scale: float = 1.0,
     avoid: list[tuple[float, float, float, float]] | None = None,
 ) -> None:
-    """Slotted wiring duct. The caption sits inside the duct, along its length."""
+    """Slotted wiring duct with side fingers, slot recesses, and central snap cover band.
+
+    Uses only set_layer/set_fill/set_stroke/rect/line/text so minimal painters work.
+    """
     painter.set_layer("DUCT")
     on_screen = getattr(painter, "qp", None) is not None and not getattr(painter, "_print_paper", True)
     label_color = None
+    slot_color = "#7a838d"
+    cover_color = "#8c95a0"
+    finger_fill = "#cfd5dc"
     if on_screen:
         from panelcad.theme import canvas_hex, get_canvas
 
         mode = get_canvas()
         painter.set_fill(canvas_hex("enclosure_duct", mode))
-        painter.set_stroke(canvas_hex("enclosure_duct_edge", mode), 0.45)
+        painter.set_stroke(canvas_hex("enclosure_duct_edge", mode), 0.40)
         if mode == "dark":
             label_color = canvas_hex("ink", "dark")
+            slot_color = "#68707c"
+            cover_color = "#767f8c"
+            finger_fill = "#3f4550"
     else:
-        painter.set_fill("#d8d2c6")
-        painter.set_stroke("#6a6458", 0.45)
+        painter.set_fill("#e3e7ec")
+        painter.set_stroke("#495057", 0.40)
+
+    tw = float(tray.width_mm)
+    tl = float(tray.length_mm)
+    finger_d = max(1.6, min(tw * 0.23, 5.2))
+    scale = mm_scale if mm_scale > 1e-9 else 1.0
+    pitch = max(3.6, min(8.0, 9.0 * scale))
+    slot_w = pitch * 0.38
+
     if tray.orientation == "v":
-        painter.rect(tray.x, tray.y, tray.width_mm, tray.length_mm)
+        # Outer duct body
+        painter.rect(tray.x, tray.y, tw, tl)
+        # Side finger ribs along left & right walls (leaving central cover band clean)
+        painter.set_fill(finger_fill)
+        painter.set_stroke(slot_color, 0.16)
+        y = tray.y + 2.0
+        while y + slot_w < tray.y + tl - 1.5:
+            painter.rect(tray.x + 0.25, y, finger_d - 0.25, slot_w)
+            painter.rect(tray.x + tw - finger_d, y, finger_d - 0.25, slot_w)
+            y += pitch
+        # Longitudinal cover seam lines framing the unobstructed label channel
         painter.set_fill(None)
-        y = tray.y + 4.0
-        while y < tray.y + tray.length_mm - 3.0:
-            painter.line(tray.x + 2.0, y, tray.x + tray.width_mm - 2.0, y)
-            y += 8.0
+        painter.set_stroke(cover_color, 0.22)
+        painter.line(tray.x + finger_d, tray.y, tray.x + finger_d, tray.y + tl)
+        painter.line(tray.x + tw - finger_d, tray.y, tray.x + tw - finger_d, tray.y + tl)
     else:
-        painter.rect(tray.x, tray.y, tray.length_mm, tray.width_mm)
+        painter.rect(tray.x, tray.y, tl, tw)
+        painter.set_fill(finger_fill)
+        painter.set_stroke(slot_color, 0.16)
+        x = tray.x + 2.0
+        while x + slot_w < tray.x + tl - 1.5:
+            painter.rect(x, tray.y + 0.25, slot_w, finger_d - 0.25)
+            painter.rect(x, tray.y + tw - finger_d, slot_w, finger_d - 0.25)
+            x += pitch
         painter.set_fill(None)
-        x = tray.x + 4.0
-        while x < tray.x + tray.length_mm - 3.0:
-            painter.line(x, tray.y + 2.0, x, tray.y + tray.width_mm - 2.0)
-            x += 8.0
+        painter.set_stroke(cover_color, 0.22)
+        painter.line(tray.x, tray.y + finger_d, tray.x + tl, tray.y + finger_d)
+        painter.line(tray.x, tray.y + tw - finger_d, tray.x + tl, tray.y + tw - finger_d)
+
     label = plan_tray_label(tray, mm_scale, avoid or [])
     painter.set_layer("TEXT")
     size = _tray_label_mm(painter, label.size) if on_screen else label.size
@@ -168,16 +336,55 @@ def draw_rail(
     mm_scale: float = 1.0,
     avoid: list[tuple[float, float, float, float]] | None = None,
 ) -> None:
+    """Realistic TS35 DIN rail with folded flange lips, mounting slots, and end clamps."""
     rh = rail_height(rail)
     half = rh / 2.0
-    hat = max(1.0, rh * (5.0 / RAIL_HEIGHT_MM))
+    hat = max(1.0, rh * (15.0 / RAIL_HEIGHT_MM))
+    lip = max(0.8, (rh - hat) * 0.22)
+    scale = mm_scale if mm_scale > 1e-9 else 1.0
+
     painter.set_layer("RAIL")
-    painter.set_stroke("#8a8f96", 0.25)
-    painter.set_fill(None)
+    # Outer steel flange profile
+    painter.set_fill("#e4e8ec")
+    painter.set_stroke("#495057", 0.40)
     painter.rect(rail.x, rail.y - half, rail.length_mm, rh)
-    painter.set_fill("#c5c9ce")
-    painter.set_stroke("#4a4e54", 0.45)
+
+    # Top and bottom folded edge lips
+    painter.set_fill(None)
+    painter.set_stroke("#737d87", 0.20)
+    painter.line(rail.x, rail.y - half + lip, rail.x + rail.length_mm, rail.y - half + lip)
+    painter.line(rail.x, rail.y + half - lip, rail.x + rail.length_mm, rail.y + half - lip)
+
+    # Recessed inner web channel
+    painter.set_fill("#cfd5dc")
+    painter.set_stroke("#5c6570", 0.28)
     painter.rect(rail.x, rail.y - hat / 2.0, rail.length_mm, hat)
+
+    # Repeated elongated mounting slots along centerline (strictly inside end clamps)
+    clamp_w = min(6.0 * scale, max(2.2, rail.length_mm * 0.035))
+    slot_h = max(1.0, min(hat * 0.46, rh * 0.19))
+    slot_l = max(3.0, min(15.0 * scale, 9.0))
+    pitch = max(slot_l + 2.8, 25.0 * scale)
+    sx = rail.x + clamp_w + 3.0
+    sx_max = rail.x + rail.length_mm - clamp_w - 3.0
+    painter.set_fill("#ffffff")
+    painter.set_stroke("#6c7682", FINE_LW)
+    while sx + slot_l <= sx_max:
+        painter.rect(sx, rail.y - slot_h / 2.0, slot_l, slot_h)
+        sx += pitch
+
+    # End clamps at both ends (strictly inside rail bounds)
+    if rail.length_mm > clamp_w * 3.5:
+        for ex in (rail.x, rail.x + rail.length_mm - clamp_w):
+            painter.set_fill("#b8c0c9")
+            painter.set_stroke("#38414b", 0.30)
+            painter.rect(ex, rail.y - half, clamp_w, rh)
+            sr = min(clamp_w * 0.30, rh * 0.14, 1.3)
+            if sr >= 0.4:
+                painter.set_fill("#eef1f4")
+                painter.set_stroke(INK_DETAIL, FINE_LW)
+                painter.circle(ex + clamp_w / 2.0, rail.y, sr)
+
     painter.set_fill(None)
     painter.set_layer("TEXT")
     label = plan_rail_label(rail, mm_scale, avoid or [])
@@ -387,6 +594,28 @@ def _clip_line(text: str, width: float, size: float) -> str:
     return (kept + "…") if kept else ""
 
 
+def _split_hyphen_word(word: str, width: float, size: float) -> list[str]:
+    """Split an overlong hyphenated part number at '-' boundaries so it stays legible."""
+    if "-" not in word or caption_width(word, size) <= width:
+        return [_clip_line(word, width, size)]
+    raw_parts = word.split("-")
+    tokens = [f"{p}-" for p in raw_parts[:-1]] + [raw_parts[-1]]
+    out: list[str] = []
+    cur = ""
+    for tok in tokens:
+        if not tok:
+            continue
+        trial = cur + tok
+        if cur and caption_width(trial, size) > width:
+            out.append(_clip_line(cur, width, size))
+            cur = tok
+        else:
+            cur = trial
+    if cur:
+        out.append(_clip_line(cur, width, size))
+    return [line for line in out if line]
+
+
 def _wrap_caption(text: str, width: float, size: float) -> list[str]:
     raw = " ".join((text or "").split())
     if not raw:
@@ -401,7 +630,7 @@ def _wrap_caption(text: str, width: float, size: float) -> list[str]:
             if current:
                 lines.append(_clip_line(current, width, size))
                 current = ""
-            lines.append(_clip_line(piece, width, size))
+            lines.extend(_split_hyphen_word(piece, width, size))
             continue
         trial = (current + " " + word).strip()
         if caption_width(trial, size) <= width or not current:
@@ -550,26 +779,37 @@ def _draw_operator_body(
     width: float,
     height: float,
 ) -> bool:
-    """22 mm operators as a true-scale circle. E-stop is a 40 mm red mushroom on yellow."""
+    """22 mm operators and 40 mm E-stop with metallic bezels and caps."""
 
-    cat = (device.category or "").lower()
-    role = str(component.properties.get("role") or "")
-    if not cat.startswith("operator.") or min(width, height) < 4.0:
-        return False
-    cx = component.x + width / 2.0
-    cy = component.y + height / 2.0
-    if cat.startswith("operator.estop") or role == "estop":
-        painter.set_fill("#f6d326")
-        painter.set_stroke("#1b1b1b", 0.45)
-        painter.rect(component.x, component.y, width, height)
-        painter.set_fill("#d21f1f")
-        painter.circle(cx, cy, min(width, height) / 2.0)
-        painter.set_fill(None)
-        return True
-    painter.set_fill(_fill_for(device))
-    painter.circle(cx, cy, min(width, height) / 2.0)
-    painter.set_fill(None)
-    return True
+    return draw_operator_silhouette(painter, device, component, component.x, component.y, width, height)
+
+
+def _draw_device_detail(
+    painter: Painter,
+    device: Device,
+    component: Component,
+    w: float,
+    h: float,
+    *,
+    base_dir: Path | None = None,
+) -> bool:
+    """Draw CAD footprint primitives if present, otherwise rich category silhouette.
+
+    Returns True when custom CAD geometry was rendered (vs parametric silhouette).
+    """
+    fp = effective_footprint(device, component)
+    true_w = float(fp.width_mm) or w
+    true_h = float(fp.height_mm) or h
+    if device.footprint_primitives:
+        if draw_cad_footprint(painter, device.footprint_primitives, component.x, component.y, w, h, true_w, true_h):
+            return True
+    part_draw = resolve_part_footprint_draw(component, base_dir=base_dir)
+    if part_draw is not None:
+        prims, pw, ph = part_draw
+        if draw_cad_footprint(painter, prims, component.x, component.y, w, h, pw, ph):
+            return True
+    draw_category_silhouette(painter, device, component, component.x, component.y, w, h)
+    return False
 
 
 def draw_panel_device(
@@ -599,14 +839,14 @@ def draw_panel_device(
         if occupies_panel_layout(device, component) and not is_layout_ready(device, component):
             return
     painter.set_layer("DEVICES")
-    painter.set_stroke("#1b1b1b", 0.4)
+    painter.set_stroke(INK_OUTLINE, 0.42)
     poles = 0
     try:
         poles = int(component.properties.get("pole_count") or 0)
     except (TypeError, ValueError):
         poles = 0
     if poles > 1:
-        painter.set_fill(_fill_for(device))
+        painter.set_fill(body_fill_for(device, component))
         try:
             gap = float(component.properties.get("pole_gap_mm") or 0) * component.visual_scale()
         except (TypeError, ValueError):
@@ -627,24 +867,32 @@ def draw_panel_device(
                     align="middle",
                 )
                 painter.set_layer("DEVICES")
-                painter.set_fill(_fill_for(device))
+                painter.set_fill(body_fill_for(device, component))
             x += pw + gap
         painter.set_fill(None)
-        painter.set_stroke("#1b1b1b", 0.35)
+        painter.set_stroke(INK_OUTLINE, 0.35)
         _draw_footprint_captions(painter, device, component, w, h, wire_note=wire_note)
         _draw_item_balloon(painter, component, w, outside=_is_operator_face(device))
         return
-    if not _draw_operator_body(painter, device, component, w, h):
-        painter.set_fill(_fill_for(device))
+
+    is_op = _draw_operator_body(painter, device, component, w, h)
+    if not is_op:
+        # ALWAYS draw the exact outer (w, h) footprint rect FIRST so DXF layer
+        # queries pick the true device bounding box before any inner detail rects.
+        painter.set_fill(body_fill_for(device, component))
+        painter.set_stroke(INK_OUTLINE, 0.42)
         painter.rect(component.x, component.y, w, h)
         painter.set_fill(None)
-    for prim in device.footprint_primitives:
-        from panelcad.core.primitives import Primitive
-        from panelcad.render.painter import draw_primitive
 
-        if not isinstance(prim, Primitive):
-            prim = Primitive.model_validate(prim)
-        draw_primitive(painter, prim, component.x, component.y, 0, scale=1.0)
+    used_cad = False
+    if not is_op:
+        used_cad = _draw_device_detail(painter, device, component, w, h, base_dir=base_dir)
+        # Re-stroke outer outline crisp on top of internal detail lines
+        painter.set_layer("DEVICES")
+        painter.set_fill(None)
+        painter.set_stroke(INK_OUTLINE, 0.42)
+        painter.rect(component.x, component.y, w, h)
+
     if device.footprint_attributes:
         from panelcad.core.block import attribute_value
 
@@ -658,7 +906,7 @@ def draw_panel_device(
     if pic is not None:
         inset = 1.2 if min(w, h) > 8 else 0.4
         painter.image(str(pic), component.x + inset, component.y + inset, w - 2 * inset, h - 2 * inset)
-        painter.set_stroke("#1b1b1b", 0.35)
+        painter.set_stroke(INK_OUTLINE, 0.35)
         _draw_panel_mount(painter, device, component, w, h)
         _draw_footprint_captions(
             painter, device, component, w, h, wire_note=wire_note, strip_label=strip_label
@@ -667,27 +915,21 @@ def draw_panel_device(
         _draw_legend_plate(painter, component, w, h)
         _draw_motor_heading(painter, component, w, h)
         return
-    clip_y = None
-    if should_draw_din_clip(device, component, w, h):
-        if str(component.properties.get("din_clip") or "") == "center":
-            clip_y = component.y + h / 2.0
-        else:
-            clip_y = component.y + clip_offset(device, component)
-        painter.set_stroke("#4a4e54", 0.3)
-        painter.line(component.x + 1, clip_y, component.x + w - 1, clip_y)
-        painter.set_stroke("#7a7568", 0.25)
-        tick = max(1.2, min(3.0, w * 0.18))
-        n = max(2, int(h / 8.0))
-        for i in range(n):
-            ty = component.y + 3.0 + i * ((h - 6.0) / max(n - 1, 1))
-            if clip_y is not None and abs(ty - clip_y) < 1.3:
-                continue
-            painter.line(component.x + 0.8, ty, component.x + tick, ty)
-            painter.line(component.x + w - tick, ty, component.x + w - 0.8, ty)
-    painter.set_stroke("#1b1b1b", 0.35)
+    # For custom CAD footprints, place captions on a crisp white nameplate badge
+    # so CAD vectors never strike through the device tag or catalog text.
+    painter.set_stroke(INK_OUTLINE, 0.35)
     _draw_panel_mount(painter, device, component, w, h)
     _draw_footprint_captions(
-        painter, device, component, w, h, wire_note=wire_note, strip_label=strip_label, clip_y=clip_y
+        painter,
+        device,
+        component,
+        w,
+        h,
+        wire_note=wire_note,
+        strip_label=strip_label,
+        clip_y=None,
+        use_label_band=not is_op and not used_cad,
+        cad_badge=used_cad,
     )
     _draw_item_balloon(painter, component, w, outside=_is_operator_face(device))
     _draw_legend_plate(painter, component, w, h)
@@ -696,13 +938,14 @@ def draw_panel_device(
 
 @dataclass(frozen=True)
 class StripLabel:
-    """Rotated terminal number, clear of the block and of its neighbours."""
+    """Rotated terminal number fitted strictly inside the terminal block bounds."""
 
     x: float
     y: float
     size: float
     rotate: float
     rect: tuple[float, float, float, float]
+    text: str = ""
 
 
 def _rail_stop_id(component: Component) -> bool:
@@ -720,12 +963,11 @@ def _is_strip_block(device: Device, component: Component) -> bool:
 
 
 def plan_terminal_labels(sheet: Sheet, catalog: Catalog) -> dict[str, StripLabel]:
-    """One legible number per terminal, alternating above and below the strip.
+    """One legible rotated tag per terminal, fitted strictly inside the terminal block.
 
-    A 5 mm block is narrower than a digit once the enclosure is scaled onto the
-    sheet, so a horizontal tag overprints its neighbour. Even blocks are labeled
-    above the strip and odd blocks below, in the duct gap, so the numbers do not
-    share ink.
+    Rotated -90 degrees along the block's vertical axis so narrow 5 mm blocks stay
+    legible at every scale (1:1, 1:2, 1:3) without protruding into adjacent wire ducts
+    or neighbouring devices.
     """
 
     blocks: list[tuple[Component, float, float]] = []
@@ -755,99 +997,12 @@ def plan_terminal_labels(sheet: Sheet, catalog: Catalog) -> dict[str, StripLabel
     return planned
 
 
-# Clearance from the terminal body to the start of a rotated tag.
-_STRIP_GAP_MM = 1.6
-
-
 def _plan_strip_row(sheet: Sheet, row: list[tuple[Component, float, float]]) -> dict[str, StripLabel]:
-    top = min(comp.y for comp, _w, _h in row)
-    bot = max(comp.y + height for comp, _w, height in row)
-    left = min(comp.x for comp, _w, _h in row) - 1.0
-    right = max(comp.x + width for comp, width, _h in row) + 1.0
-    ceiling = top - 36.0
-    floor = bot + 36.0
-    if sheet.enclosure is not None:
-        _drawn_w, drawn_h, _scale = enclosure_drawn_size(sheet.enclosure)
-        ceiling = float(sheet.enclosure.y)
-        floor = float(sheet.enclosure.y) + drawn_h
-    for tray in sheet.trays:
-        x, y, width, height = tray_aabb(tray)
-        if x + width < left or x > right:
-            continue
-        if y + height <= top + 0.4:
-            ceiling = max(ceiling, y + height)
-        if y >= bot - 0.4:
-            floor = min(floor, y)
-    gap_above = max(0.0, top - ceiling)
-    gap_below = max(0.0, floor - bot)
-    # The tag starts _STRIP_GAP_MM off the body. The rest of the gap has to
-    # hold the rotated ink, or the number runs into the duct.
-    room_above = gap_above - _STRIP_GAP_MM - 0.45
-    room_below = gap_below - _STRIP_GAP_MM - 0.45
-    above = [item for index, item in enumerate(row) if index % 2 == 0]
-    below = [item for index, item in enumerate(row) if index % 2 == 1]
-    if room_above >= 1.6 and room_below >= 1.6 and below:
-        size = min(
-            _strip_size([comp.id for comp, _w, _h in above], room_above, _pitch(above)),
-            _strip_size([comp.id for comp, _w, _h in below], room_below, _pitch(below)),
-        )
-        planned = {
-            comp.id: _strip_label(comp, width, top, bot, size, above=index % 2 == 0)
-            for index, (comp, width, _height) in enumerate(row)
-        }
-        return _pull_labels_off_trays(sheet, planned)
-    side_above = room_above >= room_below
-    room = room_above if side_above else room_below
-    tags = [comp.id for comp, _w, _h in row]
-    size = _strip_size(tags, max(1.2, room / 2.0), _pitch(above if side_above else below or above))
+    _ = sheet
     planned: dict[str, StripLabel] = {}
-    for index, (comp, width, _height) in enumerate(row):
-        lane = index % 2
-        adv = _ink_advance(comp.id, size)
-        extra = lane * (adv + 0.35)
-        planned[comp.id] = _strip_label(comp, width, top, bot, size, above=side_above, extra=extra)
-    return _pull_labels_off_trays(sheet, planned)
-
-
-def _pull_labels_off_trays(sheet: Sheet, planned: dict[str, StripLabel]) -> dict[str, StripLabel]:
-    """Shrink any tag whose ink still meets a duct, from the duct side."""
-
-    ducts = [tray_aabb(tray) for tray in sheet.trays]
-    if not ducts:
-        return planned
-    pulled: dict[str, StripLabel] = {}
-    for ident, label in planned.items():
-        size = label.size
-        current = label
-        guard = 0
-        while guard < 28:
-            hit = next((duct for duct in ducts if rects_overlap(*current.rect, *duct)), None)
-            if hit is None or size <= 1.05:
-                break
-            guard += 1
-            size = max(1.05, size - 0.08)
-            advance = _ink_advance(ident, size)
-            half = size * 0.5
-            rect = current.rect
-            top = rect[1]
-            bottom = rect[1] + rect[3]
-            duct_mid = hit[1] + hit[3] / 2.0
-            if duct_mid < (top + bottom) / 2.0:
-                anchor = bottom
-                new_rect = (current.x - half, anchor - advance, half * 2.0, advance)
-                current = StripLabel(current.x, anchor, size, current.rotate, new_rect)
-            else:
-                new_rect = (current.x - half, top, half * 2.0, advance)
-                current = StripLabel(current.x, top + advance, size, current.rotate, new_rect)
-        pulled[ident] = current
-    return pulled
-
-
-def _pitch(items: list[tuple[Component, float, float]]) -> float:
-    centers = sorted(comp.x + width / 2.0 for comp, width, _h in items)
-    if len(centers) < 2:
-        return 30.0
-    return min(right - left for left, right in zip(centers, centers[1:]))
+    for comp, width, height in row:
+        planned[comp.id] = _strip_label_inside(comp, width, height)
+    return planned
 
 
 def _ink_advance(text: str, size: float) -> float:
@@ -863,46 +1018,64 @@ def _ink_advance(text: str, size: float) -> float:
     return max(estimate, drawn)
 
 
-def _strip_size(tags: list[str], room: float, pitch: float) -> float:
-    longest = max(tags, key=len) if tags else "X"
-    size = min(2.8, max(1.5, pitch * 0.72))
-    limit = max(1.2, room - 0.2)
-    while size > 1.15 and _ink_advance(longest, size) > limit:
-        size -= 0.05
-    return size
+def _clip_ink_advance(text: str, max_len: float, size: float) -> str:
+    raw = str(text or "").strip()
+    if not raw or max_len <= 0:
+        return ""
+    if _ink_advance(raw, size) <= max_len + 1e-6:
+        return raw
+    kept = raw
+    while len(kept) > 1 and _ink_advance(kept + "…", size) > max_len + 1e-6:
+        kept = kept[:-1]
+    if _ink_advance(kept + "…", size) <= max_len + 1e-6:
+        return kept + "…"
+    while kept and _ink_advance(kept, size) > max_len + 1e-6:
+        kept = kept[:-1]
+    return kept
 
 
-def _strip_label(
+def _strip_label_inside(
     comp: Component,
     width: float,
-    top: float,
-    bot: float,
-    size: float,
-    *,
-    above: bool,
-    extra: float = 0.0,
+    height: float,
 ) -> StripLabel:
-    """Both sides use rotate -90 so every number reads the same way.
+    """Fit a rotate=-90 tag strictly inside ``[comp.x, comp.x + width] x [comp.y, comp.y + height]``."""
 
-    Above the strip the first character sits against the block and the rest
-    runs upward. Below the strip the same rotation is used, with the anchor
-    dropped by the text length so the ink stays under the block.
-    """
+    tag = str(comp.id or "").strip()
+    pad_x = min(0.15, width * 0.08)
+    avail_w = max(0.3, width - 2.0 * pad_x)
+    # Rotated -90 text box width across the terminal block is size * 1.15.
+    max_size_w = min(2.6, avail_w / 1.15)
+    size = max(0.55, max_size_w)
 
+    # Prefer the central marker band between top and bottom screw cages.
+    term_h = min(height * 0.16, max(1.8, width * 1.4))
+    inner_pad_y = min(height * 0.22, 0.3 + term_h + 0.35)
+    center_h = max(height * 0.50, height - 2.0 * inner_pad_y)
+    outer_pad_y = min(0.45, height * 0.03)
+    full_h = max(0.8, height - 2.0 * outer_pad_y)
+
+    # Fit vertically inside the center marker zone first, then full height if needed.
+    min_legible = min(1.0, size)
+    while size > min_legible + 1e-6 and _ink_advance(tag, size) > center_h:
+        size = max(min_legible, size - 0.05)
+    while size > 0.70 + 1e-6 and _ink_advance(tag, size) > full_h:
+        size = max(0.70, size - 0.05)
+
+    # Guarantee horizontal containment even for ultra-narrow scaled blocks.
+    if size * 1.15 > width - 0.04:
+        size = max(0.4, (width - 0.04) / 1.15)
+
+    shown = _clip_ink_advance(tag, full_h, size) or tag[:1]
+    adv = min(full_h, max(caption_width(shown, size), _ink_advance(shown, size)))
+    box_w = size * 1.15
     cx = comp.x + width / 2.0
-    advance = _ink_advance(comp.id, size)
-    # Rotated ink is about one em wide. Keep the box on the block so an end
-    # stop hard against the side duct does not paint into the duct.
-    half = size * 0.5
-    # Clear the DIN-rail edge, which sits just above the terminal body.
-    gap = 1.6 + extra
-    if above:
-        anchor_y = top - gap
-        rect = (cx - half, anchor_y - advance, half * 2.0, advance)
-        return StripLabel(cx, anchor_y, size, -90.0, rect)
-    anchor_y = bot + gap + advance
-    rect = (cx - half, bot + gap, half * 2.0, advance)
-    return StripLabel(cx, anchor_y, size, -90.0, rect)
+    cy = comp.y + height / 2.0
+    # Center the rotated bounding box [x - 0.85*box_w, x + 0.15*box_w] on cx.
+    anchor_x = cx + box_w * 0.35
+    anchor_y = cy + adv / 2.0
+    rect = (anchor_x - box_w * 0.85, anchor_y - adv, box_w, adv)
+    return StripLabel(anchor_x, anchor_y, size, -90.0, rect, text=shown)
 
 
 def _draw_footprint_captions(
@@ -915,69 +1088,105 @@ def _draw_footprint_captions(
     wire_note: str = "",
     strip_label: StripLabel | None = None,
     clip_y: float | None = None,
+    use_label_band: bool = False,
+    cad_badge: bool = False,
 ) -> None:
-    """Tag, optional description, and size — inside the body and off the DIN clip."""
+    """Tag, optional description, and size — inside the clean nameplate band and off detail."""
 
     if _rail_stop_id(component):
         return
+    cat_lower = (device.category or "").lower()
+    if cat_lower.startswith("connection.accessory"):
+        return
     painter.set_layer("TEXT")
-    inner = max(0.0, width - 1.6)
+    inner = max(0.0, width - 2.4)
     cx = component.x + width / 2.0
     tag = component.id
     fp = effective_footprint(device, component)
     if _is_operator_face(device) and strip_label is None:
         tx, ty = operator_tag_origin(component.x, component.y, width, height)
-        painter.text(tx, ty, tag, min(2.2, max(1.5, height * 0.16)), align="start")
+        painter.text(tx, ty, tag, min(2.2, max(1.5, height * 0.16)), align="start", bold=True)
         return
     if strip_label is not None:
-        # rotate -90 on both sides, so a reader turns the sheet once.
+        # Rotated -90 tag fitted strictly inside the terminal block bounds.
+        shown = strip_label.text or tag
         painter.text(
             strip_label.x,
             strip_label.y,
-            tag,
+            shown,
             strip_label.size,
             align="start",
             rotate=strip_label.rotate,
         )
         return
-    tag_size = _fit_size(tag, inner, 2.4)
+
+    if cad_badge:
+        # Clean crisp white nameplate badge over the middle band of imported CAD geometry
+        b_top_f, b_bot_f = silhouette_label_band(device, component, width, height)
+        body_top = component.y + height * max(0.22, b_top_f) + 0.4
+        body_bot = component.y + height * min(0.68, max(b_bot_f, 0.56)) - 0.4
+        if width >= 8.0 and (body_bot - body_top) >= 5.0:
+            bx = component.x + 1.1
+            bw = width - 2.2
+            painter.set_layer("DEVICES")
+            painter.set_fill("#ffffff")
+            painter.set_stroke("#8c95a0", FINE_LW)
+            painter.rect(bx, body_top, bw, body_bot - body_top)
+            painter.set_fill(None)
+            painter.set_layer("TEXT")
+            inner = max(0.0, bw - 1.2)
+        body_top += 0.5
+        body_bot -= 0.5
+    elif use_label_band:
+        b_top_f, b_bot_f = silhouette_label_band(device, component, width, height)
+        body_top = component.y + height * b_top_f + 0.6
+        body_bot = component.y + height * b_bot_f - 0.8
+    else:
+        body_top = component.y + 0.6
+        body_bot = component.y + height - 0.8
+
+    band_h = max(0.0, body_bot - body_top)
+    if inner < 2.0 or band_h < 1.5:
+        return
+
+    tag_size = _fit_size(tag, inner, min(2.6, max(1.7, band_h * 0.24)))
     screen = _screen_scale(painter)
     if screen is not None:
-        # About 11 px, or skip the caption when that would swallow the footprint.
-        floor = 11.0 / screen
-        room = height * 0.45
+        floor = 10.5 / screen
+        room = min(height * 0.45, max(tag_size, band_h * 0.45))
         if floor > room:
             return
         tag_size = min(max(tag_size, floor), room)
     tag_draw = _clip_line(tag, inner, tag_size) or tag
     if caption_width(tag_draw, tag_size) > inner + 0.05:
         tag_size = _fit_size(tag_draw, inner, tag_size, min_size=0.7)
-    y_tag = component.y + min(max(tag_size + 1.0, 3.2), height * 0.32)
-    y_tag = min(y_tag, component.y + height - 1.4)
-    placed = caption_baseline(
-        y_tag, tag_size, clip_y=clip_y, body_top=component.y + 0.4, body_bot=component.y + height - 0.6
-    )
-    if placed is None and tag_size > 1.0:
-        tag_size = max(0.9, tag_size * 0.75)
-        placed = caption_baseline(
-            y_tag, tag_size, clip_y=clip_y, body_top=component.y + 0.4, body_bot=component.y + height - 0.6
-        )
-    if placed is not None:
-        painter.text(cx, placed, tag_draw, tag_size, align="middle")
-        y_tag = placed
 
+    # Size text sits neatly above the bottom border of the clean label band.
     size_text = ""
-    if height >= 32:
+    is_backplate_mount = (not fp.din_rail and fp.mount == "backplate" and width >= 18 and height >= 16)
+    if height >= 32 and band_h >= 10.0 and not is_backplate_mount and not cad_badge:
         from panelcad.library.panel import is_layout_ready
 
         if is_layout_ready(device, component):
             size_text = f"{fp.width_mm:.0f}×{fp.height_mm:.0f}"
-    y_size = component.y + height - 2.6
-    size_h = 1.7 if size_text else 0.0
+
+    size_h = 1.45 if size_text else 0.0
+    y_size = body_bot - 0.95
+
+    y_tag = body_top + tag_size + 0.55
+    placed = caption_baseline(
+        y_tag, tag_size, clip_y=clip_y, body_top=body_top, body_bot=body_bot
+    )
+    if placed is None and tag_size > 1.0:
+        tag_size = max(0.9, tag_size * 0.75)
+        placed = caption_baseline(
+            y_tag, tag_size, clip_y=clip_y, body_top=body_top, body_bot=body_bot
+        )
+    if placed is not None:
+        painter.text(cx, placed, tag_draw, tag_size, align="middle", bold=True)
+        y_tag = placed
 
     y_cursor = y_tag + tag_size * 0.35
-    body_top = component.y + 0.4
-    body_bot = component.y + height - 0.6
 
     def _paint(line: str, size: float, y: float) -> float | None:
         fitted = _clip_line(line, inner, size)
@@ -993,53 +1202,55 @@ def _draw_footprint_captions(
         (component.properties.get("io_module") or component.properties.get("io_module_ref"))
         and str(getattr(fp, "dim_source", "") or "") != "catalog"
     )
-    if placeholder and height >= 14 and inner >= 8:
-        ph_size = _fit_size("PLACEHOLDER", inner, 2.2, min_size=1.6)
-        y_ph = min(y_tag + tag_size + 1.8, component.y + height - ph_size - 1.2)
+    if placeholder and band_h >= 7.0 and inner >= 8:
+        ph_size = _fit_size("PLACEHOLDER", inner, 1.9, min_size=1.4)
+        y_ph = min(y_tag + tag_size + 1.4, body_bot - ph_size - 0.8)
         painted = _paint("PLACEHOLDER", ph_size, y_ph)
         if painted is not None:
             y_cursor = max(y_cursor, painted + ph_size * 0.35)
 
-    if wire_note and inner >= 4.0:
-        note_lines, note_size = fit_footprint_caption(wire_note, inner, max(2.0, height * 0.2), size=1.5, min_size=1.1)
+    avail_mid_bot = (y_size - size_h - 0.75) if size_text else (body_bot - 0.6)
+
+    if wire_note and inner >= 5.0 and (avail_mid_bot - y_cursor) >= 2.1:
+        note_lines, note_size = fit_footprint_caption(
+            wire_note, inner, max(1.6, min(3.4, (avail_mid_bot - y_cursor) * 0.42)), size=1.3, min_size=0.95, max_lines=1
+        )
         for line in note_lines:
-            y_cursor += note_size * 1.15
-            if y_cursor > y_size - (size_h + 0.4):
+            next_y = y_cursor + note_size * 1.15
+            if next_y > avail_mid_bot:
                 break
-            painted = _paint(line, note_size, y_cursor)
+            painted = _paint(line, note_size, next_y)
             if painted is None:
                 break
             y_cursor = painted
 
     xref = str(component.properties.get("xref_io") or "").strip()
-    if xref and height >= 22 and inner >= 8.0:
+    if xref and height >= 22 and inner >= 8.0 and (avail_mid_bot - y_cursor) >= 2.2:
         see = f"SEE {xref}"
-        see_size = _fit_size(see, inner, 1.5)
+        see_size = _fit_size(see, inner, 1.35)
         y_see = y_cursor + see_size * 1.15
-        if y_see < (y_size - size_h - 0.4 if size_text else component.y + height - 1.2):
+        if y_see < avail_mid_bot:
             painter.text(cx, y_see, see, see_size, align="middle")
             y_cursor = y_see
+
     cat = str(component.properties.get("catalog") or component.properties.get("tag") or device.name)
-    # Terminals (~5 mm) stay tag-only. 22–27 mm operators/I/O wrap or shrink.
-    room = (y_size - size_h - 0.6) - y_cursor if size_text else (component.y + height - 1.6) - y_cursor
-    if cat and cat != tag and height >= 18 and inner >= 6.0 and room >= 2.0:
+    room = avail_mid_bot - y_cursor
+    if cat and cat != tag and inner >= 5.5 and room >= 1.9:
         lines, cap_size = fit_footprint_caption(
-            cat, inner, room, size=1.8, min_size=1.15, max_lines=3 if height >= 28 else 2
+            cat, inner, room, size=1.6, min_size=1.0, max_lines=3 if room >= 5.5 else 2
         )
         for line in lines:
-            y_cursor += cap_size * 1.2
-            if y_cursor > (y_size - size_h - 0.3 if size_text else component.y + height - 1.2):
+            y_cursor += cap_size * 1.18
+            if y_cursor > avail_mid_bot + 0.05:
                 break
             painted = _paint(line, cap_size, y_cursor)
             if painted is None:
                 break
             y_cursor = painted
 
-    if size_text:
-        size_h_draw = _fit_size(size_text, inner, 1.7)
-        painted = _paint(size_text, size_h_draw, y_size)
-        if painted is None:
-            _paint(size_text, size_h_draw, component.y + height - 1.2)
+    if size_text and y_size > y_cursor + size_h * 0.85:
+        size_h_draw = _fit_size(size_text, inner, 1.45)
+        _paint(size_text, size_h_draw, y_size)
 
 
 def _draw_panel_mount(
@@ -1049,15 +1260,15 @@ def _draw_panel_mount(
     width: float,
     height: float,
 ) -> None:
-    """Corner marks on a backplate device that does not clip to DIN rail."""
+    """Corner marks and compact footer caption on a backplate device (non-DIN)."""
 
     fp = effective_footprint(device, component)
     if fp.din_rail or fp.mount != "backplate" or width < 8 or height < 8:
         return
     inset = min(2.2, width * 0.12, height * 0.08)
     radius = min(0.9, width * 0.06, height * 0.05)
-    painter.set_stroke("#1b1b1b", 0.35)
-    painter.set_fill(None)
+    painter.set_stroke(INK_OUTLINE, 0.30)
+    painter.set_fill("#ffffff")
     for cx, cy in (
         (component.x + inset, component.y + inset),
         (component.x + width - inset, component.y + inset),
@@ -1065,14 +1276,19 @@ def _draw_panel_mount(
         (component.x + width - inset, component.y + height - inset),
     ):
         painter.circle(cx, cy, max(0.35, radius))
+    painter.set_fill(None)
     if height >= 16 and width >= 18:
+        from panelcad.library.panel import is_layout_ready
+
         note = "panel mount"
+        if is_layout_ready(device, component):
+            note = f"panel mount  {fp.width_mm:.0f}×{fp.height_mm:.0f}"
         painter.set_layer("TEXT")
         painter.text(
             component.x + width / 2.0,
-            component.y + height - 5.0,
+            component.y + height - 2.3,
             note,
-            _fit_size(note, max(4.0, width - 2.0), 1.6),
+            _fit_size(note, max(4.0, width - 8.0), 1.45),
             align="middle",
         )
         painter.set_layer("DEVICES")
@@ -1143,9 +1359,11 @@ def draw_panel_sheet(
     base_dir: Path | None = None,
     project=None,
 ) -> None:
+    from panelcad.render.titleblock import working_rect
+
     mm_scale = 1.0
     if sheet.enclosure is not None:
-        draw_enclosure(painter, sheet.enclosure)
+        draw_enclosure(painter, sheet.enclosure, page_bounds=working_rect(sheet))
         if sheet.enclosure.draw_scale and sheet.enclosure.draw_scale > 0:
             mm_scale = float(sheet.enclosure.draw_scale)
     labels = plan_terminal_labels(sheet, catalog)
