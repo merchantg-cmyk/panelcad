@@ -334,7 +334,7 @@ def test_gui_photo_feedback_dialog_inspect_confirm_and_drag_missed_device(tmp_pa
     _app().processEvents()
 
     assert dlg.device_list.count() == 4
-    assert "4 detected (2 confirmed ✓, 2 missing info ⚠)" in dlg.summary_label.text()
+    assert "4 detected (2 confirmed [OK], 2 missing info [!])" in dlg.summary_label.text()
 
     # Click PSU1's bounding box directly on the photo view
     hit_id = dlg.view.simulate_click_photo_px(400, 200)
@@ -354,7 +354,7 @@ def test_gui_photo_feedback_dialog_inspect_confirm_and_drag_missed_device(tmp_pa
     _app().processEvents()
 
     # PSU1 is now confirmed! Confirmed count goes from 2 -> 3, missing from 2 -> 1
-    assert "4 detected (3 confirmed ✓, 1 missing info ⚠)" in dlg.summary_label.text()
+    assert "4 detected (3 confirmed [OK], 1 missing info [!])" in dlg.summary_label.text()
 
     # Now toggle 'Drag Box on Photo for Missed Device' and drag a box over unboxed CR2 (880, 145, 165, 178)
     dlg.draw_missed_btn.setChecked(True)
@@ -366,7 +366,7 @@ def test_gui_photo_feedback_dialog_inspect_confirm_and_drag_missed_device(tmp_pa
     _app().processEvents()
 
     assert dlg.device_list.count() == 5
-    assert "5 detected (3 confirmed ✓, 2 missing info ⚠)" in dlg.summary_label.text()
+    assert "5 detected (3 confirmed [OK], 2 missing info [!])" in dlg.summary_label.text()
 
     # Filter to 'Missing Info Only'
     dlg.set_filter_mode("missing_only")
@@ -1169,4 +1169,191 @@ def test_mobile_missing_info_badge_save_updates_counts(tmp_path: Path) -> None:
         assert _part_item(session, "PSU1").envelope_confirmed is False
     finally:
         dlg.stop_server()
+        dlg.close()
+
+
+def _collect_visible_widget_texts(root) -> list[tuple[str, str]]:
+    from PySide6.QtWidgets import QAbstractButton, QComboBox, QGroupBox, QLabel, QListWidget
+
+    collected: list[tuple[str, str]] = []
+    for widget in root.findChildren(QLabel):
+        if widget.isVisible() and widget.text():
+            collected.append((widget.objectName() or "QLabel", widget.text()))
+    for widget in root.findChildren(QAbstractButton):
+        if widget.isVisible() and widget.text():
+            collected.append((widget.objectName() or "QAbstractButton", widget.text()))
+    for widget in root.findChildren(QGroupBox):
+        if widget.isVisible() and widget.title():
+            collected.append((widget.objectName() or "QGroupBox", widget.title()))
+    for widget in root.findChildren(QComboBox):
+        if widget.isVisible():
+            for idx in range(widget.count()):
+                txt = widget.itemText(idx)
+                if txt:
+                    collected.append((widget.objectName() or "QComboBox", txt))
+    for widget in root.findChildren(QListWidget):
+        if widget.isVisible():
+            for idx in range(widget.count()):
+                item = widget.item(idx)
+                if item and item.text():
+                    collected.append((widget.objectName() or "QListWidget", item.text()))
+    return collected
+
+
+def test_photo_feedback_dialog_no_horizontal_clipping_at_1024x700_and_1400x860(
+    tmp_path: Path,
+) -> None:
+    app = _app()
+    session, photo_id = _build_mixed_reconstruct_session(tmp_path)
+
+    for width, height in ((1024, 700), (1400, 860)):
+        dlg = PhotoFeedbackDialog(session, photo_id=photo_id)
+        try:
+            dlg.resize(width, height)
+            dlg.show()
+            app.processEvents()
+            app.processEvents()
+
+            assert dlg.width() <= width, f"dialog bloated to {dlg.width()} > {width}"
+            assert dlg.height() <= height, f"dialog bloated to {dlg.height()} > {height}"
+            assert (
+                dlg.right_scroll.horizontalScrollBarPolicy()
+                == Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+            )
+            viewport_w = dlg.right_scroll.viewport().width()
+            assert viewport_w > 0
+            assert dlg.right_panel.width() <= viewport_w + 1, (
+                f"right_panel ({dlg.right_panel.width()}) clipped in viewport ({viewport_w}) at {width}x{height}"
+            )
+            assert dlg.right_panel.minimumSizeHint().width() <= viewport_w + 1, (
+                f"right_panel minSizeHint ({dlg.right_panel.minimumSizeHint().width()}) > viewport ({viewport_w}) at {width}x{height}"
+            )
+
+            # Verify every major right-pane control sits strictly within the viewport width
+            right_controls = (
+                dlg.shot_list_widget,
+                dlg.device_list,
+                dlg.inspect_group,
+                dlg.save_device_btn,
+                dlg.attach_closeup_btn,
+                dlg.missed_group,
+                dlg.snap_missed_btn,
+                dlg.add_missed_btn,
+                dlg.add_missed_strip_btn,
+                dlg.accept_strip_btn,
+                dlg.w_spin,
+                dlg.h_spin,
+                dlg.d_spin,
+            )
+            for ctrl in right_controls:
+                top_right_x = ctrl.mapTo(dlg.right_panel, ctrl.rect().topRight()).x()
+                assert top_right_x <= viewport_w, (
+                    f"{ctrl} right edge {top_right_x} exceeds viewport {viewport_w} at {width}x{height}"
+                )
+        finally:
+            dlg.close()
+
+
+def test_photo_feedback_dialog_zero_tofu_or_emoji_glyphs_in_visible_text(
+    tmp_path: Path,
+) -> None:
+    from PySide6.QtGui import QFontDatabase, QFontMetrics
+
+    app = _app()
+    font_path = Path(__file__).resolve().parent / "fonts" / "DejaVuSans.ttf"
+    loaded_font = QFont("DejaVu Sans", 9)
+    if font_path.is_file():
+        QFontDatabase.addApplicationFont(str(font_path))
+
+    session, photo_id = _build_mixed_reconstruct_session(tmp_path)
+
+    # Check both analyzed (mixed confirmed/missing) and unanalyzed states
+    fresh_photo = _draw_realistic_cabinet_photo(tmp_path / "fresh_unanalyzed.png")
+    fresh_session = Session.create("Fresh Photo")
+    fresh_session.save(tmp_path / "fresh.pcad.yaml")
+    fresh_pid = fresh_session.reconstruct_add_photos([fresh_photo], role="backpanel")["added"][0]["id"]
+
+    banned_symbols = set("✓⚠✨📐🎯＋▶■↻")
+    fm = QFontMetrics(loaded_font)
+    has_loaded_font = fm.inFontUcs4(ord("A"))
+    for sess, pid in ((session, photo_id), (fresh_session, fresh_pid)):
+        dlg = PhotoFeedbackDialog(sess, photo_id=pid)
+        try:
+            dlg.resize(1024, 700)
+            dlg.show()
+            app.processEvents()
+            texts = _collect_visible_widget_texts(dlg)
+            assert texts
+            for owner, text in texts:
+                for ch in text:
+                    code = ord(ch)
+                    assert ch not in banned_symbols, f"banned glyph {ch!r} in {owner}: {text!r}"
+                    assert code < 0x2600, f"unsupported symbol/emoji U+{code:04X} ({ch!r}) in {owner}: {text!r}"
+                    if has_loaded_font and code >= 0x20:
+                        assert fm.inFontUcs4(code) or code in (0x0A, 0x0D), (
+                            f"font missing glyph U+{code:04X} ({ch!r}) in {owner}: {text!r}"
+                        )
+        finally:
+            dlg.close()
+
+
+def test_photo_feedback_dialog_one_click_analyze_updates_readiness(tmp_path: Path) -> None:
+    app = _app()
+    photo_path = _draw_realistic_cabinet_photo(tmp_path / "unanalyzed_cabinet.png")
+    vision = FakeVision(
+        recordings={
+            "p1": {
+                "devices": [
+                    {
+                        "tag": "CB1",
+                        "label_text": "Square D QOU220",
+                        "brand": "Square D",
+                        "part_number": "QOU220",
+                        "confidence": 0.95,
+                        "x": 120,
+                        "y": 140,
+                        "w": 150,
+                        "h": 185,
+                    },
+                    {
+                        "tag": "PSU1",
+                        "label_text": "24VDC 5A PSU",
+                        "brand": "Mean Well",
+                        "part_number": "",
+                        "confidence": 0.60,
+                        "x": 340,
+                        "y": 130,
+                        "w": 190,
+                        "h": 200,
+                    },
+                ]
+            }
+        }
+    )
+
+    session = Session.create("One-Click Analyze Test")
+    session.save(tmp_path / "analyze.pcad.yaml")
+    photo_id = session.reconstruct_add_photos([photo_path], role="backpanel")["added"][0]["id"]
+
+    dlg = PhotoFeedbackDialog(session, photo_id=photo_id, vision=vision)
+    try:
+        dlg.resize(1024, 700)
+        dlg.show()
+        app.processEvents()
+
+        # Initially unanalyzed: 0 detected + CAPTURE NOT ANALYZED YET banner
+        assert "CAPTURE NOT ANALYZED YET" in dlg.site_exit_banner_label.text()
+        assert dlg.device_list.count() == 0
+        assert dlg.analyze_btn.isVisible()
+        assert dlg.analyze_btn.isEnabled()
+
+        # One-click analyze runs detection and updates Site-Exit Readiness immediately
+        dlg.analyze_btn.click()
+        app.processEvents()
+
+        assert "CAPTURE NOT ANALYZED YET" not in dlg.site_exit_banner_label.text()
+        assert "DO NOT LEAVE SITE YET" in dlg.site_exit_banner_label.text()
+        assert dlg.device_list.count() == 2
+        assert "2 detected" in dlg.summary_label.text()
+    finally:
         dlg.close()

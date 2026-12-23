@@ -55,7 +55,7 @@ FeedbackStatusCategory = Literal["missing_info", "confirmed"]
 SiteExitStatus = Literal["ready", "do_not_leave", "needs_analysis"]
 
 MISSED_DEVICE_PROMPT = (
-    "Any physical cabinet component without a box was missed by detection — "
+    "Any physical cabinet component without a box was missed by detection - "
     "drag a box on the photo to add a missed device or a missed terminal strip, "
     "or click a red/amber box to supply missing info. "
     "Click a missing-info badge (part number, dimensions, ratings, terminals/wires) "
@@ -604,12 +604,12 @@ def _build_strip_feedback_box(
     if outline_only:
         is_confirmed = False
     if is_confirmed:
-        header = f"✓ {caption}"
+        header = f"[OK] {caption}"
         lines = list(badge)
         if closeup_id:
             lines.append(f"Close-Up Linked: {closeup_id}")
     else:
-        header = f"⚠ {caption}"
+        header = f"[!] {caption}"
         lines = list(reasons)
 
     return DeviceFeedbackBox(
@@ -673,13 +673,13 @@ def build_device_feedback_box(
     if not item.part_number and item.label_text:
         lbl = item.label_text.strip()
         if lbl and lbl.lower() not in part_desc.lower():
-            part_desc = f"{part_desc} · {lbl}" if part_desc else lbl
+            part_desc = f"{part_desc} - {lbl}" if part_desc else lbl
 
     badges = [] if is_confirmed else missing_info_badges(item, tokens, reasons)
     if is_confirmed:
-        header = f"✓ {ident_tag}"
+        header = f"[OK] {ident_tag}"
         if part_desc:
-            header += f" · {part_desc}"
+            header += f" - {part_desc}"
         badge_lines = []
         if part_desc:
             badge_lines.append(f"Part: {part_desc}")
@@ -688,11 +688,11 @@ def build_device_feedback_box(
         if closeup_id:
             badge_lines.append(f"Close-Up Linked: {closeup_id}")
     else:
-        header = f"⚠ {ident_tag}"
+        header = f"[!] {ident_tag}"
         if part_desc:
-            header += f" · {part_desc}"
+            header += f" - {part_desc}"
         else:
-            header += " · INFO NEEDED"
+            header += " - INFO NEEDED"
         badge_lines = [text for text, _field in overlay_callout_lines(badges, reasons)]
 
     return DeviceFeedbackBox(
@@ -757,16 +757,16 @@ def _build_on_site_shot_list(
             return (
                 False,
                 "do_not_leave",
-                f"⚠ DO NOT LEAVE SITE YET — Photo {photo.id} Unreadable / 0 Devices Captured",
+                f"[!] DO NOT LEAVE SITE YET - Photo {photo.id} Unreadable / 0 Devices Captured",
                 shot_list,
             )
         shot_list.append(
-            "Run 'Check Site-Exit Readiness (Analyze Capture)' or drag boxes around cabinet devices before leaving site."
+            "Click 'Analyze Photo & Check Readiness' or drag boxes around cabinet devices before leaving site."
         )
         return (
             False,
             "needs_analysis",
-            "⚠ CAPTURE NOT ANALYZED YET — Check Site-Exit Readiness Before Leaving Cabinet",
+            "[!] CAPTURE NOT ANALYZED YET - Analyze Photo & Check Site-Exit Readiness Before Leaving Cabinet",
             shot_list,
         )
 
@@ -785,7 +785,7 @@ def _build_on_site_shot_list(
             if "block_count" in b.missing_fields:
                 actions.append("confirm how many blocks are on the strip")
             action_str = ", ".join(actions) if actions else "; ".join(b.missing_reasons)
-            shot_list.append(f"[{ident} · terminal strip] Before leaving site: {action_str}")
+            shot_list.append(f"[{ident} - terminal strip] Before leaving site: {action_str}")
             continue
         ident = b.tag or b.placed_ref or b.item_id
         desc = " ".join(x for x in (b.brand, b.part_number) if x).strip() or b.label_text or "device"
@@ -802,17 +802,17 @@ def _build_on_site_shot_list(
             if "Wire" in r and "Landing" in r:
                 actions.append(r.replace("MISSING: ", "").lower())
         action_str = ", ".join(actions) if actions else "; ".join(b.missing_reasons)
-        shot_list.append(f"[{ident} · {desc}] Before leaving site: {action_str}")
+        shot_list.append(f"[{ident} - {desc}] Before leaving site: {action_str}")
 
     for callout in unboxed:
         lbl = str(callout.get("label") or "Suspected unboxed device on rail")
         dtl = str(callout.get("detail") or "Drag a box on photo & capture close-up")
-        shot_list.append(f"[UNBOXED GAP · {lbl}] {dtl}")
+        shot_list.append(f"[UNBOXED GAP - {lbl}] {dtl}")
 
     issue_count = sum(1 for b in all_boxes if _open_context_issue(b)) + len(unboxed)
     if issue_count > 0:
         banner = (
-            f"⚠ DO NOT LEAVE SITE YET — {issue_count} Device Close-Up(s) / Context Item(s) Needed "
+            f"[!] DO NOT LEAVE SITE YET - {issue_count} Device Close-Up(s) / Context Item(s) Needed "
             f"({ready_device_count(all_boxes)}/{len(all_boxes)} Ready)"
         )
         strip_closeups = sum(
@@ -823,11 +823,11 @@ def _build_on_site_shot_list(
             and str(b.label_text or "").startswith("terminal strip")
         )
         if strip_closeups:
-            banner += f" — {strip_closeups} terminal strip(s) need a close-up"
+            banner += f" - {strip_closeups} terminal strip(s) need a close-up"
         return False, "do_not_leave", banner, shot_list
 
     banner = (
-        f"✓ SITE CAPTURE READY — All {len(all_boxes)} Detected Devices Have Legible Context "
+        f"[OK] SITE CAPTURE READY - All {len(all_boxes)} Detected Devices Have Legible Context "
         f"(Safe to Leave Site)"
     )
     return True, "ready", banner, []
@@ -886,7 +886,7 @@ def build_photo_feedback_model(
     photo_name = str(photo.original_name or "").strip() or Path(str(photo.path or photo.id)).name
     detail = (
         f"{photo_name}: {total_detected} detected "
-        f"({confirmed_count} confirmed ✓, {missing_count} missing info ⚠). "
+        f"({confirmed_count} confirmed [OK], {missing_count} missing info [!]). "
         f"{MISSED_DEVICE_PROMPT}"
     )
     summary = f"{exit_banner}  |  {detail}"
@@ -1649,8 +1649,8 @@ def render_annotated_cabinet_photo(
         sub_str = (
             f"Photo: {report.photo_name} ({role_label})   |   "
             f"Detected: {report.total_detected}   |   "
-            f"✓ Ready: {report.confirmed_count}   |   "
-            f"⚠ Needs Context/Close-Up: {report.missing_info_count}   |   "
+            f"[OK] Ready: {report.confirmed_count}   |   "
+            f"[!] Needs Context/Close-Up: {report.missing_info_count}   |   "
             f"{scale_str}"
         )
         painter.drawText(
@@ -1664,7 +1664,7 @@ def render_annotated_cabinet_photo(
             painter,
             x=max(photo_w - 320 * ui_scale, photo_w * 0.65),
             y=8 * ui_scale,
-            text=f"✓ {report.confirmed_count} CONFIRMED",
+            text=f"[OK] {report.confirmed_count} CONFIRMED",
             bg=QColor(16, 185, 129, 235),
             fg=QColor("#052e16"),
             ui_scale=ui_scale,
@@ -1673,7 +1673,7 @@ def render_annotated_cabinet_photo(
             painter,
             x=max(photo_w - 170 * ui_scale, photo_w * 0.81),
             y=8 * ui_scale,
-            text=f"⚠ {report.missing_info_count} MISSING INFO",
+            text=f"[!] {report.missing_info_count} MISSING INFO",
             bg=QColor(245, 158, 11, 242),
             fg=QColor("#1e1b18"),
             ui_scale=ui_scale,
@@ -1832,7 +1832,7 @@ def render_annotated_cabinet_photo(
         painter.drawText(
             QRectF(pad_x, by0 + 4 * ui_scale, photo_w - pad_x * 2, 22 * ui_scale),
             Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
-            "BEFORE YOU LEAVE SITE: Green = Confirmed (✓)  |  Red/Amber = Needs Close-Up / Info (⚠)  |  "
+            "BEFORE YOU LEAVE SITE: Green = Confirmed ([OK])  |  Red/Amber = Needs Close-Up / Info ([!])  |  "
             "NO BOX = Missed by bot/software (drag a box on the photo to add it).",
         )
         if bottom_extra_lines > 0:
@@ -1844,7 +1844,7 @@ def render_annotated_cabinet_photo(
                 painter.drawText(
                     QRectF(pad_x, y_line, photo_w - pad_x * 2, 17 * ui_scale),
                     Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
-                    f"• {shot}",
+                    f"- {shot}",
                 )
 
     painter.end()

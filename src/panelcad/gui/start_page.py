@@ -32,7 +32,9 @@ class StartPage(QWidget):
     open_project = Signal()
     import_print = Signal()
     reconstruct_photos = Signal()
+    troubleshoot_open = Signal()
     open_sample = Signal()
+    open_sample_troubleshoot = Signal()
     tour_requested = Signal()
     recent_opened = Signal(str)
 
@@ -69,23 +71,67 @@ class StartPage(QWidget):
         version = QLabel(f"Version {__version__}")
         version.setObjectName("muted")
         column_layout.addWidget(version)
-        hint = QLabel("Open a recent project, start a drawing, photograph a physical panel, or attach an old print.")
+        hint = QLabel("Choose a workspace mode: Build a new drawing, Capture from a print or photos, or Troubleshoot an open project.")
         hint.setObjectName("muted")
         hint.setWordWrap(True)
         column_layout.addWidget(hint)
 
-        cards = QHBoxLayout()
-        cards.setSpacing(SPACING_PX)
-        for text, icon, signal in (
-            ("New blank", "file-plus", self.new_blank),
-            ("From template", "layout-dashboard", self.new_template),
-            ("Circuit Builder", "workflow", self.circuit_builder),
-            ("Open", "folder-open", self.open_project),
-            ("Import print", "import", self.import_print),
-            ("From photos", "layout-dashboard", self.reconstruct_photos),
+        mode_groups = QHBoxLayout()
+        mode_groups.setSpacing(SPACING_PX * 2)
+        for obj_name, heading, subtitle, items in (
+            (
+                "startModeBuild",
+                "Build",
+                "Author schematics, layouts, BOMs, and print packages",
+                (
+                    ("New blank", "file-plus", self.new_blank),
+                    ("From template", "layout-dashboard", self.new_template),
+                    ("Circuit Builder", "workflow", self.circuit_builder),
+                    ("Open", "folder-open", self.open_project),
+                ),
+            ),
+            (
+                "startModeCapture",
+                "Capture",
+                "Import prints or panel photos into an editable project",
+                (
+                    ("Import print", "import", self.import_print),
+                    ("From photos", "layout-dashboard", self.reconstruct_photos),
+                ),
+            ),
+            (
+                "startModeTroubleshoot",
+                "Troubleshoot",
+                "Read-only tracing, search, and guided fault checks",
+                (
+                    ("Open to\ntroubleshoot", "workflow", self.troubleshoot_open),
+                    ("Troubleshoot\nsample", "list", self.open_sample_troubleshoot),
+                ),
+            ),
         ):
-            cards.addWidget(_card(text, icon, signal.emit))
-        column_layout.addLayout(cards)
+            group_frame = QFrame()
+            group_frame.setObjectName(obj_name)
+            group_frame.setFrameShape(QFrame.Shape.StyledPanel)
+            group_lay = QVBoxLayout(group_frame)
+            group_lay.setContentsMargins(MARGIN_PX, MARGIN_PX, MARGIN_PX, MARGIN_PX)
+            group_lay.setSpacing(SPACING_PX)
+            title_lbl = QLabel(heading)
+            tfont = title_lbl.font()
+            tfont.setPointSize(12)
+            tfont.setBold(True)
+            title_lbl.setFont(tfont)
+            sub_lbl = QLabel(subtitle)
+            sub_lbl.setObjectName("muted")
+            sub_lbl.setWordWrap(True)
+            group_lay.addWidget(title_lbl)
+            group_lay.addWidget(sub_lbl)
+            cards = QHBoxLayout()
+            cards.setSpacing(SPACING_PX)
+            for text, icon, signal in items:
+                cards.addWidget(_card(text, icon, signal.emit))
+            group_lay.addLayout(cards)
+            mode_groups.addWidget(group_frame, len(items))
+        column_layout.addLayout(mode_groups)
 
         sample = QPushButton("Open sample: catalog DOL starter")
         sample.setObjectName("openSample")
@@ -180,7 +226,7 @@ def _card(text: str, icon: str, slot) -> QToolButton:
     button.setIcon(themed_icon(icon))
     button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextUnderIcon)
     button.setIconSize(QSize(28, 28))
-    button.setMinimumSize(140, 88)
+    button.setMinimumSize(112, 80)
     button.clicked.connect(lambda _checked=False, fn=slot: fn())
     return button
 

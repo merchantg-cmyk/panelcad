@@ -800,10 +800,12 @@ def draw_operator_silhouette(
     r = min(w, h) / 2.0
 
     if cat.startswith("operator.estop") or role == "estop":
+        painter.set_layer("DEVICES")
         painter.set_fill(FILL_ESTOP_YELLOW)
         painter.set_stroke(INK_OUTLINE, 0.42)
         painter.rect(x, y, w, h)
         # Outer black collar + red mushroom cap + inner turn-release ring
+        painter.set_layer("DEVICES_DETAIL")
         painter.set_fill("#2e343b")
         painter.circle(cx, cy, r * 0.92)
         painter.set_fill(FILL_ESTOP_RED)
@@ -815,9 +817,11 @@ def draw_operator_silhouette(
         return True
 
     # Metallic outer bezel ring
+    painter.set_layer("DEVICES")
     painter.set_fill("#d5dce3")
     painter.set_stroke(INK_OUTLINE, 0.38)
     painter.circle(cx, cy, r)
+    painter.set_layer("DEVICES_DETAIL")
 
     if cat.startswith("operator.selector"):
         painter.set_fill("#2b323a")
@@ -871,6 +875,7 @@ def draw_category_silhouette(
     """Draw rich parametric front-elevation detail inside ``[x, x+w] x [y, y+h]``."""
     if w < 0.5 or h < 2.0:
         return False
+    painter.set_layer("DEVICES_DETAIL")
     cat = (device.category or "").lower()
     if cat.startswith("protection.fuse"):
         _draw_fuse_holder(painter, device, component, x, y, w, h)
@@ -928,7 +933,7 @@ def draw_cad_footprint(
     sx = w / true_w
     sy = h / true_h
     drawn = False
-    painter.set_layer("DEVICES")
+    painter.set_layer("DEVICES_DETAIL")
     painter.set_stroke(INK_DETAIL, DETAIL_LW)
     painter.set_fill(None)
 

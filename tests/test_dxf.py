@@ -276,3 +276,18 @@ def test_agent_export_dxf(tmp_path: Path):
     assert reply["ok"] is True, reply
     doc = _open(dest)
     assert "Q1" in " ".join(_texts(doc))
+
+
+def test_dxf_panel_routes_inner_detail_to_devices_detail_layer(tmp_path: Path):
+    session = build_dol()
+    sheet = session.sheet("enclosure")
+    assert sheet.enclosure is not None
+    dest = tmp_path / "enclosure.dxf"
+    session.export_dxf(dest, sheet_id="enclosure")
+    doc = _open(dest)
+    assert "DEVICES_DETAIL" in doc.layers
+    outer_boxes = _lw_boxes(doc, "DEVICES")
+    detail_entities = [e for e in doc.modelspace() if e.dxf.layer == "DEVICES_DETAIL"]
+    assert len(outer_boxes) == len(sheet.components)
+    assert len(detail_entities) >= len(sheet.components) * 5
+

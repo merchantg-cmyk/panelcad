@@ -646,6 +646,7 @@ class ReconstructWizard(QDialog):
             self.session,
             photo_id=photo_id,
             selected_item_id=chosen_item_id,
+            vision=self.vision,
             parent=self,
         )
         if modal:
@@ -853,12 +854,12 @@ class ReconstructWizard(QDialog):
         shots = report.get("on_site_shot_list") or []
         if shots:
             for s in shots:
-                item = QListWidgetItem(f"⚠ {s}")
-                item.setForeground(QColor("#fde047"))
+                item = QListWidgetItem(f"[!] {s}")
+                item.setForeground(QColor("#92400e"))
                 self.shot_list.addItem(item)
         else:
-            item = QListWidgetItem("✓ All detected devices have legible context — safe to leave site.")
-            item.setForeground(QColor("#86efac"))
+            item = QListWidgetItem("[OK] All detected devices have legible context - safe to leave site.")
+            item.setForeground(QColor("#166534"))
             self.shot_list.addItem(item)
 
         badge_hits: list[dict[str, Any]] = []
