@@ -79,3 +79,23 @@ def test_a_jic_tag_on_an_iec_symbol_is_rejected():
     comp.library_id = "iec.operators.pb_nc"
     issues = ansi_drafting_issues(session.project, session.catalog)
     assert any("PB1" in item and "iec.operators.pb_nc" in item for item in issues)
+
+
+def test_ansi_probe_and_painters_accept_bold_on_panel_layout():
+    """PR 35 added bold=True to Painter.text; every Painter subclass must accept it."""
+    import inspect
+
+    from panelcad.core.ansi_drafting import _Probe
+    from panelcad.examples.scan_ladder_demo import build_scan_ladder_demo
+    from panelcad.render.dxf import DxfPainter
+    from panelcad.render.painter import Painter
+    from panelcad.render.qt_painter import QtPainter
+    from panelcad.render.svg import SvgPainter
+
+    for cls in (Painter, _Probe, DxfPainter, QtPainter, SvgPainter):
+        sig = inspect.signature(cls.text)
+        assert "bold" in sig.parameters, f"{cls.__name__}.text missing 'bold' keyword argument"
+
+    session = build_scan_ladder_demo()
+    issues = ansi_drafting_issues(session.project, session.catalog)
+    assert issues == [], issues
