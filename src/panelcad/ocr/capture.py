@@ -573,7 +573,7 @@ def _ppocr_spans(image: np.ndarray, *, crop: bool) -> list[CaptureSpan] | None:
     from panelcad.ocr import ppocr
 
     try:
-        raw = ppocr.read_crop(image) if crop else ppocr.read_print(image)
+        raw = ppocr.read_crop(image) if crop else ppocr.read_print(image, dense=True)
     except (RuntimeError, OSError, ValueError):
         log.debug("capture PP-OCR read failed", exc_info=True)
         return None
@@ -584,11 +584,12 @@ def _ppocr_spans(image: np.ndarray, *, crop: bool) -> list[CaptureSpan] | None:
 
 
 def _crop_space_spans(spans: list[OcrSpan], crop: np.ndarray) -> list[OcrSpan]:
-    """Map ``read_crop`` boxes from the padded enlarged canvas back to crop pixels.
+    """Map leftover padded-canvas boxes back to crop pixels.
 
-    Existing ``read_crop`` callers only consume text, so that function still
-    returns boxes on the padded canvas. Capture needs pixels on the crop the
-    caller passed in. Mock spans already in crop space are left alone.
+    ``read_crop`` now returns boxes on the input crop. Test doubles may still
+    hand back either crop-space or canvas-space boxes. Crop-space mocks are
+    left alone. Canvas-space boxes use ``crop_canvas_transform`` so the scale
+    and pad match ``read_crop``.
     """
 
     if not spans:
@@ -598,15 +599,9 @@ def _crop_space_spans(spans: list[OcrSpan], crop: np.ndarray) -> list[OcrSpan]:
     max_y = max(span.top + span.height for span in spans)
     if max_x <= width + 2 and max_y <= height + 2:
         return spans
-    short = min(height, width)
-    primary = 4 if short < 16 else (3 if short < 56 else 2)
-    alt = 3 if primary == 4 else 4
-    pad = 24
+    from panelcad.ocr.ppocr import crop_canvas_transform
 
-    def _fits(scale: int) -> bool:
-        return max_x <= width * scale + pad + 6 and max_y <= height * scale + pad + 6
-
-    scale = primary if _fits(primary) else alt
+    scale, pad = crop_canvas_transform(height, width)
     mapped: list[OcrSpan] = []
     for span in spans:
         left = int(round((span.left - pad) / float(scale)))

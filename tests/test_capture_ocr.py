@@ -24,7 +24,7 @@ from panelcad.ocr import (
     read_photo_crop,
     to_ocr_spans,
 )
-from panelcad.ocr.capture import UNREADABLE, classify_span_kind
+from panelcad.ocr.capture import UNREADABLE, _crop_space_spans, classify_span_kind
 from panelcad.ocr.dispatch import get_engine as dispatch_get_engine
 from panelcad.ocr.ppocr import (
     _MAX_FINE_CROPS,
@@ -32,6 +32,7 @@ from panelcad.ocr.ppocr import (
     _reorient_vertical_spans,
     _span_rotation,
     _spans,
+    crop_canvas_transform,
 )
 from panelcad.ocr.types import OcrSpan as TypesOcrSpan
 
@@ -116,7 +117,7 @@ def test_rotation_deg_propagates_from_reader(monkeypatch: pytest.MonkeyPatch) ->
             _ocr("K1", rotation=0),
             _ocr("TB1", left=40, top=20, width=16, height=50, rotation=90),
             _ocr("107", left=80, rotation=180),
-            _ocr("X1", left=120, top=20, width=14, height=48, rotation=270),
+            _ocr("X1-1", left=120, top=20, width=14, height=48, rotation=270),
         ]
 
     monkeypatch.setattr("panelcad.ocr.ppocr.read_print", fake_print)
@@ -125,7 +126,7 @@ def test_rotation_deg_propagates_from_reader(monkeypatch: pytest.MonkeyPatch) ->
     assert by_text["K1"] == 0
     assert by_text["TB1"] == 90
     assert by_text["107"] == 180
-    assert by_text["X1"] == 270
+    assert by_text["X1-1"] == 270
 
 
 def test_read_photo_crop_box_maps_back_to_full_image(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -266,7 +267,7 @@ def test_backward_compatible_ocr_exports(monkeypatch: pytest.MonkeyPatch) -> Non
 
 def test_ppocr_spans_report_orientation_classes() -> None:
     page = {
-        "rec_texts": ["K1", "TB1", "107", "X1"],
+        "rec_texts": ["K1", "TB1", "107", "X1-1"],
         "rec_scores": [0.9, 0.9, 0.9, 0.9],
         "rec_polys": [
             [[10, 10], [40, 10], [40, 24], [10, 24]],
@@ -287,7 +288,7 @@ def test_ppocr_spans_report_orientation_classes() -> None:
     assert by_text["K1"] == 0
     assert by_text["TB1"] == 90
     assert by_text["107"] == 180
-    assert by_text["X1"] == 270
+    assert by_text["X1-1"] == 270
 
 
 def test_span_rotation_matches_dropped_detection_polygons() -> None:
@@ -296,8 +297,37 @@ def test_span_rotation_matches_dropped_detection_polygons() -> None:
         [[10, 10], [40, 10], [40, 24], [10, 24]],
         rec_poly,
     ]
-    rotation = _span_rotation(rec_poly, 14, 50, [0, 1], dt_polys, 0, 1)
+    rotation = _span_rotation(rec_poly, 14, 50, [0, 1], dt_polys, 0, 1, "X1-1")
     assert rotation == 270
+
+
+def test_upright_narrow_and_single_char_spans_stay_rotation_zero() -> None:
+    page = {
+        "rec_texts": ["6", "3", "M", "T-TX", "X1-1"],
+        "rec_scores": [0.95, 0.94, 0.93, 0.92, 0.91],
+        "rec_polys": [
+            [[10, 10], [18, 10], [18, 28], [10, 28]],
+            [[24, 10], [32, 10], [32, 30], [24, 30]],
+            [[38, 10], [48, 10], [48, 32], [38, 32]],
+            [[54, 8], [68, 8], [68, 36], [54, 36]],
+            [[80, 8], [94, 8], [94, 56], [80, 56]],
+        ],
+        "dt_polys": [
+            [[10, 10], [18, 10], [18, 28], [10, 28]],
+            [[24, 10], [32, 10], [32, 30], [24, 30]],
+            [[38, 10], [48, 10], [48, 32], [38, 32]],
+            [[54, 8], [68, 8], [68, 36], [54, 36]],
+            [[80, 8], [94, 8], [94, 56], [80, 56]],
+        ],
+        "textline_orientation_angles": [1, 0, 1, 1, 1],
+    }
+    spans = _spans([page])
+    by_text = {span.text: span.rotation for span in spans}
+    assert by_text["6"] == 0
+    assert by_text["3"] == 0
+    assert by_text["M"] == 0
+    assert by_text["T-TX"] == 0
+    assert by_text["X1-1"] == 270
 
 
 def test_vertical_reread_is_not_capped_at_forty_boxes() -> None:
@@ -318,7 +348,7 @@ def test_vertical_reread_is_not_capped_at_forty_boxes() -> None:
 
     rgb = np.full((400, 200, 3), 255, np.uint8)
     spans = [
-        OcrSpan("T", 10, 8 + index * 8, 12, 40, 0.4, 0, "electrical")
+        OcrSpan("TB", 10, 8 + index * 8, 12, 40, 0.4, 0, "electrical")
         for index in range(45)
     ]
     # Keep more horizontal than vertical boxes so the sideways-page skip does not fire.
@@ -327,13 +357,17 @@ def test_vertical_reread_is_not_capped_at_forty_boxes() -> None:
         for index in range(50)
     )
     reader = Reader()
-    out = _reorient_vertical_spans(reader, rgb, spans)
+    out = _reorient_vertical_spans(reader, rgb, spans, max_boxes=None)
     assert reader.calls == 90
     assert len(out) == 95
     vertical = [span for span in out if span.height > span.width]
     assert len(vertical) == 45
     assert all(span.rotation in {90, 270} for span in vertical)
     assert all(span.text == "TB1" for span in vertical)
+
+
+def test_default_fine_crops_match_main_budget() -> None:
+    assert _MAX_FINE_CROPS == 2
 
 
 def test_fine_crops_keep_300_dpi_glyph_heights() -> None:
@@ -343,11 +377,43 @@ def test_fine_crops_keep_300_dpi_glyph_heights() -> None:
             x0 = 180 + col * 18
             y0 = 160 + row * 28
             cv2.rectangle(img, (x0, y0), (x0 + 6, y0 + 22), (0, 0, 0), -1)
-    crops = _fine_crops(img)
-    assert _MAX_FINE_CROPS >= 6
+    crops = _fine_crops(img, dense=True)
     assert len(crops) >= 1
     (_ox, _oy), enlarged, scale = crops[0]
     assert enlarged.size > 0 and scale > 1.0
+
+
+def test_crop_canvas_transform_round_trip_for_three_short_side_bands() -> None:
+    cases = (
+        (12, 20, 4),   # short < 16
+        (40, 80, 3),   # 16 <= short < 56
+        (64, 120, 2),  # short >= 56
+    )
+    for height, width, expected_scale in cases:
+        scale, pad = crop_canvas_transform(height, width)
+        assert scale == expected_scale
+        assert pad == 24
+        crop = np.full((height, width, 3), 255, np.uint8)
+        # Place the crop-space box near the far edge so the padded canvas
+        # coordinates sit outside the crop and the mock-span guard does not fire.
+        crop_left, crop_top, crop_w, crop_h = width - 12, height - 8, 10, 6
+        canvas = OcrSpan(
+            text="K1",
+            left=pad + crop_left * scale,
+            top=pad + crop_top * scale,
+            width=crop_w * scale,
+            height=crop_h * scale,
+            confidence=0.9,
+            rotation=0,
+            source="electrical",
+        )
+        mapped = _crop_space_spans([canvas], crop)
+        assert mapped[0].left == crop_left
+        assert mapped[0].top == crop_top
+        assert mapped[0].width == crop_w
+        assert mapped[0].height == crop_h
+        already = OcrSpan("K1", 2, 3, 10, 6, 0.9, 0, "electrical")
+        assert _crop_space_spans([already], crop)[0] == already
 
 
 def test_read_photo_crop_falls_back_when_ppocr_unavailable(monkeypatch: pytest.MonkeyPatch) -> None:
