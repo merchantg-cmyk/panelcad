@@ -104,8 +104,8 @@ class StartPage(QWidget):
                 "Troubleshoot",
                 "Read-only tracing, search, and guided fault checks",
                 (
-                    ("Open to troubleshoot", "workflow", self.troubleshoot_open),
-                    ("Troubleshoot sample", "list", self.open_sample_troubleshoot),
+                    ("Open to\ntroubleshoot", "workflow", self.troubleshoot_open),
+                    ("Troubleshoot\nsample", "list", self.open_sample_troubleshoot),
                 ),
             ),
         ):

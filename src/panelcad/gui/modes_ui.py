@@ -150,6 +150,7 @@ class BuildWorkflowToolbar(QToolBar):
             widget = self.widgetForAction(act)
             if widget is not None:
                 widget.setObjectName(obj_name)
+                widget.setStyleSheet("padding: 3px 8px;")
         self.apply_theme()
 
     def apply_theme(self) -> None:

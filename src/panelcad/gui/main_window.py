@@ -862,13 +862,11 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
         self.mode_switcher = ModeSwitcher(self)
         self.mode_switcher.mode_selected.connect(self.set_mode)
         mode_bar.addWidget(self.mode_switcher)
-        spacer = QWidget(mode_bar)
-        spacer.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
-        mode_bar.addWidget(spacer)
         self._mode_badge = QLabel("")
         self._mode_badge.setObjectName("modeReadOnlyBadge")
-        self._mode_badge.hide()
-        mode_bar.addWidget(self._mode_badge)
+        self._mode_badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._mode_badge_action = mode_bar.addWidget(self._mode_badge)
+        self._mode_badge_action.setVisible(False)
         self.addToolBar(Qt.ToolBarArea.TopToolBarArea, mode_bar)
         self.mode_toolbar = mode_bar
         self.addToolBarBreak(Qt.ToolBarArea.TopToolBarArea)
@@ -925,6 +923,7 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
                 bar.addAction(action)
         bar.setAttribute(Qt.WidgetAttribute.WA_AlwaysShowToolTips, True)
 
+        self.addToolBarBreak(Qt.ToolBarArea.TopToolBarArea)
         self.build_toolbar = BuildWorkflowToolbar(
             on_circuit_builder=self.insert_circuit,
             on_number_wires=self.number_wires,
@@ -1303,7 +1302,9 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
         except Exception:
             pass
         self._pause_tour_on_close()
-        if not self._on_start_page():
+        from panelcad.core.modes import WorkspaceMode
+
+        if not self._on_start_page() and self.mode_controller.mode is WorkspaceMode.BUILD:
             self._save_layout()
         self._closing = True
         self.troubleshoot.stop_explain()
@@ -1337,9 +1338,18 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
         from panelcad.settings import get
 
         raw = get("layout")
-        if not isinstance(raw, str) or not raw.strip():
+        if not raw or not isinstance(raw, str) or not raw.strip():
             return False
-        return bool(self.restoreState(QByteArray.fromBase64(raw.encode("ascii"))))
+        ok = bool(self.restoreState(QByteArray.fromBase64(raw.encode("ascii"))))
+        from panelcad.core.modes import WorkspaceMode
+
+        if self.mode_controller.mode is WorkspaceMode.BUILD:
+            if hasattr(self, "capture_wrap"):
+                self.capture_wrap.hide()
+            if hasattr(self, "troubleshoot_inspect_wrap"):
+                self.troubleshoot_inspect_wrap.hide()
+            self._hide_print_review_until_import()
+        return ok
 
     def _on_checks(self, rows: list) -> None:
         self._checks_tick += 1
@@ -2467,6 +2477,8 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
             self.canvas.set_read_only(False)
             self.capture_wrap.hide()
             self.troubleshoot_inspect_wrap.hide()
+            if hasattr(self, "_mode_badge_action"):
+                self._mode_badge_action.setVisible(False)
             if hasattr(self, "_mode_badge"):
                 self._mode_badge.hide()
             if not on_start:
@@ -2481,6 +2493,7 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
                 else:
                     for dock in (*build_docks, self.problems_wrap):
                         dock.show()
+                    self.bom_wrap.raise_()
                     self._hide_print_review_until_import()
         elif mode is WorkspaceMode.CAPTURE:
             self.canvas.set_read_only(False)
@@ -2494,6 +2507,8 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
                     " padding: 2px 8px; font-weight: 600;"
                 )
                 self._mode_badge.show()
+                if hasattr(self, "_mode_badge_action"):
+                    self._mode_badge_action.setVisible(True)
             if not on_start:
                 for dock in build_docks:
                     dock.hide()
@@ -2517,6 +2532,8 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
                     " border-radius: 3px; padding: 2px 8px; font-weight: 700;"
                 )
                 self._mode_badge.show()
+                if hasattr(self, "_mode_badge_action"):
+                    self._mode_badge_action.setVisible(True)
             if not on_start:
                 for dock in (*build_docks, self.problems_wrap):
                     dock.hide()
