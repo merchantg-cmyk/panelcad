@@ -9,25 +9,22 @@ from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import (
     QComboBox,
-    QDialog,
-    QDialogButtonBox,
-    QFileDialog,
-    QFormLayout,
     QGridLayout,
     QHBoxLayout,
     QLabel,
-    QLineEdit,
     QListWidget,
     QListWidgetItem,
-    QPlainTextEdit,
     QPushButton,
     QSizePolicy,
     QVBoxLayout,
     QWidget,
 )
 
+from panelcad.gui.camera_check_dialog import CameraCheckDialog, CameraOverlayView
 from panelcad.importer.models import LOW_CONFIDENCE
 from panelcad.ocr.backend import active_backend
+
+__all__ = ["CameraCheckDialog", "CameraOverlayView", "CaptureWorkspacePanel"]
 
 
 def _is_flagged_item(item: dict[str, Any]) -> bool:
@@ -464,78 +461,3 @@ class CaptureWorkspacePanel(QWidget):
         if isinstance(idx, int) and idx >= 0:
             self.review_item_selected.emit(idx)
 
-
-class CameraCheckDialog(QDialog):
-    """Run ``Session.camera_check_run`` against a panel_layout sheet and photo."""
-
-    def __init__(self, session: Any, parent: QWidget | None = None) -> None:
-        super().__init__(parent)
-        self.setObjectName("cameraCheckDialog")
-        self.setWindowTitle("Camera Check")
-        self.resize(520, 380)
-        self._session = session
-
-        root = QVBoxLayout(self)
-        form = QFormLayout()
-        self.sheet_combo = QComboBox()
-        self.sheet_combo.setObjectName("cameraCheckSheet")
-        for sheet in session.project.sheets:
-            if sheet.kind == "panel_layout":
-                self.sheet_combo.addItem(f"{sheet.title or sheet.id} ({sheet.id})", sheet.id)
-        form.addRow("Panel layout sheet:", self.sheet_combo)
-
-        photo_row = QHBoxLayout()
-        self.photo_edit = QLineEdit()
-        self.photo_edit.setObjectName("cameraCheckPhoto")
-        self.photo_edit.setPlaceholderText("Select backplate photo (PNG / JPEG)...")
-        browse = QPushButton("Browse...")
-        browse.clicked.connect(self._browse_photo)
-        photo_row.addWidget(self.photo_edit, 1)
-        photo_row.addWidget(browse)
-        form.addRow("Photo:", photo_row)
-        root.addLayout(form)
-
-        self.run_btn = QPushButton("Run Camera Check")
-        self.run_btn.setObjectName("cameraCheckRun")
-        self.run_btn.clicked.connect(self._run_check)
-        root.addWidget(self.run_btn)
-
-        self.output = QPlainTextEdit()
-        self.output.setObjectName("cameraCheckOutput")
-        self.output.setReadOnly(True)
-        if self.sheet_combo.count() == 0:
-            self.output.setPlainText("Add or build a panel_layout sheet before running Camera Check.")
-            self.run_btn.setEnabled(False)
-        else:
-            self.output.setPlainText("Choose a backplate photo and click Run Camera Check.")
-        root.addWidget(self.output, 1)
-
-        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
-        buttons.rejected.connect(self.reject)
-        buttons.accepted.connect(self.accept)
-        root.addWidget(buttons)
-
-    def _browse_photo(self) -> None:
-        path, _ = QFileDialog.getOpenFileName(
-            self,
-            "Select backplate photo",
-            self.photo_edit.text().strip(),
-            "Images (*.png *.jpg *.jpeg *.bmp *.tif *.tiff)",
-        )
-        if path:
-            self.photo_edit.setText(path)
-
-    def _run_check(self) -> None:
-        sheet_id = str(self.sheet_combo.currentData() or "")
-        photo = self.photo_edit.text().strip()
-        if not sheet_id or not photo:
-            self.output.setPlainText("Select both a panel layout sheet and a photo file.")
-            return
-        try:
-            summary = self._session.camera_check_run(sheet_id, photo)
-        except (KeyError, OSError, RuntimeError, TypeError, ValueError) as exc:
-            self.output.setPlainText(f"Camera Check failed: {exc}")
-            return
-        import json
-
-        self.output.setPlainText(json.dumps(summary, indent=2, default=str))
