@@ -152,3 +152,60 @@ class SessionTroubleshootMixin:
             note=note,
             project_name=self.project.name,
         )
+
+    def export_focus_view(
+        self,
+        out_path: Path | str,
+        *,
+        kind: str,
+        target: str,
+        mode: str = "dim_others",
+        sheet_id: str = "",
+        symptom: str = "",
+        readings: list[dict[str, Any]] | None = None,
+        photo_path: Path | str | None = None,
+        taps_path: Path | str | None = None,
+        lens_path: Path | str | None = None,
+        hole_inset_mm: float = 21.46,
+        hole_dia_mm: float = 19.05,
+        dpi: int = 200,
+    ) -> dict[str, Any]:
+        """Render an altered-reality focus view PNG and return its summary dict."""
+
+        from panelcad.render.focus_view import render_focus_view
+
+        return render_focus_view(
+            self,
+            out_path,
+            kind=kind,
+            target=target,
+            mode=mode,
+            sheet_id=sheet_id,
+            symptom=symptom,
+            readings=readings,
+            photo_path=photo_path,
+            taps_path=taps_path,
+            lens_path=lens_path,
+            hole_inset_mm=hole_inset_mm,
+            hole_dia_mm=hole_dia_mm,
+            dpi=dpi,
+        )
+
+    def export_digital_twin_manifest(
+        self,
+        out_path: Path | str,
+        *,
+        example_id: str = "",
+        fault_scenarios: list[tuple[str, str]] | None = None,
+    ) -> Path:
+        """Write the ``panelcad-digital-twin`` schema 1.0 JSON manifest."""
+
+        from panelcad.core.digital_twin import write_digital_twin_manifest
+
+        return write_digital_twin_manifest(
+            self.project,
+            self.catalog,
+            out_path,
+            example_id=example_id,
+            fault_scenarios=fault_scenarios,
+        )

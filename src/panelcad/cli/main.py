@@ -1442,15 +1442,65 @@ def library_import(
 
 @app.command()
 def example(
-    kind: str = typer.Argument("dol"),
-    out: Path = typer.Option(Path("examples/dol_starter.pcad.yaml"), "--out", "-o"),
+    kind: str = typer.Argument(
+        "dol",
+        help="Example id: dol, 01_dol_motor_starter, 02_vfd_plc_conveyor_panel, or 03_booster_pump_control_panel.",
+    ),
+    out: Optional[Path] = typer.Option(
+        None,
+        "--out",
+        "-o",
+        help="Output .pcad.yaml path (default: examples/dol_starter.pcad.yaml for dol, or <kind>.pcad.yaml).",
+    ),
+    list_all: bool = typer.Option(False, "--list", "-l", help="List available shipped examples."),
+    json_out: bool = typer.Option(False, "--json", help="Print the result as JSON."),
 ) -> None:
-    if kind != "dol":
-        raise typer.BadParameter("only 'dol' is shipped in v0.1")
-    from panelcad.examples.dol import write_dol
+    """List or write a shipped PanelCAD example project.
 
-    path = write_dol(out)
-    typer.echo(f"wrote {path}")
+    Examples:
+      panelcad example --list
+      panelcad example dol --out examples/dol_starter.pcad.yaml
+      panelcad example 01_dol_motor_starter --out my_dol.pcad.yaml --json
+    """
+    import shutil
+
+    from panelcad.examples.panels import example_panel_path, list_examples, resolve_example_panel
+
+    if list_all:
+        rows = list_examples()
+        if json_out:
+            typer.echo(json.dumps({"ok": True, "examples": rows}, indent=2))
+            return
+        for row in rows:
+            typer.echo(f"{row['id']}: {row['title']} ({row['path']})")
+        return
+
+    norm = str(kind or "dol").strip().lower()
+    if norm == "dol":
+        from panelcad.examples.dol import write_dol
+
+        dest = out if out is not None else Path("examples/dol_starter.pcad.yaml")
+        path = write_dol(dest)
+        if json_out:
+            typer.echo(json.dumps({"ok": True, "id": "dol", "path": str(path)}, indent=2))
+            return
+        typer.echo(f"wrote {path}")
+        return
+
+    spec = resolve_example_panel(norm)
+    if spec is None:
+        valid = ", ".join(row["id"] for row in list_examples())
+        raise typer.BadParameter(f"Unknown example {kind!r}. Valid choices: {valid}")
+    src = example_panel_path(spec.id)
+    if not src.is_file():
+        _cli_fail(f"Shipped example file missing: {src}", json_out=json_out)
+    dest = out if out is not None else Path(spec.filename)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(src, dest)
+    if json_out:
+        typer.echo(json.dumps({"ok": True, "id": spec.id, "path": str(dest)}, indent=2))
+        return
+    typer.echo(f"wrote {dest}")
 
 
 @app.command("layout")
@@ -4810,6 +4860,149 @@ def capture_server_cmd(
         srv.stop()
     except OSError as exc:
         _command_error(exc)
+
+
+@app.command("focus-view")
+def focus_view_cmd(
+    project: Path = typer.Argument(..., help="Path to .pcad.yaml project file."),
+    out: Path = typer.Option(..., "--out", "-o", help="Output PNG path for the focus view."),
+    wire: Optional[str] = typer.Option(None, "--wire", help="Wire number to trace and focus."),
+    device: Optional[str] = typer.Option(None, "--device", help="Device tag to trace and focus."),
+    net: Optional[str] = typer.Option(None, "--net", help="Net name to trace and focus."),
+    plc: Optional[str] = typer.Option(None, "--plc", help="PLC I/O address or tag to trace and focus."),
+    fault: Optional[str] = typer.Option(
+        None,
+        "--fault",
+        help="Fault symptom id (e.g. motor_wont_start, motor_trips, wont_stop, no_control_power, plc_input_not_seen, plc_output_on_load_off, vfd_faulted).",
+    ),
+    mode: Optional[str] = typer.Option(
+        None,
+        "--mode",
+        help="Focus mode: normal, dim_others, isolate_circuit, or fault_path (defaults to fault_path when --fault is given, else dim_others).",
+    ),
+    sheet: Optional[str] = typer.Option(
+        None,
+        "--sheet",
+        help="Sheet id to render (defaults to traced focus sheet, or panel_layout sheet when --photo is passed).",
+    ),
+    photo: Optional[Path] = typer.Option(
+        None,
+        "--photo",
+        help="Optional panel backplate photo for a registered photo overlay focus view.",
+    ),
+    taps: Optional[Path] = typer.Option(
+        None,
+        "--taps",
+        help="Optional 4-corner taps or homography JSON for photo registration.",
+    ),
+    lens: Optional[Path] = typer.Option(
+        None,
+        "--lens",
+        help="Optional lens calibration profile JSON for photo undistortion.",
+    ),
+    hole_inset_mm: float = typer.Option(21.46, "--hole-inset-mm", help="Corner mounting hole inset in mm."),
+    hole_dia_mm: float = typer.Option(19.05, "--hole-dia-mm", help="Corner mounting hole diameter in mm."),
+    dpi: int = typer.Option(200, "--dpi", help="Sheet render DPI (96-300)."),
+    readings: Optional[str] = typer.Option(None, "--readings", help="Optional JSON list of meter readings."),
+    json_out: bool = typer.Option(False, "--json", help="Print the focus-view summary as JSON."),
+) -> None:
+    """Render an altered-reality wire/circuit Focus View PNG (schematic, panel layout, or registered photo).
+
+    Exit codes: 0 ok, 1 failed (missing target/sheet or photo registration failed), 2 bad arguments.
+
+    Examples:
+      panelcad focus-view pump.pcad.yaml --wire 101 --mode dim_others --out focus.png --json
+      panelcad focus-view pump.pcad.yaml --device K1 --fault motor_wont_start --mode fault_path --out fault.png
+      panelcad focus-view pump.pcad.yaml --device K1 --photo plate.jpg --taps taps.json --out overlay.png --json
+    """
+
+    from panelcad.core.focus_view import normalize_focus_mode
+    from panelcad.core.xref_index import QueryError
+
+    targets = [
+        ("wire_number", wire),
+        ("component", device),
+        ("net", net),
+        ("plc", plc),
+    ]
+    chosen = [(k, v.strip()) for k, v in targets if v and v.strip()]
+    if len(chosen) != 1:
+        _raise_user("Pass exactly one target: --wire, --device, --net, or --plc.", code=2)
+    kind, target = chosen[0]
+
+    raw_mode = mode if mode is not None else ("fault_path" if fault else "dim_others")
+    try:
+        focus_mode = normalize_focus_mode(raw_mode).value
+    except ValueError as exc:
+        _raise_user(str(exc), code=2)
+
+    parsed_readings = _troubleshoot_readings(readings)
+    s = Session.open(project)
+    try:
+        summary = s.export_focus_view(
+            out,
+            kind=kind,
+            target=target,
+            mode=focus_mode,
+            sheet_id=sheet or "",
+            symptom=fault or "",
+            readings=parsed_readings,
+            photo_path=photo,
+            taps_path=taps,
+            lens_path=lens,
+            hole_inset_mm=hole_inset_mm,
+            hole_dia_mm=hole_dia_mm,
+            dpi=dpi,
+        )
+    except (QueryError, KeyError, ValueError, OSError, json.JSONDecodeError) as exc:
+        _cli_fail(str(exc), json_out=json_out)
+
+    if json_out:
+        typer.echo(json.dumps(summary, indent=2))
+        return
+    typer.echo(
+        f"focus-view {summary['output_path']}  mode={summary['mode']}  "
+        f"sheet={summary['sheet']}  devices={len(summary['focused_devices'])}  "
+        f"wires={len(summary['focused_wires'])}"
+    )
+
+
+@app.command("twin-manifest")
+def twin_manifest_cmd(
+    project: Path = typer.Argument(..., help="Path to .pcad.yaml project file."),
+    out: Path = typer.Option(..., "--out", "-o", help="Output JSON manifest path."),
+    example_id: str = typer.Option("", "--example-id", help="Optional example identifier stored in the manifest."),
+    json_out: bool = typer.Option(False, "--json", help="Print manifest summary as JSON."),
+) -> None:
+    """Export a panelcad-digital-twin (schema 1.0) JSON manifest for external readers.
+
+    Examples:
+      panelcad twin-manifest examples/panels/01_dol_motor_starter.pcad.yaml --out dol.twin.json --json
+    """
+    try:
+        s = Session.open(project)
+        dest = s.export_digital_twin_manifest(out, example_id=example_id)
+        data = json.loads(dest.read_text(encoding="utf-8"))
+    except (OSError, ValueError, KeyError, json.JSONDecodeError) as exc:
+        _cli_fail(str(exc), json_out=json_out)
+    summary = {
+        "ok": True,
+        "format": data.get("format"),
+        "schema": data.get("schema"),
+        "path": str(dest),
+        "devices": len(data.get("devices") or []),
+        "terminals": len(data.get("terminals") or []),
+        "wires": len(data.get("wires") or []),
+        "fault_checklists": len(data.get("fault_checklists") or []),
+    }
+    if json_out:
+        typer.echo(json.dumps(summary, indent=2))
+        return
+    typer.echo(
+        f"twin-manifest {dest}  devices={summary['devices']}  "
+        f"terminals={summary['terminals']}  wires={summary['wires']}  "
+        f"faults={summary['fault_checklists']}"
+    )
 
 
 def main() -> None:
