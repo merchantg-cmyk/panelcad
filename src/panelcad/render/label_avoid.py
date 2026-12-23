@@ -497,7 +497,8 @@ def _avoid(
                 and own_ink is not None
                 and not _reads_as_own(own[0], own_ink, rival_inks)
             )
-            if not own or (not _hits(own, blocked_by) and not off_own):
+            out_of_bounds = any(not _inside(box, bounds) for box in own)
+            if not own or (not _hits(own, blocked_by) and not off_own and not out_of_bounds):
                 continue
             found = _search_tag(
                 cid,
@@ -844,6 +845,8 @@ def _beside_body(boxes_at, body, size, others, bounds, rivals, covered=None):
     x1, y1, x2, y2 = body
     seats = (
         (x1, y1 - gap - down, "start"),
+        (x2 + gap, (y1 + y2) * 0.5 + size * 0.35, "start"),
+        (x1 - gap, (y1 + y2) * 0.5 + size * 0.35, "end"),
         (x2 + gap, y1 + up, "start"),
         (x1 - gap, y1 + up, "end"),
         (x2 + gap, y2 - down, "start"),

@@ -120,7 +120,7 @@ def draw_world_text(
     """
     if not text:
         return
-    size_mm = max(0.9, float(size_mm))
+    size_mm = max(0.45, float(size_mm))
     family = _font_family()
     scale = size_mm / float(_GLYPH_PX)
     if _on_gui_thread():
@@ -172,7 +172,7 @@ def text_advance_mm(text: str, size_mm: float, *, bold: bool = False) -> float:
 
     if not text:
         return 0.0
-    size_mm = max(0.9, float(size_mm))
+    size_mm = max(0.45, float(size_mm))
     if not _on_gui_thread():
         # QFont/QFontMetricsF/QFontDatabase are not thread-safe on Windows
         # platform font engines; never construct Qt font objects off the GUI thread.

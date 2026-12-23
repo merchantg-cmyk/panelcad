@@ -704,6 +704,12 @@ def _draw_psu(
     painter.set_fill(None)
 
 
+def terminal_marker_inset_x(w: float) -> float:
+    """Horizontal inset of a terminal block's white center marker strip."""
+
+    return min(0.20, w * 0.08)
+
+
 def _draw_terminal_block(
     painter: Painter, device: Device, component: Component, x: float, y: float, w: float, h: float
 ) -> None:
@@ -746,9 +752,9 @@ def _draw_terminal_block(
     marker_bot = y + h - 0.3 - term_h - 0.45
     marker_h = marker_bot - marker_top
     if marker_h >= 2.0 and w >= 1.0:
-        inset_x = min(0.32, w * 0.14)
+        inset_x = terminal_marker_inset_x(w)
         painter.set_fill(FILL_LABEL_BAND)
-        painter.set_stroke(INK_FINE, FINE_LW)
+        painter.set_stroke("#b8c0c8", FINE_LW)
         _safe_rect(painter, x + inset_x, marker_top, w - 2.0 * inset_x, marker_h, x, y, w, h)
     painter.set_fill(None)
 

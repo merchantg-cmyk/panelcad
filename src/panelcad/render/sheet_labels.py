@@ -450,6 +450,64 @@ def _place_device_tags(
         layout = layouts.get(comp.id)
         if layout is None:
             continue
+        # Rotated/mirrored symbols default to left-side "end" tags; flip inward
+        # when that default clips outside the drawing frame.
+        if int(comp.rotation or 0) % 360 != 0 or comp.mirror:
+            box = text_box(layout[0], layout[1], label, layout[3], layout[2])
+            out = (
+                box is None
+                or box[0] < bounds[0] - 0.05
+                or box[1] < bounds[1] - 0.05
+                or box[2] > bounds[2] + 0.05
+                or box[3] > bounds[3] + 0.05
+            )
+            if out and comp.id in devices:
+                body = symbol_body_box(comp, devices[comp.id])
+                size = float(layout[3])
+                mid_x = (body[0] + body[2]) * 0.5
+                mid_y = (body[1] + body[3]) * 0.5
+                candidates = (
+                    (body[2] + 1.4, mid_y + size * 0.35, "start", size),
+                    (body[0] - 1.2, mid_y + size * 0.35, "end", size),
+                    (mid_x, body[3] + 2.8, "middle", size),
+                    (mid_x, body[1] - 1.4, "middle", size),
+                )
+                chosen: tuple[float, float, str, float] | None = None
+                chosen_box: tuple[float, float, float, float] | None = None
+                fallback: tuple[float, float, str, float] | None = None
+                fallback_box: tuple[float, float, float, float] | None = None
+                for cand in candidates:
+                    cbox = text_box(cand[0], cand[1], label, cand[3], cand[2])
+                    if cbox is None:
+                        continue
+                    inside = (
+                        cbox[0] >= bounds[0] - 0.05
+                        and cbox[1] >= bounds[1] - 0.05
+                        and cbox[2] <= bounds[2] + 0.05
+                        and cbox[3] <= bounds[3] + 0.05
+                    )
+                    if not inside:
+                        continue
+                    if not blocked(cbox, comp.id, taken):
+                        chosen = cand
+                        chosen_box = cbox
+                        break
+                    if (
+                        fallback is None
+                        and not boxes_overlap(cbox, body)
+                        and not any(boxes_overlap(cbox, obstacle) for obstacle in geom)
+                    ):
+                        fallback = cand
+                        fallback_box = cbox
+                if chosen is not None:
+                    layouts[comp.id] = chosen
+                    box = chosen_box
+                elif fallback is not None:
+                    layouts[comp.id] = fallback
+                    box = fallback_box
+            if box is not None:
+                taken.append(box)
+            continue
         # Aux / tag_below parks under the body. When that seat sits on a
         # conductor (109 through M1-13), flip the tag above the symbol.
         if layout[2] != "start":
@@ -469,11 +527,6 @@ def _place_device_tags(
                         ):
                             layouts[comp.id] = above
                             box = above_box
-            if box is not None:
-                taken.append(box)
-            continue
-        if int(comp.rotation or 0) % 360 != 0 or comp.mirror:
-            box = text_box(layout[0], layout[1], label, layout[3], layout[2])
             if box is not None:
                 taken.append(box)
             continue
