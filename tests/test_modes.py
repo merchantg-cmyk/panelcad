@@ -113,9 +113,9 @@ def test_trace_net_follows_offpage_dest_and_feedthrough_terminal() -> None:
 
     # Sheet 1: PB1.2 -> XT1.1 (feedthrough) -> XT1.2 -> OP1.1 (offpage -> OP2.1)
     session.set_active_sheet(s1.id)
-    pb1 = session.place("nema.pb_no", x=40, y=40, ref="PB1")
+    pb1 = session.place("nema.operators.pb_no", x=40, y=40, ref="PB1")
     xt1 = session.place("iec.terminals.x_2p5", x=90, y=40, ref="X1-1")
-    op1 = session.place("iec.offpage.out", x=140, y=40, ref="OP1")
+    op1 = session.place("iec.connection.offpage", x=140, y=40, ref="OP1")
     xt1.properties["strip"] = "X1"
     xt1.properties["terminal"] = "1"
     op1.properties["dest_sheet"] = s2.id
@@ -130,9 +130,9 @@ def test_trace_net_follows_offpage_dest_and_feedthrough_terminal() -> None:
 
     # Sheet 2: OP2.1 -> K1.A1
     session.set_active_sheet(s2.id)
-    op2 = session.place("iec.offpage.in", x=40, y=40, ref="OP2")
+    op2 = session.place("iec.connection.offpage", x=40, y=40, ref="OP2")
     op2.properties["link"] = "RUN_CMD"
-    k1 = session.place("iec.coil", x=110, y=40, ref="K1")
+    k1 = session.place("iec.contactors.coil", x=110, y=40, ref="K1")
     op1.properties["link"] = "RUN_CMD"
     op2_pins = [p.id for p in session.catalog.get(op2.library_id).pins]
     k1_pins = [p.id for p in session.catalog.get(k1.library_id).pins]
@@ -158,17 +158,17 @@ def test_trace_net_follows_shared_offpage_link_only() -> None:
     s2 = session.add_sheet("s2", title="Page 2", kind="schematic")
 
     session.set_active_sheet(s1.id)
-    pb = session.place("nema.pb_no", x=40, y=40, ref="PB1")
-    op1 = session.place("iec.offpage.out", x=110, y=40, ref="OPA")
+    pb = session.place("nema.operators.pb_no", x=40, y=40, ref="PB1")
+    op1 = session.place("iec.connection.offpage", x=110, y=40, ref="OPA")
     op1.properties["link"] = "SHARED_LINK"
     pb_pin = session.catalog.get(pb.library_id).pins[-1].id
     op1_pin = session.catalog.get(op1.library_id).pins[0].id
     session.wire(f"PB1.{pb_pin}", f"OPA.{op1_pin}", number="201")
 
     session.set_active_sheet(s2.id)
-    op2 = session.place("iec.offpage.in", x=40, y=40, ref="OPB")
+    op2 = session.place("iec.connection.offpage", x=40, y=40, ref="OPB")
     op2.properties["link"] = "SHARED_LINK"
-    lamp = session.place("iec.lamp", x=110, y=40, ref="H1")
+    lamp = session.place("iec.operators.pilot_light", x=110, y=40, ref="H1")
     op2_pin = session.catalog.get(op2.library_id).pins[0].id
     lamp_pin = session.catalog.get(lamp.library_id).pins[0].id
     session.wire(f"OPB.{op2_pin}", f"H1.{lamp_pin}", number="202")

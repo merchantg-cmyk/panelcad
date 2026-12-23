@@ -60,7 +60,7 @@ def test_mode_switcher_preserves_project_sheet_selection_and_undo() -> None:
 
         # Make one edit so undo stack is non-empty, select M1
         initial_sheet = window.session.active_sheet_id
-        window.session.place("iec.lamp", x=220, y=140, ref="H_TEST")
+        window.session.place("iec.operators.pilot_light", x=220, y=140, ref="H_TEST")
         window.canvas.reload()
         window.canvas.select_ref("M1")
         assert window.session.can_undo() is True
