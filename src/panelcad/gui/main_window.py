@@ -869,7 +869,6 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
         self._mode_badge_action.setVisible(False)
         self.addToolBar(Qt.ToolBarArea.TopToolBarArea, mode_bar)
         self.mode_toolbar = mode_bar
-        self.addToolBarBreak(Qt.ToolBarArea.TopToolBarArea)
 
         bar = QToolBar("Main", self)
         bar.setObjectName("mainToolbar")
@@ -970,7 +969,7 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
             act = self._mode_actions.get(mode)
             if act is not None:
                 act.setChecked(mode is self.mode_controller.mode)
-        if self.mode_controller.mode is WorkspaceMode.BUILD:
+        if self.mode_controller.mode is WorkspaceMode.BUILD and self.width() >= NARROW_WINDOW_PX:
             self.build_toolbar.show()
         else:
             self.build_toolbar.hide()
@@ -2107,6 +2106,10 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
         if narrow == self._narrow_docks_on:
             if not narrow:
                 self._use_wide_library()
+                from panelcad.core.modes import WorkspaceMode
+
+                if hasattr(self, "build_toolbar"):
+                    self.build_toolbar.setVisible(self.mode_controller.mode is WorkspaceMode.BUILD)
             return
         self._applying_docks = True
         try:
@@ -2125,6 +2128,8 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
     def _collapse_for_narrow_screen(self) -> None:
         """One side column of tabs, and a short bottom strip, so the sheet stays usable."""
 
+        if hasattr(self, "build_toolbar"):
+            self.build_toolbar.hide()
         # Library stays on the left. The tour card sits to its right.
         # Inspector and AI already share the right-hand tab column.
         # Do not show a dock the saved layout hid.
@@ -2177,6 +2182,14 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
             scroll.deleteLater()
 
     def _expand_after_narrow_screen(self) -> None:
+        from panelcad.core.modes import WorkspaceMode
+
+        if (
+            hasattr(self, "build_toolbar")
+            and self.mode_controller.mode is WorkspaceMode.BUILD
+            and not self._on_start_page()
+        ):
+            self.build_toolbar.show()
         # Remember what the user left open. Moving a dock can show it again.
         side_open = {
             self.lib_wrap: self.lib_wrap.isVisible(),
@@ -2485,7 +2498,10 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
             if hasattr(self, "_mode_badge"):
                 self._mode_badge.hide()
             if not on_start:
-                self.build_toolbar.show()
+                if not self._narrow_docks_on:
+                    self.build_toolbar.show()
+                else:
+                    self.build_toolbar.hide()
                 if self._build_dock_visibility:
                     for dock in self._named_tool_docks():
                         name = dock.objectName()
