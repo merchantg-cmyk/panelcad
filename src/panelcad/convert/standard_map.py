@@ -53,6 +53,11 @@ ENTRIES: list[dict[str, Any]] = [
         "iec": "iec.breakers.mcb_1p_16a",
     },
     {
+        "id": "breakers.mcb_2p",
+        "nema": "nema.breakers.mcb_2p",
+        "iec": "iec.breakers.mcb_2p",
+    },
+    {
         "id": "breakers.mcb_3p_32a",
         "nema": "nema.breakers.mcb_3p_32a",
         "iec": "iec.breakers.mcb_3p_32a",

@@ -46,27 +46,40 @@ devices:
     tags: [safety, relay]
     schematic:
       width: 50
-      height: 60
+      height: 76
       pins:
         - { id: A1, x: 0, y: 16, side: left, electrical: input }
         - { id: A2, x: 0, y: 28, side: left, electrical: input }
         - { id: S11, x: 0, y: 40, side: left, electrical: input }
         - { id: S12, x: 0, y: 48, side: left, electrical: input }
+        - { id: S21, x: 0, y: 56, side: left, electrical: input }
+        - { id: S22, x: 0, y: 64, side: left, electrical: input }
         - { id: "13", x: 50, y: 16, side: right, electrical: output }
         - { id: "14", x: 50, y: 24, side: right, electrical: output }
         - { id: "23", x: 50, y: 32, side: right, electrical: output }
         - { id: "24", x: 50, y: 40, side: right, electrical: output }
+        - { id: S33, x: 50, y: 56, side: right, electrical: input }
+        - { id: S34, x: 50, y: 64, side: right, electrical: input }
       draw:
-        - rect: [8, 8, 34, 46]
+        - rect: [8, 8, 34, 62]
         - circle: [16, 22, 4]
         - text: [16, 23.6, "K", 2.2]
-        - text: [28, 50, "Sfty", 2.2]
+        - text: [14, 44.8, "CH1", 1.6]
+        - text: [14, 60.8, "CH2", 1.6]
+        - text: [35, 60.8, "RST", 1.6]
+        - text: [4.0, 54.8, "S21", 1.5]
+        - text: [4.0, 62.8, "S22", 1.5]
+        - text: [46.0, 54.8, "S33", 1.5]
+        - text: [46.0, 62.8, "S34", 1.5]
+        - text: [25, 68, "Sfty", 2.0]
         - line: [0, 16, 16, 16]
         - line: [16, 16, 16, 18]
         - line: [16, 26, 16, 28]
         - line: [0, 28, 16, 28]
         - line: [0, 40, 8, 40]
         - line: [0, 48, 8, 48]
+        - line: [0, 56, 8, 56]
+        - line: [0, 64, 8, 64]
         - line: [32, 16, 50, 16]
         - line: [32, 14, 32, 18]
         - line: [32, 16, 38, 20]
@@ -77,8 +90,10 @@ devices:
         - line: [32, 32, 38, 36]
         - line: [30, 40, 50, 40]
         - line: [30, 38, 30, 42]
+        - line: [42, 56, 50, 56]
+        - line: [42, 64, 50, 64]
     panel: { w: 22.5, h: 99, d: 114, din: true }
-    props: { category: 4, coil: 24VDC, standard: EN ISO 13849-1 }
+    props: { category: 4, coil: 24VDC, channels: 2, standard: EN ISO 13849-1 }
 
   - id: timers.on_delay
     name: On-delay timer

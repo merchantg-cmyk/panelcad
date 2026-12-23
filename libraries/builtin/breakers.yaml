@@ -22,6 +22,34 @@ devices:
     panel: { w: 18, h: 80, d: 70, din: true }
     props: { poles: 1, In: 16A, Un: 230V, Icu: 6kA, standard: IEC 60898 }
 
+  - id: breakers.mcb_2p
+    name: MCB 2P 16A
+    category: protection.breaker
+    ref_prefix: Q
+    tags: [mcb, breaker, 2p]
+    schematic:
+      width: 26
+      height: 55
+      pins:
+        - { id: "1", x: 8, y: 0, side: top, electrical: power }
+        - { id: "3", x: 18, y: 0, side: top, electrical: power }
+        - { id: "2", x: 8, y: 55, side: bottom, electrical: power }
+        - { id: "4", x: 18, y: 55, side: bottom, electrical: power }
+      draw:
+        - rect: [2, 8, 22, 40]
+        - line: [8, 0, 8, 16]
+        - line: [18, 0, 18, 16]
+        - line: [5, 16, 11, 16]
+        - line: [15, 16, 21, 16]
+        - line: [8, 16, 12, 24]
+        - line: [18, 16, 22, 24]
+        - line: [8, 26, 8, 55]
+        - line: [18, 26, 18, 55]
+        - line: [12, 24, 22, 24]
+        - text: [13, 42, "Q", 2.6]
+    panel: { w: 36, h: 80, d: 70, din: true }
+    props: { poles: 2, In: 16A, Un: 230V, Icu: 6kA, standard: IEC 60898 }
+
   - id: breakers.mcb_3p_32a
     name: MCB 3P 32A
     category: protection.breaker
