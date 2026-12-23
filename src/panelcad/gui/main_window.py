@@ -585,6 +585,7 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
         # Print review stays closed until an import. Its crop panes are tall
         # enough to squeeze the sheet when the dock opens on an empty project.
         self.import_review_wrap.hide()
+        self.bom_wrap.raise_()
 
         from panelcad.core.modes import ModeController, WorkspaceMode
         from panelcad.gui.capture_panel import CaptureWorkspacePanel
@@ -592,6 +593,7 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
 
         self.mode_controller = ModeController(WorkspaceMode.BUILD)
         self._build_dock_visibility: dict[str, bool] | None = None
+        self._build_bottom_active_dock: str | None = None
         self._mode_actions: dict[WorkspaceMode, QAction] = {}
         self._mutating_actions: list[QAction] = []
 
@@ -2090,6 +2092,7 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
         if self.bom_wrap.isVisible():
             # One height for the shared bottom tab. Listing every tab splits them.
             self.resizeDocks([self.bom_wrap], [120], Qt.Orientation.Vertical)
+            self.bom_wrap.raise_()
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
@@ -2452,15 +2455,77 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
             self._apply_mode_ui(target)
         return changed
 
+    def _bottom_build_docks(self) -> list[QDockWidget]:
+        docks: list[QDockWidget] = []
+        for name in (
+            "bom_wrap",
+            "problems_wrap",
+            "power_wrap",
+            "quote_wrap",
+            "sizing_wrap",
+            "photo_wrap",
+            "next_steps_wrap",
+            "troubleshoot_wrap",
+            "import_review_wrap",
+        ):
+            dock = getattr(self, name, None)
+            if (
+                isinstance(dock, QDockWidget)
+                and _qt_alive(dock)
+                and self.dockWidgetArea(dock) == Qt.DockWidgetArea.BottomDockWidgetArea
+            ):
+                docks.append(dock)
+        return docks
+
+    def _active_bottom_dock(self) -> QDockWidget | None:
+        bottom = self._bottom_build_docks()
+        if not bottom:
+            return None
+        by_title = {_dock_title(dock): dock for dock in bottom if _dock_title(dock)}
+        candidates: list[tuple[int, tuple[int, int, int, int, int, int], QTabBar]] = []
+        for bar in self._dock_area_tab_bars():
+            try:
+                if not bar.isVisible() or bar.count() == 0:
+                    continue
+                titles = _tab_titles(bar)
+                overlap = len(titles & set(by_title))
+                if overlap == 0:
+                    continue
+                candidates.append((-overlap, self._dock_tab_rank(bar), bar))
+            except RuntimeError:
+                continue
+        candidates.sort(key=lambda item: (item[0], item[1]))
+        for _neg_overlap, _rank, bar in candidates:
+            try:
+                idx = bar.currentIndex()
+                if 0 <= idx < bar.count():
+                    current_title = bar.tabText(idx).replace("&", "")
+                    match = by_title.get(current_title)
+                    if match is not None and match.isVisible():
+                        return match
+            except RuntimeError:
+                continue
+        for dock in bottom:
+            if dock.isVisible() and not dock.visibleRegion().isEmpty():
+                return dock
+        for dock in bottom:
+            if dock.isVisible():
+                return dock
+        return None
+
     def _on_mode_changed(self, old, new) -> None:
         from panelcad.core.modes import WorkspaceMode
 
-        if old is WorkspaceMode.BUILD:
+        if old is WorkspaceMode.BUILD and not self._on_start_page():
             self._build_dock_visibility = {
                 dock.objectName(): bool(dock.isVisible())
                 for dock in self._named_tool_docks()
                 if dock.objectName() not in {"captureDock", "troubleshootInspectorDock"}
             }
+            active_bottom = self._active_bottom_dock()
+            self._build_bottom_active_dock = (
+                active_bottom.objectName() if active_bottom is not None else "bomDock"
+            )
         self._apply_mode_ui(new)
 
     def _apply_mode_ui(self, mode) -> None:
@@ -2509,6 +2574,19 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
                             dock.hide()
                         elif name in self._build_dock_visibility:
                             dock.setVisible(self._build_dock_visibility[name])
+                    target_name = self._build_bottom_active_dock or "bomDock"
+                    target_dock = next(
+                        (
+                            dock
+                            for dock in self._bottom_build_docks()
+                            if dock.objectName() == target_name and dock.isVisible()
+                        ),
+                        None,
+                    )
+                    if target_dock is None and self.bom_wrap.isVisible():
+                        target_dock = self.bom_wrap
+                    if target_dock is not None:
+                        target_dock.raise_()
                 else:
                     for dock in (*build_docks, self.problems_wrap):
                         dock.show()

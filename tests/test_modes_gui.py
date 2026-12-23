@@ -107,6 +107,57 @@ def test_mode_switcher_preserves_project_sheet_selection_and_undo() -> None:
         window.close()
 
 
+def test_build_bottom_dock_tab_restores_across_mode_switches() -> None:
+    _app()
+    window = MainWindow(Session.open(SEAL))
+    try:
+        window.resize(1400, 860)
+        window.show()
+        _app().processEvents()
+
+        # Default Build bottom tab is BOM
+        assert window.current_mode() is WorkspaceMode.BUILD
+        assert window._active_bottom_dock() is window.bom_wrap
+
+        # Build (BOM) -> Capture -> Troubleshoot -> Build: BOM stays active (not Troubleshoot)
+        window.set_mode("capture")
+        _app().processEvents()
+        assert window.current_mode() is WorkspaceMode.CAPTURE
+        assert window.import_review_wrap.isVisible() is True
+
+        window.set_mode("troubleshoot")
+        _app().processEvents()
+        assert window.current_mode() is WorkspaceMode.TROUBLESHOOT
+        assert window.troubleshoot_inspect_wrap.isVisible() is True
+
+        window.set_mode("build")
+        _app().processEvents()
+        assert window.current_mode() is WorkspaceMode.BUILD
+        assert window._active_bottom_dock() is window.bom_wrap
+
+        # Also check Capture -> Build directly
+        window.set_mode("capture")
+        _app().processEvents()
+        window.set_mode("build")
+        _app().processEvents()
+        assert window._active_bottom_dock() is window.bom_wrap
+
+        # Non-default Build tab (Power) is saved and restored across mode switches
+        window.power_wrap.raise_()
+        _app().processEvents()
+        assert window._active_bottom_dock() is window.power_wrap
+
+        window.set_mode("capture")
+        _app().processEvents()
+        window.set_mode("troubleshoot")
+        _app().processEvents()
+        window.set_mode("build")
+        _app().processEvents()
+        assert window._active_bottom_dock() is window.power_wrap
+    finally:
+        window.close()
+
+
 def test_build_workflow_buttons_call_existing_actions(monkeypatch: pytest.MonkeyPatch) -> None:
     _app()
     window = MainWindow(Session.open(SEAL))
