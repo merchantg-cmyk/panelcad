@@ -124,6 +124,13 @@ class CatalogPart(BaseModel):
     price_date: str = ""
     # Catalog numbers of other parts already in this library. Unknown numbers are ignored.
     accessories: list[str] = Field(default_factory=list)
+    # Optional normalized front-elevation vector footprint from vendor CAD ingestion.
+    footprint_draw: list[dict[str, Any]] = Field(default_factory=list)
+    footprint_source: str = ""
+    cad_file: str = ""
+    citation: str = ""
+    cutout_mm: dict[str, Any] | None = None
+    cad_warnings: list[str] = Field(default_factory=list)
 
     @field_validator("accessories")
     @classmethod
@@ -1000,6 +1007,9 @@ def _fast_clone_part(part: CatalogPart) -> CatalogPart:
         update={
             "accessories": list(part.accessories),
             "output_trip": _fast_clone_output_trip(part.output_trip),
+            "footprint_draw": [dict(item) for item in part.footprint_draw],
+            "cutout_mm": dict(part.cutout_mm) if part.cutout_mm is not None else None,
+            "cad_warnings": list(part.cad_warnings),
         }
     )
 

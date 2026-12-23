@@ -75,14 +75,17 @@ class SvgPainter(Painter):
         size: float,
         align: str = "middle",
         rotate: float = 0,
+        *,
+        bold: bool = False,
     ) -> None:
         if not text:
             return
         anchor = {"start": "start", "middle": "middle", "end": "end"}.get(align, "middle")
         transform = f' transform="rotate({rotate:.3f} {x:.3f} {y:.3f})"' if rotate else ""
+        weight = ' font-weight="bold"' if bold else ""
         self.parts.append(
             f'<text x="{x:.3f}" y="{y:.3f}" font-size="{size}" font-family="Segoe UI, Helvetica, Arial, sans-serif" '
-            f'text-anchor="{anchor}" fill="#111111"{transform}>{escape(text)}</text>'
+            f'text-anchor="{anchor}" fill="#111111"{weight}{transform}>{escape(text)}</text>'
         )
 
     def image(self, path: str, x: float, y: float, w: float, h: float) -> None:

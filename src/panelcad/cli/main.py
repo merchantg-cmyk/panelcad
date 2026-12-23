@@ -421,6 +421,55 @@ def print_cmd(
 bom_app = typer.Typer(help="Bill of materials import/export")
 app.add_typer(bom_app, name="bom")
 
+parts_app = typer.Typer(help="Manufacturer parts catalog and verified CAD import")
+app.add_typer(parts_app, name="parts")
+
+
+@parts_app.command("import-verified")
+def parts_import_verified(
+    file: Path = typer.Argument(..., help="Path to verified_dimensions.json (schema 1.0)"),
+    cad_dir: Optional[Path] = typer.Option(
+        None,
+        "--cad-dir",
+        help="Folder containing vendor CAD files referenced by vendor_cad.local_files",
+    ),
+    out: Path = typer.Option(
+        ...,
+        "--out",
+        "-o",
+        help="Output PanelCAD manufacturer_parts YAML overlay file or directory",
+    ),
+    report: Optional[Path] = typer.Option(
+        None,
+        "--report",
+        help="Optional path to write full JSON import report",
+    ),
+    json_out: bool = typer.Option(False, "--json", help="Print summary as JSON"),
+) -> None:
+    """Import verified_dimensions.json (schema 1.0) and vendor CAD into a parts overlay."""
+    from panelcad.library.vendor_import import import_verified_catalog
+
+    try:
+        result = import_verified_catalog(file, cad_dir=cad_dir, out_overlay=out)
+    except (OSError, ValueError, KeyError, json.JSONDecodeError) as exc:
+        _cli_fail(str(exc), json_out=json_out)
+    payload = result.to_dict()
+    if report is not None:
+        report.parent.mkdir(parents=True, exist_ok=True)
+        report.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    if json_out:
+        typer.echo(json.dumps({"ok": True, **payload}, indent=2))
+        return
+    typer.echo(
+        f"imported {result.imported_cad + result.imported_parametric}/{result.total_parts} "
+        f"(cad={result.imported_cad}, parametric={result.imported_parametric}, "
+        f"missing_dims={result.missing_dimensions}, aspect_flagged={result.flagged_aspect_mismatch}) "
+        f"-> {result.overlay_path}"
+    )
+    for entry in result.entries:
+        for warn in entry.warnings:
+            typer.echo(f"  WARN {entry.manufacturer} {entry.part_number}: {warn}", err=True)
+
 
 @bom_app.command("export")
 def bom_export(

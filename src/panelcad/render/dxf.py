@@ -222,9 +222,12 @@ class DxfPainter(Painter):
         size: float,
         align: str = "middle",
         rotate: float = 0,
+        *,
+        bold: bool = False,
     ) -> None:
         if not text:
             return
+        _ = bold
         height = max(0.8, float(size) * self.unit_scale)
         entity = self.msp.add_text(
             text,
