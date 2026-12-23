@@ -13,7 +13,15 @@ from typing import Any
 import numpy as np
 from PIL import Image
 
-from panelcad.ocr.backend import active_backend, tesseract_required
+from panelcad.ocr.backend import (
+    active_backend,
+    get_registered_factory,
+    normalize_backend,
+    register_ocr_engine,
+    registered_ocr_engines,
+    tesseract_required,
+    unregister_ocr_engine,
+)
 from panelcad.ocr.electrical import ElectricalOcr
 from panelcad.ocr.tesseract_engine import TesseractOcr, parse_tesseract_config
 from panelcad.ocr.types import OcrEngine, OcrSpan
@@ -22,7 +30,10 @@ __all__ = [
     "get_engine",
     "image_to_data",
     "image_to_string",
+    "register_ocr_engine",
+    "registered_ocr_engines",
     "tesseract_required",
+    "unregister_ocr_engine",
 ]
 
 _DATA_KEYS = (
@@ -44,7 +55,12 @@ _DATA_KEYS = (
 def get_engine(name: str | None = None) -> OcrEngine:
     """The named backend, or the one selected for this call."""
 
-    chosen = name or active_backend()
+    chosen = normalize_backend(name) if name is not None else active_backend()
+    if chosen is None:
+        chosen = active_backend()
+    factory = get_registered_factory(chosen)
+    if factory is not None:
+        return factory()
     if chosen == "electrical":
         return ElectricalOcr()
     return TesseractOcr()
@@ -59,11 +75,15 @@ def image_to_data(
     """Tesseract's DICT shape, from whichever backend is selected.
 
     ``output_type`` is accepted so call sites can keep passing
-    ``pytesseract.Output.DICT``. The electrical backend always returns a dict.
+    ``pytesseract.Output.DICT``. Non-Tesseract backends always return a dict.
     """
 
     cfg = config or str(kwargs.pop("config", "") or "")
     upright = bool(kwargs.pop("upright", False))
+    chosen = active_backend()
+    factory = get_registered_factory(chosen)
+    if factory is not None:
+        return _spans_to_dict(_custom_spans(factory(), image, cfg))
     if not tesseract_required():
         return _electrical_dict(image, cfg, upright=upright)
     import pytesseract
@@ -90,6 +110,10 @@ def image_to_string(
     """The words on ``image``, joined the way ``image_to_string`` joins them."""
 
     cfg = config or str(kwargs.pop("config", "") or "")
+    chosen = active_backend()
+    factory = get_registered_factory(chosen)
+    if factory is not None:
+        return _spans_to_string(_custom_spans(factory(), image, cfg), cfg)
     if not tesseract_required():
         return _electrical_string(image, cfg)
     import pytesseract
@@ -102,13 +126,7 @@ def image_to_string(
     return str(pytesseract.image_to_string(image, **kwargs) or "")
 
 
-def _electrical_dict(
-    image: np.ndarray | Image.Image,
-    config: str,
-    *,
-    upright: bool = False,
-) -> dict[str, list[Any]]:
-    spans = _electrical_spans(image, config, upright=upright)
+def _spans_to_dict(spans: list[OcrSpan]) -> dict[str, list[Any]]:
     rows: dict[str, list[Any]] = {key: [] for key in _DATA_KEYS}
     for index, span in enumerate(spans, start=1):
         rows["level"].append(5)
@@ -127,15 +145,40 @@ def _electrical_dict(
     return rows
 
 
-def _electrical_string(image: np.ndarray | Image.Image, config: str) -> str:
+def _spans_to_string(spans: list[OcrSpan], config: str) -> str:
     psm, _whitelist = parse_tesseract_config(config)
-    spans = _electrical_spans(image, config)
     texts = [span.text for span in spans if span.text]
     if psm in {8, 10}:
         return "".join(texts)
     if psm in {7, 13}:
         return " ".join(texts)
     return "\n".join(texts)
+
+
+def _custom_spans(
+    engine: OcrEngine,
+    image: np.ndarray | Image.Image,
+    config: str,
+) -> list[OcrSpan]:
+    psm, whitelist = parse_tesseract_config(config)
+    arr = np.asarray(image) if isinstance(image, Image.Image) else image
+    rotations = _rotations_for(arr, psm)
+    return list(engine.recognize(arr, psm=psm, whitelist=whitelist, rotations=rotations))
+
+
+def _electrical_dict(
+    image: np.ndarray | Image.Image,
+    config: str,
+    *,
+    upright: bool = False,
+) -> dict[str, list[Any]]:
+    spans = _electrical_spans(image, config, upright=upright)
+    return _spans_to_dict(spans)
+
+
+def _electrical_string(image: np.ndarray | Image.Image, config: str) -> str:
+    spans = _electrical_spans(image, config)
+    return _spans_to_string(spans, config)
 
 
 def _electrical_spans(
