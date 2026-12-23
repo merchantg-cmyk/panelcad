@@ -36,7 +36,9 @@ _SOURCE = "electrical"
 _PAGE: Any = None
 _DETAIL: Any = None
 _LAST_ERROR: str = ""
-_MAX_FINE_CROPS = 2
+# Two windows missed scattered IEC tags (QS1, QF1, SB1, HL*) on dense sheets.
+# Six 720×500 detail passes still finish on CPU and cover a D-size print.
+_MAX_FINE_CROPS = 6
 
 
 class OcrRuntimeError(RuntimeError):
@@ -97,12 +99,14 @@ def read_print(image: np.ndarray, *, upright: bool = False) -> list[OcrSpan] | N
     if image.size == 0 or not weights_ready() or not available():
         return None
     height, width = image.shape[:2]
-    # A D-size panel stays near 2560. A tabloid reads at 2000, and a fax or
-    # a skewed sheet is tried at both because each scale catches different tags.
+    # A 300 dpi D-size or tabloid sheet is 4000+ px on the long side. The old
+    # 2560 cap shrank QS1 / X1-3 / 1B12 until the detector dropped them; 150 dpi
+    # of the same sheet still read those tags. Keep more pixels on dense prints
+    # and still bound the detector so a shop PC stays interactive.
     long_side = max(height, width)
-    limits = [2560] if long_side >= 4000 else [2000]
+    limits = [3200] if long_side >= 4000 else [2000]
     if 3000 <= long_side < 4000:
-        limits = [2000, 2560]
+        limits = [2560, 3200]
     try:
         spans = []
         for limit in limits:
@@ -260,7 +264,10 @@ def _predict(reader: Any, image: np.ndarray, limit: int, *, upright: bool = Fals
         used_upright = False
         result = reader.predict(rgb, **kwargs)
     spans = _spans(result)
-    if used_upright and spans and rgb.ndim == 3:
+    # Tall terminal-strip tags need a 90/270 re-read whether or not the 0/180
+    # textline classifier ran. The old path only re-read when upright=True, so
+    # a default page call left every vertical span at rotation 0.
+    if spans and rgb.ndim == 3:
         spans = _reorient_vertical_spans(reader, rgb, spans)
     return spans
 
@@ -270,7 +277,7 @@ def _reorient_vertical_spans(
     rgb: np.ndarray,
     spans: list[OcrSpan],
     *,
-    max_boxes: int = 40,
+    max_boxes: int | None = None,
 ) -> list[OcrSpan]:
     """Re-read tall vertical text boxes rotated 90 deg CW and CCW as horizontal text.
 
@@ -281,6 +288,10 @@ def _reorient_vertical_spans(
     top-to-bottom; rotating those tall boxes both ways into horizontal strips
     recovers the upright reading without relying on the textline orientation
     classifier.
+
+    ``max_boxes`` is unlimited by default. The old cap of 40 skipped later
+    vertical tags on a dense terminal sheet, which is exactly where rotation
+    has to be reported.
     """
 
     height, width = rgb.shape[:2]
@@ -300,9 +311,10 @@ def _reorient_vertical_spans(
         return spans
     out: list[OcrSpan] = []
     checked = 0
+    box_cap = len(spans) if max_boxes is None else max(0, int(max_boxes))
     for span in spans:
         if (
-            checked < max_boxes
+            checked < box_cap
             and span.height > span.width * 1.35
             and span.width >= 6
             and span.height >= 12
@@ -319,7 +331,11 @@ def _reorient_vertical_spans(
                 best_key: tuple[float, int, int] = (-1.0, -1, -1)
                 # Try 90 deg CW first (standard ANSI/IEC bottom-to-top vertical text),
                 # then 90 deg CCW (top-to-bottom), both recognized strictly upright.
-                for pref, rot_code in ((1, cv2.ROTATE_90_CLOCKWISE), (0, cv2.ROTATE_90_COUNTERCLOCKWISE)):
+                # CW undoes 270° clockwise glyph rotation; CCW undoes 90°.
+                for pref, rot_code, rotation_deg in (
+                    (1, cv2.ROTATE_90_CLOCKWISE, 270),
+                    (0, cv2.ROTATE_90_COUNTERCLOCKWISE, 90),
+                ):
                     horiz = cv2.rotate(crop, rot_code)
                     if horiz.shape[0] < 48:
                         horiz = cv2.resize(horiz, None, fx=2, fy=2, interpolation=cv2.INTER_CUBIC)
@@ -360,7 +376,7 @@ def _reorient_vertical_spans(
                             width=span.width,
                             height=span.height,
                             confidence=round(conf, 4),
-                            rotation=span.rotation,
+                            rotation=rotation_deg,
                             source=span.source,
                         )
                 if best_span is not None and best_span.confidence >= 0.50:
@@ -375,25 +391,93 @@ def _spans(result: Any) -> list[OcrSpan]:
         texts = _field(page, "rec_texts") or []
         scores = _field(page, "rec_scores") or []
         polys = _field(page, "rec_polys") or _field(page, "dt_polys") or []
+        dt_polys = _field(page, "dt_polys") or []
+        angles = _field(page, "textline_orientation_angles")
         for index, text in enumerate(texts):
             cleaned = str(text).strip()
             if not cleaned:
                 continue
             score = float(scores[index]) if index < len(scores) else 1.0
-            left, top, right, bottom = _poly_box(polys[index] if index < len(polys) else None)
+            poly = polys[index] if index < len(polys) else None
+            left, top, right, bottom = _poly_box(poly)
+            width = max(1, right - left)
+            height = max(1, bottom - top)
             spans.append(
                 OcrSpan(
                     text=cleaned,
                     left=left,
                     top=top,
-                    width=max(1, right - left),
-                    height=max(1, bottom - top),
+                    width=width,
+                    height=height,
                     confidence=round(score, 4),
-                    rotation=0,
+                    rotation=_span_rotation(poly, width, height, angles, dt_polys, index, len(texts)),
                     source=_SOURCE,
                 )
             )
     return spans
+
+
+def _span_rotation(
+    poly: Any,
+    width: int,
+    height: int,
+    angles: Any,
+    dt_polys: Any,
+    index: int,
+    text_count: int,
+) -> int:
+    """Clockwise glyph rotation: 0, 90, 180, or 270.
+
+    PaddleOCR's textline classifier only reports 0 vs 180 (class id 0 or 1).
+    A tall crop is first turned with ``np.rot90`` (CCW), so a 180 class on a
+    vertical box means the original glyphs were at 270°. Axis-aligned height
+    vs width separates 90/270 from 0/180 when the classifier is off.
+    """
+
+    ori = _orientation_class(poly, angles, dt_polys, index, text_count)
+    tall = height > width * 1.35 and width >= 6 and height >= 12
+    if tall:
+        return 270 if ori == 1 else 90
+    if ori == 1:
+        return 180
+    return 0
+
+
+def _orientation_class(
+    poly: Any,
+    angles: Any,
+    dt_polys: Any,
+    index: int,
+    text_count: int,
+) -> int:
+    """Return 0, 1, or -1 from Paddle's textline_orientation_angles.
+
+    Angles are stored against ``dt_polys``. Recognition may drop low-score
+    lines, so ``rec_texts[i]`` is not always ``angles[i]``. Match the polygon
+    when the lists differ.
+    """
+
+    if angles is None:
+        return -1
+    values = [int(item) for item in np.asarray(angles).reshape(-1).tolist()]
+    if not values:
+        return -1
+    if poly is not None and dt_polys is not None and len(values) != text_count:
+        target = np.asarray(poly).reshape(-1, 2)
+        for det_index, det in enumerate(dt_polys):
+            if det_index >= len(values):
+                break
+            other = np.asarray(det).reshape(-1, 2)
+            if other.shape == target.shape and np.allclose(other, target, atol=1.5):
+                return values[det_index]
+    if index < len(values):
+        value = values[index]
+        if value in {0, 1, -1}:
+            return value
+        if value in {180, 270}:
+            return 1
+        return 0
+    return -1
 
 
 def _field(page: Any, name: str) -> Any:
@@ -432,7 +516,7 @@ def _place(span: OcrSpan, origin: tuple[int, int], scale: float) -> OcrSpan:
 
 
 def _fine_crops(image: np.ndarray) -> list[tuple[tuple[int, int], np.ndarray, float]]:
-    """Enlarge up to two dense blocks of tiny glyphs above the title band.
+    """Enlarge dense blocks of tiny glyphs above the title band.
 
     A terminal strip or panel legend sits in a corner and its wire numbers are
     only a few pixels tall. Filtering connected components in NumPy (instead of
@@ -440,6 +524,10 @@ def _fine_crops(image: np.ndarray) -> list[tuple[tuple[int, int], np.ndarray, fl
     enrichment. Window sums use a 20 px cell grid so each candidate still matches
     the original exact 720×500 sliding window (an 80 px cell grid over-counted
     sideways pages and flipped faded panel scans 180°).
+
+    Glyph height used to stop at 18 px. On a 300 dpi sheet the same QS1 / X1-3
+    strokes are taller than that, so the fine-crop pass never saw them even
+    though the 150 dpi sheet did. Scale the cap with the page long side.
     """
 
     gray = image if image.ndim == 2 else cv2.cvtColor(image[:, :, :3], cv2.COLOR_RGB2GRAY)
@@ -455,8 +543,12 @@ def _fine_crops(image: np.ndarray) -> list[tuple[tuple[int, int], np.ndarray, fl
     ws = body[:, cv2.CC_STAT_WIDTH]
     hs = body[:, cv2.CC_STAT_HEIGHT]
     areas = body[:, cv2.CC_STAT_AREA]
+    long_side = max(height, width)
+    glyph_scale = max(1.0, long_side / 2400.0)
+    max_hs = min(36, max(18, int(round(18 * glyph_scale))))
+    max_ws = min(72, max(40, int(round(40 * glyph_scale))))
     # Vectorized glyph-size filter strips 1-7 px dust speckles even on very noisy scans.
-    mask = (areas >= 8) & (hs >= 4) & (hs <= 18) & (ws >= 1) & (ws <= 40) & (ys < ceiling)
+    mask = (areas >= 8) & (hs >= 4) & (hs <= max_hs) & (ws >= 1) & (ws <= max_ws) & (ys < ceiling)
     gx = xs[mask]
     gy = ys[mask]
     if gx.size < 30:
