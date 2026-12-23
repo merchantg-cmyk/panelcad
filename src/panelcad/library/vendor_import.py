@@ -148,6 +148,7 @@ _CATEGORY_MAP: dict[str, tuple[str, str]] = {
 }
 
 _FORMAT_PRIORITY = {".dxf": 0, ".svg": 1, ".pdf": 2}
+_SKIP_NON_VECTOR_EXTS = frozenset({".dwg", ".zip"})
 
 
 @dataclass
@@ -260,37 +261,55 @@ def _all_bbox(prims: list[dict[str, Any]]) -> tuple[float, float, float, float] 
     )
 
 
-def _is_frame_rect(prim: dict[str, Any], others: list[tuple[float, float, float, float]]) -> bool:
+def _is_frame_rect(
+    prim: dict[str, Any],
+    b: tuple[float, float, float, float],
+    all_b: list[tuple[float, float, float, float]],
+    idx: int,
+    sheet_area: float,
+) -> bool:
     """True when ``prim`` is an enclosing drawing sheet border around smaller interior content."""
-    if not others:
-        return False
-    b = _prim_bbox(prim)
-    if b is None:
-        return False
-    x0, y0, x1, y1 = b
-    rw, rh = x1 - x0, y1 - y0
-    if rw <= 0 or rh <= 0:
+    if len(all_b) <= 1:
         return False
     is_rect_like = "rect" in prim or (
         "polyline" in prim and len(prim["polyline"]) in (4, 5)
     )
     if not is_rect_like:
         return False
-    # Inner primitives fully contained inside this rect
-    inner = [
-        ob
-        for ob in others
-        if ob[0] > x0 + rw * 0.02
-        and ob[2] < x1 - rw * 0.02
-        and ob[1] > y0 + rh * 0.02
-        and ob[3] < y1 - rh * 0.02
-    ]
-    if len(inner) < 2:
+    x0, y0, x1, y1 = b
+    rw, rh = x1 - x0, y1 - y0
+    if rw <= 0 or rh <= 0:
         return False
-    ix0 = min(ob[0] for ob in inner)
-    iy0 = min(ob[1] for ob in inner)
-    ix1 = max(ob[2] for ob in inner)
-    iy1 = max(ob[3] for ob in inner)
+    # Only large outer rectangles can be sheet borders (skips tiny hatches/screws in O(1))
+    if sheet_area > 0 and (rw * rh) < sheet_area * 0.20:
+        return False
+    mx = rw * 0.02
+    my = rh * 0.02
+    ix0 = math.inf
+    iy0 = math.inf
+    ix1 = -math.inf
+    iy1 = -math.inf
+    inner_count = 0
+    for j, ob in enumerate(all_b):
+        if j == idx:
+            continue
+        if (
+            ob[0] > x0 + mx
+            and ob[2] < x1 - mx
+            and ob[1] > y0 + my
+            and ob[3] < y1 - my
+        ):
+            inner_count += 1
+            if ob[0] < ix0:
+                ix0 = ob[0]
+            if ob[1] < iy0:
+                iy0 = ob[1]
+            if ob[2] > ix1:
+                ix1 = ob[2]
+            if ob[3] > iy1:
+                iy1 = ob[3]
+    if inner_count < 2:
+        return False
     iw, ih = ix1 - ix0, iy1 - iy0
     # Sheet borders surround the drawing with significant empty margin (area >= 2.2x inner)
     return (rw * rh) >= 2.2 * max(iw * ih, 1e-6)
@@ -302,23 +321,27 @@ def filter_elevation_geometry(prims: list[dict[str, Any]]) -> list[dict[str, Any
         return list(prims)
 
     # 1. Remove outer sheet border rectangles
-    working: list[dict[str, Any]] = []
     bboxes = [_prim_bbox(p) for p in prims]
     valid = [(p, b) for p, b in zip(prims, bboxes) if b is not None]
     if not valid:
         return []
 
-    kept: list[tuple[dict[str, Any], tuple[float, float, float, float]]] = []
     all_b = [b for _p, b in valid]
+    total_x0 = min(b[0] for b in all_b)
+    total_y0 = min(b[1] for b in all_b)
+    total_x1 = max(b[2] for b in all_b)
+    total_y1 = max(b[3] for b in all_b)
+    sheet_area = max(0.0, (total_x1 - total_x0) * (total_y1 - total_y0))
+
+    kept: list[tuple[dict[str, Any], tuple[float, float, float, float]]] = []
     for idx, (p, b) in enumerate(valid):
-        others = [ob for j, ob in enumerate(all_b) if j != idx]
-        if _is_frame_rect(p, others):
+        if _is_frame_rect(p, b, all_b, idx, sheet_area):
             continue
         kept.append((p, b))
     if not kept:
         kept = valid
 
-    # 2. Cluster spatially (union-find with tolerance relative to median primitive size)
+    # 2. Spatial clustering via uniform grid hash (O(n) even on 50k+ PDF primitives)
     n = len(kept)
     if n <= 3:
         return [p for p, _b in kept]
@@ -336,35 +359,55 @@ def filter_elevation_geometry(prims: list[dict[str, Any]]) -> list[dict[str, Any
         if ra != rb:
             parent[rb] = ra
 
-    span_x = max(b[2] for _p, b in kept) - min(b[0] for _p, b in kept)
-    span_y = max(b[3] for _p, b in kept) - min(b[1] for _p, b in kept)
+    min_x = min(b[0] for _p, b in kept)
+    min_y = min(b[1] for _p, b in kept)
+    max_x = max(b[2] for _p, b in kept)
+    max_y = max(b[3] for _p, b in kept)
+    span_x = max_x - min_x
+    span_y = max_y - min_y
     tol = max(1.0, min(span_x, span_y) * 0.08)
 
-    for i in range(n):
-        ax0, ay0, ax1, ay1 = kept[i][1]
-        for j in range(i + 1, n):
-            bx0, by0, bx1, by1 = kept[j][1]
-            if (
-                ax0 - tol <= bx1
-                and ax1 + tol >= bx0
-                and ay0 - tol <= by1
-                and ay1 + tol >= by0
-            ):
-                union(i, j)
+    # Use a grid cell size >= tol (capped so a single primitive never spans > 64 cells)
+    cell = max(tol, max(span_x, span_y) / 64.0, 1e-3)
+    grid: dict[tuple[int, int], list[int]] = {}
+    for i, (_p, (ax0, ay0, ax1, ay1)) in enumerate(kept):
+        gx0 = int(math.floor((ax0 - tol) / cell))
+        gx1 = int(math.floor((ax1 + tol) / cell))
+        gy0 = int(math.floor((ay0 - tol) / cell))
+        gy1 = int(math.floor((ay1 + tol) / cell))
+        for gx in range(gx0, gx1 + 1):
+            for gy in range(gy0, gy1 + 1):
+                bucket = grid.setdefault((gx, gy), [])
+                if bucket:
+                    # Union against the first representative if overlapping, or check small bucket
+                    first = bucket[0]
+                    if len(bucket) <= 16:
+                        for j in bucket:
+                            bx0, by0, bx1, by1 = kept[j][1]
+                            if (
+                                ax0 - tol <= bx1
+                                and ax1 + tol >= bx0
+                                and ay0 - tol <= by1
+                                and ay1 + tol >= by0
+                            ):
+                                union(i, j)
+                    else:
+                        # Dense cell: any primitive overlapping cell within tol connects to cell cluster
+                        union(i, first)
+                bucket.append(i)
 
     clusters: dict[int, list[tuple[dict[str, Any], tuple[float, float, float, float]]]] = {}
     for i, item in enumerate(kept):
         clusters.setdefault(find(i), []).append(item)
 
     if len(clusters) == 1:
-        working = [p for p, _b in kept]
-        return working
+        return [p for p, _b in kept]
 
     # Pick the best cluster representing the front elevation:
     # prefer largest bounding-box area among non-tiny clusters, breaking ties by count
     # (penalizes flat thin title-block corner tables compared to component elevations).
-    sheet_x1 = max(b[2] for _p, b in kept)
-    sheet_y1 = max(b[3] for _p, b in kept)
+    sheet_x1 = max_x
+    sheet_y1 = max_y
 
     def _cluster_score(items: list[tuple[dict[str, Any], tuple[float, float, float, float]]]) -> tuple[int, float]:
         cx0 = min(b[0] for _p, b in items)
@@ -379,7 +422,7 @@ def filter_elevation_geometry(prims: list[dict[str, Any]]) -> list[dict[str, Any
             and cx1 >= sheet_x1 - tol
             and cy1 >= sheet_y1 - tol
             and cw > ch * 2.2
-            and cx0 > (min(b[0] for _p, b in kept) + span_x * 0.45)
+            and cx0 > (min_x + span_x * 0.45)
         )
         if is_corner_tb:
             return (0, area * 0.01)
@@ -881,11 +924,11 @@ def extract_pdf_geometry(path: Path, page_index: int = 0) -> list[dict[str, Any]
 
 def _map_mounting(raw_mounting: dict[str, Any] | None, notes: str = "") -> str:
     if not isinstance(raw_mounting, dict):
-        return ""
-    mtype = str(raw_mounting.get("type") or "").strip().lower()
-    if mtype == "din":
+        return "none"
+    mtype = str(raw_mounting.get("type") or "").strip().lower().replace("-", "_").replace(" ", "_")
+    if mtype in ("din", "din_rail"):
         return "din"
-    if mtype == "panel":
+    if mtype in ("panel", "duct"):
         return "panel"
     if mtype == "door":
         return "door"
@@ -893,9 +936,9 @@ def _map_mounting(raw_mounting: dict[str, Any] | None, notes: str = "") -> str:
         if "panel only" in notes.lower():
             return "panel"
         return "din"
-    if mtype in ("enclosure", "other"):
+    if mtype in ("enclosure", "other", "field_mount", "renewal_part", ""):
         return "none"
-    return ""
+    return "none"
 
 
 def _map_category_and_library(raw_category: str, available_libs: set[str]) -> tuple[str, str]:
@@ -923,36 +966,43 @@ def _positive_float(val: Any) -> float | None:
     return num
 
 
-def _select_front_cad_file(vendor_cad: dict[str, Any] | None, cad_dir: Path | None) -> tuple[Path | None, str, list[str]]:
+def _select_front_cad_candidates(
+    vendor_cad: dict[str, Any] | None, cad_dir: Path | None
+) -> tuple[list[tuple[str, Path]], list[str]]:
     warnings: list[str] = []
     if not isinstance(vendor_cad, dict) or cad_dir is None:
-        return (None, "", warnings)
+        return ([], warnings)
     files = list(vendor_cad.get("local_files") or [])
     explicit = str(vendor_cad.get("front_view_file") or "").strip()
     if explicit:
         files = [explicit] + [f for f in files if f != explicit]
-    supported: list[tuple[int, str, Path]] = []
-    saw_dwg = False
-    for rel in files:
+    supported: list[tuple[int, int, str, Path]] = []
+    for idx, rel in enumerate(files):
         rel_str = str(rel or "").strip()
         if not rel_str:
             continue
         p = cad_dir / Path(rel_str)
         ext = p.suffix.lower()
-        if ext == ".dwg":
-            saw_dwg = True
+        if not p.is_file():
+            warnings.append(f"CAD file not found: {rel_str}")
+            continue
+        if ext in _SKIP_NON_VECTOR_EXTS:
+            warnings.append(f"Skipped non-vector CAD source ({ext.lstrip('.').upper()}): {rel_str}")
             continue
         if ext in _FORMAT_PRIORITY:
-            if p.is_file():
-                supported.append((_FORMAT_PRIORITY[ext], rel_str, p))
-            else:
-                warnings.append(f"CAD file not found: {rel_str}")
-    if supported:
-        supported.sort(key=lambda item: item[0])
-        _prio, rel_str, path = supported[0]
+            prio = -1 if (explicit and rel_str == explicit) else _FORMAT_PRIORITY[ext]
+            supported.append((prio, idx, rel_str, p))
+        else:
+            warnings.append(f"Skipped unsupported CAD file format ({ext or 'none'}): {rel_str}")
+    supported.sort(key=lambda item: (item[0], item[1]))
+    return ([(rel_str, path) for _prio, _idx, rel_str, path in supported], warnings)
+
+
+def _select_front_cad_file(vendor_cad: dict[str, Any] | None, cad_dir: Path | None) -> tuple[Path | None, str, list[str]]:
+    candidates, warnings = _select_front_cad_candidates(vendor_cad, cad_dir)
+    if candidates:
+        rel_str, path = candidates[0]
         return (path, rel_str, warnings)
-    if saw_dwg:
-        warnings.append("DWG-only CAD listed; convert to DXF before PanelCAD import")
     return (None, "", warnings)
 
 
@@ -1099,55 +1149,76 @@ def import_verified_catalog(
         ):
             cutout_mm = {k: v for k, v in cutout_raw.items() if v is not None}
 
-        # Extract & normalize CAD front elevation if available
+        # Extract & normalize CAD front elevation if available (try candidates in priority order;
+        # any malformed/corrupt/unsupported file records a per-part warning and falls back cleanly).
         footprint_draw: list[dict[str, Any]] = []
         footprint_source = "parametric"
         cad_file_rel = ""
-        cad_path, cad_file_rel, cad_warns = _select_front_cad_file(vendor_cad, resolved_cad_dir)
+        candidates, cad_warns = _select_front_cad_candidates(vendor_cad, resolved_cad_dir)
         entry.warnings.extend(cad_warns)
 
-        if cad_path is not None:
-            ext = cad_path.suffix.lower()
-            entry.cad_file = cad_file_rel
+        part_flagged_aspect = False
+        for cand_rel, cand_path in candidates:
+            ext = cand_path.suffix.lower()
             try:
                 if ext == ".dxf":
-                    raw_prims = extract_dxf_geometry(cad_path)
+                    raw_prims = extract_dxf_geometry(cand_path)
                     fmt = "dxf"
                 elif ext == ".svg":
-                    raw_prims = extract_svg_geometry(cad_path)
+                    raw_prims = extract_svg_geometry(cand_path)
                     fmt = "svg"
                 elif ext == ".pdf":
-                    raw_prims = extract_pdf_geometry(cad_path)
+                    raw_prims = extract_pdf_geometry(cand_path)
                     fmt = "pdf"
                 else:
-                    raw_prims = []
-                    fmt = ""
-            except (OSError, ValueError, ET.ParseError) as exc:
-                entry.warnings.append(f"CAD parse error ({cad_file_rel}): {exc}")
-                raw_prims = []
-                fmt = ""
+                    entry.warnings.append(f"Skipped unsupported CAD file ({cand_rel})")
+                    continue
+            except Exception as exc:  # noqa: BLE001 - vendor CAD files can raise arbitrary parser errors
+                entry.warnings.append(
+                    f"CAD parse error ({cand_rel}): {type(exc).__name__}: {exc}"
+                )
+                continue
 
-            if raw_prims and fmt:
+            if not raw_prims or not fmt:
+                entry.warnings.append(f"CAD parse warning ({cand_rel}): no vector geometry extracted")
+                continue
+
+            try:
                 norm_prims, metrics = normalize_cad_footprint(raw_prims, w_mm, h_mm, tol_mm=ASPECT_TOL_MM)
-                entry.cad_raw_w = metrics.get("raw_w")
-                entry.cad_raw_h = metrics.get("raw_h")
-                entry.cad_scaled_w = metrics.get("scaled_w")
-                entry.cad_scaled_h = metrics.get("scaled_h")
-                entry.cad_deviation_mm = metrics.get("deviation_mm")
-                if metrics.get("aspect_mismatch"):
-                    result.flagged_aspect_mismatch += 1
-                    entry.warnings.append(
-                        f"cad_aspect_mismatch: CAD {metrics.get('raw_w')}x{metrics.get('raw_h')} "
-                        f"scaled uniformly gives {metrics.get('scaled_w')}x{metrics.get('scaled_h')} mm "
-                        f"vs verified {w_mm}x{h_mm} mm (dev {metrics.get('deviation_mm')} mm > {ASPECT_TOL_MM} mm); "
-                        "kept verified size and fell back to parametric silhouette"
-                    )
-                elif norm_prims:
-                    footprint_draw = norm_prims
-                    footprint_source = f"cad_{fmt}"
-                    entry.primitive_count = len(norm_prims)
-                else:
-                    entry.warnings.append(f"CAD normalization failed: {metrics.get('error', 'unknown')}")
+            except Exception as exc:  # noqa: BLE001 - malformed geometry must never crash import
+                entry.warnings.append(
+                    f"CAD normalization error ({cand_rel}): {type(exc).__name__}: {exc}"
+                )
+                continue
+
+            entry.cad_file = cand_rel
+            entry.cad_raw_w = metrics.get("raw_w")
+            entry.cad_raw_h = metrics.get("raw_h")
+            entry.cad_scaled_w = metrics.get("scaled_w")
+            entry.cad_scaled_h = metrics.get("scaled_h")
+            entry.cad_deviation_mm = metrics.get("deviation_mm")
+            if metrics.get("aspect_mismatch"):
+                part_flagged_aspect = True
+                entry.warnings.append(
+                    f"cad_aspect_mismatch ({cand_rel}): CAD {metrics.get('raw_w')}x{metrics.get('raw_h')} "
+                    f"scaled uniformly gives {metrics.get('scaled_w')}x{metrics.get('scaled_h')} mm "
+                    f"vs verified {w_mm}x{h_mm} mm (dev {metrics.get('deviation_mm')} mm > {ASPECT_TOL_MM} mm); "
+                    "kept verified size and fell back to parametric silhouette"
+                )
+                continue
+            if norm_prims:
+                footprint_draw = norm_prims
+                footprint_source = f"cad_{fmt}"
+                cad_file_rel = cand_rel
+                entry.primitive_count = len(norm_prims)
+                part_flagged_aspect = False
+                break
+            entry.warnings.append(
+                f"CAD normalization failed ({cand_rel}): {metrics.get('error', 'unknown')}"
+            )
+
+        if part_flagged_aspect and not footprint_source.startswith("cad_"):
+            result.flagged_aspect_mismatch += 1
 
         if footprint_source.startswith("cad_"):
             entry.status = "imported_cad"

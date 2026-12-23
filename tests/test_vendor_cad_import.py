@@ -173,3 +173,197 @@ def test_imported_overlay_feeds_session_and_renderer(tmp_path: Path, monkeypatch
     svg = s.export_svg(tmp_path / "enc.svg", sheet_id="enclosure").read_text(encoding="utf-8")
     assert "Q1" in svg
     assert "SYN-MCB-3P-20" in svg
+
+
+def test_import_malformed_and_binary_dxf_falls_back_with_warning(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import ezdxf
+
+    cad_dir = tmp_path / "vendor_cad"
+    cad_dir.mkdir()
+    # Binary / garbage .dxf file
+    (cad_dir / "binary_corrupt.dxf").write_bytes(b"\x00\x01\x02AutoCAD Binary DXF\x1a\x00\xff\xfeGARBAGE")
+    # Valid-looking .dxf that we force to raise DXFAttributeError (like ACAD_PROXY_OBJECT)
+    (cad_dir / "proxy_err.dxf").write_text("0\nSECTION\n2\nENTITIES\n0\nENDSEC\n0\nEOF\n", encoding="utf-8")
+    # Non-vector DWG and ZIP files
+    (cad_dir / "nonvec.dwg").write_bytes(b"AC1032BINARYDWG")
+    (cad_dir / "archive.zip").write_bytes(b"PK\x03\x04ZIPDATA")
+
+    orig_extract_dxf = __import__(
+        "panelcad.library.vendor_import", fromlist=["extract_dxf_geometry"]
+    ).extract_dxf_geometry
+
+    def _flaky_extract(path: Path):
+        if path.name == "proxy_err.dxf":
+            raise ezdxf.DXFAttributeError(
+                'Invalid DXF attribute "block_record_handle" for entity ACAD_PROXY_OBJECT'
+            )
+        return orig_extract_dxf(path)
+
+    monkeypatch.setattr("panelcad.library.vendor_import.extract_dxf_geometry", _flaky_extract)
+
+    payload = {
+        "schema_version": "1.0",
+        "parts": [
+            {
+                "part_number": "SYN-BIN-DXF-01",
+                "manufacturer": "SynTest",
+                "description": "Synthetic binary DXF fallback part",
+                "category": "contactor",
+                "dimensions_mm": {"width": 45.0, "height": 80.0, "depth": 85.0},
+                "mounting": {"type": "DIN", "din_rail": "35mm"},
+                "vendor_cad": {
+                    "available": True,
+                    "formats": ["DWG", "ZIP", "DXF"],
+                    "local_files": ["nonvec.dwg", "archive.zip", "binary_corrupt.dxf"],
+                },
+                "datasheet": {"source_url": "https://example.invalid/syn-bin-dxf-01"},
+                "verification_status": "verified",
+            },
+            {
+                "part_number": "SYN-PROXY-DXF-02",
+                "manufacturer": "SynTest",
+                "description": "Synthetic proxy DXFAttributeError fallback part",
+                "category": "plc",
+                "dimensions_mm": {"width": 35.0, "height": 118.0, "depth": 87.0},
+                "mounting": {"type": "din_or_panel", "din_rail": "35mm"},
+                "vendor_cad": {
+                    "available": True,
+                    "formats": ["DXF"],
+                    "local_files": ["proxy_err.dxf"],
+                },
+                "datasheet": {"source_url": "https://example.invalid/syn-proxy-dxf-02"},
+                "verification_status": "verified",
+            },
+        ],
+    }
+    json_path = tmp_path / "verified_dimensions.json"
+    json_path.write_text(json.dumps(payload), encoding="utf-8")
+    overlay = tmp_path / "overlay.yaml"
+    report = tmp_path / "report.json"
+
+    runner = CliRunner()
+    cli_res = runner.invoke(
+        app,
+        [
+            "parts",
+            "import-verified",
+            str(json_path),
+            "--cad-dir",
+            str(cad_dir),
+            "--out",
+            str(overlay),
+            "--report",
+            str(report),
+            "--json",
+        ],
+    )
+    assert cli_res.exit_code == 0, cli_res.output
+    summary = json.loads(cli_res.output)
+    assert summary["ok"] is True
+    assert summary["total_parts"] == 2
+    assert summary["imported_cad"] == 0
+    assert summary["imported_parametric"] == 2
+
+    rep_data = json.loads(report.read_text(encoding="utf-8"))
+    by_pn = {e["part_number"]: e for e in rep_data["entries"]}
+
+    p1 = by_pn["SYN-BIN-DXF-01"]
+    assert p1["status"] == "imported_parametric"
+    assert p1["footprint_source"] == "parametric"
+    assert any("binary_corrupt.dxf" in w and "CAD parse error" in w for w in p1["warnings"])
+    assert any("DWG" in w and "nonvec.dwg" in w for w in p1["warnings"])
+    assert any("ZIP" in w and "archive.zip" in w for w in p1["warnings"])
+
+    p2 = by_pn["SYN-PROXY-DXF-02"]
+    assert p2["status"] == "imported_parametric"
+    assert p2["footprint_source"] == "parametric"
+    assert any("proxy_err.dxf" in w and "DXFAttributeError" in w for w in p2["warnings"])
+
+    cat = load_overlay_into_catalog(overlay)
+    assert cat.get("SYN-BIN-DXF-01", "SynTest").width_mm == 45.0
+    assert cat.get("SYN-PROXY-DXF-02", "SynTest").height_mm == 118.0
+
+
+def test_import_missing_cad_file_records_warning_and_succeeds(tmp_path: Path) -> None:
+    cad_dir = tmp_path / "vendor_cad"
+    cad_dir.mkdir()
+    payload = {
+        "schema_version": "1.0",
+        "parts": [
+            {
+                "part_number": "SYN-MISSING-CAD-01",
+                "manufacturer": "SynTest",
+                "description": "Synthetic part referencing missing DXF and DWG",
+                "category": "relay",
+                "dimensions_mm": {"width": 22.5, "height": 78.0, "depth": 100.0},
+                "mounting": {"type": "DIN"},
+                "vendor_cad": {
+                    "available": True,
+                    "formats": ["DXF", "DWG"],
+                    "local_files": ["absent/missing_front.dxf", "absent/too_big.dwg"],
+                },
+                "datasheet": {"source_url": "https://example.invalid/syn-missing-01"},
+                "verification_status": "verified",
+            }
+        ],
+    }
+    json_path = tmp_path / "verified_dimensions.json"
+    json_path.write_text(json.dumps(payload), encoding="utf-8")
+    overlay = tmp_path / "overlay.yaml"
+
+    res = import_verified_catalog(json_path, cad_dir=cad_dir, out_overlay=overlay)
+    assert res.total_parts == 1
+    assert res.imported_parametric == 1
+    assert res.imported_cad == 0
+    entry = res.entries[0]
+    assert entry.status == "imported_parametric"
+    assert any("CAD file not found: absent/missing_front.dxf" in w for w in entry.warnings)
+    assert any("CAD file not found: absent/too_big.dwg" in w for w in entry.warnings)
+    cat = load_overlay_into_catalog(overlay)
+    assert cat.get("SYN-MISSING-CAD-01", "SynTest").width_mm == 22.5
+
+
+def test_import_all_schema_1_0_mounting_types_including_field_renewal_null(tmp_path: Path) -> None:
+    cases = [
+        ("SYN-MNT-DINRAIL", "din_rail", "din"),
+        ("SYN-MNT-DIN", "DIN", "din"),
+        ("SYN-MNT-DINPANEL", "din_or_panel", "din"),
+        ("SYN-MNT-PANEL", "panel", "panel"),
+        ("SYN-MNT-DOOR", "door", "door"),
+        ("SYN-MNT-DUCT", "duct", "panel"),
+        ("SYN-MNT-ENC", "enclosure", "none"),
+        ("SYN-MNT-OTHER", "other", "none"),
+        ("SYN-MNT-FIELD", "field_mount", "none"),
+        ("SYN-MNT-RENEWAL", "renewal_part", "none"),
+        ("SYN-MNT-NULL", None, "none"),
+    ]
+    parts = []
+    for pn, mtype, _expected in cases:
+        parts.append(
+            {
+                "part_number": pn,
+                "manufacturer": "SynMount",
+                "description": f"Synthetic mounting test ({mtype})",
+                "category": "relay",
+                "dimensions_mm": {"width": 40.0, "height": 80.0, "depth": 60.0},
+                "mounting": {"type": mtype} if mtype is not None else None,
+                "datasheet": {"source_url": f"https://example.invalid/{pn.lower()}"},
+                "verification_status": "verified",
+            }
+        )
+    json_path = tmp_path / "mounting_cases.json"
+    json_path.write_text(json.dumps({"schema_version": "1.0", "parts": parts}), encoding="utf-8")
+    overlay = tmp_path / "overlay.yaml"
+
+    res = import_verified_catalog(json_path, out_overlay=overlay)
+    assert res.total_parts == len(cases)
+    assert res.imported_parametric == len(cases)
+    assert res.missing_dimensions == 0
+
+    cat = load_overlay_into_catalog(overlay)
+    for pn, _mtype, expected_mounting in cases:
+        loaded = cat.get(pn, "SynMount")
+        assert loaded.mounting == expected_mounting, f"{pn}: got {loaded.mounting!r}"
+        assert loaded.width_mm == 40.0 and loaded.height_mm == 80.0
