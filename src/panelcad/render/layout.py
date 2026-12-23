@@ -73,6 +73,45 @@ def _screen_scale(painter: Painter) -> float | None:
     return scale or None
 
 
+_MOUNTING_HOLE_CROSSHAIR_RATIO = 1.45
+
+
+def enclosure_mounting_holes(enc: Enclosure) -> list[tuple[float, float, float, float]]:
+    """Return ``(cx, cy, radius, crosshair_tick)`` for each drawn corner mounting hole."""
+    dw, dh, scale = enclosure_drawn_size(enc)
+    panel_w = float(getattr(enc, "panel_width_mm", 0.0) or 0.0) * scale
+    panel_h = float(getattr(enc, "panel_height_mm", 0.0) or 0.0) * scale
+    has_subpanel = (
+        panel_w > 1.0 and panel_h > 1.0 and (panel_w < dw - 0.5 or panel_h < dh - 0.5)
+    )
+    if has_subpanel:
+        sx = enc.x + (dw - panel_w) / 2.0
+        sy = enc.y + (dh - panel_h) / 2.0
+        mh_ins = min(4.0, max(1.8, min(panel_w, panel_h) * 0.025))
+        mh_r = min(1.4, max(0.55, min(panel_w, panel_h) * 0.006))
+        centers = (
+            (sx + mh_ins, sy + mh_ins),
+            (sx + panel_w - mh_ins, sy + mh_ins),
+            (sx + mh_ins, sy + panel_h - mh_ins),
+            (sx + panel_w - mh_ins, sy + panel_h - mh_ins),
+        )
+    elif dw >= 30.0 and dh >= 30.0:
+        mh_ins = min(3.5, max(1.6, min(dw, dh) * 0.02))
+        mh_r = min(1.2, max(0.5, min(dw, dh) * 0.0055))
+        centers = (
+            (enc.x + mh_ins, enc.y + mh_ins),
+            (enc.x + dw - mh_ins, enc.y + mh_ins),
+            (enc.x + mh_ins, enc.y + dh - mh_ins),
+            (enc.x + dw - mh_ins, enc.y + dh - mh_ins),
+        )
+    else:
+        return []
+    if mh_r < 0.35:
+        return []
+    tick = mh_r * _MOUNTING_HOLE_CROSSHAIR_RATIO
+    return [(cx, cy, mh_r, tick) for cx, cy in centers]
+
+
 def _draw_mounting_hole(painter: Painter, cx: float, cy: float, r: float) -> None:
     """Corner mounting hole with subtle crosshair center marks."""
     if r < 0.35:
@@ -82,7 +121,7 @@ def _draw_mounting_hole(painter: Painter, cx: float, cy: float, r: float) -> Non
     painter.circle(cx, cy, r)
     painter.set_fill(None)
     painter.set_stroke(INK_FINE, 0.14)
-    tick = r * 1.45
+    tick = r * _MOUNTING_HOLE_CROSSHAIR_RATIO
     painter.line(cx - tick, cy, cx + tick, cy)
     painter.line(cx, cy - tick, cx, cy + tick)
 
@@ -124,6 +163,7 @@ def draw_enclosure(
     has_subpanel = (
         panel_w > 1.0 and panel_h > 1.0 and (panel_w < dw - 0.5 or panel_h < dh - 0.5)
     )
+    holes = enclosure_mounting_holes(enc)
     if has_subpanel:
         # Subpanel / backplate at true size, centered inside the enclosure.
         sx = enc.x + (dw - panel_w) / 2.0
@@ -137,31 +177,14 @@ def draw_enclosure(
         painter.set_stroke("#9aa3ad", 0.16)
         if panel_w > u_ins * 4.0 and panel_h > u_ins * 4.0:
             painter.rect(sx + u_ins, sy + u_ins, panel_w - 2.0 * u_ins, panel_h - 2.0 * u_ins)
-        # Corner mounting studs / holes on subpanel
-        mh_ins = min(4.0, max(1.8, min(panel_w, panel_h) * 0.025))
-        mh_r = min(1.4, max(0.55, min(panel_w, panel_h) * 0.006))
-        for cx, cy in (
-            (sx + mh_ins, sy + mh_ins),
-            (sx + panel_w - mh_ins, sy + mh_ins),
-            (sx + mh_ins, sy + panel_h - mh_ins),
-            (sx + panel_w - mh_ins, sy + panel_h - mh_ins),
-        ):
-            _draw_mounting_hole(painter, cx, cy, mh_r)
     elif dw >= 30.0 and dh >= 30.0:
         # Unfilled usable-area inset + corner mounting holes (preserves center fill sample)
         u_ins = min(4.0, max(1.8, min(dw, dh) * 0.022))
         painter.set_fill(None)
         painter.set_stroke("#9aa3ad", 0.16)
         painter.rect(enc.x + u_ins, enc.y + u_ins, dw - 2.0 * u_ins, dh - 2.0 * u_ins)
-        mh_ins = min(3.5, max(1.6, min(dw, dh) * 0.02))
-        mh_r = min(1.2, max(0.5, min(dw, dh) * 0.0055))
-        for cx, cy in (
-            (enc.x + mh_ins, enc.y + mh_ins),
-            (enc.x + dw - mh_ins, enc.y + mh_ins),
-            (enc.x + mh_ins, enc.y + dh - mh_ins),
-            (enc.x + dw - mh_ins, enc.y + dh - mh_ins),
-        ):
-            _draw_mounting_hole(painter, cx, cy, mh_r)
+    for cx, cy, mh_r, _tick in holes:
+        _draw_mounting_hole(painter, cx, cy, mh_r)
 
     # Overall dimension arrows (width above, height right)
     draw_overall_dimensions(
@@ -187,12 +210,24 @@ def draw_enclosure(
     text_y = enc.y + max(3.6, min(5.4, strip * 0.66))
     # Ensure text top sits cleanly below the inner flange line
     text_y = max(text_y, enc.y + flange + txt_size + 0.6)
-    # Keep header neatly clipped to enclosure inner width
-    max_lbl_w = max(20.0, dw - 8.0)
+    # Offset header cleanly past any top mounting hole circle + crosshair
+    text_x = enc.x + 3.5
+    text_right = enc.x + dw - 3.5
+    hdr_top = text_y - txt_size * 0.95
+    hdr_bot = text_y + txt_size * 0.30
+    mid_x = enc.x + dw * 0.5
+    for cx, cy, _mh_r, tick in holes:
+        if cy + tick >= hdr_top - 0.6 and cy - tick <= hdr_bot + 0.6:
+            if cx < mid_x:
+                text_x = max(text_x, cx + tick + 1.8)
+            else:
+                text_right = min(text_right, cx - tick - 1.8)
+    # Keep header neatly clipped inside clear top-strip width
+    max_lbl_w = max(12.0, text_right - text_x)
     shown_lbl = _clip_line(label, max_lbl_w, txt_size) or label
     try:
         painter.text(
-            enc.x + 3.5,
+            text_x,
             text_y,
             shown_lbl,
             txt_size,
@@ -201,7 +236,7 @@ def draw_enclosure(
             **extras,
         )
     except TypeError:
-        painter.text(enc.x + 3.5, text_y, shown_lbl, txt_size, align="start", **extras)
+        painter.text(text_x, text_y, shown_lbl, txt_size, align="start", **extras)
 
 
 def _tray_label_mm(painter: Painter, nominal: float) -> float:
@@ -559,6 +594,28 @@ def _clip_line(text: str, width: float, size: float) -> str:
     return (kept + "…") if kept else ""
 
 
+def _split_hyphen_word(word: str, width: float, size: float) -> list[str]:
+    """Split an overlong hyphenated part number at '-' boundaries so it stays legible."""
+    if "-" not in word or caption_width(word, size) <= width:
+        return [_clip_line(word, width, size)]
+    raw_parts = word.split("-")
+    tokens = [f"{p}-" for p in raw_parts[:-1]] + [raw_parts[-1]]
+    out: list[str] = []
+    cur = ""
+    for tok in tokens:
+        if not tok:
+            continue
+        trial = cur + tok
+        if cur and caption_width(trial, size) > width:
+            out.append(_clip_line(cur, width, size))
+            cur = tok
+        else:
+            cur = trial
+    if cur:
+        out.append(_clip_line(cur, width, size))
+    return [line for line in out if line]
+
+
 def _wrap_caption(text: str, width: float, size: float) -> list[str]:
     raw = " ".join((text or "").split())
     if not raw:
@@ -573,7 +630,7 @@ def _wrap_caption(text: str, width: float, size: float) -> list[str]:
             if current:
                 lines.append(_clip_line(current, width, size))
                 current = ""
-            lines.append(_clip_line(piece, width, size))
+            lines.extend(_split_hyphen_word(piece, width, size))
             continue
         trial = (current + " " + word).strip()
         if caption_width(trial, size) <= width or not current:
@@ -881,13 +938,14 @@ def draw_panel_device(
 
 @dataclass(frozen=True)
 class StripLabel:
-    """Rotated terminal number, clear of the block and of its neighbours."""
+    """Rotated terminal number fitted strictly inside the terminal block bounds."""
 
     x: float
     y: float
     size: float
     rotate: float
     rect: tuple[float, float, float, float]
+    text: str = ""
 
 
 def _rail_stop_id(component: Component) -> bool:
@@ -905,12 +963,11 @@ def _is_strip_block(device: Device, component: Component) -> bool:
 
 
 def plan_terminal_labels(sheet: Sheet, catalog: Catalog) -> dict[str, StripLabel]:
-    """One legible number per terminal, alternating above and below the strip.
+    """One legible rotated tag per terminal, fitted strictly inside the terminal block.
 
-    A 5 mm block is narrower than a digit once the enclosure is scaled onto the
-    sheet, so a horizontal tag overprints its neighbour. Even blocks are labeled
-    above the strip and odd blocks below, in the duct gap, so the numbers do not
-    share ink.
+    Rotated -90 degrees along the block's vertical axis so narrow 5 mm blocks stay
+    legible at every scale (1:1, 1:2, 1:3) without protruding into adjacent wire ducts
+    or neighbouring devices.
     """
 
     blocks: list[tuple[Component, float, float]] = []
@@ -940,99 +997,12 @@ def plan_terminal_labels(sheet: Sheet, catalog: Catalog) -> dict[str, StripLabel
     return planned
 
 
-# Clearance from the terminal body to the start of a rotated tag.
-_STRIP_GAP_MM = 1.6
-
-
 def _plan_strip_row(sheet: Sheet, row: list[tuple[Component, float, float]]) -> dict[str, StripLabel]:
-    top = min(comp.y for comp, _w, _h in row)
-    bot = max(comp.y + height for comp, _w, height in row)
-    left = min(comp.x for comp, _w, _h in row) - 1.0
-    right = max(comp.x + width for comp, width, _h in row) + 1.0
-    ceiling = top - 36.0
-    floor = bot + 36.0
-    if sheet.enclosure is not None:
-        _drawn_w, drawn_h, _scale = enclosure_drawn_size(sheet.enclosure)
-        ceiling = float(sheet.enclosure.y)
-        floor = float(sheet.enclosure.y) + drawn_h
-    for tray in sheet.trays:
-        x, y, width, height = tray_aabb(tray)
-        if x + width < left or x > right:
-            continue
-        if y + height <= top + 0.4:
-            ceiling = max(ceiling, y + height)
-        if y >= bot - 0.4:
-            floor = min(floor, y)
-    gap_above = max(0.0, top - ceiling)
-    gap_below = max(0.0, floor - bot)
-    # The tag starts _STRIP_GAP_MM off the body. The rest of the gap has to
-    # hold the rotated ink, or the number runs into the duct.
-    room_above = gap_above - _STRIP_GAP_MM - 0.45
-    room_below = gap_below - _STRIP_GAP_MM - 0.45
-    above = [item for index, item in enumerate(row) if index % 2 == 0]
-    below = [item for index, item in enumerate(row) if index % 2 == 1]
-    if room_above >= 1.6 and room_below >= 1.6 and below:
-        size = min(
-            _strip_size([comp.id for comp, _w, _h in above], room_above, _pitch(above)),
-            _strip_size([comp.id for comp, _w, _h in below], room_below, _pitch(below)),
-        )
-        planned = {
-            comp.id: _strip_label(comp, width, top, bot, size, above=index % 2 == 0)
-            for index, (comp, width, _height) in enumerate(row)
-        }
-        return _pull_labels_off_trays(sheet, planned)
-    side_above = room_above >= room_below
-    room = room_above if side_above else room_below
-    tags = [comp.id for comp, _w, _h in row]
-    size = _strip_size(tags, max(1.2, room / 2.0), _pitch(above if side_above else below or above))
+    _ = sheet
     planned: dict[str, StripLabel] = {}
-    for index, (comp, width, _height) in enumerate(row):
-        lane = index % 2
-        adv = _ink_advance(comp.id, size)
-        extra = lane * (adv + 0.35)
-        planned[comp.id] = _strip_label(comp, width, top, bot, size, above=side_above, extra=extra)
-    return _pull_labels_off_trays(sheet, planned)
-
-
-def _pull_labels_off_trays(sheet: Sheet, planned: dict[str, StripLabel]) -> dict[str, StripLabel]:
-    """Shrink any tag whose ink still meets a duct, from the duct side."""
-
-    ducts = [tray_aabb(tray) for tray in sheet.trays]
-    if not ducts:
-        return planned
-    pulled: dict[str, StripLabel] = {}
-    for ident, label in planned.items():
-        size = label.size
-        current = label
-        guard = 0
-        while guard < 28:
-            hit = next((duct for duct in ducts if rects_overlap(*current.rect, *duct)), None)
-            if hit is None or size <= 1.05:
-                break
-            guard += 1
-            size = max(1.05, size - 0.08)
-            advance = _ink_advance(ident, size)
-            half = size * 0.5
-            rect = current.rect
-            top = rect[1]
-            bottom = rect[1] + rect[3]
-            duct_mid = hit[1] + hit[3] / 2.0
-            if duct_mid < (top + bottom) / 2.0:
-                anchor = bottom
-                new_rect = (current.x - half, anchor - advance, half * 2.0, advance)
-                current = StripLabel(current.x, anchor, size, current.rotate, new_rect)
-            else:
-                new_rect = (current.x - half, top, half * 2.0, advance)
-                current = StripLabel(current.x, top + advance, size, current.rotate, new_rect)
-        pulled[ident] = current
-    return pulled
-
-
-def _pitch(items: list[tuple[Component, float, float]]) -> float:
-    centers = sorted(comp.x + width / 2.0 for comp, width, _h in items)
-    if len(centers) < 2:
-        return 30.0
-    return min(right - left for left, right in zip(centers, centers[1:]))
+    for comp, width, height in row:
+        planned[comp.id] = _strip_label_inside(comp, width, height)
+    return planned
 
 
 def _ink_advance(text: str, size: float) -> float:
@@ -1048,46 +1018,64 @@ def _ink_advance(text: str, size: float) -> float:
     return max(estimate, drawn)
 
 
-def _strip_size(tags: list[str], room: float, pitch: float) -> float:
-    longest = max(tags, key=len) if tags else "X"
-    size = min(2.8, max(1.5, pitch * 0.72))
-    limit = max(1.2, room - 0.2)
-    while size > 1.15 and _ink_advance(longest, size) > limit:
-        size -= 0.05
-    return size
+def _clip_ink_advance(text: str, max_len: float, size: float) -> str:
+    raw = str(text or "").strip()
+    if not raw or max_len <= 0:
+        return ""
+    if _ink_advance(raw, size) <= max_len + 1e-6:
+        return raw
+    kept = raw
+    while len(kept) > 1 and _ink_advance(kept + "…", size) > max_len + 1e-6:
+        kept = kept[:-1]
+    if _ink_advance(kept + "…", size) <= max_len + 1e-6:
+        return kept + "…"
+    while kept and _ink_advance(kept, size) > max_len + 1e-6:
+        kept = kept[:-1]
+    return kept
 
 
-def _strip_label(
+def _strip_label_inside(
     comp: Component,
     width: float,
-    top: float,
-    bot: float,
-    size: float,
-    *,
-    above: bool,
-    extra: float = 0.0,
+    height: float,
 ) -> StripLabel:
-    """Both sides use rotate -90 so every number reads the same way.
+    """Fit a rotate=-90 tag strictly inside ``[comp.x, comp.x + width] x [comp.y, comp.y + height]``."""
 
-    Above the strip the first character sits against the block and the rest
-    runs upward. Below the strip the same rotation is used, with the anchor
-    dropped by the text length so the ink stays under the block.
-    """
+    tag = str(comp.id or "").strip()
+    pad_x = min(0.15, width * 0.08)
+    avail_w = max(0.3, width - 2.0 * pad_x)
+    # Rotated -90 text box width across the terminal block is size * 1.15.
+    max_size_w = min(2.6, avail_w / 1.15)
+    size = max(0.55, max_size_w)
 
+    # Prefer the central marker band between top and bottom screw cages.
+    term_h = min(height * 0.16, max(1.8, width * 1.4))
+    inner_pad_y = min(height * 0.22, 0.3 + term_h + 0.35)
+    center_h = max(height * 0.50, height - 2.0 * inner_pad_y)
+    outer_pad_y = min(0.45, height * 0.03)
+    full_h = max(0.8, height - 2.0 * outer_pad_y)
+
+    # Fit vertically inside the center marker zone first, then full height if needed.
+    min_legible = min(1.0, size)
+    while size > min_legible + 1e-6 and _ink_advance(tag, size) > center_h:
+        size = max(min_legible, size - 0.05)
+    while size > 0.70 + 1e-6 and _ink_advance(tag, size) > full_h:
+        size = max(0.70, size - 0.05)
+
+    # Guarantee horizontal containment even for ultra-narrow scaled blocks.
+    if size * 1.15 > width - 0.04:
+        size = max(0.4, (width - 0.04) / 1.15)
+
+    shown = _clip_ink_advance(tag, full_h, size) or tag[:1]
+    adv = min(full_h, max(caption_width(shown, size), _ink_advance(shown, size)))
+    box_w = size * 1.15
     cx = comp.x + width / 2.0
-    advance = _ink_advance(comp.id, size)
-    # Rotated ink is about one em wide. Keep the box on the block so an end
-    # stop hard against the side duct does not paint into the duct.
-    half = size * 0.5
-    # Clear the DIN-rail edge, which sits just above the terminal body.
-    gap = 1.6 + extra
-    if above:
-        anchor_y = top - gap
-        rect = (cx - half, anchor_y - advance, half * 2.0, advance)
-        return StripLabel(cx, anchor_y, size, -90.0, rect)
-    anchor_y = bot + gap + advance
-    rect = (cx - half, bot + gap, half * 2.0, advance)
-    return StripLabel(cx, anchor_y, size, -90.0, rect)
+    cy = comp.y + height / 2.0
+    # Center the rotated bounding box [x - 0.85*box_w, x + 0.15*box_w] on cx.
+    anchor_x = cx + box_w * 0.35
+    anchor_y = cy + adv / 2.0
+    rect = (anchor_x - box_w * 0.85, anchor_y - adv, box_w, adv)
+    return StripLabel(anchor_x, anchor_y, size, -90.0, rect, text=shown)
 
 
 def _draw_footprint_captions(
@@ -1120,11 +1108,12 @@ def _draw_footprint_captions(
         painter.text(tx, ty, tag, min(2.2, max(1.5, height * 0.16)), align="start", bold=True)
         return
     if strip_label is not None:
-        # rotate -90 on both sides, so a reader turns the sheet once.
+        # Rotated -90 tag fitted strictly inside the terminal block bounds.
+        shown = strip_label.text or tag
         painter.text(
             strip_label.x,
             strip_label.y,
-            tag,
+            shown,
             strip_label.size,
             align="start",
             rotate=strip_label.rotate,

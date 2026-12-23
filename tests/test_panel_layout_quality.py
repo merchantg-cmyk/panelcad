@@ -20,6 +20,8 @@ from panelcad.render.layout import (
     draw_panel_sheet,
     draw_rail,
     draw_tray,
+    enclosure_mounting_holes,
+    plan_terminal_labels,
 )
 from panelcad.render.painter import Painter
 
@@ -222,6 +224,123 @@ def _assert_sheet_quality(session: Session, sheet_id: str, label: str) -> None:
                     f"{label}: overlapping labels {ta!r} {(ax0, ay0, ax1, ay1)} "
                     f"and {tb!r} {(bx0, by0, bx1, by1)}"
                 )
+
+    # 5. No header or caption text intersects any mounting hole circle + crosshair
+    _assert_text_clear_of_mounting_holes(full, enc, label)
+
+
+def _assert_text_clear_of_mounting_holes(painter: MeasuringPainter, enc, label: str) -> None:
+    holes = enclosure_mounting_holes(enc)
+    for text, tx0, ty0, tx1, ty1 in painter.text_boxes:
+        for cx, cy, r, tick in holes:
+            ext = max(r, tick)
+            hx0, hy0, hx1, hy1 = cx - ext, cy - ext, cx + ext, cy + ext
+            if tx0 < hx1 and tx1 > hx0 and ty0 < hy1 and ty1 > hy0:
+                raise AssertionError(
+                    f"{label}: text {text!r} {(tx0, ty0, tx1, ty1)} intersects "
+                    f"mounting hole {(hx0, hy0, hx1, hy1)}"
+                )
+
+
+def test_panel_quality_dol_starter_yaml() -> None:
+    s = Session.open(Path("examples/dol_starter.pcad.yaml"))
+    _assert_sheet_quality(s, "enclosure", "dol_starter_yaml")
+
+
+def test_enclosure_header_clear_of_mounting_holes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    sessions = [
+        ("dol_starter_yaml", Session.open(Path("examples/dol_starter.pcad.yaml"))),
+        ("dol_starter_built", build_dol()),
+        ("sample_catalog", Session.open(Path("examples/sample_catalog.pcad.yaml"))),
+        ("demo_imported_catalog", _build_demo_session(tmp_path, monkeypatch)),
+    ]
+    for label, session in sessions:
+        sheet = session.project.sheet("enclosure")
+        assert sheet.enclosure is not None
+        assert enclosure_mounting_holes(sheet.enclosure), f"{label}: expected corner mounting holes"
+        mp = MeasuringPainter()
+        draw_panel_sheet(mp, sheet, session.catalog, project=session.project)
+        assert mp.text_boxes, f"{label}: expected header/caption text"
+        _assert_text_clear_of_mounting_holes(mp, sheet.enclosure, label)
+
+    # Also test no-subpanel enclosure (dol_starter_yaml) across every common scale
+    base_enc = Session.open(Path("examples/dol_starter.pcad.yaml")).project.sheet("enclosure").enclosure
+    assert base_enc is not None
+    for sc in (0.25, 1.0 / 3.0, 0.4, 0.5, 1.0):
+        enc_scaled = base_enc.model_copy(update={"draw_scale": sc})
+        ep = MeasuringPainter()
+        draw_enclosure(ep, enc_scaled)
+        _assert_text_clear_of_mounting_holes(ep, enc_scaled, f"dol_starter_yaml@scale={sc:.3f}")
+
+
+def test_terminal_block_labels_inside_bounds_at_small_and_default_scale(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # 1:3 scale (demo_imported_catalog recommends a 36x30 NEMA 12 at draw_scale ~ 1/3)
+    s_small = _build_demo_session(tmp_path, monkeypatch)
+    sheet_small = s_small.project.sheet("enclosure")
+    assert sheet_small.enclosure is not None
+    assert float(sheet_small.enclosure.draw_scale) == pytest.approx(1.0 / 3.0, abs=0.05)
+
+    # Default (1:1) scale sheet with narrow 5.2 mm and 6.2 mm terminal blocks
+    s_default = Session.create("Default Scale Terminals")
+    for idx, (ref, lib, cat) in enumerate(
+        (
+            ("X1-1", "iec.terminals.x_2p5", "SYN-TB-2P5"),
+            ("X1-2", "iec.terminals.x_2p5", "SYN-TB-2P5"),
+            ("X1-PE", "iec.terminals.pe_4", "SYN-TB-PE4"),
+        )
+    ):
+        s_default.place(lib, ref=ref, x=20 + idx * 30, y=20)
+        s_default.assign_part(ref, cat, manufacturer="SynConn")
+    s_default.add_sheet("enclosure", title="Enclosure", kind="panel_layout")
+    s_default.set_enclosure(width_mm=240, height_mm=220, depth_mm=150, sheet_id="enclosure")
+    s_default.layout_from_schematic()
+    sheet_default = s_default.project.sheet("enclosure")
+    assert sheet_default.enclosure is not None
+    assert float(sheet_default.enclosure.draw_scale or 1.0) == pytest.approx(1.0, abs=0.01)
+
+    for label_name, session, sheet, min_size in (
+        ("scale_1_3", s_small, sheet_small, 1.0),
+        ("scale_default", s_default, sheet_default, 1.8),
+    ):
+        planned = plan_terminal_labels(sheet, session.catalog)
+        term_comps = [
+            c
+            for c in sheet.components
+            if (session.catalog.get(c.library_id).category or "").startswith("connection.terminal")
+        ]
+        assert len(term_comps) >= 3, f"{label_name}: expected terminal blocks"
+
+        mp = MeasuringPainter()
+        draw_panel_sheet(mp, sheet, session.catalog, project=session.project)
+        by_text = {t: (bx0, by0, bx1, by1) for t, bx0, by0, bx1, by1 in mp.text_boxes}
+
+        for comp in term_comps:
+            dev = session.catalog.get(comp.library_id)
+            w, h = display_footprint_size(dev, comp)
+            x0, y0, x1, y1 = comp.x, comp.y, comp.x + w, comp.y + h
+
+            strip = planned.get(comp.id)
+            assert strip is not None, f"{label_name}: missing planned label for {comp.id}"
+            assert strip.size >= min_size, f"{label_name}:{comp.id} size {strip.size} too small"
+            rx, ry, rw, rh = strip.rect
+            assert rx >= x0 - 1e-6 and rx + rw <= x1 + 1e-6, (
+                f"{label_name}:{comp.id} StripLabel X {(rx, rx + rw)} outside {(x0, x1)}"
+            )
+            assert ry >= y0 - 1e-6 and ry + rh <= y1 + 1e-6, (
+                f"{label_name}:{comp.id} StripLabel Y {(ry, ry + rh)} outside {(y0, y1)}"
+            )
+
+            shown = strip.text or comp.id
+            assert shown in by_text, f"{label_name}: {shown!r} not drawn on sheet"
+            tx0, ty0, tx1, ty1 = by_text[shown]
+            assert tx0 >= x0 - 1e-6 and tx1 <= x1 + 1e-6, (
+                f"{label_name}:{comp.id} drawn label X {(tx0, tx1)} outside {(x0, x1)}"
+            )
+            assert ty0 >= y0 - 1e-6 and ty1 <= y1 + 1e-6, (
+                f"{label_name}:{comp.id} drawn label Y {(ty0, ty1)} outside {(y0, y1)}"
+            )
 
 
 def test_panel_quality_dol_starter_built() -> None:

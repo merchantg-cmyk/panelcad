@@ -646,37 +646,61 @@ def _draw_psu(
     painter: Painter, device: Device, component: Component, x: float, y: float, w: float, h: float
 ) -> None:
     """DIN-rail power supply / control transformer: vents, screw rows, DC OK LED, Vadj pot."""
-    _ = device, component
+    from panelcad.library.panel import effective_footprint
+
+    cat = (device.category or "").lower()
+    fp = effective_footprint(device, component)
+    is_transformer = cat.startswith("power.transformer")
+    is_backplate = not fp.din_rail and fp.mount == "backplate" and w >= 8 and h >= 8
+
     pad = max(0.4, min(1.5, w * 0.05))
     term_h = max(2.2, min(h * 0.14, 6.8))
-    n_top = max(3, min(6, int(round(w / 5.5))))
-    n_bot = max(3, min(5, int(round(w / 6.5))))
+    if is_backplate:
+        mh_inset = min(2.2, w * 0.12, h * 0.08)
+        mh_r = max(0.35, min(0.9, w * 0.06, h * 0.05))
+        side_pad = max(pad, mh_inset + mh_r + 1.0)
+        top_y = y + pad * 0.7
+        bot_margin = max(4.6, mh_inset + mh_r + 1.2)
+        bot_y = max(y + h * 0.66, y + h - term_h - bot_margin)
+        term_x = x + side_pad
+        term_w = max(4.0, w - 2.0 * side_pad)
+        band_bot_y = min(y + h * 0.66, bot_y - 1.0)
+    else:
+        top_y = y + pad * 0.7
+        bot_y = y + h - term_h - pad * 0.7
+        term_x = x + pad
+        term_w = w - 2.0 * pad
+        band_bot_y = y + h * 0.72
 
-    _terminal_row(painter, x + pad, y + pad * 0.7, w - 2 * pad, term_h, n_top, x, y, w, h)
-    _terminal_row(
-        painter, x + pad, y + h - term_h - pad * 0.7, w - 2 * pad, term_h, n_bot, x, y, w, h
-    )
+    n_top = max(3, min(6, int(round(term_w / 5.5))))
+    n_bot = max(3, min(5, int(round(term_w / 6.5))))
 
-    # Subtle vertical chassis vent slots on upper/lower flanks
+    _terminal_row(painter, term_x, top_y, term_w, term_h, n_top, x, y, w, h)
+    _terminal_row(painter, term_x, bot_y, term_w, term_h, n_bot, x, y, w, h)
+
+    # Subtle vertical chassis vent slots (or core lamination lines) on upper/lower flanks
     painter.set_stroke("#b8c0c8", FINE_LW)
     painter.set_fill(None)
     vent_n = max(4, min(12, int(w / 2.8)))
     for i in range(vent_n):
         vx = x + pad * 1.4 + i * ((w - 2.8 * pad) / max(vent_n - 1, 1))
-        _safe_line(painter, vx, y + term_h + pad * 1.1, vx, y + h * 0.23, x, y, w, h)
-        _safe_line(painter, vx, y + h * 0.75, vx, y + h - term_h - pad * 1.1, x, y, w, h)
+        _safe_line(painter, vx, top_y + term_h + 0.4, vx, y + h * 0.23, x, y, w, h)
+        if bot_y > band_bot_y + 0.8:
+            _safe_line(painter, vx, band_bot_y + 0.3, vx, bot_y - 0.3, x, y, w, h)
 
     # Clean central nameplate band
-    _label_zone_rect(painter, x + pad, y + h * 0.24, w - 2 * pad, h * 0.48, x, y, w, h)
+    band_top_y = y + h * 0.24
+    _label_zone_rect(painter, x + pad, band_top_y, w - 2 * pad, max(4.0, band_bot_y - band_top_y), x, y, w, h)
 
-    # DC OK LED + Vadj slotted trim-pot near top-right corner of faceplate
-    led_r = min(w * 0.04, h * 0.025, 0.85)
-    pot_r = min(w * 0.055, h * 0.032, 1.15)
-    ctrl_y = y + h * 0.29
-    painter.set_fill(FILL_LED_GREEN)
-    painter.set_stroke(INK_DETAIL, FINE_LW)
-    _safe_circle(painter, x + w - pad * 2.2 - pot_r * 3.0, ctrl_y, led_r, x, y, w, h)
-    _screw(painter, x + w - pad * 2.0 - pot_r, ctrl_y, pot_r, x, y, w, h, fill="#e5e9ee")
+    # DC OK LED + Vadj slotted trim-pot for switching power supplies (not passive AC transformers)
+    if not is_transformer:
+        led_r = min(w * 0.04, h * 0.025, 0.85)
+        pot_r = min(w * 0.055, h * 0.032, 1.15)
+        ctrl_y = y + h * 0.29
+        painter.set_fill(FILL_LED_GREEN)
+        painter.set_stroke(INK_DETAIL, FINE_LW)
+        _safe_circle(painter, x + w - pad * 2.2 - pot_r * 3.0, ctrl_y, led_r, x, y, w, h)
+        _screw(painter, x + w - pad * 2.0 - pot_r, ctrl_y, pot_r, x, y, w, h, fill="#e5e9ee")
     painter.set_fill(None)
 
 
@@ -717,11 +741,15 @@ def _draw_terminal_block(
     sr = min(w * 0.32, term_h * 0.35, 1.1)
     _screw(painter, cx, y + 0.3 + term_h * 0.5, sr, x, y, w, h)
     _screw(painter, cx, y + h - 0.3 - term_h * 0.5, sr, x, y, w, h)
-    # Center marker slot & jumper bar recess
-    slot_h = min(h * 0.12, 3.0)
-    painter.set_fill(FILL_LABEL_BAND)
-    painter.set_stroke(INK_FINE, FINE_LW)
-    _safe_rect(painter, x + 0.35, y + h * 0.44, w - 0.7, slot_h, x, y, w, h)
+    # Center snap-in marker strip between the top and bottom screw cages
+    marker_top = y + 0.3 + term_h + 0.45
+    marker_bot = y + h - 0.3 - term_h - 0.45
+    marker_h = marker_bot - marker_top
+    if marker_h >= 2.0 and w >= 1.0:
+        inset_x = min(0.32, w * 0.14)
+        painter.set_fill(FILL_LABEL_BAND)
+        painter.set_stroke(INK_FINE, FINE_LW)
+        _safe_rect(painter, x + inset_x, marker_top, w - 2.0 * inset_x, marker_h, x, y, w, h)
     painter.set_fill(None)
 
 
