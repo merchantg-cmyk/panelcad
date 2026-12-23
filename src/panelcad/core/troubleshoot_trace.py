@@ -258,6 +258,77 @@ def _filter_from_to(
     return rows
 
 
+def _merge_csv_tokens(*values: str) -> str:
+    seen: list[str] = []
+    seen_cf: set[str] = set()
+    for val in values:
+        for raw in str(val or "").split(","):
+            token = raw.strip()
+            if token and token.casefold() not in seen_cf:
+                seen_cf.add(token.casefold())
+                seen.append(token)
+    return ",".join(seen)
+
+
+def _pick_merged_element(rows: list[dict[str, str]]) -> str:
+    elements: list[str] = []
+    for row in rows:
+        elem = str(row.get("element") or row.get("role") or "").strip()
+        if elem and elem not in elements:
+            elements.append(elem)
+    if len(elements) <= 1:
+        return elements[0] if elements else ""
+    elem_set = set(elements)
+    if "operator" in elem_set:
+        elements = [e for e in elements if e != "main_poles"]
+    if "breaker" in elem_set or "disconnect" in elem_set:
+        elements = [e for e in elements if e != "main_poles"]
+    roles = {str(row.get("role") or "").strip() for row in rows}
+    if "coil" in elements and "contactor" in elements:
+        if "main_poles" in elements or "poles" in roles:
+            elements = [e for e in elements if e != "coil"]
+        else:
+            elements = [e for e in elements if e != "contactor"]
+    return ", ".join(elements)
+
+
+def _dedup_xref_rows(rows: list[dict[str, str]]) -> list[dict[str, str]]:
+    """Collapse duplicate rows for the same device/ref at the same sheet and zone."""
+
+    grouped: dict[tuple[str, str, str], list[dict[str, str]]] = {}
+    order: list[tuple[str, str, str]] = []
+    for row in rows:
+        ref_key = str(row.get("ref") or row.get("device") or "").strip().casefold()
+        sheet_key = str(row.get("sheet") or "").strip().casefold()
+        zone_key = str(row.get("page_zone") or row.get("zone") or "").strip().casefold()
+        key = (ref_key, sheet_key, zone_key)
+        if key not in grouped:
+            grouped[key] = []
+            order.append(key)
+        grouped[key].append(row)
+
+    merged: list[dict[str, str]] = []
+    for key in order:
+        group = grouped[key]
+        if len(group) == 1:
+            merged.append(dict(group[0]))
+            continue
+        base = dict(group[0])
+        base["element"] = _pick_merged_element(group)
+        base["wires"] = _merge_csv_tokens(*(str(item.get("wires") or "") for item in group))
+        best_terms = max((str(item.get("terminals") or "") for item in group), key=len, default="")
+        if best_terms:
+            base["terminals"] = best_terms
+        for field in ("state", "contact_no", "address", "field_device", "see", "see_sheet"):
+            if not base.get(field):
+                for item in group[1:]:
+                    if item.get(field):
+                        base[field] = item[field]
+                        break
+        merged.append(base)
+    return merged
+
+
 def _filter_xrefs(project: Project, catalog: Catalog, devices: list[str]) -> list[dict[str, str]]:
     wanted = {item.casefold() for item in devices if item}
     if not wanted:
@@ -266,7 +337,7 @@ def _filter_xrefs(project: Project, catalog: Catalog, devices: list[str]) -> lis
     for row in device_index_rows(project, catalog):
         if row.get("device", "").casefold() in wanted or row.get("ref", "").casefold() in wanted:
             rows.append(row)
-    return rows
+    return _dedup_xref_rows(rows)
 
 
 def _matching_plc_io(

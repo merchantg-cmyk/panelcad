@@ -286,3 +286,37 @@ def test_trace_on_dol_starter() -> None:
     res = trace_component(dol.project, dol.catalog, "M1")
     assert "M1" in res["devices"]
     assert res["cross_refs"]
+
+
+def test_troubleshoot_cross_refs_deduplicate_same_sheet_zone_and_keep_distinct_locations() -> None:
+    seal = Session.open(SEAL)
+    res = trace_component(seal.project, seal.catalog, "M1")
+    xrefs = res["cross_refs"]
+
+    # M1 at control 1-A12 should appear once (not twice as coil + contactor)
+    m1_a12 = [
+        row
+        for row in xrefs
+        if row.get("ref") == "M1" and row.get("sheet") == "control" and row.get("page_zone") == "1-A12"
+    ]
+    assert len(m1_a12) == 1
+    assert m1_a12[0]["element"] == "coil"
+
+    # No duplicate (ref, sheet, page_zone) entries anywhere in cross_refs
+    keys = [
+        (row.get("ref"), row.get("sheet"), row.get("page_zone") or row.get("zone"))
+        for row in xrefs
+    ]
+    assert len(keys) == len(set(keys))
+
+    # Separate contacts at different zones still list separately
+    m1_refs = {row.get("ref") for row in xrefs if row.get("device") == "M1"}
+    assert {"M1", "M1-13", "M1-23"} <= m1_refs
+
+    # Same device tag across genuinely different sheets/zones (DOL K1 on power + control) stays separate
+    dol = Session.open(DOL)
+    k1_res = trace_component(dol.project, dol.catalog, "K1")
+    k1_rows = [row for row in k1_res["cross_refs"] if row.get("ref") == "K1"]
+    k1_locations = {(row.get("sheet"), row.get("page_zone")) for row in k1_rows}
+    assert len(k1_rows) == len(k1_locations)
+    assert len(k1_locations) >= 2
