@@ -1,0 +1,286 @@
+"""Automated dimensional verification, overlap, containment, and Print Sanity tests."""
+
+from __future__ import annotations
+
+import math
+from pathlib import Path
+
+import ezdxf
+import pytest
+
+from panelcad import Session
+from panelcad.core.layout import enclosure_drawn_size, rail_aabb, rects_overlap, tray_aabb
+from panelcad.examples.dol import build_dol
+from panelcad.library.panel import display_footprint_size, effective_footprint, is_layout_ready
+from panelcad.library.vendor_import import import_verified_catalog
+from panelcad.render.layout import (
+    caption_width,
+    draw_enclosure,
+    draw_panel_device,
+    draw_panel_sheet,
+    draw_rail,
+    draw_tray,
+)
+from panelcad.render.painter import Painter
+
+FIX_DIR = Path(__file__).resolve().parent / "fixtures" / "synthetic_vendor_cad"
+FIX_JSON = FIX_DIR / "verified_dimensions.json"
+FIX_CAD = FIX_DIR / "vendor_cad"
+
+
+class MeasuringPainter(Painter):
+    """Records exact drawn geometry bounding boxes and text boxes."""
+
+    def __init__(self, *, true_scale: bool = False) -> None:
+        self._true_scale = true_scale
+        self.layer = "0"
+        self.geom_boxes: list[tuple[float, float, float, float]] = []
+        self.text_boxes: list[tuple[str, float, float, float, float]] = []
+        self.primitive_count = 0
+
+    def layout_is_true_scale(self) -> bool:
+        return self._true_scale
+
+    def set_layer(self, name: str) -> None:
+        self.layer = name
+
+    def set_stroke(self, color: str, width: float) -> None:
+        return
+
+    def set_fill(self, color: str | None) -> None:
+        return
+
+    def rect(self, x: float, y: float, w: float, h: float) -> None:
+        self.geom_boxes.append((x, y, x + w, y + h))
+        self.primitive_count += 1
+
+    def line(self, x1: float, y1: float, x2: float, y2: float) -> None:
+        self.geom_boxes.append((min(x1, x2), min(y1, y2), max(x1, x2), max(y1, y2)))
+        self.primitive_count += 1
+
+    def circle(self, x: float, y: float, r: float) -> None:
+        ar = abs(r)
+        self.geom_boxes.append((x - ar, y - ar, x + ar, y + ar))
+        self.primitive_count += 1
+
+    def polyline(self, points: list[tuple[float, float]]) -> None:
+        if not points:
+            return
+        xs = [p[0] for p in points]
+        ys = [p[1] for p in points]
+        self.geom_boxes.append((min(xs), min(ys), max(xs), max(ys)))
+        self.primitive_count += 1
+
+    def polygon(self, points: list[tuple[float, float]]) -> None:
+        self.polyline(points)
+
+    def text(
+        self,
+        x: float,
+        y: float,
+        text: str,
+        size: float,
+        align: str = "middle",
+        rotate: float = 0,
+        *,
+        bold: bool = False,
+    ) -> None:
+        _ = bold
+        if not text:
+            return
+        w = caption_width(text, size)
+        h = size * 1.15
+        if abs(rotate) > 45.0:
+            # Rotated -90: runs upward from anchor y
+            bx0 = x - h * 0.85
+            bx1 = x + h * 0.15
+            by0 = y - w
+            by1 = y
+        else:
+            if align == "middle":
+                bx0 = x - w / 2.0
+            elif align == "end":
+                bx0 = x - w
+            else:
+                bx0 = x
+            bx1 = bx0 + w
+            by0 = y - size * 0.85
+            by1 = y + size * 0.25
+        self.text_boxes.append((text, bx0, by0, bx1, by1))
+
+    def drawn_bbox(self) -> tuple[float, float, float, float] | None:
+        if not self.geom_boxes:
+            return None
+        return (
+            min(b[0] for b in self.geom_boxes),
+            min(b[1] for b in self.geom_boxes),
+            max(b[2] for b in self.geom_boxes),
+            max(b[3] for b in self.geom_boxes),
+        )
+
+
+def _build_demo_session(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Session:
+    overlay_dir = tmp_path / "overlay"
+    import_verified_catalog(FIX_JSON, cad_dir=FIX_CAD, out_overlay=overlay_dir / "verified_parts.yaml")
+    monkeypatch.setenv("PANELCAD_LIBRARY_PATH", str(overlay_dir))
+
+    s = Session.create("Quality Demo", sheet_id="power", title="Power")
+    specs = [
+        ("iec.breakers.mcb_3p_32a", "Q1", "SYN-MCB-3P-20", "SynBreaker"),
+        ("iec.contactors.ac3_9a", "K1", "SYN-CNT-3P-12", "SynSwitch"),
+        ("iec.protection.overload_9a", "F1", "SYN-OL-9A", "SynSwitch"),
+        ("iec.power.psu_24v_5a", "G1", "SYN-PSU-24V-5A", "SynPower"),
+        ("iec.plc.compact_16dio", "A1", "SYN-PLC-CPU16", "SynControl"),
+        ("iec.plc.di16", "A2", "SYN-IO-DI16", "SynControl"),
+        ("iec.relays.k_4co_24vdc", "K2", "SYN-RLY-4CO", "SynSwitch"),
+        ("iec.protection.fuse", "FU1", "SYN-FUSE-1P", "SynProtect"),
+        ("adc.durapulse.gs21_20p5", "U1", "SYN-VFD-1HP", "SynDrive"),
+        ("iec.terminals.x_2p5", "X1-1", "SYN-TB-2P5", "SynConn"),
+        ("iec.terminals.x_2p5", "X1-2", "SYN-TB-2P5", "SynConn"),
+        ("iec.terminals.pe_4", "X1-PE", "SYN-TB-PE4", "SynConn"),
+        ("iec.accessories.end_stop", "ES1", "SYN-END-STOP", "SynConn"),
+        ("iec.accessories.end_plate", "EP1", "SYN-END-PLATE", "SynConn"),
+    ]
+    for i, (lib, ref, cat, mfr) in enumerate(specs):
+        s.place(lib, ref=ref, x=30 + (i % 5) * 50, y=30 + (i // 5) * 60)
+        s.assign_part(ref, cat, manufacturer=mfr)
+    s.set_panel("F1", mount="din_rail", din_rail=True)
+    s.add_sheet("enclosure", title="Enclosure", kind="panel_layout")
+    rec = s.recommend_enclosure(sheet_id="enclosure")
+    s.apply_enclosure(sheet_id="enclosure", place_parts=False, recommendation=rec)
+    s.layout_from_schematic()
+    return s
+
+
+def _assert_sheet_quality(session: Session, sheet_id: str, label: str) -> None:
+    sheet = session.project.sheet(sheet_id)
+    enc = sheet.enclosure
+    assert enc is not None
+    dw, dh, scale = enclosure_drawn_size(enc)
+
+    # 1. Dimensional verification per device: drawn bbox == footprint W x H within 0.1 mm
+    boxes: list[tuple[str, float, float, float, float]] = []
+    for comp in sheet.components:
+        dev = session.catalog.get(comp.library_id)
+        if not is_layout_ready(dev, comp):
+            continue
+        w, h = display_footprint_size(dev, comp)
+        if w <= 0 or h <= 0:
+            continue
+        mp = MeasuringPainter()
+        draw_panel_device(mp, dev, comp)
+        bbox = mp.drawn_bbox()
+        assert bbox is not None, f"{label}:{comp.id} drew nothing"
+        bw = bbox[2] - bbox[0]
+        bh = bbox[3] - bbox[1]
+        # Verify in true mm (scaled back by draw_scale)
+        true_w = w / scale if scale > 0 else w
+        true_h = h / scale if scale > 0 else h
+        drawn_true_w = bw / scale if scale > 0 else bw
+        drawn_true_h = bh / scale if scale > 0 else bh
+        assert abs(drawn_true_w - true_w) <= 0.1, (
+            f"{label}:{comp.id} width dev {drawn_true_w:.3f} vs {true_w:.3f}"
+        )
+        assert abs(drawn_true_h - true_h) <= 0.1, (
+            f"{label}:{comp.id} height dev {drawn_true_h:.3f} vs {true_h:.3f}"
+        )
+        # Detail check: every silhouette draws more than a single plain rectangle
+        assert mp.primitive_count >= 3, f"{label}:{comp.id} too plain ({mp.primitive_count} prims)"
+        boxes.append((comp.id, comp.x, comp.y, w, h))
+
+    # 2. Zero overlapping parts
+    for i, (aid, ax, ay, aw, ah) in enumerate(boxes):
+        for bid, bx, by, bw, bh in boxes[i + 1 :]:
+            assert not rects_overlap(ax, ay, aw, ah, bx, by, bw, bh), (
+                f"{label}: {aid} overlaps {bid}"
+            )
+
+    # 3. Clean enclosure containment for every part, rail, and wire duct
+    ex0, ey0, ex1, ey1 = enc.x, enc.y, enc.x + dw, enc.y + dh
+    for aid, ax, ay, aw, ah in boxes:
+        assert ax >= ex0 - 0.1 and ay >= ey0 - 0.1 and ax + aw <= ex1 + 0.1 and ay + ah <= ey1 + 0.1, (
+            f"{label}: part {aid} outside enclosure"
+        )
+    for rail in sheet.rails:
+        rx, ry, rw, rh = rail_aabb(rail)
+        assert rx >= ex0 - 0.1 and ry >= ey0 - 0.1 and rx + rw <= ex1 + 0.1 and ry + rh <= ey1 + 0.1, (
+            f"{label}: rail {rail.id} outside enclosure"
+        )
+    for tray in sheet.trays:
+        tx, ty, tw, th = tray_aabb(tray)
+        assert tx >= ex0 - 0.1 and ty >= ey0 - 0.1 and tx + tw <= ex1 + 0.1 and ty + th <= ey1 + 0.1, (
+            f"{label}: tray {tray.id} outside enclosure"
+        )
+
+    # 4. Zero overlapping labels/tags across the whole rendered sheet
+    full = MeasuringPainter()
+    draw_panel_sheet(full, sheet, session.catalog, project=session.project)
+    for i, (ta, ax0, ay0, ax1, ay1) in enumerate(full.text_boxes):
+        for tb, bx0, by0, bx1, by1 in full.text_boxes[i + 1 :]:
+            if ax0 < bx1 - 0.15 and ax1 > bx0 + 0.15 and ay0 < by1 - 0.15 and ay1 > by0 + 0.15:
+                raise AssertionError(
+                    f"{label}: overlapping labels {ta!r} {(ax0, ay0, ax1, ay1)} "
+                    f"and {tb!r} {(bx0, by0, bx1, by1)}"
+                )
+
+
+def test_panel_quality_dol_starter_built() -> None:
+    _assert_sheet_quality(build_dol(), "enclosure", "dol_starter_built")
+
+
+def test_panel_quality_sample_catalog() -> None:
+    s = Session.open(Path("examples/sample_catalog.pcad.yaml"))
+    _assert_sheet_quality(s, "enclosure", "sample_catalog")
+
+
+def test_panel_quality_demo_imported_catalog(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    s = _build_demo_session(tmp_path, monkeypatch)
+    _assert_sheet_quality(s, "enclosure", "demo_imported_catalog")
+
+    # Verify true-scale DXF export bounding boxes match verified W x H within 0.1 mm
+    dxf_path = tmp_path / "demo_enclosure.dxf"
+    s.export_dxf(dxf_path, sheet_id="enclosure")
+    doc = ezdxf.readfile(dxf_path)
+    sheet = s.sheet("enclosure")
+    boxes = []
+    for entity in doc.modelspace().query("LWPOLYLINE"):
+        if entity.dxf.layer != "DEVICES":
+            continue
+        pts = [(float(p[0]), float(p[1])) for p in entity.get_points("xy")]
+        if len(pts) < 4:
+            continue
+        xs = [p[0] for p in pts]
+        ys = [p[1] for p in pts]
+        boxes.append((max(xs) - min(xs), max(ys) - min(ys)))
+    for comp in sheet.components:
+        dev = s.catalog.get(comp.library_id)
+        if not is_layout_ready(dev, comp):
+            continue
+        fp = effective_footprint(dev, comp)
+        assert any(
+            math.isclose(bw, fp.width_mm, abs_tol=0.1) and math.isclose(bh, fp.height_mm, abs_tol=0.1)
+            for bw, bh in boxes
+        ), f"DXF missing true-scale box for {comp.id} ({fp.width_mm}x{fp.height_mm})"
+
+
+def test_enclosure_rail_and_duct_detail() -> None:
+    s = build_dol()
+    sheet = s.sheet("enclosure")
+    enc = sheet.enclosure
+    assert enc is not None
+
+    ep = MeasuringPainter()
+    draw_enclosure(ep, enc)
+    # Outer wall + inner flange + subpanel + usable area + mounting holes + dimension arrows
+    assert ep.primitive_count >= 18
+    assert any("mm" in t[0] for t in ep.text_boxes)
+
+    rp = MeasuringPainter()
+    draw_rail(rp, sheet.rails[0], mm_scale=enc.draw_scale)
+    # Outer flange + lip lines + web + slots + end clamps
+    assert rp.primitive_count >= 10
+
+    tp = MeasuringPainter()
+    draw_tray(tp, sheet.trays[0], mm_scale=enc.draw_scale)
+    # Outer box + finger ribs + longitudinal cover lines
+    assert tp.primitive_count >= 12
