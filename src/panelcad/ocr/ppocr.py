@@ -37,6 +37,9 @@ _PAGE: Any = None
 _DETAIL: Any = None
 _LAST_ERROR: str = ""
 _MAX_FINE_CROPS = 2
+# Capture-mode dense prints can spend more fine-crop / detector budget.
+_DENSE_FINE_CROPS = 6
+_CROP_PAD = 24
 
 
 class OcrRuntimeError(RuntimeError):
@@ -82,13 +85,21 @@ def available() -> bool:
     return True
 
 
-def read_print(image: np.ndarray, *, upright: bool = False) -> list[OcrSpan] | None:
+def read_print(
+    image: np.ndarray,
+    *,
+    upright: bool = False,
+    dense: bool = False,
+) -> list[OcrSpan] | None:
     """Read a full print. None means the local engine cannot load.
 
     A missing wheel or a missing weight file is None. This does not download
     a model to fill the gap. Runtime failures are logged rather than swallowed.
     When ``upright=True``, 180-degree textline flipping is disabled so already-
     upright schematic tags (``PL1``, ``OL1``, ``106``, ``107``) are not inverted.
+    ``dense=True`` is the Capture-mode path: higher detector side limits, more
+    fine-crop windows, and vertical re-reads without the default 40-box cap.
+    Default ``read_print(image)`` keeps the ``main`` scan_ladder behaviour.
     """
 
     global _LAST_ERROR
@@ -97,24 +108,48 @@ def read_print(image: np.ndarray, *, upright: bool = False) -> list[OcrSpan] | N
     if image.size == 0 or not weights_ready() or not available():
         return None
     height, width = image.shape[:2]
-    # A D-size panel stays near 2560. A tabloid reads at 2000, and a fax or
-    # a skewed sheet is tried at both because each scale catches different tags.
     long_side = max(height, width)
-    limits = [2560] if long_side >= 4000 else [2000]
-    if 3000 <= long_side < 4000:
-        limits = [2000, 2560]
+    if dense:
+        # Capture asked for the dense-print budget. Default callers stay on main.
+        limits = [3200] if long_side >= 4000 else [2000]
+        if 3000 <= long_side < 4000:
+            limits = [2560, 3200]
+    else:
+        # A D-size panel stays near 2560. A tabloid reads at 2000, and a fax or
+        # a skewed sheet is tried at both because each scale catches different tags.
+        limits = [2560] if long_side >= 4000 else [2000]
+        if 3000 <= long_side < 4000:
+            limits = [2000, 2560]
+    reorient = True if dense else None
+    max_boxes = None if dense else 40
     try:
         spans = []
         for limit in limits:
-            spans.extend(_predict(_page(), image, limit, upright=upright))
+            spans.extend(
+                _predict(
+                    _page(),
+                    image,
+                    limit,
+                    upright=upright,
+                    reorient_vertical=reorient,
+                    max_vertical_boxes=max_boxes,
+                )
+            )
         _LAST_ERROR = ""
     except Exception as exc:
         _LAST_ERROR = f"{type(exc).__name__}: {exc}"
         log.warning("electrical PP-OCR page read failed (falling back): %s", _LAST_ERROR)
         return None
-    for origin, crop, scale in _fine_crops(image):
+    for origin, crop, scale in _fine_crops(image, dense=dense):
         try:
-            detail = _predict(_detail(), crop, 2000, upright=upright)
+            detail = _predict(
+                _detail(),
+                crop,
+                2000,
+                upright=upright,
+                reorient_vertical=reorient,
+                max_vertical_boxes=max_boxes,
+            )
         except Exception as exc:
             log.warning("electrical PP-OCR fine-crop read failed at %s: %s: %s", origin, type(exc).__name__, exc)
             continue
@@ -141,24 +176,27 @@ def read_crop(image: np.ndarray, *, upright: bool = False) -> list[OcrSpan] | No
     short = min(int(image.shape[0]), int(image.shape[1]))
     if short < 3:
         return []
-    primary = 4 if short < 16 else (3 if short < 56 else 2)
+    primary, pad = crop_canvas_transform(int(image.shape[0]), int(image.shape[1]))
     border = (255, 255, 255) if image.ndim == 3 else 255
 
     def _run(scale: int) -> list[OcrSpan] | None:
         enlarged = cv2.resize(image, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
         padded = cv2.copyMakeBorder(
             enlarged,
-            24,
-            24,
-            24,
-            24,
+            pad,
+            pad,
+            pad,
+            pad,
             cv2.BORDER_CONSTANT,
             value=border,
         )
         try:
-            return _predict(_detail(), padded, 2000, upright=upright)
+            found = _predict(_detail(), padded, 2000, upright=upright)
         except Exception:
             return None
+        if found is None:
+            return None
+        return _map_canvas_spans(found, image, scale, pad)
 
     spans = _run(primary)
     if spans is None:
@@ -172,6 +210,52 @@ def read_crop(image: np.ndarray, *, upright: bool = False) -> list[OcrSpan] | No
             if alt_conf > best_conf:
                 return alt
     return spans
+
+
+def crop_canvas_transform(height: int, width: int) -> tuple[int, int]:
+    """Primary ``(scale, pad)`` that ``read_crop`` applies before the detail reader.
+
+    Capture maps padded-canvas boxes back with this pair so a mock or a
+    leftover canvas-space span uses the same numbers as the live reader.
+    """
+
+    short = min(int(height), int(width))
+    scale = 4 if short < 16 else (3 if short < 56 else 2)
+    return scale, _CROP_PAD
+
+
+def _map_canvas_spans(
+    spans: list[OcrSpan],
+    crop: np.ndarray,
+    scale: int,
+    pad: int,
+) -> list[OcrSpan]:
+    """Undo ``read_crop`` enlargement and padding. Boxes land on the input crop."""
+
+    height, width = int(crop.shape[0]), int(crop.shape[1])
+    mapped: list[OcrSpan] = []
+    for span in spans:
+        left = int(round((span.left - pad) / float(scale)))
+        top = int(round((span.top - pad) / float(scale)))
+        right = int(round((span.left + span.width - pad) / float(scale)))
+        bottom = int(round((span.top + span.height - pad) / float(scale)))
+        left = max(0, min(max(0, width - 1), left))
+        top = max(0, min(max(0, height - 1), top))
+        right = max(left + 1, min(width, right))
+        bottom = max(top + 1, min(height, bottom))
+        mapped.append(
+            OcrSpan(
+                text=span.text,
+                left=left,
+                top=top,
+                width=max(1, right - left),
+                height=max(1, bottom - top),
+                confidence=span.confidence,
+                rotation=span.rotation,
+                source=span.source,
+            )
+        )
+    return mapped
 
 
 def _page() -> Any:
@@ -243,7 +327,15 @@ def _reader_image(image: np.ndarray) -> np.ndarray:
     return arr
 
 
-def _predict(reader: Any, image: np.ndarray, limit: int, *, upright: bool = False) -> list[OcrSpan]:
+def _predict(
+    reader: Any,
+    image: np.ndarray,
+    limit: int,
+    *,
+    upright: bool = False,
+    reorient_vertical: bool | None = None,
+    max_vertical_boxes: int | None = 40,
+) -> list[OcrSpan]:
     rgb = _reader_image(image)
     kwargs: dict[str, Any] = {
         "text_det_limit_side_len": limit,
@@ -260,8 +352,11 @@ def _predict(reader: Any, image: np.ndarray, limit: int, *, upright: bool = Fals
         used_upright = False
         result = reader.predict(rgb, **kwargs)
     spans = _spans(result)
-    if used_upright and spans and rgb.ndim == 3:
-        spans = _reorient_vertical_spans(reader, rgb, spans)
+    # Default page reads match main: vertical re-read only when upright=True.
+    # Capture dense mode asks for the re-read on every page.
+    do_reorient = used_upright if reorient_vertical is None else bool(reorient_vertical)
+    if do_reorient and spans and rgb.ndim == 3:
+        spans = _reorient_vertical_spans(reader, rgb, spans, max_boxes=max_vertical_boxes)
     return spans
 
 
@@ -270,7 +365,7 @@ def _reorient_vertical_spans(
     rgb: np.ndarray,
     spans: list[OcrSpan],
     *,
-    max_boxes: int = 40,
+    max_boxes: int | None = 40,
 ) -> list[OcrSpan]:
     """Re-read tall vertical text boxes rotated 90 deg CW and CCW as horizontal text.
 
@@ -281,6 +376,12 @@ def _reorient_vertical_spans(
     top-to-bottom; rotating those tall boxes both ways into horizontal strips
     recovers the upright reading without relying on the textline orientation
     classifier.
+
+    Default ``max_boxes`` stays 40 so scan_ladder callers match ``main``.
+    Capture dense reads pass ``None`` to lift the cap. A tall box is not
+    treated as rotated just because ``height > width``: single characters and
+    clean short upright tokens stay put unless a multi-character rotated read
+    clearly beats a weak upright read.
     """
 
     height, width = rgb.shape[:2]
@@ -300,12 +401,12 @@ def _reorient_vertical_spans(
         return spans
     out: list[OcrSpan] = []
     checked = 0
+    box_cap = len(spans) if max_boxes is None else max(0, int(max_boxes))
     for span in spans:
         if (
-            checked < max_boxes
-            and span.height > span.width * 1.35
-            and span.width >= 6
-            and span.height >= 12
+            checked < box_cap
+            and _clearly_vertical_box(span)
+            and not _upright_short_token(span)
         ):
             checked += 1
             pad = max(4, int(round(0.25 * min(span.width, span.height))))
@@ -319,7 +420,11 @@ def _reorient_vertical_spans(
                 best_key: tuple[float, int, int] = (-1.0, -1, -1)
                 # Try 90 deg CW first (standard ANSI/IEC bottom-to-top vertical text),
                 # then 90 deg CCW (top-to-bottom), both recognized strictly upright.
-                for pref, rot_code in ((1, cv2.ROTATE_90_CLOCKWISE), (0, cv2.ROTATE_90_COUNTERCLOCKWISE)):
+                # CW undoes 270° clockwise glyph rotation; CCW undoes 90°.
+                for pref, rot_code, rotation_deg in (
+                    (1, cv2.ROTATE_90_CLOCKWISE, 270),
+                    (0, cv2.ROTATE_90_COUNTERCLOCKWISE, 90),
+                ):
                     horiz = cv2.rotate(crop, rot_code)
                     if horiz.shape[0] < 48:
                         horiz = cv2.resize(horiz, None, fx=2, fy=2, interpolation=cv2.INTER_CUBIC)
@@ -360,10 +465,10 @@ def _reorient_vertical_spans(
                             width=span.width,
                             height=span.height,
                             confidence=round(conf, 4),
-                            rotation=span.rotation,
+                            rotation=rotation_deg,
                             source=span.source,
                         )
-                if best_span is not None and best_span.confidence >= 0.50:
+                if best_span is not None and _rotated_read_wins(span, best_span):
                     span = best_span
         out.append(span)
     return out
@@ -375,25 +480,136 @@ def _spans(result: Any) -> list[OcrSpan]:
         texts = _field(page, "rec_texts") or []
         scores = _field(page, "rec_scores") or []
         polys = _field(page, "rec_polys") or _field(page, "dt_polys") or []
+        dt_polys = _field(page, "dt_polys") or []
+        angles = _field(page, "textline_orientation_angles")
         for index, text in enumerate(texts):
             cleaned = str(text).strip()
             if not cleaned:
                 continue
             score = float(scores[index]) if index < len(scores) else 1.0
-            left, top, right, bottom = _poly_box(polys[index] if index < len(polys) else None)
+            poly = polys[index] if index < len(polys) else None
+            left, top, right, bottom = _poly_box(poly)
+            width = max(1, right - left)
+            height = max(1, bottom - top)
             spans.append(
                 OcrSpan(
                     text=cleaned,
                     left=left,
                     top=top,
-                    width=max(1, right - left),
-                    height=max(1, bottom - top),
+                    width=width,
+                    height=height,
                     confidence=round(score, 4),
-                    rotation=0,
+                    rotation=_span_rotation(
+                        poly, width, height, angles, dt_polys, index, len(texts), cleaned
+                    ),
                     source=_SOURCE,
                 )
             )
     return spans
+
+
+def _alnum_len(text: str) -> int:
+    return sum(1 for char in str(text or "") if char.isalnum())
+
+
+def _clearly_vertical_box(span: OcrSpan) -> bool:
+    if span.width < 6 or span.height < 16:
+        return False
+    # Single characters stay on the strict gate so upright 6/3/M are not rotated.
+    if _alnum_len(span.text) <= 1:
+        return span.height > span.width * 2.0
+    # Terminal tags such as X1-1 sit near 1.8× taller than wide.
+    return span.height >= span.width * 1.5
+
+
+def _upright_short_token(span: OcrSpan) -> bool:
+    """A clean single character or short upright token is not rotated text."""
+
+    if _alnum_len(span.text) <= 1:
+        return True
+    return span.confidence >= 0.80 and _alnum_len(span.text) <= 4 and not _clearly_vertical_box(span)
+
+
+def _rotated_read_wins(original: OcrSpan, rotated: OcrSpan) -> bool:
+    """Keep a clean upright token. A rotated re-read must be multi-character and better."""
+
+    if rotated.confidence < 0.50:
+        return False
+    if _alnum_len(rotated.text) < 2:
+        return False
+    if _upright_short_token(original) and original.confidence >= 0.70:
+        return False
+    if original.confidence >= 0.80 and _alnum_len(original.text) >= 2:
+        return rotated.confidence >= original.confidence + 0.08 and _alnum_len(rotated.text) > _alnum_len(
+            original.text
+        )
+    return rotated.confidence + 0.02 >= original.confidence or original.confidence < 0.70
+
+
+def _span_rotation(
+    poly: Any,
+    width: int,
+    height: int,
+    angles: Any,
+    dt_polys: Any,
+    index: int,
+    text_count: int,
+    text: str = "",
+) -> int:
+    """Clockwise glyph rotation: 0, 90, 180, or 270.
+
+    PaddleOCR's textline classifier only reports 0 vs 180 (class id 0 or 1).
+    A tall crop is first turned with ``np.rot90`` (CCW), so a 180 class on a
+    vertical box means the original glyphs were at 270°. A noisy 180 guess on
+    wide upright text is not enough to report 180: schematic labels stay at 0
+    unless Capture itself rotated the crop by 180°.
+    """
+
+    ori = _orientation_class(poly, angles, dt_polys, index, text_count)
+    alnum = _alnum_len(text)
+    if alnum <= 1:
+        return 0
+    vertical = height >= width * 1.5 and width >= 6 and height >= 16
+    if vertical and alnum >= 2:
+        return 270 if ori == 1 else 90
+    return 0
+
+
+def _orientation_class(
+    poly: Any,
+    angles: Any,
+    dt_polys: Any,
+    index: int,
+    text_count: int,
+) -> int:
+    """Return 0, 1, or -1 from Paddle's textline_orientation_angles.
+
+    Angles are stored against ``dt_polys``. Recognition may drop low-score
+    lines, so ``rec_texts[i]`` is not always ``angles[i]``. Match the polygon
+    when the lists differ.
+    """
+
+    if angles is None:
+        return -1
+    values = [int(item) for item in np.asarray(angles).reshape(-1).tolist()]
+    if not values:
+        return -1
+    if poly is not None and dt_polys is not None and len(values) != text_count:
+        target = np.asarray(poly).reshape(-1, 2)
+        for det_index, det in enumerate(dt_polys):
+            if det_index >= len(values):
+                break
+            other = np.asarray(det).reshape(-1, 2)
+            if other.shape == target.shape and np.allclose(other, target, atol=1.5):
+                return values[det_index]
+    if index < len(values):
+        value = values[index]
+        if value in {0, 1, -1}:
+            return value
+        if value in {180, 270}:
+            return 1
+        return 0
+    return -1
 
 
 def _field(page: Any, name: str) -> Any:
@@ -431,8 +647,10 @@ def _place(span: OcrSpan, origin: tuple[int, int], scale: float) -> OcrSpan:
     )
 
 
-def _fine_crops(image: np.ndarray) -> list[tuple[tuple[int, int], np.ndarray, float]]:
-    """Enlarge up to two dense blocks of tiny glyphs above the title band.
+def _fine_crops(
+    image: np.ndarray, *, dense: bool = False
+) -> list[tuple[tuple[int, int], np.ndarray, float]]:
+    """Enlarge dense blocks of tiny glyphs above the title band.
 
     A terminal strip or panel legend sits in a corner and its wire numbers are
     only a few pixels tall. Filtering connected components in NumPy (instead of
@@ -440,6 +658,10 @@ def _fine_crops(image: np.ndarray) -> list[tuple[tuple[int, int], np.ndarray, fl
     enrichment. Window sums use a 20 px cell grid so each candidate still matches
     the original exact 720×500 sliding window (an 80 px cell grid over-counted
     sideways pages and flipped faded panel scans 180°).
+
+    Default callers keep two windows and the 18 px glyph cap from ``main``.
+    Capture dense mode raises the window count and scales the glyph cap so
+    300 dpi ``QS1`` / ``X1-3`` strokes still reach the detail reader.
     """
 
     gray = image if image.ndim == 2 else cv2.cvtColor(image[:, :, :3], cv2.COLOR_RGB2GRAY)
@@ -455,8 +677,15 @@ def _fine_crops(image: np.ndarray) -> list[tuple[tuple[int, int], np.ndarray, fl
     ws = body[:, cv2.CC_STAT_WIDTH]
     hs = body[:, cv2.CC_STAT_HEIGHT]
     areas = body[:, cv2.CC_STAT_AREA]
+    max_crops = _DENSE_FINE_CROPS if dense else _MAX_FINE_CROPS
+    max_hs, max_ws = 18, 40
+    if dense:
+        long_side = max(height, width)
+        glyph_scale = max(1.0, long_side / 2400.0)
+        max_hs = min(36, max(18, int(round(18 * glyph_scale))))
+        max_ws = min(72, max(40, int(round(40 * glyph_scale))))
     # Vectorized glyph-size filter strips 1-7 px dust speckles even on very noisy scans.
-    mask = (areas >= 8) & (hs >= 4) & (hs <= 18) & (ws >= 1) & (ws <= 40) & (ys < ceiling)
+    mask = (areas >= 8) & (hs >= 4) & (hs <= max_hs) & (ws >= 1) & (ws <= max_ws) & (ys < ceiling)
     gx = xs[mask]
     gy = ys[mask]
     if gx.size < 30:
@@ -488,7 +717,7 @@ def _fine_crops(image: np.ndarray) -> list[tuple[tuple[int, int], np.ndarray, fl
     crops: list[tuple[tuple[int, int], np.ndarray, float]] = []
     chosen_boxes: list[tuple[int, int, int, int]] = []
     work_sums = sums.copy()
-    while len(crops) < _MAX_FINE_CROPS:
+    while len(crops) < max_crops:
         flat = int(np.argmax(work_sums))
         best_count = int(work_sums.flat[flat])
         if best_count < 40:
