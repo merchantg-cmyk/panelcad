@@ -645,6 +645,7 @@ def _from_ocr_span(span: OcrSpan) -> CaptureSpan:
         rotation = 0
     x0, y0 = int(span.left), int(span.top)
     x1, y1 = x0 + max(1, int(span.width)), y0 + max(1, int(span.height))
+    rotation = _trusted_rotation(rotation, (x0, y0, x1, y1), explicit_180=False)
     return CaptureSpan(
         text=str(span.text),
         bbox_px=(x0, y0, x1, y1),
@@ -654,6 +655,23 @@ def _from_ocr_span(span: OcrSpan) -> CaptureSpan:
         source=str(span.source or ""),
         polygon=((x0, y0), (x1, y0), (x1, y1), (x0, y1)),
     )
+
+
+def _trusted_rotation(
+    rotation: int,
+    bbox: tuple[int, int, int, int],
+    *,
+    explicit_180: bool,
+) -> int:
+    """Drop a noisy 180 guess on wide upright text unless Capture turned 180°."""
+
+    if rotation != 180 or explicit_180:
+        return rotation if rotation in _ROTATIONS else 0
+    width = max(1, int(bbox[2]) - int(bbox[0]))
+    height = max(1, int(bbox[3]) - int(bbox[1]))
+    if width >= height:
+        return 0
+    return 180
 
 
 def _upright_view(image: np.ndarray, text_rotation: int) -> tuple[np.ndarray, int]:
@@ -676,6 +694,7 @@ def _unmap_rotation(
 ) -> CaptureSpan:
     if applied_cw == 0:
         rotation = span.rotation_deg if span.rotation_deg in _ROTATIONS else 0
+        rotation = _trusted_rotation(int(rotation), span.bbox_px, explicit_180=False)
         return CaptureSpan(
             text=span.text,
             bbox_px=span.bbox_px,
@@ -695,6 +714,11 @@ def _unmap_rotation(
     combined = (int(span.rotation_deg) + int(text_rotation)) % 360
     if combined not in _ROTATIONS:
         combined = int(text_rotation) if int(text_rotation) in _ROTATIONS else 0
+    combined = _trusted_rotation(
+        int(combined),
+        (left, top, max(left + 1, right), max(top + 1, bottom)),
+        explicit_180=int(text_rotation) == 180,
+    )
     polygon = None
     if span.polygon:
         polygon = tuple(_unmap_point(x, y, applied_cw, width, height) for x, y in span.polygon)

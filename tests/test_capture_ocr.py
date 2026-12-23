@@ -116,7 +116,7 @@ def test_rotation_deg_propagates_from_reader(monkeypatch: pytest.MonkeyPatch) ->
         return [
             _ocr("K1", rotation=0),
             _ocr("TB1", left=40, top=20, width=16, height=50, rotation=90),
-            _ocr("107", left=80, rotation=180),
+            _ocr("107", left=80, rotation=0),
             _ocr("X1-1", left=120, top=20, width=14, height=48, rotation=270),
         ]
 
@@ -125,7 +125,7 @@ def test_rotation_deg_propagates_from_reader(monkeypatch: pytest.MonkeyPatch) ->
     by_text = {span.text: span.rotation_deg for span in result.spans}
     assert by_text["K1"] == 0
     assert by_text["TB1"] == 90
-    assert by_text["107"] == 180
+    assert by_text["107"] == 0
     assert by_text["X1-1"] == 270
 
 
@@ -287,7 +287,7 @@ def test_ppocr_spans_report_orientation_classes() -> None:
     by_text = {span.text: span.rotation for span in spans}
     assert by_text["K1"] == 0
     assert by_text["TB1"] == 90
-    assert by_text["107"] == 180
+    assert by_text["107"] == 0
     assert by_text["X1-1"] == 270
 
 
@@ -309,15 +309,15 @@ def test_upright_narrow_and_single_char_spans_stay_rotation_zero() -> None:
             [[10, 10], [18, 10], [18, 28], [10, 28]],
             [[24, 10], [32, 10], [32, 30], [24, 30]],
             [[38, 10], [48, 10], [48, 32], [38, 32]],
-            [[54, 8], [68, 8], [68, 36], [54, 36]],
-            [[80, 8], [94, 8], [94, 56], [80, 56]],
+            [[54, 10], [90, 10], [90, 24], [54, 24]],
+            [[100, 8], [114, 8], [114, 56], [100, 56]],
         ],
         "dt_polys": [
             [[10, 10], [18, 10], [18, 28], [10, 28]],
             [[24, 10], [32, 10], [32, 30], [24, 30]],
             [[38, 10], [48, 10], [48, 32], [38, 32]],
-            [[54, 8], [68, 8], [68, 36], [54, 36]],
-            [[80, 8], [94, 8], [94, 56], [80, 56]],
+            [[54, 10], [90, 10], [90, 24], [54, 24]],
+            [[100, 8], [114, 8], [114, 56], [100, 56]],
         ],
         "textline_orientation_angles": [1, 0, 1, 1, 1],
     }
@@ -328,6 +328,59 @@ def test_upright_narrow_and_single_char_spans_stay_rotation_zero() -> None:
     assert by_text["M"] == 0
     assert by_text["T-TX"] == 0
     assert by_text["X1-1"] == 270
+
+
+def test_wide_upright_text_ignores_noisy_textline_180() -> None:
+    page = {
+        "rec_texts": ["T-tX", "Z-TX", "7-TX", "90t", "X1-1"],
+        "rec_scores": [0.71, 0.68, 0.66, 0.62, 0.88],
+        "rec_polys": [
+            [[10, 20], [48, 20], [48, 34], [10, 34]],
+            [[56, 20], [94, 20], [94, 34], [56, 34]],
+            [[102, 20], [140, 20], [140, 34], [102, 34]],
+            [[148, 20], [180, 20], [180, 34], [148, 34]],
+            [[188, 20], [230, 20], [230, 34], [188, 34]],
+        ],
+        "dt_polys": [
+            [[10, 20], [48, 20], [48, 34], [10, 34]],
+            [[56, 20], [94, 20], [94, 34], [56, 34]],
+            [[102, 20], [140, 20], [140, 34], [102, 34]],
+            [[148, 20], [180, 20], [180, 34], [148, 34]],
+            [[188, 20], [230, 20], [230, 34], [188, 34]],
+        ],
+        "textline_orientation_angles": [1, 1, 1, 1, 1],
+    }
+    spans = _spans([page])
+    assert spans
+    assert all(span.rotation == 0 for span in spans)
+
+
+def test_vertical_multichar_tags_at_1_8_aspect_report_270() -> None:
+    texts = ["X1-1", "X1-2", "X1-3", "X1-4", "6", "3", "M"]
+    polys = []
+    for index, text in enumerate(texts):
+        left = 10 + index * 20
+        if len(text) <= 1:
+            polys.append([[left, 10], [left + 8, 10], [left + 8, 28], [left, 28]])
+        else:
+            # ~1.8× taller than wide, the terminal/clean_300 aspect.
+            polys.append([[left, 8], [left + 10, 8], [left + 10, 26], [left, 26]])
+    page = {
+        "rec_texts": texts,
+        "rec_scores": [0.93] * len(texts),
+        "rec_polys": polys,
+        "dt_polys": polys,
+        "textline_orientation_angles": [1, 1, 1, 1, 1, 0, 1],
+    }
+    spans = _spans([page])
+    by_text = {span.text: span.rotation for span in spans}
+    assert by_text["X1-1"] == 270
+    assert by_text["X1-2"] == 270
+    assert by_text["X1-3"] == 270
+    assert by_text["X1-4"] == 270
+    assert by_text["6"] == 0
+    assert by_text["3"] == 0
+    assert by_text["M"] == 0
 
 
 def test_vertical_reread_is_not_capped_at_forty_boxes() -> None:

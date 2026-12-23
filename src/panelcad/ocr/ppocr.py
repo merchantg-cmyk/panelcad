@@ -513,7 +513,13 @@ def _alnum_len(text: str) -> int:
 
 
 def _clearly_vertical_box(span: OcrSpan) -> bool:
-    return span.height > span.width * 2.0 and span.width >= 6 and span.height >= 16
+    if span.width < 6 or span.height < 16:
+        return False
+    # Single characters stay on the strict gate so upright 6/3/M are not rotated.
+    if _alnum_len(span.text) <= 1:
+        return span.height > span.width * 2.0
+    # Terminal tags such as X1-1 sit near 1.8× taller than wide.
+    return span.height >= span.width * 1.5
 
 
 def _upright_short_token(span: OcrSpan) -> bool:
@@ -554,19 +560,18 @@ def _span_rotation(
 
     PaddleOCR's textline classifier only reports 0 vs 180 (class id 0 or 1).
     A tall crop is first turned with ``np.rot90`` (CCW), so a 180 class on a
-    vertical box means the original glyphs were at 270°. Height greater than
-    width is not enough: upright ``6``, ``3``, ``M``, and ``T-TX`` stay at 0.
+    vertical box means the original glyphs were at 270°. A noisy 180 guess on
+    wide upright text is not enough to report 180: schematic labels stay at 0
+    unless Capture itself rotated the crop by 180°.
     """
 
     ori = _orientation_class(poly, angles, dt_polys, index, text_count)
     alnum = _alnum_len(text)
     if alnum <= 1:
         return 0
-    clearly_vertical = height > width * 2.0 and width >= 6 and height >= 16
-    if clearly_vertical and alnum >= 3:
+    vertical = height >= width * 1.5 and width >= 6 and height >= 16
+    if vertical and alnum >= 2:
         return 270 if ori == 1 else 90
-    if ori == 1 and alnum >= 3 and width >= height:
-        return 180
     return 0
 
 
