@@ -24,8 +24,8 @@ class ExamplePanelSpec:
 EXAMPLE_PANELS: tuple[ExamplePanelSpec, ...] = (
     ExamplePanelSpec(
         id="01_dol_motor_starter",
-        title="DOL Motor Starter (480V / 120V)",
-        subtitle="5 HP 3-phase starter, control transformer, E-stop, seal-in, OL, pilots, DIN strips",
+        title="DOL Motor Starter (480V / 24VDC)",
+        subtitle="5 HP 3-phase starter, control xfmr + 24VDC PSU, E-stop, seal-in, OL, pilots, DIN strips",
         filename="01_dol_motor_starter.pcad.yaml",
         manifest_filename="01_dol_motor_starter.twin.json",
         default_device="K1",
@@ -44,7 +44,7 @@ EXAMPLE_PANELS: tuple[ExamplePanelSpec, ...] = (
     ),
     ExamplePanelSpec(
         id="03_booster_pump_control_panel",
-        title="Dual Booster Pump Panel (480V / 120V / 24VDC)",
+        title="Dual Booster Pump Panel (480V / 24VDC)",
         subtitle="2 pump starters, alternating relay, HOA selectors, pressure switches, alarm pilots",
         filename="03_booster_pump_control_panel.pcad.yaml",
         manifest_filename="03_booster_pump_control_panel.twin.json",

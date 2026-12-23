@@ -14,7 +14,7 @@ Every command below is executed verbatim by automated verification against a scr
 
 ---
 
-## Walkthrough 1: DOL Motor Starter (480V / 120V)
+## Walkthrough 1: DOL Motor Starter (480V / 24VDC)
 
 Project: `examples/panels/01_dol_motor_starter.pcad.yaml`  
 Pre-built manifest: `examples/panels/01_dol_motor_starter.twin.json`
@@ -81,7 +81,7 @@ python -m panelcad.cli.main focus-view out/ex02_vfd_plc.pcad.yaml --device A1 --
 
 ---
 
-## Walkthrough 3: Dual Booster Pump Control Panel (480V / 120V / 24VDC)
+## Walkthrough 3: Dual Booster Pump Control Panel (480V / 24VDC)
 
 Project: `examples/panels/03_booster_pump_control_panel.pcad.yaml`  
 Pre-built manifest: `examples/panels/03_booster_pump_control_panel.twin.json`

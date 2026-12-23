@@ -14,8 +14,9 @@ from typer.testing import CliRunner
 from panelcad.api.session import Session
 from panelcad.cli.main import app
 from panelcad.core.checks import run_checks
+from panelcad.core.digital_twin import build_digital_twin_manifest
 from panelcad.core.layout import enclosure_drawn_size, rail_aabb, rects_overlap, tray_aabb
-from panelcad.examples.panels import EXAMPLE_PANELS, copy_example_panel, example_panel_path
+from panelcad.examples.panels import EXAMPLE_PANELS, copy_example_panel, example_manifest_path, example_panel_path
 from panelcad.gui.start_page import StartPage
 from panelcad.library.panel import display_footprint_size, is_layout_ready
 
@@ -175,3 +176,14 @@ def test_every_cli_command_documented_in_cli_md_exits_zero_on_help() -> None:
         if res.exit_code != 0:
             failures.append(f"{cmd} -> exit {res.exit_code}")
     assert failures == [], "\n".join(failures)
+
+
+@pytest.mark.parametrize("spec", EXAMPLE_PANELS, ids=lambda s: s.id)
+def test_example_twin_manifests_in_sync_with_projects(spec) -> None:
+    proj_path = example_panel_path(spec.id)
+    manifest_path = example_manifest_path(spec.id)
+    assert manifest_path.is_file(), f"missing committed manifest {manifest_path}"
+    session = Session.open(proj_path)
+    fresh = build_digital_twin_manifest(session.project, session.catalog, example_id=spec.id)
+    committed = json.loads(manifest_path.read_text(encoding="utf-8"))
+    assert committed == fresh, f"{manifest_path.name} is out of sync with {proj_path.name}"

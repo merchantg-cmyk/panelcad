@@ -16,9 +16,9 @@ Switching modes preserves the open project, active sheet, current selection, and
 
 The Start Page groups actions by mode (**Build**, **Capture**, **Troubleshoot**) and provides an **Example Panels** gallery with one-click open:
 
-1. **DOL Motor Starter (480V / 120V)** — `examples/panels/01_dol_motor_starter.pcad.yaml`
+1. **DOL Motor Starter (480V / 24VDC)** — `examples/panels/01_dol_motor_starter.pcad.yaml`
 2. **VFD + PLC Conveyor Panel (480V / 24VDC)** — `examples/panels/02_vfd_plc_conveyor_panel.pcad.yaml`
-3. **Dual Booster Pump Panel (480V / 120V / 24VDC)** — `examples/panels/03_booster_pump_control_panel.pcad.yaml`
+3. **Dual Booster Pump Panel (480V / 24VDC)** — `examples/panels/03_booster_pump_control_panel.pcad.yaml`
 
 Clicking **Open example** copies the shipped `.pcad.yaml` into your user examples folder and opens the copy. The shipped file is never modified.
 
