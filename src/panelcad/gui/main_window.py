@@ -613,6 +613,7 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
         self.capture_panel.camera_check_requested.connect(self.open_camera_check)
         self.capture_panel.rebuild_requested.connect(self._capture_rebuild)
         self.capture_panel.review_item_selected.connect(self._select_capture_review_row)
+        self.capture_panel.capture_ocr_completed.connect(self._on_capture_ocr_completed)
         self.capture_wrap.hide()
 
         self.troubleshoot_panel = TroubleshootInspectorPanel()
@@ -2710,6 +2711,27 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
 
     def _capture_rebuild(self) -> None:
         self._import_rebuild_clean_ladder(self.import_review.layout_mode())
+
+    def _on_capture_ocr_completed(self, read) -> None:
+        if read is None:
+            return
+        self._status(f"Capture OCR: {read.summary_text()}")
+        if self._import_job is None and read.result.spans:
+            src = self.capture_panel.current_source_path()
+            items = read.to_review_items(source_path=str(src) if src else "")
+            self.import_review.set_items(items)
+            self.import_review_wrap.show()
+            self.import_review_wrap.raise_()
+
+    def capture_read_current_source(
+        self,
+        *,
+        page_kind: str = "auto",
+        deskew: bool = False,
+    ):
+        """Run ``panelcad.ocr.capture.read_capture_page`` on the active Capture source."""
+
+        return self.capture_panel.run_capture_page_ocr(page_kind=page_kind, deskew=deskew)
 
     def load_capture_job(self, job, *, session: Session | None = None) -> None:
         """Attach an ImportJob to Capture mode, show source beside rebuilt sheet, and list review items."""

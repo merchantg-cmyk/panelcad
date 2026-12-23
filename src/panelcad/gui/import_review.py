@@ -113,6 +113,7 @@ class ImportReviewPanel(QWidget):
         self._leftovers: list[dict] = []
         self._leftover_index = -1
         self._leftover_choice_buttons: list[QPushButton] = []
+        self._last_crop_ocr = None
 
         self.setMinimumWidth(0)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
@@ -164,23 +165,35 @@ class ImportReviewPanel(QWidget):
         self.reject_btn = QPushButton("Reject")
         self.rerun_tile_btn = QPushButton("Re-run tile")
         self.rerun_page_btn = QPushButton("Re-run page")
+        self.read_crop_btn = QPushButton("Read crop")
+        self.read_crop_btn.setObjectName("printReviewReadCrop")
+        self.read_crop_btn.setToolTip("Read this crop with Capture OCR (panelcad.ocr.capture)")
         self.accept_btn.clicked.connect(lambda: self._emit("accept"))
         self.fix_btn.clicked.connect(lambda: self._emit("fix"))
         self.reject_btn.clicked.connect(lambda: self._emit("reject"))
         self.rerun_tile_btn.clicked.connect(self._rerun_tile)
         self.rerun_page_btn.clicked.connect(self._rerun_page)
+        self.read_crop_btn.clicked.connect(lambda: self.read_current_crop_ocr())
 
         buttons = QGridLayout()
         buttons.setContentsMargins(0, 0, 0, 0)
         buttons.setHorizontalSpacing(4)
         buttons.setVerticalSpacing(4)
-        for button in (self.accept_btn, self.fix_btn, self.reject_btn, self.rerun_tile_btn, self.rerun_page_btn):
+        for button in (
+            self.accept_btn,
+            self.fix_btn,
+            self.reject_btn,
+            self.rerun_tile_btn,
+            self.rerun_page_btn,
+            self.read_crop_btn,
+        ):
             button.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         buttons.addWidget(self.accept_btn, 0, 0)
         buttons.addWidget(self.fix_btn, 0, 1)
         buttons.addWidget(self.reject_btn, 0, 2)
         buttons.addWidget(self.rerun_tile_btn, 1, 0)
         buttons.addWidget(self.rerun_page_btn, 1, 1)
+        buttons.addWidget(self.read_crop_btn, 1, 2)
 
         right = QWidget()
         right.setMinimumWidth(0)
@@ -745,6 +758,63 @@ class ImportReviewPanel(QWidget):
         if item is None:
             return
         self.rerun_requested.emit("", str(item.get("page_id") or ""))
+
+    def last_crop_ocr(self) -> object:
+        return self._last_crop_ocr
+
+    def read_current_crop_ocr(self, *, kind: str = "auto") -> object:
+        """Read the current review crop via ``panelcad.ocr.capture`` and update detail/edit."""
+
+        from panelcad.importer.capture_ocr import capture_read_crop
+
+        item = self.current_item()
+        if item is None:
+            return None
+        crop_path = Path(str(item.get("crop") or ""))
+        if not str(crop_path) or not crop_path.is_file():
+            self.detail.setText("No crop file on disk to read with Capture OCR.")
+            return None
+        crop_kind = kind
+        if crop_kind == "auto":
+            raw_kind = str(item.get("kind") or "").lower()
+            crop_kind = {
+                "wire": "wire_label",
+                "wire_label": "wire_label",
+                "device": "device_tag",
+                "device_tag": "device_tag",
+                "terminal": "terminal_label",
+                "terminal_label": "terminal_label",
+                "part_number": "part_number",
+                "nameplate": "nameplate",
+            }.get(raw_kind, "auto")
+        box = None
+        raw_box = item.get("crop_box")
+        raw_span = item.get("crop_span")
+        if (
+            isinstance(raw_box, (list, tuple))
+            and isinstance(raw_span, (list, tuple))
+            and len(raw_box) == 4
+            and len(raw_span) == 2
+        ):
+            pix = QPixmap(str(crop_path))
+            if not pix.isNull() and float(raw_span[0]) > 0 and float(raw_span[1]) > 0:
+                sx = pix.width() / float(raw_span[0])
+                sy = pix.height() / float(raw_span[1])
+                x0 = max(0, int((float(raw_box[0]) - 2.0) * sx))
+                y0 = max(0, int((float(raw_box[1]) - 2.0) * sy))
+                x1 = min(pix.width(), int((float(raw_box[0]) + float(raw_box[2]) + 2.0) * sx + 0.999))
+                y1 = min(pix.height(), int((float(raw_box[1]) + float(raw_box[3]) + 2.0) * sy + 0.999))
+                if x1 - x0 >= 2 and y1 - y0 >= 2:
+                    box = (x0, y0, x1, y1)
+        read = capture_read_crop(crop_path, kind=crop_kind, box=box)  # type: ignore[arg-type]
+        self._last_crop_ocr = read
+        text = read.readable_text()
+        if text and text != "?":
+            self.edit.setText(text)
+        self.detail.setText(
+            f"Capture OCR: {text or '(none)'} — {read.summary_text()}"
+        )
+        return read
 
     def layout_mode(self) -> str:
         data = self.layout_mode_combo.currentData()

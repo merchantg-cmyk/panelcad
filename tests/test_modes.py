@@ -320,3 +320,73 @@ def test_troubleshoot_cross_refs_deduplicate_same_sheet_zone_and_keep_distinct_l
     k1_locations = {(row.get("sheet"), row.get("page_zone")) for row in k1_rows}
     assert len(k1_rows) == len(k1_locations)
     assert len(k1_locations) >= 2
+
+
+def test_capture_ocr_bridge_reads_scan_fixture_and_photo_crop(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import cv2
+
+    from panelcad.importer.capture_ocr import capture_read_crop, capture_read_page
+    from panelcad.ocr import to_ocr_spans
+
+    scan_fixture = ROOT / "tests" / "fixtures" / "scan_ladder" / "schematic" / "clean_300.png"
+    if not scan_fixture.is_file():
+        pytest.skip(f"scan fixture missing: {scan_fixture}")
+
+    monkeypatch.delenv("PANELCAD_OCR_BACKEND", raising=False)
+    assert active_backend() == "electrical"
+
+    # Full-page Capture read on real scan fixture via panelcad.ocr.capture.read_capture_page
+    page_read = capture_read_page(scan_fixture, page_kind="schematic")
+    assert page_read.result.spans
+    assert len(page_read.ocr_spans) == len(page_read.result.spans)
+    assert list(page_read.ocr_spans) == to_ocr_spans(page_read.result.spans)
+    assert all(span.rotation_deg in {0, 90, 180, 270} for span in page_read.result.spans)
+    assert all(
+        ocr_s.rotation == cap_s.rotation_deg
+        for ocr_s, cap_s in zip(page_read.ocr_spans, page_read.result.spans, strict=True)
+    )
+    assert sum(page_read.rotation_counts.values()) == len(page_read.result.spans)
+    assert page_read.result.backend in {"electrical", "tesseract"}
+    review_items = page_read.to_review_items(source_path=str(scan_fixture))
+    assert len(review_items) == len(page_read.result.spans)
+    assert all("rotation_deg" in item["payload"] for item in review_items)
+
+    # Photo-crop read (upright + 90-degree rotated) via panelcad.ocr.capture.read_photo_crop
+    crop_img = np.full((60, 140, 3), 255, dtype=np.uint8)
+    cv2.putText(crop_img, "K1", (16, 44), cv2.FONT_HERSHEY_SIMPLEX, 1.1, (0, 0, 0), 2)
+    turned = cv2.rotate(crop_img, cv2.ROTATE_90_CLOCKWISE)
+    crop_read = capture_read_crop(turned, kind="device_tag", deskew=False)
+    assert crop_read.result.spans
+    assert list(crop_read.ocr_spans) == to_ocr_spans(crop_read.result.spans)
+    assert all(span.rotation_deg in {0, 90, 180, 270} for span in crop_read.result.spans)
+
+    # Custom registered OCR engine still hooks cleanly into Capture OCR when selected
+    class CaptureStubEngine:
+        name = "capture_stub"
+
+        def available(self) -> bool:
+            return True
+
+        def recognize(
+            self,
+            image: np.ndarray,
+            *,
+            psm: int = 6,
+            whitelist: str | None = None,
+            rotations: tuple[int, ...] = (0,),
+        ) -> list[OcrSpan]:
+            del image, psm, whitelist, rotations
+            return [OcrSpan("TB1", 4, 6, 30, 14, 0.94, rotation=90, source=self.name)]
+
+    register_ocr_engine("capture_stub", CaptureStubEngine)
+    try:
+        monkeypatch.setenv("PANELCAD_OCR_BACKEND", "capture_stub")
+        custom_read = capture_read_crop(crop_img, kind="terminal_label", deskew=False)
+        assert custom_read.result.backend == "capture_stub"
+        assert custom_read.result.spans[0].text == "TB1"
+        assert custom_read.result.spans[0].rotation_deg == 90
+        assert custom_read.ocr_spans[0].rotation == 90
+    finally:
+        unregister_ocr_engine("capture_stub")

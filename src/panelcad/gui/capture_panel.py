@@ -123,6 +123,7 @@ class CaptureWorkspacePanel(QWidget):
     camera_check_requested = Signal()
     rebuild_requested = Signal()
     review_item_selected = Signal(int)
+    capture_ocr_completed = Signal(object)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -132,6 +133,8 @@ class CaptureWorkspacePanel(QWidget):
         self._sources: list[tuple[str, Path]] = []
         self._source_pixmap = QPixmap()
         self._source_caption_full = "No source loaded"
+        self._last_capture_ocr = None
+        self._last_crop_ocr = None
 
         root = QVBoxLayout(self)
         root.setContentsMargins(8, 8, 8, 8)
@@ -191,6 +194,13 @@ class CaptureWorkspacePanel(QWidget):
         self.source_selector.setMinimumWidth(0)
         self.source_selector.currentIndexChanged.connect(self._on_source_changed)
         src_row.addWidget(self.source_selector, 1)
+        self.read_ocr_btn = QPushButton("OCR")
+        self.read_ocr_btn.setObjectName("captureReadOcr")
+        self.read_ocr_btn.setToolTip(
+            "Run Capture OCR (panelcad.ocr.capture) on the current source page"
+        )
+        self.read_ocr_btn.clicked.connect(lambda: self.run_capture_page_ocr())
+        src_row.addWidget(self.read_ocr_btn)
         root.addLayout(src_row)
 
         self.source_preview = QLabel("Import a print PDF/image or load panel photos\nto view the source beside the rebuilt sheet.")
@@ -265,6 +275,73 @@ class CaptureWorkspacePanel(QWidget):
 
     def current_source_pixmap(self) -> QPixmap:
         return self._source_pixmap
+
+    def current_source_path(self) -> Path | None:
+        idx = self.source_selector.currentIndex()
+        if 0 <= idx < len(self._sources):
+            return self._sources[idx][1]
+        if self._sources:
+            return self._sources[0][1]
+        return None
+
+    def last_capture_ocr(self) -> Any:
+        return self._last_capture_ocr
+
+    def last_crop_ocr(self) -> Any:
+        return self._last_crop_ocr
+
+    def run_capture_page_ocr(
+        self,
+        image: Any = None,
+        *,
+        page_kind: str = "auto",
+        deskew: bool = False,
+        min_confidence: float = 0.5,
+    ) -> Any:
+        """Read the active Capture source page through ``panelcad.ocr.capture``."""
+
+        from panelcad.importer.capture_ocr import capture_read_page
+
+        target = image if image is not None else self.current_source_path()
+        if target is None:
+            return None
+        read = capture_read_page(
+            target,
+            page_kind=page_kind,  # type: ignore[arg-type]
+            deskew=deskew,
+            min_confidence=min_confidence,
+        )
+        self._last_capture_ocr = read
+        self.ocr_label.setText(f"OCR backend: {active_backend()} — {read.summary_text()}")
+        self.capture_ocr_completed.emit(read)
+        return read
+
+    def run_capture_crop_ocr(
+        self,
+        image: Any = None,
+        *,
+        kind: str = "auto",
+        box: tuple[int, int, int, int] | None = None,
+        deskew: bool = True,
+        min_confidence: float = 0.5,
+    ) -> Any:
+        """Read a photo/tag crop through ``panelcad.ocr.capture``."""
+
+        from panelcad.importer.capture_ocr import capture_read_crop
+
+        target = image if image is not None else self.current_source_path()
+        if target is None:
+            return None
+        read = capture_read_crop(
+            target,
+            kind=kind,  # type: ignore[arg-type]
+            box=box,
+            deskew=deskew,
+            min_confidence=min_confidence,
+        )
+        self._last_crop_ocr = read
+        self.ocr_label.setText(f"OCR backend: {active_backend()} — {read.summary_text()}")
+        return read
 
     def _reload_sources(self) -> None:
         self.source_selector.blockSignals(True)

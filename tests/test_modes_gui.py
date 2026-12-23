@@ -296,6 +296,107 @@ def test_capture_mode_1024x700_layout_header_and_caption(tmp_path: Path) -> None
         window.close()
 
 
+def test_capture_mode_gui_integrates_with_capture_ocr(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import cv2
+    import numpy as np
+    from PIL import Image
+
+    from panelcad.ocr import CaptureReadResult, CaptureSpan, to_ocr_spans
+
+    _app()
+    monkeypatch.delenv("PANELCAD_OCR_BACKEND", raising=False)
+    sample = np.full((120, 200, 3), 255, dtype=np.uint8)
+    cv2.putText(sample, "M1", (24, 72), cv2.FONT_HERSHEY_SIMPLEX, 1.4, (0, 0, 0), 3)
+    img_path = tmp_path / "capture_sample.png"
+    Image.fromarray(sample).save(img_path)
+
+    # Verify CaptureWorkspacePanel -> panelcad.ocr.capture.read_capture_page + to_ocr_spans
+    # and ImportReviewPanel -> panelcad.ocr.capture.read_photo_crop + to_ocr_spans
+    seen_calls: list[str] = []
+
+    def fake_page(image, **_kwargs):
+        seen_calls.append("page")
+        return CaptureReadResult(
+            spans=(
+                CaptureSpan(
+                    text="M1",
+                    bbox_px=(20, 30, 88, 78),
+                    confidence=0.95,
+                    rotation_deg=0,
+                    kind="device_tag",
+                    source="electrical",
+                ),
+                CaptureSpan(
+                    text="X1-1",
+                    bbox_px=(120, 12, 138, 70),
+                    confidence=0.91,
+                    rotation_deg=270,
+                    kind="terminal_label",
+                    source="electrical",
+                ),
+            ),
+            backend="electrical",
+            width=200,
+            height=120,
+        )
+
+    def fake_crop(image, **_kwargs):
+        seen_calls.append("crop")
+        return CaptureReadResult(
+            spans=(
+                CaptureSpan(
+                    text="M1",
+                    bbox_px=(20, 30, 88, 78),
+                    confidence=0.96,
+                    rotation_deg=90,
+                    kind="device_tag",
+                    source="electrical",
+                ),
+            ),
+            backend="electrical",
+            width=200,
+            height=120,
+        )
+
+    monkeypatch.setattr("panelcad.importer.capture_ocr.read_capture_page", fake_page)
+    monkeypatch.setattr("panelcad.importer.capture_ocr.read_photo_crop", fake_crop)
+
+    window = MainWindow(Session.create("Capture OCR"))
+    try:
+        window.resize(1200, 760)
+        window.show()
+        window.set_mode("capture")
+        _app().processEvents()
+
+        # Load source directly into Capture panel and run page OCR
+        window.capture_panel._sources = [("Sample scan", img_path)]
+        window.capture_panel._reload_sources()
+        page_read = window.capture_read_current_source(page_kind="schematic")
+        _app().processEvents()
+
+        assert "page" in seen_calls
+        assert page_read is not None
+        assert len(page_read.result.spans) == 2
+        assert {span.rotation_deg for span in page_read.result.spans} == {0, 270}
+        assert list(page_read.ocr_spans) == to_ocr_spans(page_read.result.spans)
+        assert "2 span(s)" in window.capture_panel.ocr_label.text()
+        assert window.import_review.list.count() == 2
+
+        # Run crop OCR from Print review panel on the selected item
+        crop_read = window.import_review.read_current_crop_ocr()
+        _app().processEvents()
+        assert "crop" in seen_calls
+        assert crop_read is not None
+        assert crop_read.result.spans[0].text == "M1"
+        assert crop_read.result.spans[0].rotation_deg == 90
+        assert window.import_review.edit.text() == "M1"
+        assert "Capture OCR:" in window.import_review.detail.text()
+    finally:
+        window.close()
+
+
 def test_troubleshoot_mode_click_wire_search_and_read_only() -> None:
     _app()
     session = Session.open(SEAL)
