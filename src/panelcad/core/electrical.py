@@ -729,9 +729,11 @@ def _expect_layout(device: Device, comp: Component) -> str | None:
     if comp.properties.get("io_continuation"):
         return None
     footprint = effective_footprint(device, comp)
+    if footprint.mount in {"none", "field"} or comp.properties.get("in_panel") is False:
+        return None
     if footprint.mount == "door" or device.category.startswith("operator.") or device.category.startswith("control.hmi"):
         return "door"
-    if footprint.mount == "none" or not is_incabinet(device, comp):
+    if not is_incabinet(device, comp):
         return None
     return "panel"
 

@@ -142,6 +142,7 @@ records:
       - iec.operators.pb_nc
       - iec.operators.pb_illum
       - iec.operators.estop
+      - iec.operators.estop_2nc
       - iec.operators.pilot_light
       - iec.operators.selector_2pos
       - iec.operators.selector_3pos
