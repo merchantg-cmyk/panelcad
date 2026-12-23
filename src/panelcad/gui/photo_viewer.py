@@ -13,6 +13,8 @@ from PySide6.QtWidgets import (
     QDoubleSpinBox,
     QFileDialog,
     QFormLayout,
+    QFrame,
+    QGridLayout,
     QGroupBox,
     QHBoxLayout,
     QInputDialog,
@@ -22,6 +24,8 @@ from PySide6.QtWidgets import (
     QListWidget,
     QListWidgetItem,
     QPushButton,
+    QScrollArea,
+    QSizePolicy,
     QSpinBox,
     QSplitter,
     QVBoxLayout,
@@ -347,7 +351,7 @@ class PhotoViewerDialog(QDialog):
         self.view.setMinimumSize(320, 240)
         layout.addWidget(self.view, 1)
         row = QHBoxLayout()
-        self.feedback_btn = QPushButton("Open Full Cabinet Photo Feedback Overlay…")
+        self.feedback_btn = QPushButton("Open Full Cabinet Photo Feedback Overlay...")
         self.feedback_btn.clicked.connect(self._open_feedback_overlay)
         row.addWidget(self.feedback_btn)
         row.addStretch()
@@ -430,100 +434,160 @@ class PhotoFeedbackDialog(QDialog):
         *,
         photo_id: str | None = None,
         selected_item_id: str | None = None,
+        vision: Any = None,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
         self.session = session
         self._photo_id = photo_id
         self._selected_item_id = selected_item_id
+        self._vision = vision
         self._last_report: dict[str, Any] = {}
         self._last_exported_path: Path | None = None
         self._retired_badges: list[QWidget] = []
 
-        self.setWindowTitle("Cabinet Photo Feedback Overlay — Missing Info & Missed Device Check")
-        self.resize(1180, 780)
+        self.setObjectName("photoFeedbackDialog")
+        self.setWindowTitle("Cabinet Photo Feedback Overlay - Missing Info & Missed Device Check")
+        self.resize(1240, 760)
+        self.setMinimumSize(860, 560)
 
         root = QVBoxLayout(self)
+        root.setContentsMargins(8, 8, 8, 8)
+        root.setSpacing(6)
 
-        # Top control bar
+        # Top control bar (Row 1: photo/filter/analyze/export)
         top_row = QHBoxLayout()
+        top_row.setSpacing(6)
         top_row.addWidget(QLabel("Photo:"))
         self.photo_combo = QComboBox()
+        self.photo_combo.setSizeAdjustPolicy(
+            QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
+        )
+        self.photo_combo.setMinimumContentsLength(16)
+        self.photo_combo.setMinimumWidth(140)
         self.photo_combo.currentIndexChanged.connect(self._on_photo_changed)
-        top_row.addWidget(self.photo_combo)
+        top_row.addWidget(self.photo_combo, 1)
 
         top_row.addWidget(QLabel("Show Boxes:"))
         self.filter_combo = QComboBox()
+        self.filter_combo.setSizeAdjustPolicy(
+            QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
+        )
+        self.filter_combo.setMinimumContentsLength(18)
+        self.filter_combo.setMinimumWidth(190)
         self.filter_combo.addItem("All Detected (Spot Missed Devices)", "all")
         self.filter_combo.addItem("Missing Info Only (Action Required)", "missing_only")
         self.filter_combo.addItem("Confirmed Only", "confirmed_only")
         self.filter_combo.currentIndexChanged.connect(self._on_filter_changed)
         top_row.addWidget(self.filter_combo)
 
-        self.draw_missed_btn = QPushButton("＋ Draw Box on Missed Device")
-        self.draw_missed_btn.setCheckable(True)
-        self.draw_missed_btn.toggled.connect(self._on_draw_missed_toggled)
-        top_row.addWidget(self.draw_missed_btn)
+        self.analyze_btn = QPushButton("Analyze Photo && Check Readiness")
+        self.analyze_btn.setObjectName("photoFeedbackAnalyzeBtn")
+        self.analyze_btn.setToolTip(
+            "Run device and label detection on the loaded cabinet photo and refresh Site-Exit Readiness."
+        )
+        self.analyze_btn.setStyleSheet(
+            "QPushButton { font-weight: 700; padding: 5px 12px; "
+            "background: #2563eb; color: #ffffff; border-radius: 4px; }"
+            "QPushButton:disabled { background: #64748b; color: #e2e8f0; }"
+        )
+        self.analyze_btn.clicked.connect(lambda: self.analyze_photo())
+        top_row.addWidget(self.analyze_btn)
 
-        self.snap_selected_btn = QPushButton("✨ Auto-Snap Selected Box to Edges")
-        self.snap_selected_btn.clicked.connect(self._on_snap_selected_box)
-        top_row.addWidget(self.snap_selected_btn)
-
-        self.redraw_selected_btn = QPushButton("📐 Adjust / Redraw Selected Box")
-        self.redraw_selected_btn.setCheckable(True)
-        self.redraw_selected_btn.toggled.connect(self._on_redraw_selected_toggled)
-        top_row.addWidget(self.redraw_selected_btn)
-
-        self.export_btn = QPushButton("Export Annotated Photo…")
+        self.export_btn = QPushButton("Export Annotated Photo...")
         self.export_btn.clicked.connect(self._on_export_clicked)
         top_row.addWidget(self.export_btn)
-        top_row.addStretch()
         root.addLayout(top_row)
+
+        # Top control bar (Row 2: box drawing & edge snap actions)
+        box_row = QHBoxLayout()
+        box_row.setSpacing(6)
+        self.draw_missed_btn = QPushButton("+ Draw Box on Missed Device")
+        self.draw_missed_btn.setCheckable(True)
+        self.draw_missed_btn.toggled.connect(self._on_draw_missed_toggled)
+        box_row.addWidget(self.draw_missed_btn)
+
+        self.snap_selected_btn = QPushButton("Auto-Snap Selected Box to Edges")
+        self.snap_selected_btn.clicked.connect(self._on_snap_selected_box)
+        box_row.addWidget(self.snap_selected_btn)
+
+        self.redraw_selected_btn = QPushButton("Adjust / Redraw Selected Box")
+        self.redraw_selected_btn.setCheckable(True)
+        self.redraw_selected_btn.toggled.connect(self._on_redraw_selected_toggled)
+        box_row.addWidget(self.redraw_selected_btn)
+        box_row.addStretch()
+        root.addLayout(box_row)
 
         # Site-Exit Readiness banner + Summary banner label
         self.site_exit_banner_label = QLabel()
         self.site_exit_banner_label.setWordWrap(True)
+        self.site_exit_banner_label.setSizePolicy(
+            QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred
+        )
         self.site_exit_banner_label.setStyleSheet(
-            "font-weight: 700; font-size: 13px; padding: 7px 12px; border-radius: 4px; background: #7f1d1d; color: #fffbeb;"
+            "font-weight: 700; font-size: 12px; padding: 6px 10px; border-radius: 4px; background: #7f1d1d; color: #fffbeb;"
         )
         root.addWidget(self.site_exit_banner_label)
 
         self.summary_label = QLabel()
         self.summary_label.setWordWrap(True)
+        self.summary_label.setSizePolicy(
+            QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred
+        )
         self.summary_label.setStyleSheet(
-            "font-weight: 600; padding: 5px 10px; border-radius: 4px; background: #1e293b; color: #f8fafc;"
+            "font-weight: 600; font-size: 11px; padding: 4px 10px; border-radius: 4px; background: #1e293b; color: #f8fafc;"
         )
         root.addWidget(self.summary_label)
 
-        # Main horizontal splitter: annotated photo on left, device feedback & missed-device inspector on right
-        splitter = QSplitter(Qt.Orientation.Horizontal)
+        # Main horizontal splitter: annotated photo on left, scrollable inspector on right
+        self.splitter = QSplitter(Qt.Orientation.Horizontal)
+        self.splitter.setChildrenCollapsible(False)
 
         self.view = PhotoView()
-        self.view.setMinimumSize(560, 460)
+        self.view.setMinimumSize(360, 320)
         self.view.box_clicked.connect(self._on_photo_box_clicked)
         self.view.badge_clicked.connect(self._on_badge_clicked)
         self.view.region_drawn.connect(self._on_photo_region_drawn)
-        splitter.addWidget(self.view)
+        self.splitter.addWidget(self.view)
 
-        right_panel = QWidget()
-        right_layout = QVBoxLayout(right_panel)
-        right_layout.setContentsMargins(6, 0, 0, 0)
+        self.right_scroll = QScrollArea()
+        self.right_scroll.setObjectName("photoFeedbackRightScroll")
+        self.right_scroll.setWidgetResizable(True)
+        self.right_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.right_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.right_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self.right_scroll.setMinimumWidth(420)
 
-        right_layout.addWidget(QLabel("Before You Leave Site — Required Close-Ups & Context:"))
+        self.right_panel = QWidget()
+        self.right_panel.setObjectName("photoFeedbackRightPanel")
+        self.right_panel.setMinimumWidth(0)
+        right_layout = QVBoxLayout(self.right_panel)
+        right_layout.setContentsMargins(6, 0, 8, 4)
+        right_layout.setSpacing(6)
+
+        before_lbl = QLabel("Before You Leave Site - Required Close-Ups & Context:")
+        before_lbl.setWordWrap(True)
+        right_layout.addWidget(before_lbl)
         self.shot_list_widget = QListWidget()
-        self.shot_list_widget.setMaximumHeight(110)
+        self.shot_list_widget.setMinimumHeight(56)
+        self.shot_list_widget.setMaximumHeight(92)
         _wrap_list_rows(self.shot_list_widget)
         right_layout.addWidget(self.shot_list_widget)
 
-        right_layout.addWidget(QLabel("Boxed Devices on This Photo (click a box or row):"))
+        boxed_lbl = QLabel("Boxed Devices on This Photo (click a box or row):")
+        boxed_lbl.setWordWrap(True)
+        right_layout.addWidget(boxed_lbl)
         self.device_list = QListWidget()
+        self.device_list.setMinimumHeight(80)
+        self.device_list.setMaximumHeight(140)
         _wrap_list_rows(self.device_list)
         self.device_list.currentRowChanged.connect(self._on_device_row_changed)
-        right_layout.addWidget(self.device_list, 1)
+        right_layout.addWidget(self.device_list)
 
         # Group 1: Selected Device Missing-Info Inspector & Quick Fill-In
-        self.inspect_group = QGroupBox("Selected Device — What PanelCAD Is Missing")
+        self.inspect_group = QGroupBox("Selected Device")
         inspect_v = QVBoxLayout(self.inspect_group)
+        inspect_v.setSpacing(5)
         self.missing_details_label = QLabel("Select a boxed device on the photo to see what is missing.")
         self.missing_details_label.setWordWrap(True)
         inspect_v.addWidget(self.missing_details_label)
@@ -537,34 +601,46 @@ class PhotoFeedbackDialog(QDialog):
         inspect_v.addWidget(self.inline_editor)
 
         form = QFormLayout()
+        form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.ExpandingFieldsGrow)
         self.tag_edit = QLineEdit()
+        self.tag_edit.setMinimumWidth(0)
         self.tag_edit.setPlaceholderText("e.g. K1, CB1, PSU1")
         form.addRow("Device Tag:", self.tag_edit)
 
         self.part_edit = QLineEdit()
+        self.part_edit.setMinimumWidth(0)
         self.part_edit.setPlaceholderText("Catalog / Part # (e.g. QOU220, 2903152)")
         form.addRow("Part # / SKU:", self.part_edit)
 
         self.brand_edit = QLineEdit()
+        self.brand_edit.setMinimumWidth(0)
         self.brand_edit.setPlaceholderText("Brand (e.g. Square D, Phoenix Contact)")
         form.addRow("Brand:", self.brand_edit)
 
         dim_row = QHBoxLayout()
+        dim_row.setSpacing(4)
         self.w_spin = QDoubleSpinBox()
         self.w_spin.setRange(0.0, 2000.0)
         self.w_spin.setSuffix(" mm W")
+        self.w_spin.setMinimumWidth(0)
+        self.w_spin.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         self.h_spin = QDoubleSpinBox()
         self.h_spin.setRange(0.0, 2000.0)
         self.h_spin.setSuffix(" mm H")
+        self.h_spin.setMinimumWidth(0)
+        self.h_spin.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         self.d_spin = QDoubleSpinBox()
         self.d_spin.setRange(0.0, 2000.0)
         self.d_spin.setSuffix(" mm D")
-        dim_row.addWidget(self.w_spin)
-        dim_row.addWidget(self.h_spin)
-        dim_row.addWidget(self.d_spin)
+        self.d_spin.setMinimumWidth(0)
+        self.d_spin.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        dim_row.addWidget(self.w_spin, 1)
+        dim_row.addWidget(self.h_spin, 1)
+        dim_row.addWidget(self.d_spin, 1)
         form.addRow("Dimensions:", dim_row)
 
         self.mount_combo = QComboBox()
+        self.mount_combo.setMinimumWidth(0)
         self.mount_combo.addItem("(Keep / Unset)", "")
         self.mount_combo.addItem("DIN Rail", "din_rail")
         self.mount_combo.addItem("Backplate", "backplate")
@@ -573,79 +649,107 @@ class PhotoFeedbackDialog(QDialog):
         inspect_v.addLayout(form)
 
         btn_row = QHBoxLayout()
-        self.save_device_btn = QPushButton("Save Missing Info & Confirm Selected Device")
+        btn_row.setSpacing(6)
+        self.save_device_btn = QPushButton("Save && Confirm Device")
+        self.save_device_btn.setMinimumWidth(0)
+        self.save_device_btn.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         self.save_device_btn.clicked.connect(self._on_save_selected_device)
-        self.attach_closeup_btn = QPushButton("Attach Close-Up Photo…")
+        self.attach_closeup_btn = QPushButton("Attach Close-Up...")
+        self.attach_closeup_btn.setMinimumWidth(0)
+        self.attach_closeup_btn.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         self.attach_closeup_btn.clicked.connect(self._on_attach_closeup_clicked)
-        btn_row.addWidget(self.save_device_btn)
-        btn_row.addWidget(self.attach_closeup_btn)
+        btn_row.addWidget(self.save_device_btn, 1)
+        btn_row.addWidget(self.attach_closeup_btn, 1)
         inspect_v.addLayout(btn_row)
         right_layout.addWidget(self.inspect_group)
 
         # Group 2: Add Missed Device (when Bot / Vision missed a physical component)
-        self.missed_group = QGroupBox("Spot an Unboxed Component? Add Missed Device")
+        self.missed_group = QGroupBox("Add Missed Device")
         missed_form = QFormLayout(self.missed_group)
+        missed_form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.ExpandingFieldsGrow)
         self.missed_region_edit = QLineEdit()
+        self.missed_region_edit.setMinimumWidth(0)
         self.missed_region_edit.setPlaceholderText("Drag on photo or enter x,y,w,h (px)")
-        missed_form.addRow("Photo Box (x,y,w,h):", self.missed_region_edit)
+        missed_form.addRow("Box (x,y,w,h):", self.missed_region_edit)
 
         self.missed_tag_edit = QLineEdit()
+        self.missed_tag_edit.setMinimumWidth(0)
         self.missed_tag_edit.setPlaceholderText("Strip tag (XT9, TB1). A relay part number is not a strip.")
         missed_form.addRow("Tag:", self.missed_tag_edit)
 
         self.block_count_spin = QSpinBox()
+        self.block_count_spin.setMinimumWidth(0)
+        self.block_count_spin.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         self.block_count_spin.setRange(0, 400)
         self.block_count_spin.setSpecialValueText("count from photo")
         self.block_count_spin.setToolTip(
             "Leave at 'count from photo' when the blocks are visible. "
             "If the pitch cannot be read, enter how many blocks."
         )
-        missed_form.addRow("How many blocks?", self.block_count_spin)
+        missed_form.addRow("Blocks:", self.block_count_spin)
 
         self.missed_part_edit = QLineEdit()
+        self.missed_part_edit.setMinimumWidth(0)
         self.missed_part_edit.setPlaceholderText("Optional Part # (leave blank if needs info)")
         missed_form.addRow("Part # / SKU:", self.missed_part_edit)
 
         self.missed_brand_edit = QLineEdit()
+        self.missed_brand_edit.setMinimumWidth(0)
         self.missed_brand_edit.setPlaceholderText("Optional Brand")
         missed_form.addRow("Brand:", self.missed_brand_edit)
 
         self.missed_note_edit = QLineEdit()
+        self.missed_note_edit.setMinimumWidth(0)
         self.missed_note_edit.setPlaceholderText("e.g. Missed relay next to K1 on middle DIN rail")
-        missed_form.addRow("What's Missing / Note:", self.missed_note_edit)
+        missed_form.addRow("Note:", self.missed_note_edit)
 
-        missed_btn_row = QHBoxLayout()
-        self.snap_missed_btn = QPushButton("✨ Snap Box to Device Edges")
+        missed_btn_grid = QGridLayout()
+        missed_btn_grid.setContentsMargins(0, 2, 0, 0)
+        missed_btn_grid.setHorizontalSpacing(6)
+        missed_btn_grid.setVerticalSpacing(4)
+        self.snap_missed_btn = QPushButton("Snap Box to Edges")
+        self.snap_missed_btn.setMinimumWidth(0)
+        self.snap_missed_btn.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         self.snap_missed_btn.clicked.connect(self._on_snap_missed_box)
-        self.add_missed_btn = QPushButton("＋ Add Missed Device Box to Photo")
+        self.add_missed_btn = QPushButton("+ Add Missed Device")
+        self.add_missed_btn.setMinimumWidth(0)
+        self.add_missed_btn.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         self.add_missed_btn.clicked.connect(self._on_add_missed_device)
-        self.add_missed_strip_btn = QPushButton("＋ Add Missed Terminal Strip")
+        self.add_missed_strip_btn = QPushButton("+ Add Terminal Strip")
+        self.add_missed_strip_btn.setMinimumWidth(0)
+        self.add_missed_strip_btn.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         self.add_missed_strip_btn.setToolTip(
             "Draw a box around a DIN-rail terminal strip the scan missed. "
             "Unreadable markers and wire numbers stay '?'."
         )
         self.add_missed_strip_btn.clicked.connect(self._on_add_missed_strip)
-        self.accept_strip_btn = QPushButton("Accept terminal strip")
+        self.accept_strip_btn = QPushButton("Accept Terminal Strip")
+        self.accept_strip_btn.setMinimumWidth(0)
+        self.accept_strip_btn.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         self.accept_strip_btn.setToolTip(
             "Create the strip and its terminal sheet from the selected suggestion "
             "or the box you drew. A part size is not required."
         )
         self.accept_strip_btn.clicked.connect(self._on_accept_terminal_strip)
-        missed_btn_row.addWidget(self.snap_missed_btn)
-        missed_btn_row.addWidget(self.add_missed_btn)
-        missed_btn_row.addWidget(self.add_missed_strip_btn)
-        missed_btn_row.addWidget(self.accept_strip_btn)
-        missed_form.addRow(missed_btn_row)
+        missed_btn_grid.addWidget(self.snap_missed_btn, 0, 0)
+        missed_btn_grid.addWidget(self.add_missed_btn, 0, 1)
+        missed_btn_grid.addWidget(self.add_missed_strip_btn, 1, 0)
+        missed_btn_grid.addWidget(self.accept_strip_btn, 1, 1)
+        missed_form.addRow(missed_btn_grid)
         right_layout.addWidget(self.missed_group)
+        right_layout.addStretch()
 
-        splitter.addWidget(right_panel)
-        splitter.setStretchFactor(0, 3)
-        splitter.setStretchFactor(1, 2)
-        root.addWidget(splitter, 1)
+        self.right_scroll.setWidget(self.right_panel)
+        self.splitter.addWidget(self.right_scroll)
+        self.splitter.setStretchFactor(0, 5)
+        self.splitter.setStretchFactor(1, 4)
+        self.splitter.setSizes([540, 460])
+        root.addWidget(self.splitter, 1)
 
         # Bottom close bar
         bottom = QHBoxLayout()
         self.status_note = QLabel("")
+        self.status_note.setWordWrap(True)
         bottom.addWidget(self.status_note, 1)
         close_btn = QPushButton("Done")
         close_btn.clicked.connect(self.accept)
@@ -668,13 +772,40 @@ class PhotoFeedbackDialog(QDialog):
             pid = str(p.get("id") or "")
             name = str(p.get("original_name") or pid)
             role = str(p.get("role") or "")
-            self.photo_combo.addItem(f"{pid} · {name} ({role})", pid)
+            self.photo_combo.addItem(f"{pid} - {name} ({role})", pid)
             if want and pid == want:
                 selected_idx = idx
         if photos:
             self.photo_combo.setCurrentIndex(selected_idx)
             self._photo_id = str(self.photo_combo.currentData() or "")
+        self.analyze_btn.setEnabled(bool(photos))
         self.photo_combo.blockSignals(False)
+
+    def analyze_photo(self, *, vision: Any = None) -> dict[str, Any]:
+        """Run device/label detection on the active cabinet photo and refresh Site-Exit Readiness."""
+        if not self._photo_id:
+            self.status_note.setText("No cabinet photo attached yet.")
+            return {}
+        use_vision = vision if vision is not None else self._vision
+        try:
+            kwargs: dict[str, Any] = {"photo_id": self._photo_id}
+            if use_vision is not None:
+                kwargs["vision"] = use_vision
+            res = self.session.reconstruct_identify(**kwargs)
+        except (KeyError, OSError, RuntimeError, TypeError, ValueError) as exc:
+            self.status_note.setText(f"Photo analysis failed: {exc}")
+            return {}
+        report = self.refresh_feedback()
+        warning = str(res.get("warning") or "").strip()
+        detected = int(report.get("total_detected") or 0)
+        if warning:
+            self.status_note.setText(f"Analysis finished ({detected} detected). {warning}")
+        else:
+            self.status_note.setText(
+                f"Analysis complete: {detected} device(s) detected "
+                f"({report.get('confirmed_count', 0)} ready, {report.get('missing_info_count', 0)} missing info)."
+            )
+        return report
 
     def current_filter_mode(self) -> str:
         return str(self.filter_combo.currentData() or "all")
@@ -715,11 +846,11 @@ class PhotoFeedbackDialog(QDialog):
         self.site_exit_banner_label.setText(banner_txt)
         if safe:
             self.site_exit_banner_label.setStyleSheet(
-                "font-weight: 700; font-size: 13px; padding: 7px 12px; border-radius: 4px; background: #064e3b; color: #ecfdf5;"
+                "font-weight: 700; font-size: 12px; padding: 6px 10px; border-radius: 4px; background: #064e3b; color: #ecfdf5;"
             )
         else:
             self.site_exit_banner_label.setStyleSheet(
-                "font-weight: 700; font-size: 13px; padding: 7px 12px; border-radius: 4px; background: #7f1d1d; color: #fffbeb;"
+                "font-weight: 700; font-size: 12px; padding: 6px 10px; border-radius: 4px; background: #7f1d1d; color: #fffbeb;"
             )
         # The banner label above already shows the site-exit sentence; show only the detail here.
         self.summary_label.setText(str(report.get("detail_text") or report.get("summary_text") or ""))
@@ -728,12 +859,12 @@ class PhotoFeedbackDialog(QDialog):
         shots = report.get("on_site_shot_list") or []
         if shots:
             for s in shots:
-                it = QListWidgetItem(f"⚠ {s}")
-                it.setForeground(QColor("#fde047"))
+                it = QListWidgetItem(f"[!] {s}")
+                it.setForeground(QColor("#92400e"))
                 self.shot_list_widget.addItem(it)
         else:
-            it = QListWidgetItem("✓ All detected devices have legible context — safe to leave site.")
-            it.setForeground(QColor("#86efac"))
+            it = QListWidgetItem("[OK] All detected devices have legible context - safe to leave site.")
+            it.setForeground(QColor("#166534"))
             self.shot_list_widget.addItem(it)
 
         badge_hits: list[dict[str, Any]] = []
@@ -766,16 +897,16 @@ class PhotoFeedbackDialog(QDialog):
             tag = str(b.get("tag") or iid)
             if b.get("status_category") == "missing_info":
                 reasons = "; ".join(b.get("missing_reasons") or ["Needs Info"])
-                text = f"[MISSING INFO] {iid} ({tag}) — {reasons}"
+                text = f"[MISSING INFO] {iid} ({tag}) - {reasons}"
                 row_item = QListWidgetItem(text)
-                row_item.setForeground(QColor("#fca5a5"))
+                row_item.setForeground(QColor("#991b1b"))
             else:
                 part = " ".join(
                     x for x in (str(b.get("brand") or "").strip(), str(b.get("part_number") or "").strip()) if x
                 ) or "Confirmed Envelope"
-                text = f"[✓ CONFIRMED] {iid} ({tag}) — {part}"
+                text = f"[OK CONFIRMED] {iid} ({tag}) - {part}"
                 row_item = QListWidgetItem(text)
-                row_item.setForeground(QColor("#86efac"))
+                row_item.setForeground(QColor("#166534"))
             row_item.setData(Qt.ItemDataRole.UserRole, b)
             self.device_list.addItem(row_item)
             if self._selected_item_id and iid == self._selected_item_id:
@@ -799,10 +930,10 @@ class PhotoFeedbackDialog(QDialog):
         if b.get("status_category") == "missing_info":
             reasons = b.get("missing_reasons") or []
             prompts = b.get("checklist_prompts") or []
-            lines = [f"• {r}" for r in reasons]
+            lines = [f"- {r}" for r in reasons]
             for p in prompts:
                 if p and all(p not in r for r in reasons):
-                    lines.append(f"• Question: {p}")
+                    lines.append(f"- Question: {p}")
             self.missing_details_label.setText(
                 f"Device {b.get('item_id')} ({b.get('tag') or 'untagged'}) needs:\n" + "\n".join(lines)
             )
@@ -810,7 +941,7 @@ class PhotoFeedbackDialog(QDialog):
             info = b.get("confirmed_summary") or []
             self.missing_details_label.setText(
                 f"Device {b.get('item_id')} ({b.get('tag')}) is confirmed:\n"
-                + "\n".join(f"• {line}" for line in info)
+                + "\n".join(f"- {line}" for line in info)
             )
         self._rebuild_badge_buttons(b)
         self.tag_edit.setText(str(b.get("tag") or ""))
@@ -839,7 +970,7 @@ class PhotoFeedbackDialog(QDialog):
         self.view.set_draw_missed_box_mode(checked)
         if checked:
             self.status_note.setText(
-                "🎯 DRAW MODE: Drag a box around the missed device on the photo (or click 2 opposite corners)."
+                "DRAW MODE: Drag a box around the missed device on the photo (or click 2 opposite corners)."
             )
         else:
             self.status_note.setText("")
@@ -853,7 +984,7 @@ class PhotoFeedbackDialog(QDialog):
         self.view.set_draw_missed_box_mode(checked)
         if checked:
             self.status_note.setText(
-                f"🎯 ADJUST BOX MODE ({self._selected_item_id or 'selected'}): Drag a new box around the device (or click 2 opposite corners)."
+                f"ADJUST BOX MODE ({self._selected_item_id or 'selected'}): Drag a new box around the device (or click 2 opposite corners)."
             )
         else:
             self.status_note.setText("")
@@ -868,7 +999,7 @@ class PhotoFeedbackDialog(QDialog):
             )
             reg = res.get("region") or {}
             self.status_note.setText(
-                f"✨ Snapped {self._selected_item_id} box to edges ({reg.get('x', 0):.0f},{reg.get('y', 0):.0f},{reg.get('w', 0):.0f}×{reg.get('h', 0):.0f} px)."
+                f"Snapped {self._selected_item_id} box to edges ({reg.get('x', 0):.0f},{reg.get('y', 0):.0f},{reg.get('w', 0):.0f}x{reg.get('h', 0):.0f} px)."
             )
             self.refresh_feedback()
         except (KeyError, ValueError) as exc:
@@ -887,7 +1018,7 @@ class PhotoFeedbackDialog(QDialog):
                 refined["x"], refined["y"], refined["w"], refined["h"]
             )
             self.status_note.setText(
-                f"✨ Snapped missed-device box to edges ({refined['x']:.0f}, {refined['y']:.0f}, {refined['w']:.0f}×{refined['h']:.0f} px)."
+                f"Snapped missed-device box to edges ({refined['x']:.0f}, {refined['y']:.0f}, {refined['w']:.0f}x{refined['h']:.0f} px)."
             )
         except (KeyError, ValueError) as exc:
             self.status_note.setText(str(exc))
@@ -980,7 +1111,7 @@ class PhotoFeedbackDialog(QDialog):
                 self.view.clear_pending_missed_region()
                 self.redraw_selected_btn.setChecked(False)
                 self.status_note.setText(
-                    f"✓ Updated & edge-snapped box for {self._selected_item_id} ({reg.get('x', 0):.0f}, {reg.get('y', 0):.0f}, {reg.get('w', 0):.0f}×{reg.get('h', 0):.0f} px)."
+                    f"[OK] Updated & edge-snapped box for {self._selected_item_id} ({reg.get('x', 0):.0f}, {reg.get('y', 0):.0f}, {reg.get('w', 0):.0f}x{reg.get('h', 0):.0f} px)."
                 )
                 self.refresh_feedback()
                 return
@@ -989,7 +1120,7 @@ class PhotoFeedbackDialog(QDialog):
                 return
         self.missed_region_edit.setText(f"{x:.0f},{y:.0f},{w:.0f},{h:.0f}")
         self.status_note.setText(
-            f"Selected missed-device box ({x:.0f}, {y:.0f}, {w:.0f}×{h:.0f} px) — click '＋ Add Missed Device Box to Photo' or '✨ Snap Box to Device Edges'."
+            f"Selected missed-device box ({x:.0f}, {y:.0f}, {w:.0f}x{h:.0f} px) - click '+ Add Missed Device' or 'Snap Box to Edges'."
         )
 
     def _on_device_row_changed(self, row: int) -> None:
@@ -1355,10 +1486,10 @@ class MobileCaptureServerDialog(QDialog):
         root.addLayout(cfg_form)
 
         btn_row = QHBoxLayout()
-        self.start_btn = QPushButton("▶ Start Phone Capture Server")
-        self.stop_btn = QPushButton("■ Stop Server")
+        self.start_btn = QPushButton("Start Phone Capture Server")
+        self.stop_btn = QPushButton("Stop Server")
         self.stop_btn.setEnabled(False)
-        self.sync_btn = QPushButton("↻ Refresh Desktop from Phone Captures")
+        self.sync_btn = QPushButton("Refresh Desktop from Phone Captures")
         self.start_btn.clicked.connect(self.start_server)
         self.stop_btn.clicked.connect(self.stop_server)
         self.sync_btn.clicked.connect(self._notify_updated)
@@ -1367,7 +1498,7 @@ class MobileCaptureServerDialog(QDialog):
         btn_row.addWidget(self.sync_btn)
         root.addLayout(btn_row)
 
-        self.status_label = QLabel("Server stopped. Click '▶ Start Phone Capture Server' to generate your phone QR code.")
+        self.status_label = QLabel("Server stopped. Click 'Start Phone Capture Server' to generate your phone QR code.")
         self.status_label.setWordWrap(True)
         self.status_label.setStyleSheet(
             "font-weight: 700; padding: 8px 10px; border-radius: 5px; background: #1e293b; color: #f8fafc;"
@@ -1446,7 +1577,7 @@ class MobileCaptureServerDialog(QDialog):
             item.setData(Qt.ItemDataRole.UserRole, u["url"])
             self.url_list.addItem(item)
         primary = urls[0]["url"] if urls else self._server.base_url
-        self.status_label.setText(f"✓ Phone Capture Server running on port {self._server.port} — Scan QR or open {primary}")
+        self.status_label.setText(f"[OK] Phone Capture Server running on port {self._server.port} - Scan QR or open {primary}")
         self.status_label.setStyleSheet(
             "font-weight: 700; padding: 8px 10px; border-radius: 5px; background: #064e3b; color: #ecfdf5;"
         )
