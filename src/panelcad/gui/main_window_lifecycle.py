@@ -287,6 +287,10 @@ class MainWindowLifecycleMixin:
         self.next_steps.set_session(self.session)
         if hasattr(self, "troubleshoot"):
             self.troubleshoot.set_session(self.session)
+        if hasattr(self, "troubleshoot_panel"):
+            self.troubleshoot_panel.set_session(self.session)
+        if hasattr(self, "capture_panel"):
+            self.capture_panel.set_session(self.session)
         if hasattr(self, "wiring_walkthrough_panel"):
             self.wiring_walkthrough_panel.set_session(self.session)
         self.setWindowTitle(self._title())
@@ -380,6 +384,10 @@ class MainWindowLifecycleMixin:
         self.bom.set_session(self.session)
         self.sizing_panel.load_project(self.session)
         self.quote.set_session(self.session)
+        if hasattr(self, "capture_panel"):
+            self.capture_panel.set_session(self.session)
+        if hasattr(self, "troubleshoot_panel") and self.troubleshoot_inspect_wrap.isVisible():
+            self.troubleshoot_panel.set_session(self.session)
         self.setWindowTitle(self._title())
         self._sync_ai_page()
         self._note_yaml_mtime()

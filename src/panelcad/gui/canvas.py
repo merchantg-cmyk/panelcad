@@ -126,11 +126,13 @@ class SchematicView(QGraphicsView):
     rename_sheet_requested = Signal()
     pack_requested = Signal()
     view_changed = Signal()
+    trace_clicked = Signal(str, str)
 
     def __init__(self, session: Session, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.session = session
         self.mode = "select"  # select | place | wire | cloud
+        self._read_only = False
         self.place_library_id: str | None = None
         self.wire_from: str | None = None
         self._wire_from_at: QPointF | None = None
@@ -394,6 +396,7 @@ class SchematicView(QGraphicsView):
         self._refresh_wire_hit_geometry()
         # The parked picture can still sit where a drag left it. The model wins.
         self._resync_items_from_model()
+        self._apply_read_only_flags()
 
     def _release_mouse_grab(self) -> None:
         scene = self.scene
@@ -672,6 +675,7 @@ class SchematicView(QGraphicsView):
         else:
             self._redraw_wires()
         self._apply_pin_mode()
+        self._apply_read_only_flags()
         self._draw_finding_markers()
         self._draw_revision_clouds()
         self._draw_trace_highlight()
@@ -1667,6 +1671,9 @@ class SchematicView(QGraphicsView):
                 self.scene.removeItem(handle)
 
     def _sync_wire_handles(self, *, routes: dict[str, list[Point]] | None = None) -> None:
+        if self._read_only:
+            self._clear_wire_handles()
+            return
         if self._syncing_wire_handles or self.scene is None:
             return
         self._syncing_wire_handles = True
@@ -2506,17 +2513,18 @@ class SchematicView(QGraphicsView):
             self._middle_press_pos = event.position()
             self._middle_hit_device = None
             self._middle_hit_wire = None
-            scene_pos = self.mapToScene(event.position().toPoint())
-            if not self._in_title_block(scene_pos):
-                pin = None if is_layout_sheet(self.session.sheet()) else self._pin_at(event.position())
-                wire = None if pin is not None else self._wire_at(event.position())
-                device = None if pin is not None or wire is not None else self._device_at(event.position())
-                if pin is not None:
-                    parent = pin.parentItem()
-                    device = parent if isinstance(parent, ComponentItem) else self._device_at(event.position())
-                    wire = None
-                self._middle_hit_device = device
-                self._middle_hit_wire = wire
+            if not self._read_only:
+                scene_pos = self.mapToScene(event.position().toPoint())
+                if not self._in_title_block(scene_pos):
+                    pin = None if is_layout_sheet(self.session.sheet()) else self._pin_at(event.position())
+                    wire = None if pin is not None else self._wire_at(event.position())
+                    device = None if pin is not None or wire is not None else self._device_at(event.position())
+                    if pin is not None:
+                        parent = pin.parentItem()
+                        device = parent if isinstance(parent, ComponentItem) else self._device_at(event.position())
+                        wire = None
+                    self._middle_hit_device = device
+                    self._middle_hit_wire = wire
             event.accept()
             return
 
@@ -2530,6 +2538,36 @@ class SchematicView(QGraphicsView):
             return
         if event.button() != Qt.MouseButton.LeftButton:
             super().mousePressEvent(event)
+            return
+
+        if self._read_only:
+            self.setDragMode(QGraphicsView.DragMode.NoDrag)
+            scene_pos = self.mapToScene(event.position().toPoint())
+            if self._in_title_block(scene_pos):
+                event.accept()
+                return
+            layout_sheet = is_layout_sheet(self.session.sheet())
+            pin = None if layout_sheet else self._pin_at(event.position())
+            wire = None if pin is not None else self._wire_at(event.position())
+            device = None if pin is not None or wire is not None else self._device_at(event.position())
+            if pin is not None:
+                self.scene.clearSelection()
+                parent = pin.parentItem()
+                if isinstance(parent, ComponentItem):
+                    parent.setSelected(True)
+                self.trace_clicked.emit("pin", pin.ref())
+            elif wire is not None:
+                self.scene.clearSelection()
+                wire.setSelected(True)
+                if wire.wire_id:
+                    self.trace_clicked.emit("wire", wire.wire_id)
+            elif device is not None:
+                self.scene.clearSelection()
+                device.setSelected(True)
+                self.trace_clicked.emit("component", device.component_id)
+            else:
+                self.trace_clicked.emit("empty", "")
+            event.accept()
             return
 
         if self._wire_end_drag is not None:
@@ -2770,11 +2808,14 @@ class SchematicView(QGraphicsView):
             panned = self._panning
             self._panning = False
             self.unsetCursor()
-            if not panned:
+            if not panned and not self._read_only:
                 self._delete_middle_hit()
             self._middle_press_pos = None
             self._middle_hit_device = None
             self._middle_hit_wire = None
+            event.accept()
+            return
+        if self._read_only:
             event.accept()
             return
         if getattr(self, "_zip_tie_origin", None) is not None and event.button() == Qt.MouseButton.LeftButton:
@@ -2913,18 +2954,28 @@ class SchematicView(QGraphicsView):
         super().leaveEvent(event)
 
     def dragEnterEvent(self, event) -> None:
+        if self._read_only:
+            event.ignore()
+            return
         if _library_id_from_mime(event.mimeData()) or _bom_from_mime(event.mimeData()):
             event.acceptProposedAction()
         else:
             event.ignore()
 
     def dragMoveEvent(self, event) -> None:
+        if self._read_only:
+            event.ignore()
+            return
         if _library_id_from_mime(event.mimeData()) or _bom_from_mime(event.mimeData()):
             event.acceptProposedAction()
         else:
             event.ignore()
 
     def dropEvent(self, event) -> None:
+        if self._read_only:
+            event.ignore()
+            self.status.emit("Troubleshoot mode is read-only")
+            return
         scene_pos = self.mapToScene(event.position().toPoint())
         bom = _bom_from_mime(event.mimeData())
         if bom and bom.get("library_id"):
@@ -2984,6 +3035,9 @@ class SchematicView(QGraphicsView):
         self.status.emit(f"{pin.ref()}  {ov.x:g},{ov.y:g}  {ov.side}  — lock the device when finished")
 
     def set_selected_pins_locked(self, locked: bool) -> None:
+        if self._read_only:
+            self.status.emit("Troubleshoot mode is read-only")
+            return
         refs = [i.component_id for i in self.scene.selectedItems() if isinstance(i, ComponentItem)]
         if not refs:
             self.status.emit("select a device first, then lock or unlock its connection points")
@@ -3002,6 +3056,9 @@ class SchematicView(QGraphicsView):
         self.project_changed.emit()
 
     def reset_selected_pins(self) -> None:
+        if self._read_only:
+            self.status.emit("Troubleshoot mode is read-only")
+            return
         refs = [i.component_id for i in self.scene.selectedItems() if isinstance(i, ComponentItem)]
         if not refs:
             self.status.emit("select a device first to reset its connection points")
@@ -3105,6 +3162,9 @@ class SchematicView(QGraphicsView):
             reset_screen_ink(token)
 
     def set_place_mode(self, library_id: str) -> None:
+        if self._read_only:
+            self.status.emit("Troubleshoot mode is read-only")
+            return
         self.mode = "place"
         self.place_library_id = library_id
         self.wire_from = None
@@ -3198,11 +3258,46 @@ class SchematicView(QGraphicsView):
             if tip is not None:
                 marker.set_leader(tip)
 
+    def is_read_only(self) -> bool:
+        return bool(self._read_only)
+
+    def set_read_only(self, enabled: bool) -> None:
+        flag = bool(enabled)
+        if flag == self._read_only:
+            self._apply_read_only_flags()
+            return
+        self._read_only = flag
+        if flag:
+            self.cancel_wire()
+            self._cancel_cloud_drag()
+            self._cancel_zip_tie_drag()
+            self.place_library_id = None
+            self.mode = "select"
+            self.unsetCursor()
+            self._clear_wire_handles()
+            self.setAcceptDrops(False)
+            self.viewport().setAcceptDrops(False)
+        else:
+            self.setAcceptDrops(True)
+            self.viewport().setAcceptDrops(True)
+        self._apply_read_only_flags()
+        self._apply_pin_mode()
+        self._sync_wire_handles()
+
+    def _apply_read_only_flags(self) -> None:
+        if self.scene is None:
+            return
+        movable = not self._read_only
+        for item in self.scene.items():
+            if isinstance(item, ComponentItem):
+                item.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsMovable, movable)
+
     def highlight_trace(
         self,
         devices: list[str],
         wires: list[str],
         *,
+        wire_ids: list[str] | None = None,
         focus: str = "",
         focus_wire: str = "",
         sheet_id: str = "",
@@ -3212,6 +3307,7 @@ class SchematicView(QGraphicsView):
         self._trace_highlight = {
             "devices": [str(item) for item in devices if item],
             "wires": [str(item) for item in wires if item],
+            "wire_ids": [str(item) for item in (wire_ids or []) if item],
             "focus": str(focus or ""),
             "focus_wire": str(focus_wire or ""),
             "sheet": str(sheet_id or ""),
@@ -3243,6 +3339,7 @@ class SchematicView(QGraphicsView):
         devices = {name.casefold() for name in spec.get("devices") or []}
         focus = str(spec.get("focus") or "").casefold()
         numbers = {str(item) for item in spec.get("wires") or [] if item}
+        wire_id_set = {str(item) for item in spec.get("wire_ids") or [] if item}
         focus_wire = str(spec.get("focus_wire") or "")
         by_id = {wire.id: str(wire.number or "").strip() for wire in sheet.wires}
         for item in list(self._items):
@@ -3252,8 +3349,12 @@ class SchematicView(QGraphicsView):
                     self._add(TraceHalo(rect, focus=item.component_id.casefold() == focus))
             elif isinstance(item, WireItem) and item.wire_id:
                 number = by_id.get(item.wire_id, "")
-                if number and number in numbers:
-                    self._add(TraceWireMark(item.path(), focus=number == focus_wire))
+                if (number and number in numbers) or item.wire_id in wire_id_set:
+                    is_focus = bool(
+                        (number and number == focus_wire)
+                        or (not focus_wire and item.wire_id in wire_id_set)
+                    )
+                    self._add(TraceWireMark(item.path(), focus=is_focus))
 
     def jump_to_finding(self, row: dict[str, str]) -> None:
         ref = str(row.get("ref") or "")
@@ -3350,6 +3451,9 @@ class SchematicView(QGraphicsView):
         return self.mode == "zip_tie"
 
     def set_zip_tie_mode(self, enabled: bool = True) -> None:
+        if enabled and self._read_only:
+            self.status.emit("Troubleshoot mode is read-only")
+            return
         if not enabled:
             self._cancel_zip_tie_drag()
             if self.mode == "zip_tie":
@@ -3416,6 +3520,9 @@ class SchematicView(QGraphicsView):
         return res
 
     def set_cloud_mode(self) -> None:
+        if self._read_only:
+            self.status.emit("Troubleshoot mode is read-only")
+            return
         self.mode = "cloud"
         self.place_library_id = None
         self.cancel_wire()
@@ -3483,6 +3590,9 @@ class SchematicView(QGraphicsView):
         self._cloud_preview.setPath(path)
 
     def set_wire_mode(self) -> None:
+        if self._read_only:
+            self.status.emit("Troubleshoot mode is read-only")
+            return
         if is_layout_sheet(self.session.sheet()):
             self.set_select_mode()
             self.status.emit("wires are schematic-only — use a schematic or comms tab")
@@ -3514,13 +3624,16 @@ class SchematicView(QGraphicsView):
             Qt.Key.Key_Up: (0, -1),
             Qt.Key.Key_Down: (0, 1),
         }.get(event.key())
-        if step is not None and self._nudge_selected(step[0], step[1]):
+        if step is not None and not self._read_only and self._nudge_selected(step[0], step[1]):
             event.accept()
             return
         super().keyPressEvent(event)
 
     def _nudge_selected(self, sx: int, sy: int) -> bool:
         """Move selected devices one snap step. One undo for the whole set."""
+        if self._read_only:
+            self.status.emit("Troubleshoot mode is read-only")
+            return False
         items = [i for i in self.scene.selectedItems() if isinstance(i, ComponentItem)]
         if not items:
             return False
@@ -3547,6 +3660,9 @@ class SchematicView(QGraphicsView):
         return True
 
     def mouseDoubleClickEvent(self, event) -> None:
+        if self._read_only:
+            event.accept()
+            return
         pin = None if is_layout_sheet(self.session.sheet()) else self._pin_at(event.position())
         wire = None if pin is not None else self._wire_at(event.position())
         device = None if pin is not None or wire is not None else self._device_at(event.position())
@@ -3579,6 +3695,19 @@ class SchematicView(QGraphicsView):
         device = None if pin is not None or wire is not None else self._device_at(view_pos)
         if device is None and pin is not None:
             device = self._device_at(view_pos)
+
+        if self._read_only:
+            if pin is not None:
+                menu.addAction("Trace pin / net", lambda r=pin.ref(): self.trace_clicked.emit("pin", r))
+            elif wire is not None and wire.wire_id:
+                menu.addAction("Trace wire / net", lambda w=wire.wire_id: self.trace_clicked.emit("wire", w))
+            elif device is not None:
+                menu.addAction(
+                    f"Trace {device.component_id}",
+                    lambda r=device.component_id: self.trace_clicked.emit("component", r),
+                )
+            menu.addAction("Fit page", self.fit_page)
+            return
 
         if device is not None:
             self.scene.clearSelection()
@@ -3683,6 +3812,9 @@ class SchematicView(QGraphicsView):
         self.status.emit(f"auto-route {wire_id}")
 
     def _delete_wire(self, wire_id: str) -> None:
+        if self._read_only:
+            self.status.emit("Troubleshoot mode is read-only")
+            return
         if not wire_id:
             return
         try:
@@ -3696,6 +3828,8 @@ class SchematicView(QGraphicsView):
     def _delete_middle_hit(self) -> None:
         """Middle-click (no drag) removes the device or wire under the cursor."""
 
+        if self._read_only:
+            return
         wire = self._middle_hit_wire
         device = self._middle_hit_device
         if wire is not None and wire.wire_id:
@@ -3727,6 +3861,9 @@ class SchematicView(QGraphicsView):
         self.project_changed.emit()
 
     def _delete_selected(self) -> None:
+        if self._read_only:
+            self.status.emit("Troubleshoot mode is read-only")
+            return
         selected = list(self.scene.selectedItems())
         strip_refs = [i.component_id for i in selected if getattr(i, "strip_block", False) and i.component_id]
         refs = [i.component_id for i in selected if isinstance(i, ComponentItem)]
@@ -3769,6 +3906,9 @@ class SchematicView(QGraphicsView):
             self.status.emit(f"deleted {len(wires)} wire(s)")
 
     def duplicate_selected(self) -> None:
+        if self._read_only:
+            self.status.emit("Troubleshoot mode is read-only")
+            return
         refs = [i.component_id for i in self.scene.selectedItems() if isinstance(i, ComponentItem)]
         created = None
         self.session.begin_edit("duplicate")
@@ -3784,6 +3924,9 @@ class SchematicView(QGraphicsView):
             self.status.emit(f"duplicated → {created.id}")
 
     def rotate_selected(self) -> None:
+        if self._read_only:
+            self.status.emit("Troubleshoot mode is read-only")
+            return
         refs = [
             i.component_id
             for i in self.scene.selectedItems()
@@ -3805,6 +3948,9 @@ class SchematicView(QGraphicsView):
             self.status.emit(f"{last.id} rotation {last.rotation}°")
 
     def nudge_scale(self, factor: float) -> None:
+        if self._read_only:
+            self.status.emit("Troubleshoot mode is read-only")
+            return
         items = [item for item in self.scene.selectedItems() if isinstance(item, ComponentItem)]
         if not items:
             return

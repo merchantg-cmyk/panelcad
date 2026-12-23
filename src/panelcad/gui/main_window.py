@@ -382,6 +382,8 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
             self._start.open_project.connect(self.open_project)
             self._start.import_print.connect(self.import_print)
             self._start.reconstruct_photos.connect(self.reconstruct_from_photos)
+            self._start.troubleshoot_open.connect(self._open_project_to_troubleshoot)
+            self._start.open_sample_troubleshoot.connect(self._open_sample_to_troubleshoot)
             # Same list as File > Open Recent. Splash and the startup dialogs
             # stay on their own branch; this only redirects the existing row.
             self._start.recent_opened.connect(self._open_recent)
@@ -583,6 +585,50 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
         # Print review stays closed until an import. Its crop panes are tall
         # enough to squeeze the sheet when the dock opens on an empty project.
         self.import_review_wrap.hide()
+
+        from panelcad.core.modes import ModeController, WorkspaceMode
+        from panelcad.gui.capture_panel import CaptureWorkspacePanel
+        from panelcad.gui.troubleshoot_panel import TroubleshootInspectorPanel
+
+        self.mode_controller = ModeController(WorkspaceMode.BUILD)
+        self._build_dock_visibility: dict[str, bool] | None = None
+        self._mode_actions: dict[WorkspaceMode, QAction] = {}
+        self._mutating_actions: list[QAction] = []
+
+        self.capture_panel = CaptureWorkspacePanel()
+        self.capture_wrap = _ToolDock("Capture", self)
+        self.capture_wrap.setObjectName("captureDock")
+        self.capture_wrap.setAllowedAreas(
+            Qt.DockWidgetArea.LeftDockWidgetArea | Qt.DockWidgetArea.RightDockWidgetArea
+        )
+        self.capture_wrap.setWidget(self.capture_panel)
+        self.addDockWidget(Qt.DockWidgetArea.LeftDockWidgetArea, self.capture_wrap)
+        self.capture_panel.set_session(self.session)
+        self.capture_panel.import_print_requested.connect(self.import_print)
+        self.capture_panel.from_photos_requested.connect(self.reconstruct_from_photos)
+        self.capture_panel.photos_to_drawings_requested.connect(self.photos_to_drawings)
+        self.capture_panel.photo_overlay_requested.connect(self.open_photo_feedback_overlay)
+        self.capture_panel.camera_check_requested.connect(self.open_camera_check)
+        self.capture_panel.rebuild_requested.connect(self._capture_rebuild)
+        self.capture_panel.review_item_selected.connect(self._select_capture_review_row)
+        self.capture_wrap.hide()
+
+        self.troubleshoot_panel = TroubleshootInspectorPanel()
+        self.troubleshoot_inspect_wrap = _ToolDock("Troubleshoot Inspector", self)
+        self.troubleshoot_inspect_wrap.setObjectName("troubleshootInspectorDock")
+        self.troubleshoot_inspect_wrap.setAllowedAreas(
+            Qt.DockWidgetArea.RightDockWidgetArea | Qt.DockWidgetArea.LeftDockWidgetArea
+        )
+        self.troubleshoot_inspect_wrap.setWidget(self.troubleshoot_panel)
+        self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.troubleshoot_inspect_wrap)
+        self.troubleshoot_panel.set_session(self.session)
+        self.troubleshoot_panel.highlight_requested.connect(self._highlight_troubleshoot)
+        self.troubleshoot_panel.sheet_jump_requested.connect(self._switch_sheet)
+        self.troubleshoot_panel.open_full_walk_requested.connect(self._open_full_troubleshoot_walk)
+        self.troubleshoot_panel.status_message.connect(self._status)
+        self.canvas.trace_clicked.connect(self._on_canvas_trace_clicked)
+        self.troubleshoot_inspect_wrap.hide()
+
         self._unlock_tool_docks()
         if self.bom_wrap.isVisible():
             self.resizeDocks([self.bom_wrap], [120], Qt.Orientation.Vertical)
@@ -805,7 +851,27 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
             return
 
     def _make_toolbar(self) -> None:
+        from panelcad.core.modes import MODE_ORDER, WorkspaceMode
+        from panelcad.gui.modes_ui import BuildWorkflowToolbar, ModeSwitcher
         from panelcad.gui.theme import themed_icon
+
+        mode_bar = QToolBar("Mode", self)
+        mode_bar.setObjectName("modeToolbar")
+        mode_bar.setMovable(False)
+        mode_bar.setFloatable(False)
+        self.mode_switcher = ModeSwitcher(self)
+        self.mode_switcher.mode_selected.connect(self.set_mode)
+        mode_bar.addWidget(self.mode_switcher)
+        spacer = QWidget(mode_bar)
+        spacer.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        mode_bar.addWidget(spacer)
+        self._mode_badge = QLabel("")
+        self._mode_badge.setObjectName("modeReadOnlyBadge")
+        self._mode_badge.hide()
+        mode_bar.addWidget(self._mode_badge)
+        self.addToolBar(Qt.ToolBarArea.TopToolBarArea, mode_bar)
+        self.mode_toolbar = mode_bar
+        self.addToolBarBreak(Qt.ToolBarArea.TopToolBarArea)
 
         bar = QToolBar("Main", self)
         bar.setObjectName("mainToolbar")
@@ -813,7 +879,7 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
         bar.setFloatable(False)
         bar.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
         bar.setIconSize(QSize(20, 20))
-        self.addToolBar(bar)
+        self.addToolBar(Qt.ToolBarArea.TopToolBarArea, bar)
         self.toolbar = bar
         groups = (
             (
@@ -858,6 +924,58 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
                 self._toolbar_icons.append((action, icon))
                 bar.addAction(action)
         bar.setAttribute(Qt.WidgetAttribute.WA_AlwaysShowToolTips, True)
+
+        self.build_toolbar = BuildWorkflowToolbar(
+            on_circuit_builder=self.insert_circuit,
+            on_number_wires=self.number_wires,
+            on_build_layout=self.pack_from_schematic,
+            on_show_bom=self._show_bom_dock,
+            on_from_to=self.export_from_to,
+            on_terminal_strips=self.open_terminal_strip,
+            on_print_package=self.print_package,
+            parent=self,
+        )
+        self.addToolBar(Qt.ToolBarArea.TopToolBarArea, self.build_toolbar)
+
+        self._mutating_actions = []
+        for label in (
+            "Undo",
+            "Redo",
+            "Wire",
+            "Duplicate",
+            "Rotate 90°",
+            "Bigger",
+            "Smaller",
+            "Delete selected",
+            "Circuit Builder…",
+            "Build layout from schematic",
+            "Pack I/O ladder",
+            "Cleanup sweep",
+            "Number wires",
+            "New sheet…",
+            "Rename sheet…",
+            "Close page",
+            "Delete page…",
+            "Object editor…",
+            "Set address…",
+            "Revision cloud",
+            "Clear clouds",
+        ):
+            act = self._find_action(label)
+            if act is not None:
+                self._mutating_actions.append(act)
+
+        self.mode_controller.subscribe(self._on_mode_changed)
+        self.mode_switcher.set_active_mode(self.mode_controller.mode)
+        for mode in MODE_ORDER:
+            act = self._mode_actions.get(mode)
+            if act is not None:
+                act.setChecked(mode is self.mode_controller.mode)
+        if self.mode_controller.mode is WorkspaceMode.BUILD:
+            self.build_toolbar.show()
+        else:
+            self.build_toolbar.hide()
+
         from panelcad.gui.guidance import apply_action_guidance
 
         apply_action_guidance(self, self._on_action_hover)
@@ -975,6 +1093,14 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
             self.problems.apply_theme()
             self.power.apply_theme()
             self.import_review.apply_theme()
+            if hasattr(self, "mode_switcher"):
+                self.mode_switcher.apply_theme()
+            if hasattr(self, "build_toolbar"):
+                self.build_toolbar.apply_theme()
+            if hasattr(self, "capture_panel"):
+                self.capture_panel.apply_theme()
+            if hasattr(self, "troubleshoot_panel"):
+                self.troubleshoot_panel.apply_theme()
             self._recolor_toolbar()
             self.canvas.setBackgroundBrush(QBrush(canvas_qcolor("paper")))
             selected = self.canvas.selected_refs()
@@ -1014,7 +1140,11 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
             return
         self._start.refresh()
         self._stack.setCurrentWidget(self._start)
+        if hasattr(self, "mode_toolbar"):
+            self.mode_toolbar.hide()
         self.toolbar.hide()
+        if hasattr(self, "build_toolbar"):
+            self.build_toolbar.hide()
         for dock in self._tool_docks():
             dock.hide()
 
@@ -1023,15 +1153,27 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
             return
         if self._stack.currentWidget() is self._editor and self.toolbar.isVisible():
             return
+        from panelcad.core.modes import WorkspaceMode
+
         self._stack.setCurrentWidget(self._editor)
+        if hasattr(self, "mode_toolbar"):
+            self.mode_toolbar.show()
         self.toolbar.show()
-        for dock in self._tool_docks():
-            dock.show()
-        if not self._layout_applied:
-            if not self._restore_layout():
-                self._apply_default_docks()
-            self._layout_applied = True
-        self._hide_print_review_until_import()
+        mode = self.mode_controller.mode
+        if mode is WorkspaceMode.BUILD:
+            if hasattr(self, "build_toolbar"):
+                self.build_toolbar.show()
+            for dock in self._tool_docks():
+                dock.show()
+            if not self._layout_applied:
+                if not self._restore_layout():
+                    self._apply_default_docks()
+                self._layout_applied = True
+            self._hide_print_review_until_import()
+            self.capture_wrap.hide()
+            self.troubleshoot_inspect_wrap.hide()
+        else:
+            self._apply_mode_ui(mode)
         self._refresh_status_widgets()
         QTimer.singleShot(0, self.canvas, self.canvas.fit_drawing)
 
@@ -1532,6 +1674,23 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
         edit.addAction(self._act("Scan &vision…", None, self.open_vision_settings))
 
         view = self.menuBar().addMenu("&View")
+        from panelcad.core.modes import MODE_ORDER, MODE_SPECS
+
+        mode_menu = view.addMenu("&Mode")
+        mode_group = QActionGroup(self)
+        mode_group.setExclusive(True)
+        for mode in MODE_ORDER:
+            spec = MODE_SPECS[mode]
+            act = QAction(f"{spec.label} mode", self)
+            act.setCheckable(True)
+            act.setShortcut(spec.shortcut)
+            act.setToolTip(spec.summary)
+            act.setStatusTip(f"Switch to {spec.label} mode")
+            act.triggered.connect(lambda _checked=False, m=mode: self.set_mode(m))
+            mode_group.addAction(act)
+            mode_menu.addAction(act)
+            self._mode_actions[mode] = act
+        view.addSeparator()
         view.addAction(self._act("&Fit page", "Home", self.canvas.fit_page))
         view.addAction(self._act("Zoom to &drawing", "Ctrl+0", self.canvas.fit_drawing))
         view.addAction(self._act("&Next sheet", "PgDown", self.next_sheet))
@@ -1785,6 +1944,8 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
             "next_steps_wrap",
             "troubleshoot_wrap",
             "import_review_wrap",
+            "capture_wrap",
+            "troubleshoot_inspect_wrap",
         ):
             dock = getattr(self, name, None)
             if isinstance(dock, QDockWidget) and _qt_alive(dock):
@@ -2253,7 +2414,203 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
             except RuntimeError:
                 continue
 
+    def current_mode(self):
+        return self.mode_controller.mode
+
+    def set_mode(self, mode) -> bool:
+        from panelcad.core.modes import normalize_mode
+
+        target = normalize_mode(mode)
+        changed = self.mode_controller.set_mode(target)
+        if not changed:
+            self._apply_mode_ui(target)
+        return changed
+
+    def _on_mode_changed(self, old, new) -> None:
+        from panelcad.core.modes import WorkspaceMode
+
+        if old is WorkspaceMode.BUILD:
+            self._build_dock_visibility = {
+                dock.objectName(): bool(dock.isVisible())
+                for dock in self._named_tool_docks()
+                if dock.objectName() not in {"captureDock", "troubleshootInspectorDock"}
+            }
+        self._apply_mode_ui(new)
+
+    def _apply_mode_ui(self, mode) -> None:
+        from panelcad.core.modes import MODE_SPECS, WorkspaceMode
+        from panelcad.theme import ui_hex
+
+        spec = MODE_SPECS[mode]
+        selected = self.canvas.selected_refs()
+        if hasattr(self, "mode_switcher"):
+            self.mode_switcher.set_active_mode(mode)
+        for key, act in self._mode_actions.items():
+            act.blockSignals(True)
+            act.setChecked(key is mode)
+            act.blockSignals(False)
+
+        on_start = self._on_start_page()
+        build_docks = (
+            self.lib_wrap,
+            self.prop_wrap,
+            self.ai_wrap,
+            self.bom_wrap,
+            self.power_wrap,
+            self.quote_wrap,
+            self.sizing_wrap,
+            self.photo_wrap,
+            self.next_steps_wrap,
+            self.troubleshoot_wrap,
+        )
+        if mode is WorkspaceMode.BUILD:
+            self.canvas.set_read_only(False)
+            self.capture_wrap.hide()
+            self.troubleshoot_inspect_wrap.hide()
+            if hasattr(self, "_mode_badge"):
+                self._mode_badge.hide()
+            if not on_start:
+                self.build_toolbar.show()
+                if self._build_dock_visibility:
+                    for dock in self._named_tool_docks():
+                        name = dock.objectName()
+                        if name in {"captureDock", "troubleshootInspectorDock"}:
+                            dock.hide()
+                        elif name in self._build_dock_visibility:
+                            dock.setVisible(self._build_dock_visibility[name])
+                else:
+                    for dock in (*build_docks, self.problems_wrap):
+                        dock.show()
+                    self._hide_print_review_until_import()
+        elif mode is WorkspaceMode.CAPTURE:
+            self.canvas.set_read_only(False)
+            self.build_toolbar.hide()
+            self.troubleshoot_inspect_wrap.hide()
+            if hasattr(self, "_mode_badge"):
+                self._mode_badge.setText("CAPTURE")
+                self._mode_badge.setStyleSheet(
+                    f"color: {ui_hex('text')}; background: {ui_hex('panel')};"
+                    f" border: 1px solid {ui_hex('border')}; border-radius: 3px;"
+                    " padding: 2px 8px; font-weight: 600;"
+                )
+                self._mode_badge.show()
+            if not on_start:
+                for dock in build_docks:
+                    dock.hide()
+                self.capture_panel.set_import_job(self._import_job, session=self.session)
+                self.capture_wrap.show()
+                self.capture_wrap.raise_()
+                self.import_review_wrap.show()
+                self.problems_wrap.show()
+                self.import_review_wrap.raise_()
+                self.resizeDocks([self.capture_wrap], [420], Qt.Orientation.Horizontal)
+                self.resizeDocks([self.import_review_wrap], [230], Qt.Orientation.Vertical)
+        elif mode is WorkspaceMode.TROUBLESHOOT:
+            self.canvas.set_read_only(True)
+            self.build_toolbar.hide()
+            self.capture_wrap.hide()
+            self.import_review_wrap.hide()
+            if hasattr(self, "_mode_badge"):
+                self._mode_badge.setText("READ-ONLY")
+                self._mode_badge.setStyleSheet(
+                    f"color: {ui_hex('on_accent')}; background: {ui_hex('accent')};"
+                    " border-radius: 3px; padding: 2px 8px; font-weight: 700;"
+                )
+                self._mode_badge.show()
+            if not on_start:
+                for dock in (*build_docks, self.problems_wrap):
+                    dock.hide()
+                self.troubleshoot_panel.set_session(self.session)
+                self.troubleshoot_inspect_wrap.show()
+                self.troubleshoot_inspect_wrap.raise_()
+                self.resizeDocks([self.troubleshoot_inspect_wrap], [430], Qt.Orientation.Horizontal)
+
+        self.canvas.restore_selection(selected)
+        self._sync_mode_action_states()
+        self._hide_duplicate_dock_tabs()
+        self._refresh_status_widgets()
+        self._status(f"{spec.label} mode — {spec.summary}")
+
+    def _sync_mode_action_states(self) -> None:
+        read_only = self.mode_controller.is_read_only
+        for act in getattr(self, "_mutating_actions", ()):
+            act.setEnabled(not read_only)
+        if not read_only:
+            self._refresh_command_state()
+
+    def _block_if_troubleshoot(self) -> bool:
+        if self.mode_controller.is_read_only:
+            self._status("Troubleshoot mode is read-only — switch to Build mode to edit.")
+            return True
+        return False
+
+    def _show_bom_dock(self) -> None:
+        self.bom_wrap.show()
+        self.bom_wrap.raise_()
+
+    def _on_canvas_trace_clicked(self, kind: str, target: str) -> None:
+        if not self.mode_controller.is_read_only:
+            return
+        self.troubleshoot_panel.trace_item(
+            kind,
+            target,
+            sheet_id=self.session.active_sheet_id,
+            jump=False,
+        )
+
+    def _open_full_troubleshoot_walk(self, ref: str, symptom: str) -> None:
+        self.show_troubleshoot()
+        if ref:
+            idx = self.troubleshoot.device.findData(ref)
+            if idx >= 0:
+                self.troubleshoot.device.setCurrentIndex(idx)
+        if symptom:
+            idx = self.troubleshoot.symptom.findData(symptom)
+            if idx >= 0:
+                self.troubleshoot.symptom.setCurrentIndex(idx)
+        if ref:
+            self.troubleshoot.start()
+
+    def _select_capture_review_row(self, row_index: int) -> None:
+        if 0 <= row_index < self.import_review.list.count():
+            self.import_review_wrap.show()
+            self.import_review_wrap.raise_()
+            self.import_review.list.setCurrentRow(row_index)
+
+    def _capture_rebuild(self) -> None:
+        self._import_rebuild_clean_ladder(self.import_review.layout_mode())
+
+    def load_capture_job(self, job, *, session: Session | None = None) -> None:
+        """Attach an ImportJob to Capture mode, show source beside rebuilt sheet, and list review items."""
+
+        self._import_job = job
+        if session is not None:
+            self.session = session
+            self._reattach()
+        self._show_import_review(job)
+        self.capture_panel.set_import_job(job, session=self.session)
+        self.set_mode("capture")
+
+    def open_camera_check(self) -> None:
+        from panelcad.gui.capture_panel import CameraCheckDialog
+
+        if self._on_start_page():
+            self.new_project()
+        CameraCheckDialog(self.session, self).exec()
+
+    def _open_project_to_troubleshoot(self) -> None:
+        self.open_project()
+        if not self._on_start_page():
+            self.set_mode("troubleshoot")
+
+    def _open_sample_to_troubleshoot(self) -> None:
+        self.open_sample_project()
+        if not self._on_start_page():
+            self.set_mode("troubleshoot")
+
     def undo_edit(self) -> None:
+        if self._block_if_troubleshoot():
+            return
         self.canvas.drop_open_gesture()
         if not self.session.undo():
             self._status("nothing to undo")
@@ -2262,6 +2619,8 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
         self._status("undo")
 
     def redo_edit(self) -> None:
+        if self._block_if_troubleshoot():
+            return
         self.canvas.drop_open_gesture()
         if not self.session.redo():
             self._status("nothing to redo")
@@ -2270,17 +2629,25 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
         self._status("redo")
 
     def bigger(self) -> None:
+        if self._block_if_troubleshoot():
+            return
         self.canvas.nudge_scale(1.1)
 
     def smaller(self) -> None:
+        if self._block_if_troubleshoot():
+            return
         self.canvas.nudge_scale(1 / 1.1)
 
     def duplicate_selected(self) -> None:
+        if self._block_if_troubleshoot():
+            return
         self.canvas.duplicate_selected()
         self.bom.refresh()
         self.props.show_project(self.session)
 
     def rotate_selected(self) -> None:
+        if self._block_if_troubleshoot():
+            return
         self.canvas.rotate_selected()
 
     def edit_selected_address(self) -> None:
@@ -2370,6 +2737,8 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
             self.sheet_bar.refresh()
 
     def new_sheet(self) -> None:
+        if self._block_if_troubleshoot():
+            return
         kind_labels = [
             ("Schematic", "schematic"),
             ("Panel layout", "panel_layout"),
@@ -2530,6 +2899,8 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
         self.delete_sheet_id(self.session.active_sheet_id)
 
     def delete_sheet_id(self, sheet_id: str) -> None:
+        if self._block_if_troubleshoot():
+            return
         if len(self.session.project.sheets) <= 1:
             QMessageBox.information(self, "Delete page", "A project must keep at least one page.")
             return
@@ -2595,6 +2966,8 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
         self.edit_object(items[0].component_id)
 
     def edit_wire_label(self, wire_id: str) -> None:
+        if self._block_if_troubleshoot():
+            return
         try:
             wire = self.session.find_wire(wire_id=wire_id)
         except (KeyError, ValueError):
@@ -2613,6 +2986,8 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
         self._status(f"{wire.id}  {text.strip() or '(no label)'}")
 
     def edit_wire_number(self, wire_id: str) -> None:
+        if self._block_if_troubleshoot():
+            return
         try:
             wire = self.session.find_wire(wire_id=wire_id)
         except (KeyError, ValueError):
@@ -2663,6 +3038,8 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
             self.set_xref_rung_pitch(value)
 
     def edit_address(self, ref: str) -> None:
+        if self._block_if_troubleshoot():
+            return
         try:
             comp = self.session.sheet().component(ref)
         except KeyError:
@@ -2682,6 +3059,8 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
         self._status(f"{ref}  {ip.strip() or '—'}  node {node.strip() or '—'}")
 
     def edit_object(self, ref: str) -> None:
+        if self._block_if_troubleshoot():
+            return
         from panelcad.gui.object_editor import ObjectEditor
 
         dlg = ObjectEditor(self.session, ref, self)
@@ -2745,6 +3124,7 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
         self.canvas.highlight_trace(
             list(spec.get("devices") or []),
             list(spec.get("wires") or []),
+            wire_ids=list(spec.get("wire_ids") or []),
             focus=str(spec.get("focus") or ""),
             focus_wire=str(spec.get("focus_wire") or ""),
             sheet_id=sheet_id,
@@ -2879,6 +3259,8 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
         )
 
     def pack_from_schematic(self) -> None:
+        if self._block_if_troubleshoot():
+            return
         self.session.begin_edit("pack panel")
         self.canvas.sync_positions()
         try:
@@ -3696,6 +4078,8 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
         )
 
     def edit_wire_spec(self, wire_id: str) -> None:
+        if self._block_if_troubleshoot():
+            return
         from panelcad.gui.wire_dialogs import WireSpecDialog
 
         try:
@@ -3803,6 +4187,8 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
         self._status(f"{count} field cable(s)")
 
     def number_wires(self) -> None:
+        if self._block_if_troubleshoot():
+            return
         result = self.session.number_wires()
         self.canvas.reload()
         self._status(
@@ -4164,6 +4550,8 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
         return self._hint_banner.offer(hint_id)
 
     def _start_wire_mode(self) -> None:
+        if self._block_if_troubleshoot():
+            return
         self.canvas.set_wire_mode()
         self._offer_hint("wire")
 
@@ -4184,16 +4572,26 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
         undo = getattr(self, "_undo_action", None)
         redo = getattr(self, "_redo_action", None)
         if undo is not None:
-            if self.session.can_undo():
+            if not self.mode_controller.is_read_only and self.session.can_undo():
                 enable_action(undo)
+            elif self.mode_controller.is_read_only:
+                explain_disabled(
+                    undo,
+                    "Undo is off in Troubleshoot mode (read-only).",
+                )
             else:
                 explain_disabled(
                     undo,
                     "Undo is off: nothing to undo yet. Make a change, then Undo brings it back.",
                 )
         if redo is not None:
-            if self.session.can_redo():
+            if not self.mode_controller.is_read_only and self.session.can_redo():
                 enable_action(redo)
+            elif self.mode_controller.is_read_only:
+                explain_disabled(
+                    redo,
+                    "Redo is off in Troubleshoot mode (read-only).",
+                )
             else:
                 explain_disabled(
                     redo,
@@ -4347,8 +4745,8 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
             self._reattach()
         if self._import_job is not None:
             self._show_import_review(self._import_job)
-            self.import_review_wrap.show()
-            self.import_review_wrap.raise_()
+            self.capture_panel.set_import_job(self._import_job, session=self.session)
+            self.set_mode("capture")
         self._status("print import")
 
     def _show_import_review(self, job) -> None:
@@ -4361,6 +4759,8 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
         except Exception:
             pass
         self._refresh_leftover_questions()
+        if hasattr(self, "capture_panel"):
+            self.capture_panel.set_import_job(job, session=self.session)
 
     def _import_decision(self, item_id: str, action: str, text: str) -> None:
         job = getattr(self, "_import_job", None)
@@ -4432,6 +4832,8 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
         except Exception as exc:
             self._status(str(exc))
             return
+        if hasattr(self, "capture_panel"):
+            self.capture_panel.set_import_job(job, session=self.session)
         self._status("rebuilt clean ladder")
 
     def _refresh_leftover_questions(self, *, status: str = "") -> None:
@@ -4532,11 +4934,15 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
         self._status(f"imported {len(ids)} library devices")
 
     def delete_selected(self) -> None:
+        if self._block_if_troubleshoot():
+            return
         self.canvas._delete_selected()
         self.props.show_project(self.session)
         self.bom.refresh()
 
     def _delete_ref(self, ref: str) -> None:
+        if self._block_if_troubleshoot():
+            return
         self.canvas.sync_positions()
         try:
             self.session.delete_component(ref)
@@ -4566,6 +4972,8 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
         self.bom.refresh()
 
     def _place_from_bom(self, library_id: str, ref: str) -> None:
+        if self._block_if_troubleshoot():
+            return
         sheet = self.session.sheet()
         self.canvas.sync_positions()
         try:
@@ -4583,6 +4991,8 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
             self._status(f"{result['id']} already on this {sheet.kind} sheet")
 
     def _place_from_library(self, library_id: str) -> None:
+        if self._block_if_troubleshoot():
+            return
         sheet = self.session.sheet()
         self.canvas.sync_positions()
         try:
@@ -4615,6 +5025,8 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
     def insert_circuit(self) -> None:
         """Insert a motor circuit on the open project. Does not replace it."""
 
+        if self._block_if_troubleshoot():
+            return
         from PySide6.QtWidgets import QDialog
 
         from panelcad.gui.circuit_dialog import CircuitBuilderDialog
@@ -4654,6 +5066,8 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
             QMessageBox.warning(self, "Circuit Builder", dialog_text)
 
     def rename_device(self, ref: str) -> None:
+        if self._block_if_troubleshoot():
+            return
         from PySide6.QtWidgets import QInputDialog
 
         text, ok = QInputDialog.getText(self, "Rename", "Tag", text=ref)
