@@ -1589,7 +1589,8 @@ class EnclosureItem(QGraphicsItem):
         from panelcad.core.layout import enclosure_drawn_size
 
         dw, dh, _s = enclosure_drawn_size(self.enc)
-        return QRectF(self.enc.x, self.enc.y, dw, dh)
+        pad = 14.0
+        return QRectF(self.enc.x - pad, self.enc.y - pad, dw + 2.0 * pad, dh + 2.0 * pad)
 
     def sync_geometry(self) -> None:
         """Refresh cached bounds from ``self.enc`` while keeping the BSP index valid."""

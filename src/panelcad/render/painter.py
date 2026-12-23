@@ -50,6 +50,8 @@ class Painter(ABC):
         size: float,
         align: str = "middle",
         rotate: float = 0,
+        *,
+        bold: bool = False,
     ) -> None: ...
 
     def image(self, path: str, x: float, y: float, w: float, h: float) -> None:
