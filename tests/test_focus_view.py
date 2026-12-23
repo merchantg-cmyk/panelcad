@@ -9,6 +9,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 import pytest
+from PySide6.QtCore import QRectF, Qt
 from PySide6.QtWidgets import QApplication, QComboBox, QLabel, QTableWidget
 from typer.testing import CliRunner
 
@@ -308,3 +309,82 @@ def test_build_focus_plan_unknown_device_raises() -> None:
     session = Session.open(SEAL)
     with pytest.raises(QueryError):
         build_focus_plan(session.project, session.catalog, kind="component", target="NO_SUCH_XYZ")
+
+
+def test_test_points_table_fits_without_horizontal_scrollbar() -> None:
+    _app()
+    session = Session.open(SEAL)
+    window = MainWindow(session)
+    try:
+        window.resize(1400, 900)
+        window.show()
+        _app().processEvents()
+        window.set_mode("troubleshoot")
+        _app().processEvents()
+        panel = window.troubleshoot_panel
+        panel.trace_item("component", "M1", sheet_id=session.active_sheet_id, jump=False)
+        _app().processEvents()
+        tbl = panel.findChild(QTableWidget, "troubleshootTestPointsTable")
+        assert tbl is not None
+        assert tbl.horizontalScrollBarPolicy() == Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+        assert tbl.wordWrap() is True
+        total_w = sum(tbl.columnWidth(c) for c in range(tbl.columnCount()))
+        assert total_w <= tbl.viewport().width() + 2
+    finally:
+        window.close()
+
+
+def test_fault_callout_item_avoids_anchor_and_obstacles() -> None:
+    _app()
+    anchor = QRectF(100.0, 100.0, 28.0, 28.0)
+    obstacles = [
+        QRectF(100.0, 60.0, 30.0, 30.0),   # N
+        QRectF(100.0, 138.0, 30.0, 30.0),  # S
+    ]
+    item = FaultCalloutItem(
+        anchor,
+        "FAULT PATH: Motor won't start — Check K1",
+        scene_rect=QRectF(0.0, 0.0, 420.0, 297.0),
+        avoid_rects=obstacles,
+    )
+    box = item.callout_rect()
+    assert not box.intersects(anchor)
+    for obs in obstacles:
+        assert not box.intersects(obs)
+
+
+def test_build_focus_plan_wire_104_includes_complete_coil_and_return_path() -> None:
+    ex01 = ROOT / "examples" / "panels" / "01_dol_motor_starter.pcad.yaml"
+    session = Session.open(ex01)
+    plan = build_focus_plan(
+        session.project,
+        session.catalog,
+        kind="wire_number",
+        target="104",
+        sheet_id="control",
+        symptom="motor_wont_start",
+        mode=FocusMode.FAULT_PATH,
+    )
+    ctrl_sheet = session.project.sheet("control")
+    wire_by_id = {w.id: w for w in ctrl_sheet.wires}
+    matched_wires = [wire_by_id[wid] for wid in plan["wire_ids"] if wid in wire_by_id]
+    assert "K1" in plan["schematic_devices"]
+    assert "X2-2" in plan["schematic_devices"]
+    assert any(w.number == "105" for w in matched_wires), "missing K1 coil feed wire 105"
+    assert any(
+        ("K1" in w.frm and "X2-2" in w.to) or ("X2-2" in w.frm and "K1" in w.to)
+        for w in matched_wires
+    ), "missing K1 return wire to X2-2"
+    assert "K1" in plan["banner_title"]
+
+
+def test_pick_entry_duct_avoids_far_bottom_perimeter_duct() -> None:
+    from panelcad.core.panel_wiring import PinLanding, _DuctChannel, _pick_entry_duct
+
+    h_ducts = [
+        _DuctChannel(id="wt-top", orientation="h", coord=20.0, span_min=0.0, span_max=200.0, width_mm=16.0),
+        _DuctChannel(id="wt-bot", orientation="h", coord=260.0, span_min=0.0, span_max=200.0, width_mm=16.0),
+    ]
+    bottom_pin = PinLanding(ref="K1", pin="T1", x=60.0, y=58.0, z_mm=10.0, side="bottom")
+    picked = _pick_entry_duct(bottom_pin, h_ducts)
+    assert picked.id == "wt-top"

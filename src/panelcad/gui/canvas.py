@@ -3439,7 +3439,10 @@ class SchematicView(QGraphicsView):
             live = [end for end in ends if end]
             if len(live) == 1:
                 hosts[wire.id] = live[0]
-        obstacles = [device_drawn_scene_bounds(item) for item in components.values()]
+        obstacles = [
+            device_drawn_scene_bounds(item).adjusted(-2.0, -5.0, 2.0, 2.0)
+            for item in components.values()
+        ]
         for kind, ident, rows in group_finding_rows(visible, set(components), set(wires), hosts=hosts):
             worst = rows[0]
             marker = FindingMarker(worst, count=len(rows), rows=rows, anchor_ref=ident)
@@ -3464,6 +3467,7 @@ class SchematicView(QGraphicsView):
             pos = place_clear_of_devices(pos, br, obstacles)
             marker.setPos(pos)
             self._add(marker)
+            obstacles.append(marker.mapRectToScene(br).adjusted(-1.0, -1.0, 1.0, 1.0))
             if tip is not None:
                 marker.set_leader(tip)
 
@@ -3529,6 +3533,7 @@ class SchematicView(QGraphicsView):
         wires: list[str],
         *,
         wire_ids: list[str] | None = None,
+        schematic_devices: list[str] | None = None,
         focus: str = "",
         focus_wire: str = "",
         sheet_id: str = "",
@@ -3546,6 +3551,7 @@ class SchematicView(QGraphicsView):
             self._focus_mode = normalize_focus_mode(focus_mode).value
         self._trace_highlight = {
             "devices": [str(item) for item in devices if item],
+            "schematic_devices": [str(item) for item in (schematic_devices or []) if item],
             "wires": [str(item) for item in wires if item],
             "wire_ids": [str(item) for item in (wire_ids or []) if item],
             "focus": str(focus or ""),
@@ -3573,7 +3579,7 @@ class SchematicView(QGraphicsView):
                 self._items.remove(item)
             elif isinstance(
                 item,
-                (ComponentItem, WireItem, RailItem, TrayItem, EnclosureItem, PanelWiringOverlayItem),
+                (ComponentItem, WireItem, RailItem, TrayItem, EnclosureItem, PanelWiringOverlayItem, FindingMarker),
             ):
                 if item.opacity() != 1.0:
                     item.setOpacity(1.0)
@@ -3598,8 +3604,12 @@ class SchematicView(QGraphicsView):
         mode = normalize_focus_mode(spec.get("focus_mode") or self._focus_mode)
         mode_spec = FOCUS_MODE_SPECS[mode]
         raw_devices = [str(name) for name in spec.get("devices") or [] if name]
+        raw_sch_devices = [str(name) for name in spec.get("schematic_devices") or [] if name]
         raw_suspects = [str(name) for name in spec.get("suspect_devices") or [] if name]
-        devices = {name.casefold() for name in expand_device_tags(raw_devices)}
+        if not is_layout_sheet(sheet) and raw_sch_devices:
+            devices = {name.casefold() for name in raw_sch_devices}
+        else:
+            devices = {name.casefold() for name in expand_device_tags(raw_devices)}
         suspect_set = {name.casefold() for name in expand_device_tags(raw_suspects)}
         focus_expanded = {name.casefold() for name in expand_device_tags([str(spec.get("focus") or "")])}
         focus = str(spec.get("focus") or "").casefold()
@@ -3611,13 +3621,15 @@ class SchematicView(QGraphicsView):
 
         focused_comp_rects: dict[str, QRectF] = {}
         all_comp_rects: list[QRectF] = []
+        marker_rects: list[QRectF] = []
+        focused_wire_rects: list[QRectF] = []
 
         for item in list(self._items):
             if isinstance(item, ComponentItem):
                 cid_cf = item.component_id.casefold()
                 rect = device_drawn_scene_bounds(item)
                 if rect.isValid() and rect.width() > 0 and rect.height() > 0:
-                    all_comp_rects.append(rect)
+                    all_comp_rects.append(rect.adjusted(-2.0, -5.0, 2.0, 2.0))
                 is_suspect = mode is FocusMode.FAULT_PATH and cid_cf in suspect_set
                 is_focused = cid_cf in devices or is_suspect
                 if mode is FocusMode.NORMAL:
@@ -3645,6 +3657,9 @@ class SchematicView(QGraphicsView):
                 else:
                     item.setOpacity(1.0 if (is_match or is_suspect_w) else mode_spec.non_focus_opacity)
                     if is_match or is_suspect_w:
+                        wb = wire_drawn_scene_bounds(item)
+                        if wb.isValid() and wb.width() > 0 and wb.height() > 0:
+                            focused_wire_rects.append(wb.adjusted(-1.0, -1.0, 1.0, 1.0))
                         role = "fault" if is_suspect_w else "focus"
                         is_focus = bool(
                             is_suspect_w
@@ -3652,6 +3667,12 @@ class SchematicView(QGraphicsView):
                             or (not focus_wire and item.wire_id in wire_id_set)
                         )
                         self._add(TraceWireMark(item.path(), focus=is_focus, role=role))
+            elif isinstance(item, FindingMarker):
+                item.setOpacity(1.0 if mode is FocusMode.NORMAL else mode_spec.non_focus_opacity)
+                if item.isVisible():
+                    mb = item.mapRectToScene(item.boundingRect())
+                    if mb.isValid() and mb.width() > 0 and mb.height() > 0:
+                        marker_rects.append(mb)
             elif isinstance(item, (RailItem, TrayItem, PanelWiringOverlayItem)):
                 item.setOpacity(1.0 if mode is FocusMode.NORMAL else mode_spec.furniture_opacity)
             elif isinstance(item, EnclosureItem):
@@ -3731,7 +3752,7 @@ class SchematicView(QGraphicsView):
                     break
             if anchor_rect is None:
                 anchor_rect = next(iter(focused_comp_rects.values()))
-            avoid = [r for r in all_comp_rects if r != anchor_rect]
+            avoid = [*all_comp_rects, *marker_rects, *focused_wire_rects]
             self._add(
                 FaultCalloutItem(
                     anchor_rect,

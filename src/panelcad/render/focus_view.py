@@ -135,7 +135,7 @@ def _draw_diagnosis_banner(
         fm = QFontMetricsF(font)
         return fm.elidedText(text, Qt.TextElideMode.ElideRight, max_tw)
 
-    line1 = f"{plan.get('selected') or UNKNOWN_TEXT}   |   {sheet_label}   |   {background_label}"
+    line1 = f"{plan.get('banner_title') or plan.get('selected') or UNKNOWN_TEXT}   |   {sheet_label}   |   {background_label}"
     line2 = f"Normal logic: {diag.get('normal_logic') or UNKNOWN_TEXT}"
     symptom_title = diag.get("symptom_title") or UNKNOWN_TEXT
     likely_fault = diag.get("likely_fault") or UNKNOWN_TEXT
@@ -189,12 +189,22 @@ def _place_pill_rect(
 ) -> QRectF:
     offsets = (
         (0.0, 0.0),
-        (0.0, -pill_h - 6.0),
-        (0.0, pill_h + 6.0),
-        (pill_w * 0.55, 0.0),
-        (-pill_w * 0.55, 0.0),
-        (0.0, -2 * (pill_h + 6.0)),
-        (0.0, 2 * (pill_h + 6.0)),
+        (0.0, -pill_h - 10.0),
+        (0.0, pill_h + 10.0),
+        (pill_w * 0.65, 0.0),
+        (-pill_w * 0.65, 0.0),
+        (pill_w * 0.65, -pill_h - 10.0),
+        (-pill_w * 0.65, -pill_h - 10.0),
+        (pill_w * 0.65, pill_h + 10.0),
+        (-pill_w * 0.65, pill_h + 10.0),
+        (0.0, -2.0 * (pill_h + 10.0)),
+        (0.0, 2.0 * (pill_h + 10.0)),
+        (pill_w * 0.9, -2.0 * (pill_h + 10.0)),
+        (-pill_w * 0.9, -2.0 * (pill_h + 10.0)),
+        (pill_w * 0.9, 2.0 * (pill_h + 10.0)),
+        (-pill_w * 0.9, 2.0 * (pill_h + 10.0)),
+        (0.0, -3.0 * (pill_h + 10.0)),
+        (0.0, 3.0 * (pill_h + 10.0)),
     )
     best = QRectF(preferred_x, preferred_y, pill_w, pill_h)
     best_pen = 1e12
@@ -470,12 +480,16 @@ def _paint_sheet_focus_content(
         qp.restore()
 
     # Focused overlay (devices, wires, halos, terminal landings, callouts).
-    devices_set = {t.casefold() for t in expand_device_tags(list(plan.get("devices") or []))}
+    layout_mode = is_layout_sheet(sheet)
+    raw_sch = list(plan.get("schematic_devices") or [])
+    if not layout_mode and raw_sch:
+        devices_set = {t.casefold() for t in raw_sch}
+    else:
+        devices_set = {t.casefold() for t in expand_device_tags(list(plan.get("devices") or []))}
     suspect_set = {t.casefold() for t in expand_device_tags(list(plan.get("suspect_devices") or []))}
     wire_nums = {str(w) for w in plan.get("wires") or [] if w}
     wire_ids = {str(w) for w in plan.get("wire_ids") or [] if w}
     suspect_wires = {str(w) for w in plan.get("suspect_wires") or [] if w}
-    layout_mode = is_layout_sheet(sheet)
 
     qp.save()
     qp.scale(scale_px_mm, scale_px_mm)
@@ -607,6 +621,21 @@ def _paint_sheet_focus_content(
     occupied: list[QRectF] = []
     sheet_bounds_px = QRectF(8.0, 8.0, sheet_w_px - 16.0, sheet_h_px - 16.0)
     if mode is not FocusMode.NORMAL:
+        # Keep pills clear of every component symbol, focused halo, and schematic ref label.
+        for _tag, rpx, _is_fault in focused_boxes_px:
+            occupied.append(rpx.adjusted(-4.0, -4.0, 4.0, 4.0))
+            if not layout_mode:
+                occupied.append(QRectF(rpx.left() - 6.0, rpx.top() - 48.0, max(78.0, rpx.width() * 0.8), 48.0))
+        for comp in sheet.components:
+            rmm = _component_sheet_rect(sheet, catalog, comp)
+            occupied.append(
+                QRectF(
+                    rmm.left() * scale_px_mm,
+                    rmm.top() * scale_px_mm,
+                    rmm.width() * scale_px_mm,
+                    rmm.height() * scale_px_mm,
+                )
+            )
         # Place fault pills first so they claim optimal positions.
         ordered = sorted(focused_boxes_px, key=lambda row: (0 if row[2] else 1, row[0]))
         for tag, rpx, is_fault in ordered:
@@ -615,13 +644,25 @@ def _paint_sheet_focus_content(
             ph_px = fm_p.height() + 8.0
             pill_rect = _place_pill_rect(
                 rpx.center().x() - pw_px / 2.0,
-                rpx.top() - ph_px - (24.0 if not layout_mode else 6.0),
+                rpx.top() - ph_px - (34.0 if not layout_mode else 10.0),
                 pw_px,
                 ph_px,
                 sheet_bounds_px,
                 occupied,
             )
-            _draw_pill_px(qp, pill_rect, label, _COLOR_FAULT if is_fault else _COLOR_FOCUS, pill_font)
+            col = _COLOR_FAULT if is_fault else _COLOR_FOCUS
+            # Draw a subtle leader tick if the pill was pushed clear of the halo.
+            pc = pill_rect.center()
+            hx = max(rpx.left(), min(pc.x(), rpx.right()))
+            hy = max(rpx.top(), min(pc.y(), rpx.bottom()))
+            px_edge = max(pill_rect.left(), min(hx, pill_rect.right()))
+            py_edge = max(pill_rect.top(), min(hy, pill_rect.bottom()))
+            if ((hx - px_edge) ** 2 + (hy - py_edge) ** 2) ** 0.5 > 12.0:
+                qp.save()
+                qp.setPen(QPen(QColor(col.red(), col.green(), col.blue(), 190), 1.5))
+                qp.drawLine(QPointF(px_edge, py_edge), QPointF(hx, hy))
+                qp.restore()
+            _draw_pill_px(qp, pill_rect, label, col, pill_font)
 
     qp.restore()
     return out, out.width(), out.height()

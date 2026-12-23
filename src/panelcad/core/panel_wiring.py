@@ -633,17 +633,23 @@ def _pick_entry_duct(
     landing: PinLanding,
     h_ducts: list[_DuctChannel],
 ) -> _DuctChannel:
-    """Pick the nearest horizontal wire tray in the terminal's exit direction."""
+    """Pick the nearest horizontal wire tray in the terminal's exit direction,
+    falling back to the nearest overall duct when the exit-side duct is very far
+    (for example, DIN-rail devices with no mid-duct below them)."""
 
+    nearest_all = min(h_ducts, key=lambda d: abs(d.coord - landing.y))
+    dist_all = abs(nearest_all.coord - landing.y)
     if landing.side == "top":
-        above = [d for d in h_ducts if d.coord <= landing.y + 1.0]
-        if above:
-            return min(above, key=lambda d: abs(landing.y - d.coord))
+        candidates = [d for d in h_ducts if d.coord <= landing.y + 1.0]
     else:
-        below = [d for d in h_ducts if d.coord >= landing.y - 1.0]
-        if below:
-            return min(below, key=lambda d: abs(d.coord - landing.y))
-    return min(h_ducts, key=lambda d: abs(d.coord - landing.y))
+        candidates = [d for d in h_ducts if d.coord >= landing.y - 1.0]
+    if candidates:
+        nearest_dir = min(candidates, key=lambda d: abs(d.coord - landing.y))
+        dist_dir = abs(nearest_dir.coord - landing.y)
+        if dist_dir > 120.0 and dist_dir > 2.5 * dist_all:
+            return nearest_all
+        return nearest_dir
+    return nearest_all
 
 
 def _dedup_points(

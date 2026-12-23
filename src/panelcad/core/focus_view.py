@@ -375,6 +375,166 @@ def build_circuit_diagnosis(
     }
 
 
+def _is_coil_or_load(catalog: Catalog, library_id: str) -> bool:
+    try:
+        dev = catalog.get(library_id)
+    except KeyError:
+        return False
+    cat = (dev.category or "").lower()
+    lid = (library_id or "").lower()
+    return (
+        lid.endswith(".coil")
+        or cat.startswith(("load.", "drive."))
+        or (cat.startswith(("switching.contactor", "switching.relay")) and "aux" not in lid)
+    )
+
+
+def _resolve_complete_control_path(
+    project: Project,
+    catalog: Catalog,
+    primary_ref: str,
+    seed_refs: list[str] | None = None,
+    seed_wire_ids: list[str] | None = None,
+    sheet_id: str = "",
+) -> tuple[list[str], list[str], list[str], str]:
+    """Return ``(refs, wire_ids, unique_wire_numbers, load_ref)`` along the full control path."""
+
+    refs: list[str] = []
+    seg_wire_nums: set[str] = set()
+    control_sheet_ids: set[str] = set()
+    if sheet_id:
+        control_sheet_ids.add(sheet_id)
+
+    if primary_ref:
+        try:
+            circuit = circuit_for(project, catalog, primary_ref)
+        except QueryError:
+            circuit = None
+        if isinstance(circuit, dict):
+            control_segs = list((circuit.get("control") or {}).get("segments") or [])
+            for seg in control_segs:
+                ref = str(seg.get("ref") or "").strip()
+                if ref:
+                    refs.append(ref)
+                wn = str(seg.get("wire") or "").strip()
+                if wn:
+                    seg_wire_nums.add(wn)
+                sid = str(seg.get("sheet") or "").strip()
+                if sid:
+                    control_sheet_ids.add(sid)
+
+    if not control_sheet_ids and primary_ref:
+        for sh in project.sheets:
+            if sh.kind in ("schematic", "io") and any(
+                c.id.casefold() == primary_ref.casefold() for c in sh.components
+            ):
+                control_sheet_ids.add(sh.id)
+
+    wire_ids: list[str] = list(seed_wire_ids or [])
+    path_wire_ids: set[str] = set(wire_ids)
+    safe_wire_nums: list[str] = []
+    primary_cf = primary_ref.casefold()
+    load_ref = primary_ref if primary_ref else ""
+
+    for sh in project.sheets:
+        if sh.id not in control_sheet_ids or sh.kind not in ("schematic", "io"):
+            continue
+        comp_by_cf = {c.id.casefold(): c for c in sh.components}
+        by_num: dict[str, list[str]] = {}
+        adj: dict[str, list[tuple[Any, str]]] = {}
+        for w in sh.wires:
+            wn = str(w.number or "").strip()
+            if wn:
+                by_num.setdefault(wn, []).append(w.id)
+            fref = str(w.frm or "").split(".")[0].strip()
+            tref = str(w.to or "").split(".")[0].strip()
+            if fref and tref:
+                adj.setdefault(fref.casefold(), []).append((w, tref))
+                adj.setdefault(tref.casefold(), []).append((w, fref))
+            in_seg = bool(wn and wn in seg_wire_nums)
+            is_direct_primary = bool(primary_cf) and (
+                fref.casefold() == primary_cf or tref.casefold() == primary_cf
+            )
+            if in_seg or is_direct_primary:
+                wire_ids.append(w.id)
+                path_wire_ids.add(w.id)
+                if fref:
+                    refs.append(fref)
+                if tref:
+                    refs.append(tref)
+
+        # If the traced target is a switch/contact/wire (not itself a coil/load),
+        # walk forward along series control elements (stopping at terminals and lamps)
+        # to locate the controlled coil/load and its return wire to the return terminal.
+        def _is_terminal(ref_cf: str) -> bool:
+            c = comp_by_cf.get(ref_cf)
+            if c is None:
+                return False
+            try:
+                dev = catalog.get(c.library_id)
+            except KeyError:
+                return False
+            return (dev.category or "").lower().startswith("connection.terminal")
+
+        def _is_lamp(ref_cf: str) -> bool:
+            c = comp_by_cf.get(ref_cf)
+            if c is None:
+                return False
+            return "pilot_light" in (c.library_id or "").lower()
+
+        frontier_seeds = _unique_nonempty([*(seed_refs or []), *refs, primary_ref])
+        if not (
+            primary_cf in comp_by_cf
+            and _is_coil_or_load(catalog, comp_by_cf[primary_cf].library_id)
+        ):
+            visited: set[str] = set()
+            queue: list[str] = [r for r in frontier_seeds if r.casefold() in comp_by_cf and not _is_terminal(r.casefold())]
+            found_load = ""
+            while queue:
+                cur = queue.pop(0)
+                cur_cf = cur.casefold()
+                if cur_cf in visited:
+                    continue
+                visited.add(cur_cf)
+                cur_comp = comp_by_cf.get(cur_cf)
+                if cur_comp is None:
+                    continue
+                if _is_coil_or_load(catalog, cur_comp.library_id):
+                    if not found_load:
+                        found_load = cur_comp.id
+                    refs.append(cur_comp.id)
+                    # Include the direct return wire off this coil/load to its return terminal.
+                    for w, nbr in adj.get(cur_cf, []):
+                        nbr_cf = nbr.casefold()
+                        if _is_terminal(nbr_cf):
+                            wire_ids.append(w.id)
+                            path_wire_ids.add(w.id)
+                            refs.append(nbr)
+                    continue
+                for w, nbr in adj.get(cur_cf, []):
+                    nbr_cf = nbr.casefold()
+                    if _is_terminal(nbr_cf) or _is_lamp(nbr_cf):
+                        continue
+                    nbr_comp = comp_by_cf.get(nbr_cf)
+                    if nbr_comp is None:
+                        continue
+                    # Only include series control wires going forward to another control device/coil
+                    if cur_cf in visited:
+                        wire_ids.append(w.id)
+                        path_wire_ids.add(w.id)
+                        refs.append(nbr_comp.id)
+                        if nbr_cf not in visited:
+                            queue.append(nbr_comp.id)
+            if found_load:
+                load_ref = found_load
+
+        for wn, wids in by_num.items():
+            if wids and all(wid in path_wire_ids for wid in wids):
+                safe_wire_nums.append(wn)
+
+    return _unique_nonempty(refs), _unique_nonempty(wire_ids), _unique_nonempty(safe_wire_nums), load_ref
+
+
 def build_focus_plan(
     project: Project,
     catalog: Catalog,
@@ -411,10 +571,34 @@ def build_focus_plan(
         symptom=symptom_id,
         readings=readings,
     )
-    devices = expand_device_tags(list(payload.get("devices") or []))
+    primary_ref = str(
+        payload.get("checklist_ref") or payload.get("focus_device") or ""
+    ).strip()
+    raw_schematic_devices = list(payload.get("devices") or [])
+    raw_wire_ids = list(payload.get("wire_ids") or [])
+    raw_wires = list(payload.get("wire_numbers") or [])
+    circuit_load_ref = primary_ref
+
+    if primary_ref and (focus_mode is FocusMode.FAULT_PATH or symptom_id):
+        ctrl_refs, ctrl_wire_ids, ctrl_safe_nums, found_load = _resolve_complete_control_path(
+            project,
+            catalog,
+            primary_ref,
+            seed_refs=raw_schematic_devices,
+            seed_wire_ids=raw_wire_ids,
+            sheet_id=str(sheet_id or payload.get("focus_sheet") or ""),
+        )
+        raw_schematic_devices.extend(ctrl_refs)
+        raw_wire_ids.extend(ctrl_wire_ids)
+        raw_wires.extend(ctrl_safe_nums)
+        if found_load:
+            circuit_load_ref = found_load
+
+    schematic_devices = _unique_nonempty(raw_schematic_devices)
+    devices = expand_device_tags(schematic_devices)
     suspect_devices = expand_device_tags(list(diagnosis.get("suspect_devices") or []))
-    wires = _unique_nonempty(list(payload.get("wire_numbers") or []))
-    wire_ids = _unique_nonempty(list(payload.get("wire_ids") or []))
+    wires = _unique_nonempty(raw_wires)
+    wire_ids = _unique_nonempty(raw_wire_ids)
     suspect_wires = _unique_nonempty(list(diagnosis.get("suspect_wires") or []))
     endpoints = list(payload.get("endpoints") or [])
     terminals = _unique_nonempty(
@@ -425,8 +609,19 @@ def build_focus_plan(
         # Validate target sheet exists.
         project.sheet(focus_sheet)
 
+    selected = str(payload.get("selected") or target)
+    if (
+        circuit_load_ref
+        and circuit_load_ref.casefold() not in selected.casefold()
+        and (focus_mode is FocusMode.FAULT_PATH or symptom_id)
+    ):
+        banner_title = f"Control Circuit {circuit_load_ref} (via {selected})"
+    else:
+        banner_title = selected
+
     highlight = {
         "devices": devices,
+        "schematic_devices": schematic_devices,
         "wires": wires,
         "wire_ids": wire_ids,
         "focus": str(payload.get("focus_device") or ""),
@@ -444,10 +639,12 @@ def build_focus_plan(
         "mode_label": FOCUS_MODE_SPECS[focus_mode].label,
         "kind": str(payload.get("kind") or kind),
         "target": str(target),
-        "selected": str(payload.get("selected") or target),
+        "selected": selected,
+        "banner_title": banner_title,
         "sheet_id": focus_sheet,
         "sheets": list(payload.get("sheets") or []),
         "devices": devices,
+        "schematic_devices": schematic_devices,
         "focus_device": str(payload.get("focus_device") or ""),
         "wires": wires,
         "wire_ids": wire_ids,

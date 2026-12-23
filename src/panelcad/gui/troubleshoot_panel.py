@@ -173,17 +173,22 @@ class TroubleshootInspectorPanel(QWidget):
         self.test_points_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self.test_points_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
         self.test_points_table.verticalHeader().setVisible(False)
-        self.test_points_table.setMinimumHeight(110)
-        self.test_points_table.setMaximumHeight(180)
+        self.test_points_table.setMinimumHeight(130)
+        self.test_points_table.setMaximumHeight(240)
+        self.test_points_table.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.test_points_table.setTextElideMode(Qt.TextElideMode.ElideNone)
         self.test_points_table.setWordWrap(True)
         thdr = self.test_points_table.horizontalHeader()
         if thdr is not None:
-            thdr.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
-            thdr.setStretchLastSection(True)
-        self.test_points_table.setColumnWidth(0, 26)
-        self.test_points_table.setColumnWidth(1, 96)
-        self.test_points_table.setColumnWidth(2, 92)
-        self.test_points_table.setColumnWidth(3, 110)
+            thdr.setMinimumSectionSize(20)
+            thdr.setStretchLastSection(False)
+            thdr.setSectionResizeMode(0, QHeaderView.ResizeMode.Fixed)
+            thdr.setSectionResizeMode(1, QHeaderView.ResizeMode.Fixed)
+            thdr.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
+            thdr.setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
+            thdr.setSectionResizeMode(4, QHeaderView.ResizeMode.Stretch)
+        self.test_points_table.setColumnWidth(0, 24)
+        self.test_points_table.setColumnWidth(1, 74)
         logic_lay.addWidget(self.test_points_table)
         root.addWidget(self.logic_section)
 
@@ -422,6 +427,8 @@ class TroubleshootInspectorPanel(QWidget):
         highlight = dict(payload.get("highlight") or {})
         diag = self._current_diagnosis or {}
         highlight["devices"] = expand_device_tags(list(highlight.get("devices") or []))
+        if "schematic_devices" in highlight:
+            highlight["schematic_devices"] = list(highlight.get("schematic_devices") or [])
         highlight["focus_mode"] = self._focus_mode
         highlight["suspect_devices"] = expand_device_tags(list(diag.get("suspect_devices") or []))
         highlight["suspect_wires"] = list(diag.get("suspect_wires") or [])
@@ -625,6 +632,12 @@ class TroubleshootInspectorPanel(QWidget):
             self.test_points_table.setItem(r, 2, QTableWidgetItem(" ".join(loc_parts)))
             self.test_points_table.setItem(r, 3, QTableWidgetItem(str(tp.get("meter_leads") or UNKNOWN_TEXT)))
             self.test_points_table.setItem(r, 4, QTableWidgetItem(str(tp.get("expected") or UNKNOWN_TEXT)))
+        self.test_points_table.resizeRowsToContents()
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        if hasattr(self, "test_points_table") and self.test_points_table.rowCount() > 0:
+            self.test_points_table.resizeRowsToContents()
 
     def _fill_checklist(self, guide_payload: dict[str, Any] | None) -> None:
         self.checklist.clear()

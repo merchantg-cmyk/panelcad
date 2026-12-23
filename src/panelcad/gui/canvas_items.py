@@ -2871,13 +2871,23 @@ class FaultCalloutItem(QGraphicsItem):
         scene_rect: QRectF | None,
         avoid_rects: list[QRectF],
     ) -> QRectF:
-        gap = 5.0
-        candidates = [
-            QRectF(self._anchor.center().x() - box_w / 2.0, self._anchor.top() - gap - box_h, box_w, box_h),
-            QRectF(self._anchor.center().x() - box_w / 2.0, self._anchor.bottom() + gap, box_w, box_h),
-            QRectF(self._anchor.right() + gap, self._anchor.center().y() - box_h / 2.0, box_w, box_h),
-            QRectF(self._anchor.left() - gap - box_w, self._anchor.center().y() - box_h / 2.0, box_w, box_h),
-        ]
+        all_avoid = [self._anchor.adjusted(-4.0, -5.0, 4.0, 4.0), *avoid_rects]
+        candidates: list[QRectF] = []
+        ax = self._anchor.center().x()
+        ay = self._anchor.center().y()
+        for gap in (8.0, 16.0, 26.0):
+            candidates.extend([
+                # N, S, E, W
+                QRectF(ax - box_w / 2.0, self._anchor.top() - gap - box_h, box_w, box_h),
+                QRectF(ax - box_w / 2.0, self._anchor.bottom() + gap, box_w, box_h),
+                QRectF(self._anchor.right() + gap, ay - box_h / 2.0, box_w, box_h),
+                QRectF(self._anchor.left() - gap - box_w, ay - box_h / 2.0, box_w, box_h),
+                # NE, NW, SE, SW
+                QRectF(self._anchor.right() + gap * 0.75, self._anchor.top() - gap - box_h, box_w, box_h),
+                QRectF(self._anchor.left() - gap * 0.75 - box_w, self._anchor.top() - gap - box_h, box_w, box_h),
+                QRectF(self._anchor.right() + gap * 0.75, self._anchor.bottom() + gap, box_w, box_h),
+                QRectF(self._anchor.left() - gap * 0.75 - box_w, self._anchor.bottom() + gap, box_w, box_h),
+            ])
         bounds = scene_rect if scene_rect is not None and not scene_rect.isEmpty() else None
         best = candidates[0]
         best_penalty = 1e9
@@ -2896,7 +2906,7 @@ class FaultCalloutItem(QGraphicsItem):
                     dy = bounds.bottom() - 40.0 - rect.bottom()
                 rect.translate(dx, dy)
             penalty = 0.0
-            for other in avoid_rects:
+            for other in all_avoid:
                 if rect.intersects(other):
                     inter = rect.intersected(other)
                     penalty += inter.width() * inter.height()
@@ -2907,8 +2917,34 @@ class FaultCalloutItem(QGraphicsItem):
                     break
         return best
 
+    def _leader_endpoints(self) -> tuple[QPointF, QPointF]:
+        padded = self._anchor.adjusted(-2.5, -2.5, 2.5, 2.5)
+        edge_midpoints = [
+            QPointF(self._box.center().x(), self._box.top()),
+            QPointF(self._box.center().x(), self._box.bottom()),
+            QPointF(self._box.left(), self._box.center().y()),
+            QPointF(self._box.right(), self._box.center().y()),
+        ]
+        ac = padded.center()
+        box_pt = min(
+            edge_midpoints,
+            key=lambda p: (p.x() - ac.x()) ** 2 + (p.y() - ac.y()) ** 2,
+        )
+        # Nearest point on padded anchor perimeter (never center-to-center through symbol).
+        tx = max(padded.left(), min(box_pt.x(), padded.right()))
+        ty = max(padded.top(), min(box_pt.y(), padded.bottom()))
+        if padded.left() < tx < padded.right() and padded.top() < ty < padded.bottom():
+            dists = [
+                (abs(tx - padded.left()), padded.left(), ty),
+                (abs(padded.right() - tx), padded.right(), ty),
+                (abs(ty - padded.top()), tx, padded.top()),
+                (abs(padded.bottom() - ty), tx, padded.bottom()),
+            ]
+            _, tx, ty = min(dists, key=lambda d: d[0])
+        return box_pt, QPointF(tx, ty)
+
     def boundingRect(self) -> QRectF:
-        return self._box.united(self._anchor).adjusted(-2.0, -2.0, 2.0, 2.0)
+        return self._box.united(self._anchor).adjusted(-3.5, -3.5, 3.5, 3.5)
 
     def callout_rect(self) -> QRectF:
         return QRectF(self._box)
@@ -2919,7 +2955,8 @@ class FaultCalloutItem(QGraphicsItem):
             return
         painter.save()
         painter.setPen(QPen(QColor("#dc2626"), 0.65))
-        painter.drawLine(self._anchor.center(), self._box.center())
+        start_pt, end_pt = self._leader_endpoints()
+        painter.drawLine(start_pt, end_pt)
         painter.setPen(QPen(QColor("#dc2626"), 0.65))
         painter.setBrush(QBrush(QColor("#0f172a")))
         painter.drawRoundedRect(self._box, 1.4, 1.4)

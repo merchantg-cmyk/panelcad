@@ -3378,6 +3378,7 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
             list(spec.get("devices") or []),
             list(spec.get("wires") or []),
             wire_ids=list(spec.get("wire_ids") or []),
+            schematic_devices=list(spec.get("schematic_devices") or []),
             focus=str(spec.get("focus") or ""),
             focus_wire=str(spec.get("focus_wire") or ""),
             sheet_id=sheet_id,
