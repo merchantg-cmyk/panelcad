@@ -175,10 +175,15 @@ class TroubleshootInspectorPanel(QWidget):
         self.test_points_table.verticalHeader().setVisible(False)
         self.test_points_table.setMinimumHeight(110)
         self.test_points_table.setMaximumHeight(180)
+        self.test_points_table.setWordWrap(True)
         thdr = self.test_points_table.horizontalHeader()
         if thdr is not None:
-            thdr.setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
+            thdr.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
             thdr.setStretchLastSection(True)
+        self.test_points_table.setColumnWidth(0, 26)
+        self.test_points_table.setColumnWidth(1, 96)
+        self.test_points_table.setColumnWidth(2, 92)
+        self.test_points_table.setColumnWidth(3, 110)
         logic_lay.addWidget(self.test_points_table)
         root.addWidget(self.logic_section)
 

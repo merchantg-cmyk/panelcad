@@ -615,7 +615,7 @@ def _paint_sheet_focus_content(
             ph_px = fm_p.height() + 8.0
             pill_rect = _place_pill_rect(
                 rpx.center().x() - pw_px / 2.0,
-                rpx.top() - ph_px - 5.0,
+                rpx.top() - ph_px - (24.0 if not layout_mode else 6.0),
                 pw_px,
                 ph_px,
                 sheet_bounds_px,
