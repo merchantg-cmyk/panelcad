@@ -90,8 +90,22 @@ def draw_sheet_body(
 
     from panelcad.core.panels import schematic_location_caption, schematic_tag_text
 
+    note_comps = []
+    other_comps = []
     for comp in sheet.components:
         device = catalog.get(comp.library_id)
+        if (device.category or "").lower().startswith("connection.notes"):
+            note_comps.append((comp, device))
+        else:
+            other_comps.append((comp, device))
+
+    # Pass 1: note background boxes behind all symbols, pins, and wires.
+    for comp, device in note_comps:
+        painter.set_layer("DEVICES")
+        draw_device(painter, device, comp, sheet=sheet, note_pass="box")
+
+    # Pass 2: schematic symbols, pin dots, and pin captions.
+    for comp, device in other_comps:
         painter.set_layer("DEVICES")
         tag_text = schematic_tag_text(project, sheet, comp) if project is not None else None
         location_text = schematic_location_caption(project, sheet, comp) if project is not None else ""
@@ -141,6 +155,10 @@ def draw_sheet_body(
             )
             painter.text(tx, ty, cap, size, align=align)
             painter.set_fill(None)
+
+    # Pass 3: note text without opaque background fill so text remains readable.
+    for comp, device in note_comps:
+        draw_device(painter, device, comp, sheet=sheet, note_pass="text")
     painter.set_layer("WIRES")
     painter.set_fill(None)
     from panelcad.core.phase_color import wire_phase_pens

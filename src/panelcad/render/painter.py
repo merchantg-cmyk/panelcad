@@ -3,7 +3,7 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 
 from panelcad.core.geometry import rotate_point
-from panelcad.core.models import Component, Device, Wire
+from panelcad.core.models import Component, Device, Sheet, Wire
 from panelcad.core.primitives import Primitive
 
 
@@ -127,11 +127,34 @@ def draw_primitive(
         painter.set_layer("DEVICES")
 
 
+NOTE_MIN_WIDTH_MM = 28.0
+NOTE_DEFAULT_MAX_WIDTH_MM = 140.0
+NOTE_FRAME_PAD_MM = 1.0
+
+
+def _positive_float(value: object) -> float | None:
+    try:
+        parsed = float(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return None
+    if parsed > 0:
+        return parsed
+    return None
+
+
+def _has_explicit_note_size(component: Component) -> bool:
+    return (
+        _positive_float(component.properties.get("width")) is not None
+        or _positive_float(component.properties.get("height")) is not None
+    )
+
+
 def note_lines(raw: str, width: float, size: float = 2.6) -> list[str]:
     """Wrap note text so each line fits the box. Advance matches schematic_ink text metrics."""
 
     usable = max(8.0, float(width) - 8.0)
     advance = max(float(size) * 0.62, 0.8)
+    max_chars = max(4, int(usable // advance))
     lines: list[str] = []
     for para in str(raw or "").replace("\r", "").split("\n"):
         words = para.split()
@@ -140,27 +163,87 @@ def note_lines(raw: str, width: float, size: float = 2.6) -> list[str]:
             continue
         line = ""
         for word in words:
+            if len(word) * advance > usable:
+                if line:
+                    lines.append(line)
+                    line = ""
+                for idx in range(0, len(word), max_chars):
+                    chunk = word[idx : idx + max_chars]
+                    if idx + max_chars < len(word):
+                        lines.append(chunk)
+                    else:
+                        line = chunk
+                continue
             trial = word if not line else f"{line} {word}"
             if len(trial) * advance <= usable or not line:
                 line = trial
             else:
                 lines.append(line)
                 line = word
-        lines.append(line)
+        if line:
+            lines.append(line)
     return lines or [""]
 
 
-def notes_box(component: Component, scale: float = 1.0) -> tuple[float, float]:
+def notes_box(
+    component: Component,
+    scale: float = 1.0,
+    *,
+    max_width: float | None = None,
+) -> tuple[float, float]:
     """Fitted notes rectangle from the text, not the 372×196 library default."""
     s = scale if scale > 0 else 1.0
     raw = str(component.properties.get("text") or component.properties.get("tag") or "")
-    width = float(component.properties.get("width") or 360.0) * s
     size = 2.6 * s
+    explicit_w = _positive_float(component.properties.get("width"))
+    explicit_h = _positive_float(component.properties.get("height"))
+    if explicit_w is not None:
+        width = explicit_w * s
+    elif not raw.strip():
+        width = 40.0 * s
+    else:
+        advance = max(size * 0.62, 0.8)
+        longest = max(
+            (len(" ".join(p.split())) * advance for p in raw.replace("\r", "").split("\n")),
+            default=0.0,
+        )
+        cap = NOTE_DEFAULT_MAX_WIDTH_MM * s
+        if max_width is not None:
+            cap = min(cap, max(NOTE_MIN_WIDTH_MM * s, float(max_width)))
+        width = max(NOTE_MIN_WIDTH_MM * s, min(longest + 8.0 * s, cap))
     if not raw.strip():
-        return (width, 16.0 * s)
-    n = max(1, len(note_lines(raw, width, size)))
-    h = (10.0 + n * (2.6 + 1.8) + 4.0) * s
+        h = 16.0 * s
+    else:
+        n = max(1, len(note_lines(raw, width, size)))
+        h = (10.0 + n * (2.6 + 1.8) + 4.0) * s
+    if explicit_h is not None:
+        h = max(h, explicit_h * s)
     return (width, h)
+
+
+def notes_rect(
+    component: Component,
+    sheet: Sheet | None = None,
+    scale: float | None = None,
+) -> tuple[float, float, float, float]:
+    """Drawn (x, y, w, h) for a notes block, clamped inside the frame unless explicitly sized."""
+
+    s = component.visual_scale() if scale is None else (scale if scale > 0 else 1.0)
+    if sheet is not None and not _has_explicit_note_size(component):
+        from panelcad.render.titleblock import working_rect
+
+        wx, wy, ww, wh = working_rect(sheet)
+        avail_w = max(NOTE_MIN_WIDTH_MM * s, ww - 2.0 * NOTE_FRAME_PAD_MM)
+        w, h = notes_box(component, s, max_width=avail_w)
+        ox = float(component.x)
+        oy = float(component.y)
+        ox = min(ox, wx + ww - NOTE_FRAME_PAD_MM - w)
+        ox = max(ox, wx + NOTE_FRAME_PAD_MM)
+        oy = min(oy, wy + wh - NOTE_FRAME_PAD_MM - h)
+        oy = max(oy, wy + NOTE_FRAME_PAD_MM)
+        return (ox, oy, w, h)
+    w, h = notes_box(component, s)
+    return (float(component.x), float(component.y), w, h)
 
 
 # Coil lettering is the device tag drawn inside the circle or square.
@@ -470,6 +553,8 @@ def draw_device(
     tag_at: tuple[float, float, str, float] | None = None,
     tag_text: str | None = None,
     location_text: str = "",
+    sheet: Sheet | None = None,
+    note_pass: str = "both",
 ) -> None:
     painter.set_stroke("#111111", 0.35)
     painter.set_fill(None)
@@ -483,12 +568,15 @@ def draw_device(
         _draw_ladder_coil(painter, device, component)
         return
     if cat.startswith("connection.notes"):
-        w, h = notes_box(component, s)
-        painter.set_stroke("#8a8678", 0.25)
-        painter.set_fill("#fbfaf3")
-        painter.rect(component.x, component.y, w, h)
-        painter.set_fill(None)
-        _draw_notes(painter, component, s)
+        nx, ny, w, h = notes_rect(component, sheet=sheet, scale=s)
+        if note_pass in ("box", "both"):
+            painter.set_stroke("#8a8678", 0.25)
+            painter.set_fill("#fbfaf3")
+            painter.rect(nx, ny, w, h)
+            painter.set_fill(None)
+        if note_pass in ("text", "both"):
+            _draw_notes(painter, component, s, ox=nx, oy=ny, width=w)
+            painter.set_fill(None)
         return
     if device.block_kind:
         for prim in device.primitives:
@@ -685,18 +773,30 @@ def _draw_rating_lines(painter: Painter, device: Device, component: Component, s
     painter.set_fill(None)
 
 
-def _draw_notes(painter: Painter, component: Component, s: float, ox: float | None = None, oy: float | None = None) -> None:
+def _draw_notes(
+    painter: Painter,
+    component: Component,
+    s: float,
+    ox: float | None = None,
+    oy: float | None = None,
+    width: float | None = None,
+) -> None:
     raw = str(component.properties.get("text") or component.properties.get("tag") or "")
     if not raw:
         return
-    size = 2.6 * (s if s > 0 else 1.0)
-    width = float(component.properties.get("width") or 360) * (s if s > 0 else 1.0)
-    x = (component.x if ox is None else ox) + 4 * (s if s > 0 else 1.0)
-    y = (component.y if oy is None else oy) + 8 * (s if s > 0 else 1.0)
+    scale = s if s > 0 else 1.0
+    size = 2.6 * scale
+    if width is None:
+        width, _h = notes_box(component, scale)
+    x = (component.x if ox is None else ox) + 4 * scale
+    y = (component.y if oy is None else oy) + 8 * scale
     y_line = y
+    painter.set_layer("TEXT")
+    painter.set_fill("#111111")
     for line in note_lines(raw, width, size):
         painter.text(x, y_line, line, size, align="start")
-        y_line += size + 1.8
+        y_line += size + 1.8 * scale
+    painter.set_fill(None)
 
 
 def draw_wire_caption(

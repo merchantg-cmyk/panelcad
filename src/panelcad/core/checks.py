@@ -159,6 +159,8 @@ CHECK_IDS: tuple[str, ...] = (
     "nameplate_flc_approximate",
     "nameplate_unconfirmed",
     "page_over_dense",
+    "note_overlap",
+    "note_outside_frame",
     "wire_end_off_pin",
     "label_covered_by_wire",
     "convert.needs_review",
@@ -707,13 +709,14 @@ def run_checks(
 
     findings.extend(jumper_findings(project, catalog))
     findings.extend(_conversion_decision_findings(project, catalog))
-    from panelcad.core.print_sanity import print_sanity_findings
+    from panelcad.core.print_sanity import note_placement_findings, print_sanity_findings
 
     findings.extend(
         print_sanity_findings(
             project, catalog, comp_by_id=comp_by_id, compute_routes=label_cover
         )
     )
+    findings.extend(note_placement_findings(project, catalog, compute_routes=True))
     hidden = set(suppressed_ids(project))
     out: list[Finding] = []
     seen: set[str] = set()

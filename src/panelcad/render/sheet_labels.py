@@ -187,7 +187,7 @@ def _expects_visible_tag(comp, device) -> bool:
 
 
 def _notes_boxes(sheet: Sheet, catalog: Catalog) -> list[tuple[float, float, float, float]]:
-    from panelcad.render.painter import notes_box
+    from panelcad.render.painter import notes_rect
 
     out: list[tuple[float, float, float, float]] = []
     for comp in sheet.components:
@@ -196,8 +196,8 @@ def _notes_boxes(sheet: Sheet, catalog: Catalog) -> list[tuple[float, float, flo
             continue
         if not (device.category or "").lower().startswith("connection.notes"):
             continue
-        width, height = notes_box(comp, comp.visual_scale())
-        out.append((comp.x, comp.y, comp.x + width, comp.y + height))
+        nx, ny, width, height = notes_rect(comp, sheet=sheet, scale=comp.visual_scale())
+        out.append((nx, ny, nx + width, ny + height))
     return out
 
 

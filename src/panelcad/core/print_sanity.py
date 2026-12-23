@@ -1220,6 +1220,157 @@ def _check_different_net_touches(
     return findings
 
 
+def _segment_intersects_box(
+    ax: float,
+    ay: float,
+    bx: float,
+    by: float,
+    x0: float,
+    y0: float,
+    x1: float,
+    y1: float,
+) -> bool:
+    """True when line segment (a, b) intersects axis-aligned box [x0, x1] x [y0, y1]."""
+
+    if x0 >= x1 or y0 >= y1:
+        return False
+    # Quick AABB reject
+    if max(ax, bx) < x0 or min(ax, bx) > x1 or max(ay, by) < y0 or min(ay, by) > y1:
+        return False
+    # Orthogonal fast path
+    if abs(ax - bx) <= 1e-6 or abs(ay - by) <= 1e-6:
+        return True
+    # Liang-Barsky clip for diagonal segments
+    dx = bx - ax
+    dy = by - ay
+    t0, t1 = 0.0, 1.0
+    for p, q in ((-dx, ax - x0), (dx, x1 - ax), (-dy, ay - y0), (dy, y1 - ay)):
+        if abs(p) <= 1e-12:
+            if q < 0.0:
+                return False
+            continue
+        t = q / p
+        if p < 0.0:
+            if t > t1:
+                return False
+            if t > t0:
+                t0 = t
+        else:
+            if t < t0:
+                return False
+            if t < t1:
+                t1 = t
+    return t0 <= t1
+
+
+def note_placement_findings(
+    project: Project,
+    catalog: Catalog,
+    *,
+    compute_routes: bool = True,
+) -> list[Finding]:
+    """Report note boxes that overlap symbols/wires or extend outside the drawing frame."""
+
+    from panelcad.core.checks import Finding
+    from panelcad.core.layout import is_notes_device, symbol_body_size
+    from panelcad.core.route import component_aabb
+    from panelcad.core.zones import zone_grid
+    from panelcad.render.wiring import route_sheet_wires
+
+    findings: list[Finding] = []
+    for sheet in project.sheets:
+        if sheet.kind not in SCHEMATIC_KINDS:
+            continue
+        notes = []
+        for comp in sheet.components:
+            dev = catalog.devices.get(comp.library_id)
+            if dev is not None and is_notes_device(dev):
+                notes.append((comp, dev))
+        if not notes:
+            continue
+
+        grid = zone_grid(sheet)
+        fx0, fy0, fx1, fy1 = grid.wx, grid.wy, grid.wx + grid.ww, grid.wy + grid.wh
+
+        other_bodies: list[tuple[str, tuple[float, float, float, float]]] = []
+        for comp in sheet.components:
+            dev = catalog.devices.get(comp.library_id)
+            if dev is None or is_notes_device(dev):
+                continue
+            cat = (dev.category or "").lower()
+            if cat.startswith("connection.") and "terminal" not in cat:
+                continue
+            s = comp.visual_scale()
+            ow = float(dev.schematic_width) * s
+            oh = float(dev.schematic_height) * s
+            other_bodies.append(
+                (comp.id, component_aabb(comp.x, comp.y, ow, oh, int(comp.rotation or 0), bool(comp.mirror)))
+            )
+
+        routes: dict[str, list] = {}
+        if compute_routes and sheet.wires:
+            try:
+                routes = route_sheet_wires(sheet, catalog, project=project)
+            except (KeyError, ValueError, IndexError):
+                routes = {}
+
+        for comp, dev in notes:
+            nw, nh = symbol_body_size(sheet, dev, comp)
+            px0, py0, px1, py1 = float(comp.x), float(comp.y), float(comp.x) + nw, float(comp.y) + nh
+            if px0 < fx0 - 0.6 or py0 < fy0 - 0.6 or px1 > fx1 + 0.6 or py1 > fy1 + 0.6:
+                findings.append(
+                    Finding(
+                        "note_outside_frame",
+                        "warning",
+                        f"{sheet.id}:{comp.id} note box extends outside the drawing frame",
+                        sheet=sheet.id,
+                        ref=comp.id,
+                        x=comp.x,
+                        y=comp.y,
+                    )
+                )
+            for oid, (ox0, oy0, ox1, oy1) in other_bodies:
+                if min(px1, ox1) - max(px0, ox0) > 0.6 and min(py1, oy1) - max(py0, oy0) > 0.6:
+                    findings.append(
+                        Finding(
+                            "note_overlap",
+                            "warning",
+                            f"{sheet.id}:{comp.id} note box overlaps symbol {oid}",
+                            sheet=sheet.id,
+                            ref=comp.id,
+                            target=oid,
+                            x=comp.x,
+                            y=comp.y,
+                        )
+                    )
+            if routes:
+                ix0, iy0, ix1, iy1 = px0 + 0.6, py0 + 0.6, px1 - 0.6, py1 - 0.6
+                hit_wires: list[str] = []
+                for wire in sheet.wires:
+                    pts = routes.get(wire.id) or []
+                    if any(
+                        _segment_intersects_box(a.x, a.y, b.x, b.y, ix0, iy0, ix1, iy1)
+                        for a, b in zip(pts, pts[1:])
+                    ):
+                        hit_wires.append(str(wire.number or wire.label or wire.id))
+                if hit_wires:
+                    shown = ", ".join(hit_wires[:4])
+                    extra = f" (+{len(hit_wires) - 4} more)" if len(hit_wires) > 4 else ""
+                    findings.append(
+                        Finding(
+                            "note_overlap",
+                            "warning",
+                            f"{sheet.id}:{comp.id} note box overlaps wire(s) {shown}{extra}",
+                            sheet=sheet.id,
+                            ref=comp.id,
+                            target="wires",
+                            x=comp.x,
+                            y=comp.y,
+                        )
+                    )
+    return findings
+
+
 def print_sanity_findings(
     project: Project,
     catalog: Catalog,

@@ -465,7 +465,7 @@ class ComponentItem(QGraphicsItem):
         # scene as authoritative only after the item moves away from here.
         self._model_xy = (float(component.x), float(component.y))
         self.setRotation(0 if layout else component.rotation)
-        self.setZValue(10)
+        self.setZValue(-1 if (device.category or "").lower().startswith("connection.notes") else 10)
         self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsMovable, True)
         self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsSelectable, True)
         self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemSendsGeometryChanges, True)
@@ -1003,6 +1003,7 @@ class ComponentItem(QGraphicsItem):
                         self._scale,
                         0.0,
                         0.0,
+                        width=self._w,
                     )
                 except KeyError:
                     pass
