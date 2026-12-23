@@ -1687,6 +1687,9 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
         from panelcad.core.modes import MODE_ORDER, MODE_SPECS
 
         mode_menu = view.addMenu("&Mode")
+        mode_tip = "Switch between Build, Capture, and Troubleshoot modes"
+        mode_menu.menuAction().setToolTip(mode_tip)
+        mode_menu.menuAction().setStatusTip(mode_tip)
         mode_group = QActionGroup(self)
         mode_group.setExclusive(True)
         for mode in MODE_ORDER:
