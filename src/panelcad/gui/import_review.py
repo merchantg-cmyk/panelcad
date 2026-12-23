@@ -114,26 +114,32 @@ class ImportReviewPanel(QWidget):
         self._leftover_index = -1
         self._leftover_choice_buttons: list[QPushButton] = []
 
+        self.setMinimumWidth(0)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+
         self.caption = QLabel("Print review")
         self.caption.setStyleSheet("font-weight: 600;")
         self.caption.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
-        self.caption.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
+        self.caption.setMinimumWidth(0)
+        self.caption.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         self.list = QListWidget()
         self.list.setTextElideMode(Qt.TextElideMode.ElideNone)
         self.list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self.list.setHorizontalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
-        self.list.setMinimumWidth(460)
+        self.list.setMinimumWidth(140)
         self.list.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self.list.currentRowChanged.connect(self._show_row)
 
         self.crop = QLabel("No crop")
         self.crop.setObjectName("printReviewCrop")
         self.crop.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.crop.setMinimumSize(160, 72)
+        self.crop.setMinimumSize(72, 48)
+        self.crop.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
         self.rebuilt = QLabel("Rebuilt item appears after the project is built.")
         self.rebuilt.setObjectName("printReviewRebuilt")
         self.rebuilt.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.rebuilt.setMinimumSize(160, 72)
+        self.rebuilt.setMinimumSize(72, 48)
+        self.rebuilt.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
         crop_col = QWidget()
         crop_lay = QVBoxLayout(crop_col)
         crop_lay.setContentsMargins(0, 0, 0, 0)
@@ -164,24 +170,44 @@ class ImportReviewPanel(QWidget):
         self.rerun_tile_btn.clicked.connect(self._rerun_tile)
         self.rerun_page_btn.clicked.connect(self._rerun_page)
 
-        buttons = QHBoxLayout()
+        buttons = QGridLayout()
+        buttons.setContentsMargins(0, 0, 0, 0)
+        buttons.setHorizontalSpacing(4)
+        buttons.setVerticalSpacing(4)
         for button in (self.accept_btn, self.fix_btn, self.reject_btn, self.rerun_tile_btn, self.rerun_page_btn):
-            buttons.addWidget(button)
+            button.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        buttons.addWidget(self.accept_btn, 0, 0)
+        buttons.addWidget(self.fix_btn, 0, 1)
+        buttons.addWidget(self.reject_btn, 0, 2)
+        buttons.addWidget(self.rerun_tile_btn, 1, 0)
+        buttons.addWidget(self.rerun_page_btn, 1, 1)
 
         right = QWidget()
+        right.setMinimumWidth(0)
         right_lay = QVBoxLayout(right)
+        right_lay.setContentsMargins(4, 2, 4, 2)
+        right_lay.setSpacing(3)
         right_lay.addLayout(pictures, stretch=1)
         right_lay.addWidget(self.detail)
         right_lay.addWidget(self.edit)
         right_lay.addLayout(buttons)
 
+        right_scroll = QScrollArea()
+        right_scroll.setObjectName("printReviewRightScroll")
+        right_scroll.setWidgetResizable(True)
+        right_scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+        right_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        right_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        right_scroll.setWidget(right)
+
         split = QSplitter()
         split.addWidget(self.list)
-        split.addWidget(right)
+        split.addWidget(right_scroll)
         split.setStretchFactor(0, 1)
         split.setStretchFactor(1, 1)
-        split.setSizes([560, 640])
+        split.setSizes([280, 380])
         split.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+        self.review_split = split
 
         review = QWidget()
         review_lay = QVBoxLayout(review)
@@ -197,7 +223,7 @@ class ImportReviewPanel(QWidget):
         self.diag_crop = QLabel("No tile")
         self.diag_crop.setObjectName("diagnosticsCrop")
         self.diag_crop.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.diag_crop.setMinimumSize(160, 72)
+        self.diag_crop.setMinimumSize(80, 56)
         self.diag_reply = QPlainTextEdit()
         self.diag_reply.setObjectName("diagnosticsReply")
         self.diag_reply.setReadOnly(True)
@@ -235,6 +261,10 @@ class ImportReviewPanel(QWidget):
 
         self.layout_mode_combo = QComboBox()
         self.layout_mode_combo.setObjectName("importLayoutModeCombo")
+        self.layout_mode_combo.setSizeAdjustPolicy(
+            QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
+        )
+        self.layout_mode_combo.setMinimumContentsLength(14)
         # Ladder is the scan default; preserve stays selectable but cannot issue.
         self.layout_mode_combo.addItem("Clean NEMA Ladder", "ladder")
         self.layout_mode_combo.addItem("Preserve Scan Positions", "preserve")
@@ -246,9 +276,9 @@ class ImportReviewPanel(QWidget):
         header_bar = QWidget()
         header_lay = QHBoxLayout(header_bar)
         header_lay.setContentsMargins(0, 0, 0, 0)
-        header_lay.setSpacing(6)
+        header_lay.setSpacing(4)
         header_lay.addWidget(self.caption, 1)
-        header_lay.addWidget(QLabel("Layout Mode:"))
+        header_lay.addWidget(QLabel("Layout:"))
         header_lay.addWidget(self.layout_mode_combo)
         header_lay.addWidget(self.rebuild_clean_ladder_button)
 
@@ -303,7 +333,7 @@ class ImportReviewPanel(QWidget):
         self.leftover_detail = QLabel("No leftover questions. Rebuild a scan to list blockers.")
         self.leftover_detail.setObjectName("leftoverQuestionDetail")
         self.leftover_detail.setWordWrap(True)
-        self.leftover_detail.setMinimumWidth(280)
+        self.leftover_detail.setMinimumWidth(0)
         self.leftover_status = QLabel("")
         self.leftover_status.setObjectName("leftoverQuestionStatus")
         self.leftover_status.setWordWrap(True)
@@ -332,12 +362,12 @@ class ImportReviewPanel(QWidget):
         self.leftover_scan = QLabel("No scan crop")
         self.leftover_scan.setObjectName("leftoverScanCrop")
         self.leftover_scan.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.leftover_scan.setMinimumSize(220, 120)
+        self.leftover_scan.setMinimumSize(100, 80)
         self.leftover_scan.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self.leftover_sheet = QLabel("No sheet crop")
         self.leftover_sheet.setObjectName("leftoverSheetCrop")
         self.leftover_sheet.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.leftover_sheet.setMinimumSize(220, 120)
+        self.leftover_sheet.setMinimumSize(100, 80)
         self.leftover_sheet.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         leftover_pics = QHBoxLayout()
         scan_col = QWidget()
@@ -461,9 +491,9 @@ class ImportReviewPanel(QWidget):
             self.list.addItem(row)
             if flagged:
                 low += 1
-        hint = self.list.sizeHintForColumn(0) + 36
-        self.list.setMinimumWidth(min(720, max(460, hint)))
-        self.caption.setText(f"Print review — {len(self._items)} item(s), {low} low-confidence")
+        caption_text = f"Print review — {len(self._items)} item(s), {low} low-confidence"
+        self.caption.setText(caption_text)
+        self.caption.setToolTip(caption_text)
         if self._items:
             self.list.setCurrentRow(0)
         else:

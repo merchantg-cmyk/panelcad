@@ -2100,17 +2100,28 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
             return
         self._apply_screen_docks()
 
+    def _capture_dock_sizes(self) -> tuple[int, int]:
+        win_w = max(640, self.width())
+        win_h = max(480, self.height())
+        capture_w = min(400, max(300, int(win_w * 0.30)))
+        review_h = min(280, max(240, int(win_h * 0.36)))
+        return capture_w, review_h
+
     def _apply_screen_docks(self) -> None:
         """Under 1280 px, side docks share one tab column and the sheet keeps its height."""
 
         if self._closing or self._applying_docks or self._on_start_page():
             return
+        from panelcad.core.modes import WorkspaceMode
+
         narrow = self.width() < NARROW_WINDOW_PX
         if narrow == self._narrow_docks_on:
+            if self.mode_controller.mode is WorkspaceMode.CAPTURE and self.capture_wrap.isVisible():
+                capture_w, _review_h = self._capture_dock_sizes()
+                if self.capture_wrap.width() > capture_w + 12:
+                    self.resizeDocks([self.capture_wrap], [capture_w], Qt.Orientation.Horizontal)
             if not narrow:
                 self._use_wide_library()
-                from panelcad.core.modes import WorkspaceMode
-
                 if hasattr(self, "build_toolbar"):
                     self.build_toolbar.setVisible(self.mode_controller.mode is WorkspaceMode.BUILD)
             return
@@ -2121,6 +2132,11 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
                 self._collapse_for_narrow_screen()
             else:
                 self._expand_after_narrow_screen()
+            if self.mode_controller.mode is WorkspaceMode.CAPTURE and self.capture_wrap.isVisible():
+                capture_w, review_h = self._capture_dock_sizes()
+                self.resizeDocks([self.capture_wrap], [capture_w], Qt.Orientation.Horizontal)
+                if self.import_review_wrap.isVisible():
+                    self.resizeDocks([self.import_review_wrap], [review_h], Qt.Orientation.Vertical)
         finally:
             self._applying_docks = False
 
@@ -2615,8 +2631,9 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
                 self.import_review_wrap.show()
                 self.problems_wrap.show()
                 self.import_review_wrap.raise_()
-                self.resizeDocks([self.capture_wrap], [420], Qt.Orientation.Horizontal)
-                self.resizeDocks([self.import_review_wrap], [230], Qt.Orientation.Vertical)
+                capture_w, review_h = self._capture_dock_sizes()
+                self.resizeDocks([self.capture_wrap], [capture_w], Qt.Orientation.Horizontal)
+                self.resizeDocks([self.import_review_wrap], [review_h], Qt.Orientation.Vertical)
         elif mode is WorkspaceMode.TROUBLESHOOT:
             self.canvas.set_read_only(True)
             self.build_toolbar.hide()

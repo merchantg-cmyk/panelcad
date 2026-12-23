@@ -131,12 +131,16 @@ class CaptureWorkspacePanel(QWidget):
         self._job = None
         self._sources: list[tuple[str, Path]] = []
         self._source_pixmap = QPixmap()
+        self._source_caption_full = "No source loaded"
 
         root = QVBoxLayout(self)
         root.setContentsMargins(8, 8, 8, 8)
         root.setSpacing(6)
 
-        header = QLabel("Capture Workflow:  1. Source  ->  2. Extract  ->  3. Review  ->  4. Rebuild")
+        header = QLabel(
+            "Capture Workflow\n"
+            "1.\u00a0Source \u2192 2.\u00a0Extract \u2192 3.\u00a0Review \u2192 4.\u00a0Rebuild"
+        )
         header.setObjectName("captureHeader")
         header.setWordWrap(True)
         root.addWidget(header)
@@ -180,6 +184,11 @@ class CaptureWorkspacePanel(QWidget):
         src_row.addWidget(QLabel("Source:"))
         self.source_selector = QComboBox()
         self.source_selector.setObjectName("captureSourceSelector")
+        self.source_selector.setSizeAdjustPolicy(
+            QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
+        )
+        self.source_selector.setMinimumContentsLength(10)
+        self.source_selector.setMinimumWidth(0)
         self.source_selector.currentIndexChanged.connect(self._on_source_changed)
         src_row.addWidget(self.source_selector, 1)
         root.addLayout(src_row)
@@ -187,13 +196,17 @@ class CaptureWorkspacePanel(QWidget):
         self.source_preview = QLabel("Import a print PDF/image or load panel photos\nto view the source beside the rebuilt sheet.")
         self.source_preview.setObjectName("captureSourcePreview")
         self.source_preview.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.source_preview.setMinimumHeight(210)
+        self.source_preview.setMinimumHeight(110)
         self.source_preview.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         root.addWidget(self.source_preview, 2)
 
         self.source_caption = QLabel("No source loaded")
         self.source_caption.setObjectName("captureSourceCaption")
-        self.source_caption.setWordWrap(True)
+        self.source_caption.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        self.source_caption.setWordWrap(False)
+        self.source_caption.setMinimumWidth(0)
+        self.source_caption.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        self.source_caption.setToolTip("No source loaded")
         root.addWidget(self.source_caption)
 
         self.status_summary = QLabel("Review items: 0 total, 0 unconfirmed / needs-info")
@@ -203,7 +216,7 @@ class CaptureWorkspacePanel(QWidget):
 
         self.needs_info_list = QListWidget()
         self.needs_info_list.setObjectName("captureNeedsInfoList")
-        self.needs_info_list.setMinimumHeight(110)
+        self.needs_info_list.setMinimumHeight(80)
         self.needs_info_list.currentRowChanged.connect(self._on_needs_row_changed)
         root.addWidget(self.needs_info_list, 1)
 
@@ -220,7 +233,9 @@ class CaptureWorkspacePanel(QWidget):
         panel = ui_hex("panel")
         muted = ui_hex("muted")
         text = ui_hex("text")
-        self.findChild(QLabel, "captureHeader").setStyleSheet(f"font-weight: 700; color: {text};")
+        self.findChild(QLabel, "captureHeader").setStyleSheet(
+            f"font-weight: 700; font-size: 11px; color: {text};"
+        )
         self.ocr_label.setStyleSheet(f"color: {muted}; font-size: 11px;")
         self.source_preview.setStyleSheet(
             f"background: {panel}; color: {muted}; border: 1px solid {border}; border-radius: 3px;"
@@ -265,7 +280,26 @@ class CaptureWorkspacePanel(QWidget):
             self.source_preview.setText(
                 "Import a print PDF/image or load panel photos\nto view the source beside the rebuilt sheet."
             )
-            self.source_caption.setText("No source loaded")
+            self._set_source_caption("No source loaded")
+
+    def full_source_caption(self) -> str:
+        return self._source_caption_full
+
+    def _set_source_caption(self, full_text: str) -> None:
+        self._source_caption_full = str(full_text or "")
+        self.source_caption.setToolTip(self._source_caption_full)
+        self._update_source_caption_elided()
+
+    def _update_source_caption_elided(self) -> None:
+        avail = self.source_caption.width() - 4
+        if avail < 60:
+            avail = max(120, self.width() - 20)
+        elided = self.source_caption.fontMetrics().elidedText(
+            self._source_caption_full,
+            Qt.TextElideMode.ElideMiddle,
+            avail,
+        )
+        self.source_caption.setText(elided)
 
     def _on_source_changed(self, index: int) -> None:
         if index < 0 or index >= len(self._sources):
@@ -278,9 +312,9 @@ class CaptureWorkspacePanel(QWidget):
         if pix.isNull():
             self.source_preview.setPixmap(QPixmap())
             self.source_preview.setText(f"Cannot preview {path.name}")
-            self.source_caption.setText(str(path))
+            self._set_source_caption(str(path))
             return
-        self.source_caption.setText(f"{path.name}  ({pix.width()} × {pix.height()} px)")
+        self._set_source_caption(f"{path.name}  ({pix.width()} × {pix.height()} px)")
         self._update_preview_scaled()
 
     def _update_preview_scaled(self) -> None:
@@ -301,6 +335,11 @@ class CaptureWorkspacePanel(QWidget):
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
         self._update_preview_scaled()
+        self._update_source_caption_elided()
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        self._update_source_caption_elided()
 
     def refresh_items(self) -> None:
         self.needs_info_list.clear()

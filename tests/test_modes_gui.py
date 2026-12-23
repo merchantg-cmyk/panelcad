@@ -244,6 +244,58 @@ def test_capture_mode_imports_reviews_and_rebuilds_scan_fixture(tmp_path: Path) 
         window.close()
 
 
+def test_capture_mode_1024x700_layout_header_and_caption(tmp_path: Path) -> None:
+    from PySide6.QtGui import QImage
+    from PySide6.QtWidgets import QLabel
+
+    _app()
+    window = MainWindow(Session.open(SEAL))
+    try:
+        window.resize(1024, 700)
+        window.show()
+        _app().processEvents()
+
+        window.set_mode("capture")
+        window.resize(1024, 700)
+        _app().processEvents()
+        _app().processEvents()
+
+        # Item 2: Print review dock is not clipped on the right at 1024x700
+        assert window.capture_wrap.isVisible() is True
+        assert window.import_review_wrap.isVisible() is True
+        assert window.import_review.minimumSizeHint().width() <= window.import_review_wrap.width()
+        rebuild_right = window.import_review.rebuild_clean_ladder_button.mapTo(
+            window.import_review_wrap,
+            window.import_review.rebuild_clean_ladder_button.rect().topRight(),
+        ).x()
+        assert rebuild_right <= window.import_review_wrap.width()
+
+        # Item 4: Capture workflow header keeps "4. Rebuild" together (no orphan Rebuild)
+        header = window.capture_panel.findChild(QLabel, "captureHeader")
+        assert header is not None
+        assert "1.\u00a0Source" in header.text()
+        assert "4.\u00a0Rebuild" in header.text()
+        step_line = header.text().splitlines()[-1]
+        assert header.fontMetrics().horizontalAdvance(step_line) <= window.capture_panel.width()
+
+        # Item 4: Long source filename caption is elided cleanly and sets full tooltip
+        long_name = "very_long_panel_schematic_customer_drawing_sheet_001_rev_c_scan_300dpi.png"
+        img_path = tmp_path / long_name
+        img = QImage(160, 100, QImage.Format.Format_RGB32)
+        img.fill(Qt.GlobalColor.white)
+        img.save(str(img_path))
+        window.capture_panel._show_source_path(img_path)
+        _app().processEvents()
+
+        assert long_name in window.capture_panel.source_caption.toolTip()
+        assert long_name in window.capture_panel.full_source_caption()
+        shown = window.capture_panel.source_caption.text()
+        assert shown.startswith("very_")
+        assert window.capture_panel.source_caption.width() <= window.capture_panel.width()
+    finally:
+        window.close()
+
+
 def test_troubleshoot_mode_click_wire_search_and_read_only() -> None:
     _app()
     session = Session.open(SEAL)
@@ -279,9 +331,11 @@ def test_troubleshoot_mode_click_wire_search_and_read_only() -> None:
         hit = window.canvas.wire_at_scene(mid)
         assert hit is not None
         view_pos = QPointF(window.canvas.mapFromScene(mid))
+        global_pos = QPointF(window.canvas.viewport().mapToGlobal(view_pos.toPoint()))
         press = QMouseEvent(
             QMouseEvent.Type.MouseButtonPress,
             view_pos,
+            global_pos,
             Qt.MouseButton.LeftButton,
             Qt.MouseButton.LeftButton,
             Qt.KeyboardModifier.NoModifier,
