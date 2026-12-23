@@ -34,6 +34,7 @@ DXF_VERSION = "R2010"
 LAYERS: dict[str, int] = {
     "OUTLINE": 8,
     "DEVICES": 7,
+    "DEVICES_DETAIL": 8,
     "WIRES": 5,
     "TEXT": 7,
     "WIRE_NUMBERS": 3,

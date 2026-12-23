@@ -800,6 +800,7 @@ def _draw_device_detail(
     fp = effective_footprint(device, component)
     true_w = float(fp.width_mm) or w
     true_h = float(fp.height_mm) or h
+    painter.set_layer("DEVICES_DETAIL")
     if device.footprint_primitives:
         if draw_cad_footprint(painter, device.footprint_primitives, component.x, component.y, w, h, true_w, true_h):
             return True
@@ -877,8 +878,11 @@ def draw_panel_device(
 
     is_op = _draw_operator_body(painter, device, component, w, h)
     if not is_op:
-        # ALWAYS draw the exact outer (w, h) footprint rect FIRST so DXF layer
-        # queries pick the true device bounding box before any inner detail rects.
+        # Fill the housing background on DEVICES_DETAIL before drawing inner
+        # architectural details; the exact outer (w, h) footprint rect is
+        # stroked once on DEVICES after details so DXF layer DEVICES holds
+        # exactly one 4-point outer footprint polyline per device.
+        painter.set_layer("DEVICES_DETAIL")
         painter.set_fill(body_fill_for(device, component))
         painter.set_stroke(INK_OUTLINE, 0.42)
         painter.rect(component.x, component.y, w, h)
@@ -1128,7 +1132,7 @@ def _draw_footprint_captions(
         if width >= 8.0 and (body_bot - body_top) >= 5.0:
             bx = component.x + 1.1
             bw = width - 2.2
-            painter.set_layer("DEVICES")
+            painter.set_layer("DEVICES_DETAIL")
             painter.set_fill("#ffffff")
             painter.set_stroke("#8c95a0", FINE_LW)
             painter.rect(bx, body_top, bw, body_bot - body_top)
@@ -1267,6 +1271,7 @@ def _draw_panel_mount(
         return
     inset = min(2.2, width * 0.12, height * 0.08)
     radius = min(0.9, width * 0.06, height * 0.05)
+    painter.set_layer("DEVICES_DETAIL")
     painter.set_stroke(INK_OUTLINE, 0.30)
     painter.set_fill("#ffffff")
     for cx, cy in (
@@ -1336,7 +1341,7 @@ def _draw_legend_plate(painter: Painter, component: Component, width: float, hei
     px, py, plate_w, plate_h = legend_plate_rect(component.x, component.y, width, height, legend)
     role = str(component.properties.get("role") or "")
     estop = role == "estop" or legend.upper().replace(" ", "") in {"E-STOP", "ESTOP"}
-    painter.set_layer("DEVICES")
+    painter.set_layer("DEVICES_DETAIL")
     painter.set_fill("#f6d326" if estop else "#f7f4ea")
     painter.set_stroke("#1b1b1b", 0.3)
     painter.rect(px, py, plate_w, plate_h)
@@ -1426,6 +1431,7 @@ def _draw_needs_info(painter: Painter, component: Component, width: float, heigh
     painter.set_fill("#ffe3b3")
     painter.set_stroke("#c45c00", 0.7)
     painter.rect(component.x, component.y, width, height)
+    painter.set_layer("DEVICES_DETAIL")
     painter.set_fill(None)
     painter.set_stroke("#c45c00", 0.28)
     step = max(3.0, min(width, height) / 5.0)
