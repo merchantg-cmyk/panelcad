@@ -1399,3 +1399,34 @@ def test_phase_color_winding_pairs_restricted_to_motors_only():
     assert pens_iec_m6["w5"].phase == "L2"
     assert pens_iec_m6["w6"].phase == "L3"
 
+
+
+def test_resolve_symbol_timer_contacts_not_demoted_by_relay_contact_rule():
+    """Timer contacts (timers.contact_*) keep main's generic timer lookups; relay contacts stay specialized."""
+
+    cat = default_catalog()
+    timer_cases = (
+        ("KT1", "", "IEC", "iec.timers.contact_nctc"),
+        ("KT1", "timer", "IEC", "iec.timers.contact_nctc"),
+        ("K1", "timer", "NEMA/ANSI", "nema.timers.contact_nctc"),
+        ("KT1", "timer", "NEMA/ANSI", "nema.timers.contact_nctc"),
+    )
+    for tag, type_text, std, expected_lib in timer_cases:
+        res = resolve_symbol(cat, tag=tag, type_text=type_text, standard=std)
+        assert res["library_id"] == expected_lib, (tag, type_text, std, res)
+        assert not res["library_id"].endswith("timers.off_delay"), (tag, type_text, std, res)
+
+    # Relay contacts stay out of generic lookups unless named, and resolve when named or by exact id.
+    for prefix, std in (("iec", "IEC"), ("nema", "NEMA/ANSI")):
+        for kind in ("contact_no", "contact_nc", "contact_co"):
+            lid = f"{prefix}.relays.{kind}"
+            res = resolve_symbol(cat, tag="X1", library_id=lid, standard=std)
+            assert res["library_id"] == lid, (lid, res)
+        res = resolve_symbol(cat, tag="CR1", type_text="relay contact nc", standard=std)
+        assert res["library_id"] == f"{prefix}.relays.contact_nc", (prefix, res)
+        res = resolve_symbol(cat, tag="CR1", type_text="changeover", standard=std)
+        assert res["library_id"] == f"{prefix}.relays.contact_co", (prefix, res)
+    res = resolve_symbol(cat, tag="K1", type_text="nc", standard="IEC")
+    assert res["library_id"] == "iec.contactors.aux_nc", res
+    res = resolve_symbol(cat, tag="K1", type_text="relay", standard="IEC")
+    assert res["library_id"] == "iec.relays.k_4co_24vdc", res
