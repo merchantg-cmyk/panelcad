@@ -51,6 +51,12 @@ class SupplyCallout:
     ref: str = ""
 
 
+def _is_truthy_flag(value: object) -> bool:
+    if isinstance(value, bool):
+        return value
+    return str(value or "").strip().lower() in {"1", "true", "yes", "y", "on"}
+
+
 def line_side_runs(project: Project, sheet: Sheet, catalog: Catalog) -> list[SupplyRun]:
     """Unwired breaker (and contactor) line pins, colored from above the symbol."""
 
@@ -69,6 +75,8 @@ def line_side_runs(project: Project, sheet: Sheet, catalog: Catalog) -> list[Sup
             device = catalog.get(comp.library_id)
         except KeyError:
             continue
+        if _is_truthy_flag((comp.properties or {}).get("unused_poles_ok")):
+            continue
         pin_labels = (comp.properties or {}).get("pin_labels") or {}
         pin_ids = {str(pin.id) for pin in device.pins} | {str(v) for v in pin_labels.values()}
         if not (
@@ -78,6 +86,8 @@ def line_side_runs(project: Project, sheet: Sheet, catalog: Catalog) -> list[Sup
         ):
             continue
         overrides = getattr(comp, "pin_overrides", None) or {}
+        seed_pins: list[tuple[PinDef, str]] = []
+        any_line_wired = False
         for pin in device.pins:
             phase = _SEED.get(str(pin.id)) or _SEED.get(str(pin_labels.get(pin.id, "")))
             if phase is None:
@@ -89,13 +99,18 @@ def line_side_runs(project: Project, sheet: Sheet, catalog: Catalog) -> list[Sup
                 and abs(float(pin.y) - float(ov_pt.y)) < 0.2
                 for ov_id, ov_pt in overrides.items()
             ):
-                continue
+                any_line_wired = True
+                break
+            seed_pins.append((pin, phase))
+        if any_line_wired:
+            continue
+        for pin, phase in seed_pins:
             pen = pen_for_phase(project, sheet, phase)
             if pen is None:
                 continue
             points = _lead_polyline(comp, device, pin, wy)
             if len(points) >= 2:
-                runs.append(SupplyRun(points=points, pen=pen, ref=ref))
+                runs.append(SupplyRun(points=points, pen=pen, ref=f"{comp.id}.{pin.id}"))
     return runs
 
 

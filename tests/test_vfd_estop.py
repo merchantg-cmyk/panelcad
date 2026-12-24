@@ -753,6 +753,72 @@ def test_single_phase_vfd_line_contactor_has_no_unused_l3_t3_finding() -> None:
             assert _vfd_estop_rows(s) == []
 
 
+def test_single_phase_vfd_line_contactor_has_no_l3_stub_or_label() -> None:
+    import xml.etree.ElementTree as ET
+
+    from panelcad.render.phase_ink import line_side_callouts, line_side_runs, pole_runs
+    from panelcad.render.svg import sheet_to_svg
+
+    for standard in ("NEMA/ANSI", "IEC"):
+        for drive in ("gs20_0p5", "es1_0p75"):
+            for branch in ("breaker", "disconnect"):
+                s = Session.create(f"1Ph VFD No L3 {drive} {branch} {standard}")
+                s.set_title_block(standard=standard)
+                res = s.insert_circuit(kind="vfd", drive=drive, branch=branch, control="local")
+                power = s.sheet(res["sheet"])
+                cont_id = next(c["id"] for c in res["components"] if c["role"] == "contactor")
+                cont = power.component(cont_id)
+
+                # Keep unused_poles_ok on the 3-pole contactor.
+                assert cont.properties.get("unused_poles_ok") is True, (standard, drive, branch)
+
+                # No wire ends on the line contactor L3 or T3.
+                wired_pins = _wired_pins_of(power, cont_id)
+                assert "L3" not in wired_pins, (standard, drive, branch, wired_pins)
+                assert "T3" not in wired_pins, (standard, drive, branch, wired_pins)
+
+                # No phantom L3 supply stub, L3 callout, or L3/T3 pole paint on the contactor.
+                runs = line_side_runs(s.project, power, s.catalog)
+                callouts = line_side_callouts(s.project, power, s.catalog, runs=runs)
+                poles = pole_runs(s.project, power, s.catalog)
+                assert not [r for r in runs if r.ref.startswith(f"{cont_id}.")], (
+                    standard,
+                    drive,
+                    branch,
+                    runs,
+                )
+                assert not [c for c in callouts if c.ref.startswith(f"{cont_id}.")], (
+                    standard,
+                    drive,
+                    branch,
+                    callouts,
+                )
+                assert not [
+                    r for r in poles if r.ref in {f"{cont_id}.L3", f"{cont_id}.T3"}
+                ], (standard, drive, branch, poles)
+
+                if branch == "breaker":
+                    svg = sheet_to_svg(power, s.catalog, project=s.project)
+                    root = ET.fromstring(svg)
+                    l3_texts = [
+                        (el.text or "").strip()
+                        for el in root.iter()
+                        if el.tag.endswith("text") and (el.text or "").strip() == "L3"
+                    ]
+                    assert l3_texts == [], (standard, drive, l3_texts)
+
+        # Generated 3-phase VFD keeps its L3 wire and 3-phase supply callouts on the breaker.
+        s3 = Session.create(f"3Ph VFD Keeps L3 {standard}")
+        s3.set_title_block(standard=standard)
+        res3 = s3.insert_circuit(kind="vfd", drive="generic_1k5", control="local")
+        power3 = s3.sheet(res3["sheet"])
+        cont3_id = next(c["id"] for c in res3["components"] if c["role"] == "contactor")
+        wired3 = _wired_pins_of(power3, cont3_id)
+        assert {"L1", "L2", "L3", "T1", "T2", "T3"} <= wired3, (standard, wired3)
+        callouts3 = line_side_callouts(s3.project, power3, s3.catalog)
+        assert {"L1", "L2", "L3"} <= {c.text for c in callouts3}, (standard, callouts3)
+
+
 def test_iec_generic_vfd_after_ga500_does_not_crash() -> None:
     s = Session.create("IEC GA500 then Generic VFD")
     s.set_title_block(standard="IEC")
