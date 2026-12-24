@@ -872,13 +872,52 @@ def test_wire_spec_knockout_does_not_erase_wire_number_descenders() -> None:
 
 
 def test_wire_label_knockout_does_not_erase_ladder_or_iec_rails() -> None:
-    """Wire-label knockouts must never erase painted ladder (L1/L2) or IEC (L+/L-) power rails."""
+    """Wire-label knockouts must never erase painted ladder (L1/L2) or IEC (L+/L-) power rails,
+    and labels must relocate so rail ink never overlaps label text.
+    """
     import re
 
     from panelcad.core.ladder import rail_geometry
-    from panelcad.render.wire_labels import SheetKnockoutContext
+    from panelcad.render.label_avoid import anchor_on_route
+    from panelcad.render.titleblock import RAIL_STROKE, working_rect
+    from panelcad.render.wire_labels import (
+        SheetKnockoutContext,
+        boxes_overlap,
+        drawn_mark_box,
+        mark_box,
+    )
 
     _app()
+    half_rail = RAIL_STROKE * 0.5
+
+    def _render_at_scale(sess: Session, target_sheet, *, scale: float = 10.0) -> QImage:
+        w_mm, h_mm = target_sheet.page.dimensions()
+        out_img = QImage(
+            int(round(w_mm * scale)), int(round(h_mm * scale)), QImage.Format.Format_ARGB32
+        )
+        out_img.fill(QColor("#ffffff"))
+        pt = QPainter(out_img)
+        pt.setRenderHint(QPainter.RenderHint.Antialiasing)
+        pt.scale(scale, scale)
+        paint_sheet(pt, sess.project, target_sheet, sess.catalog, sheet_index=0, sheet_count=1)
+        pt.end()
+        return out_img
+
+    def _count_dark_pixels(
+        image: QImage, box: tuple[float, float, float, float], *, scale: float = 10.0
+    ) -> int:
+        x0 = max(0, int(round(box[0] * scale)))
+        y0 = max(0, int(round(box[1] * scale)))
+        x1 = min(image.width() - 1, int(round(box[2] * scale)))
+        y1 = min(image.height() - 1, int(round(box[3] * scale)))
+        dark = 0
+        for py in range(y0, y1 + 1):
+            for px in range(x0, x1 + 1):
+                c = image.pixelColor(px, py)
+                if c.red() < 220 or c.green() < 220 or c.blue() < 220:
+                    dark += 1
+        return dark
+
     # 1. Ladder sheet: vertical wire 3 mm beside L1 squeezed by a controller body on the right.
     s = Session.create("LadderRailGuard")
     s.set_title_block(standard="NEMA/ANSI")
@@ -907,23 +946,55 @@ def test_wire_label_knockout_does_not_erase_ladder_or_iec_rails() -> None:
     for rx, _ry, rw, _rh in ko_rects:
         assert not (float(rx) - 0.7 <= rg.left <= float(rx) + float(rw) + 0.7), ko_rects
 
-    # Print/PDF bitmap render: L1 rail must stay dark ink all along the label band.
+    # Resolved CTRL-101 label must stay beside its wire, inside working_rect, and clear of L1/L2 rail bands.
+    clear_resolved_labels()
+    resolved = resolve_labels(s.project, s.catalog, sh, ladder=True)
+    at = resolved.marks[w.id]
+    label_box = drawn_mark_box(at[0], at[1], "CTRL-101", at[2])
+    full_box = mark_box(at[0], at[1], "CTRL-101", align=at[2])
+    l1_band = (rg.left - half_rail, rg.top, rg.left + half_rail, rg.bottom)
+    l2_band = (rg.right - half_rail, rg.top, rg.right + half_rail, rg.bottom)
+    assert not boxes_overlap(label_box, l1_band, pad=0.25), (at, label_box, l1_band)
+    assert not boxes_overlap(full_box, l1_band, pad=0.25), (at, full_box, l1_band)
+    assert not boxes_overlap(label_box, l2_band, pad=0.25), (at, label_box, l2_band)
+    wx, wy, ww, wh = working_rect(sh)
+    assert wx + 0.2 <= label_box[0] and label_box[2] <= wx + ww - 0.2, (label_box, (wx, wy, ww, wh))
+    assert wy + 0.2 <= label_box[1] and label_box[3] <= wy + wh - 0.2, (label_box, (wx, wy, ww, wh))
+    assert anchor_on_route(at[0], at[1], pts), (at, pts)
+
+    # Print/PDF bitmap render: L1 rail must stay dark ink all along the label band,
+    # AND CTRL-101 text ink must sit on clean white paper with zero rail/wire/symbol ink behind it.
     scale = 10.0
-    w_mm, h_mm = sh.page.dimensions()
-    img = QImage(int(round(w_mm * scale)), int(round(h_mm * scale)), QImage.Format.Format_ARGB32)
-    img.fill(QColor("#ffffff"))
-    painter = QPainter(img)
-    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-    painter.scale(scale, scale)
-    paint_sheet(painter, s.project, sh, s.catalog, sheet_index=0, sheet_count=1)
-    painter.end()
-    for y_mm in (104.0, 108.0, 109.0, 110.0):
+    img = _render_at_scale(s, sh, scale=scale)
+    sample_ys = (
+        104.0,
+        108.0,
+        109.0,
+        110.0,
+        label_box[1],
+        (label_box[1] + label_box[3]) * 0.5,
+        label_box[3],
+    )
+    for y_mm in sample_ys:
         c = img.pixelColor(int(round(rg.left * scale)), int(round(y_mm * scale)))
         assert c.red() < 80 and c.green() < 80 and c.blue() < 80, (
             f"L1 rail erased at y={y_mm}: rgb=({c.red()},{c.green()},{c.blue()})"
         )
+    # Render identical sheet without the CTRL-101 label text: zero dark ink may lie inside label_box.
+    saved_num = w.number
+    try:
+        w.number = ""
+        clear_resolved_labels()
+        img_bg = _render_at_scale(s, sh, scale=scale)
+    finally:
+        w.number = saved_num
+        clear_resolved_labels()
+    bg_dark = _count_dark_pixels(img_bg, label_box, scale=scale)
+    fg_dark = _count_dark_pixels(img, label_box, scale=scale)
+    assert bg_dark == 0, f"Rail/wire/symbol ink overlaps CTRL-101 label box {label_box}: bg_dark={bg_dark}"
+    assert fg_dark >= 60, f"CTRL-101 glyph ink missing inside {label_box}: fg_dark={fg_dark}"
 
-    # 2. IEC column sheet: knockout must not cross horizontal top L+ rail.
+    # 2. IEC column sheet: knockout must not cross horizontal top L+ rail, and CTRL-201 stays clear of L+.
     s_iec = Session.create("IecRailGuard")
     s_iec.set_title_block(standard="IEC")
     sh_iec = s_iec.sheet()
@@ -937,3 +1008,131 @@ def test_wire_label_knockout_does_not_erase_ladder_or_iec_rails() -> None:
     ctx_iec = SheetKnockoutContext(sh_iec, s_iec.catalog, routes_iec, project=s_iec.project, ladder=True)
     # Candidate centered 1 mm below top rail would cross rg_iec.top.
     assert ctx_iec.knockout_box(w_iec, (pts_iec[0].x, rg_iec.top + 1.0, "middle"), "CTRL-201", pts_iec) is None
+
+    clear_resolved_labels()
+    res_iec = resolve_labels(s_iec.project, s_iec.catalog, sh_iec, ladder=True)
+    at_iec = res_iec.marks[w_iec.id]
+    box_iec = drawn_mark_box(at_iec[0], at_iec[1], "CTRL-201", at_iec[2])
+    top_band = (rg_iec.left, rg_iec.top - half_rail, rg_iec.right, rg_iec.top + half_rail)
+    assert not boxes_overlap(box_iec, top_band, pad=0.25), (at_iec, box_iec, top_band)
+    img_iec = _render_at_scale(s_iec, sh_iec, scale=scale)
+    for x_mm in (pts_iec[0].x - 5.0, pts_iec[0].x, pts_iec[0].x + 5.0):
+        c = img_iec.pixelColor(int(round(x_mm * scale)), int(round(rg_iec.top * scale)))
+        assert c.red() < 80 and c.green() < 80 and c.blue() < 80, (
+            f"IEC top rail erased at x={x_mm}: rgb=({c.red()},{c.green()},{c.blue()})"
+        )
+
+    # 3. IEC column sheet squeezed horizontal run 3 mm above bottom return rail:
+    #    CTRL-202 must relocate above its wire rather than printing across the heavy bottom rail.
+    s_bot = Session.create("IecBottomRailLabel")
+    s_bot.set_title_block(standard="IEC")
+    sh_bot = s_bot.sheet()
+    sh_bot.drawing_style = "iec"
+    rg_bot = rail_geometry(sh_bot, s_bot.project)
+    assert rg_bot is not None and rg_bot.kind == "iec"
+    s_bot.place("iec.terminals.feed_through", ref="X1A", x=80.0, y=rg_bot.bottom - 24.0, snap=False)
+    s_bot.place("iec.terminals.feed_through", ref="X1B", x=140.0, y=rg_bot.bottom - 24.0, snap=False)
+    w_bot = s_bot.wire("X1A.B", "X1B.A", number="CTRL-202")
+    w_bot.points = [Point(x=96.0, y=rg_bot.bottom - 3.0), Point(x=140.0, y=rg_bot.bottom - 3.0)]
+    clear_resolved_labels()
+    res_bot = resolve_labels(s_bot.project, s_bot.catalog, sh_bot, ladder=True)
+    at_bot = res_bot.marks[w_bot.id]
+    box_bot = drawn_mark_box(at_bot[0], at_bot[1], "CTRL-202", at_bot[2])
+    bot_band = (rg_bot.left, rg_bot.bottom - half_rail, rg_bot.right, rg_bot.bottom + half_rail)
+    assert not boxes_overlap(box_bot, bot_band, pad=0.25), (at_bot, box_bot, bot_band)
+    assert anchor_on_route(at_bot[0], at_bot[1], res_bot.routes[w_bot.id]), at_bot
+
+    img_bot = _render_at_scale(s_bot, sh_bot, scale=scale)
+    for x_mm in (box_bot[0], (box_bot[0] + box_bot[2]) * 0.5, box_bot[2]):
+        c = img_bot.pixelColor(int(round(x_mm * scale)), int(round(rg_bot.bottom * scale)))
+        assert c.red() < 80 and c.green() < 80 and c.blue() < 80, (
+            f"IEC bottom rail erased at x={x_mm}: rgb=({c.red()},{c.green()},{c.blue()})"
+        )
+    w_bot.number = ""
+    clear_resolved_labels()
+    img_bot_bg = _render_at_scale(s_bot, sh_bot, scale=scale)
+    w_bot.number = "CTRL-202"
+    clear_resolved_labels()
+    assert _count_dark_pixels(img_bot_bg, box_bot, scale=scale) == 0, (
+        f"IEC bottom rail or wire ink overlaps CTRL-202 label box {box_bot}"
+    )
+    assert _count_dark_pixels(img_bot, box_bot, scale=scale) >= 60
+
+
+def test_wire_label_relocates_clear_of_right_rail_frame_border_and_callouts() -> None:
+    """Wire labels squeezed near L2 rail, frame border, or line-side callouts relocate cleanly."""
+    from panelcad.core.ink import text_box
+    from panelcad.core.ladder import rail_geometry
+    from panelcad.render.label_avoid import anchor_on_route
+    from panelcad.render.phase_ink import line_side_callouts
+    from panelcad.render.titleblock import RAIL_STROKE, working_rect
+    from panelcad.render.wire_labels import boxes_overlap, drawn_mark_box
+
+    _app()
+    half_rail = RAIL_STROKE * 0.5
+
+    # 1. Ladder right rail (L2): vertical wire 3 mm left of L2, squeezed on the left by PLC1.
+    s_r = Session.create("LadderRightRailGuard")
+    s_r.set_title_block(standard="NEMA/ANSI")
+    sh_r = s_r.sheet()
+    sh_r.drawing_style = "ladder"
+    rg_r = rail_geometry(sh_r, s_r.project)
+    assert rg_r is not None and rg_r.kind == "ladder"
+    s_r.place("nema.terminals.feed_through", ref="X1A", x=rg_r.right - 19.0, y=60.0, snap=False)
+    s_r.place("nema.terminals.feed_through", ref="X1B", x=rg_r.right - 19.0, y=140.0, snap=False)
+    s_r.place("nema.plc.motion_controller", ref="PLC1", x=rg_r.right - 106.0, y=75.0, snap=False)
+    w_r = s_r.wire("X1A.B", "X1B.B", number="CTRL-102")
+    clear_resolved_labels()
+    res_r = resolve_labels(s_r.project, s_r.catalog, sh_r, ladder=True)
+    at_r = res_r.marks[w_r.id]
+    box_r = drawn_mark_box(at_r[0], at_r[1], "CTRL-102", at_r[2])
+    l2_band = (rg_r.right - half_rail, rg_r.top, rg_r.right + half_rail, rg_r.bottom)
+    assert not boxes_overlap(box_r, l2_band, pad=0.25), (at_r, box_r, l2_band)
+    assert anchor_on_route(at_r[0], at_r[1], res_r.routes[w_r.id]), at_r
+
+    # 2. Frame border: vertical wire 3 mm inside left working border, squeezed on right by PLC1.
+    s_b = Session.create("FrameBorderGuard")
+    sh_b = s_b.sheet()
+    sh_b.drawing_style = "freeform"
+    wx, wy, ww, wh = working_rect(sh_b)
+    s_b.place("nema.terminals.feed_through", ref="X1A", x=wx + 3.0, y=60.0, snap=False)
+    s_b.place("nema.terminals.feed_through", ref="X1B", x=wx + 3.0, y=140.0, snap=False)
+    s_b.place("nema.plc.motion_controller", ref="PLC1", x=wx + 10.0, y=75.0, snap=False)
+    w_b = s_b.wire("X1A.A", "X1B.A", number="CTRL-301")
+    clear_resolved_labels()
+    res_b = resolve_labels(s_b.project, s_b.catalog, sh_b, ladder=False)
+    at_b = res_b.marks[w_b.id]
+    box_b = drawn_mark_box(at_b[0], at_b[1], "CTRL-301", at_b[2])
+    assert wx + 0.2 <= box_b[0] and box_b[2] <= wx + ww - 0.2, (at_b, box_b, (wx, wy, ww, wh))
+    assert wy + 0.2 <= box_b[1] and box_b[3] <= wy + wh - 0.2, (at_b, box_b, (wx, wy, ww, wh))
+    assert anchor_on_route(at_b[0], at_b[1], res_b.routes[w_b.id]), at_b
+
+    # 3. Line-side callouts: horizontal wire near unwired breaker L1/L2/L3 callouts clears all callouts & caps.
+    s_c = Session.create("CalloutClearGuard")
+    sh_c = s_c.sheet()
+    sh_c.title = "Power"
+    s_c.place("iec.breakers.mcb_3p_32a", ref="Q1", x=80.0, y=40.0, snap=False)
+    s_c.place("iec.contactors.ac3_9a", ref="K1", x=80.0, y=110.0, snap=False)
+    s_c.wire("Q1.2", "K1.L1", number="101")
+    s_c.wire("Q1.4", "K1.L2", number="102")
+    s_c.wire("Q1.6", "K1.L3", number="103")
+    callouts = line_side_callouts(s_c.project, sh_c, s_c.catalog)
+    assert callouts
+    cy = callouts[0].y
+    s_c.place("iec.terminals.feed_through", ref="X1", x=40.0, y=cy - 12.0, snap=False)
+    s_c.place("iec.terminals.feed_through", ref="X2", x=140.0, y=cy - 12.0, snap=False)
+    w_c = s_c.wire("X1.B", "X2.A", number="AUX-401")
+    w_c.points = [Point(x=56.0, y=cy + 3.0), Point(x=140.0, y=cy + 3.0)]
+    clear_resolved_labels()
+    res_c = resolve_labels(s_c.project, s_c.catalog, sh_c, ladder=False)
+    at_c = res_c.marks[w_c.id]
+    box_c = drawn_mark_box(at_c[0], at_c[1], "AUX-401", at_c[2])
+    for callout in callouts:
+        cbox = text_box(callout.x, callout.y, callout.text, callout.size, callout.align)
+        assert cbox is not None
+        assert not boxes_overlap(box_c, cbox, pad=0.2), (at_c, box_c, cbox)
+        if callout.cap is not None:
+            xs = [pt[0] for pt in callout.cap]
+            ys = [pt[1] for pt in callout.cap]
+            cap_box = (min(xs) - 0.35, min(ys) - 0.35, max(xs) + 0.35, max(ys) + 0.35)
+            assert not boxes_overlap(box_c, cap_box, pad=0.15), (at_c, box_c, cap_box)

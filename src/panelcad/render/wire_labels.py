@@ -10,6 +10,7 @@ from __future__ import annotations
 from bisect import bisect_left, bisect_right
 from contextlib import contextmanager
 from contextvars import ContextVar
+from dataclasses import dataclass
 from math import floor, hypot
 
 from panelcad.core.geometry import Point, point_to_segment_dist
@@ -40,6 +41,11 @@ _CLOSE_OWN = 2500.0
 COINCIDENT_COLUMN = 1.0
 # Outside the drawable area loses to every legal slot, including a symbol-body hit.
 _OFF_SHEET = 1.0e12
+# Colliding with a painted ladder/IEC rail, frame border, or line-side callout loses to clear slots.
+_CHROME_COLLISION = 50000.0
+CHROME_RAIL_PAD = 0.35
+CHROME_TEXT_PAD = 0.25
+CHROME_BORDER_PAD = 0.25
 
 
 def _text_w(text: str, size: float) -> float:
@@ -123,6 +129,200 @@ def mark_box(
 KNOCKOUT_MIN_LEN = 6
 KNOCKOUT_BOX_PAD = 0.25
 KNOCKOUT_SEG_PAD = 0.45
+
+
+@dataclass(frozen=True)
+class SheetChromeObstacles:
+    """Painted rails, rail headers, frame border, and line-side callouts on one sheet."""
+
+    rail_boxes: tuple[tuple[float, float, float, float], ...]
+    rail_segments: tuple[tuple[Point, Point], ...]
+    rail_label_boxes: tuple[tuple[float, float, float, float], ...]
+    callout_text_boxes: tuple[tuple[float, float, float, float], ...]
+    callout_cap_boxes: tuple[tuple[float, float, float, float], ...]
+    callout_segments: tuple[tuple[Point, Point], ...]
+    border_segments: tuple[tuple[Point, Point], ...]
+    working_bounds: tuple[float, float, float, float]
+
+
+def sheet_chrome_obstacles(
+    sheet: Sheet,
+    catalog: Catalog,
+    project: Project | None = None,
+    *,
+    side_runs: list | None = None,
+) -> SheetChromeObstacles:
+    """Collect painted ladder/IEC rails, frame border, and line-side callouts."""
+
+    from panelcad.core.ink import text_box
+    from panelcad.core.ladder import rail_geometry
+    from panelcad.render.titleblock import RAIL_LABEL_MM, RAIL_STROKE, working_rect
+
+    rail_boxes: list[tuple[float, float, float, float]] = []
+    rail_segments: list[tuple[Point, Point]] = []
+    rail_label_boxes: list[tuple[float, float, float, float]] = []
+    rg = rail_geometry(sheet, project)
+    if rg is not None:
+        half_rail = RAIL_STROKE * 0.5
+        if rg.kind == "ladder":
+            rail_segments.append((Point(x=rg.left, y=rg.top), Point(x=rg.left, y=rg.bottom)))
+            rail_segments.append((Point(x=rg.right, y=rg.top), Point(x=rg.right, y=rg.bottom)))
+            rail_boxes.append((rg.left - half_rail, rg.top, rg.left + half_rail, rg.bottom))
+            rail_boxes.append((rg.right - half_rail, rg.top, rg.right + half_rail, rg.bottom))
+            for rx, rlabel in ((rg.left, rg.hot), (rg.right, rg.ret)):
+                tbox = text_box(rx, rg.top - 1.6, rlabel, RAIL_LABEL_MM, "middle")
+                if tbox is not None:
+                    rail_label_boxes.append(tbox)
+        elif rg.kind == "iec":
+            rail_segments.append((Point(x=rg.left, y=rg.top), Point(x=rg.right, y=rg.top)))
+            rail_segments.append((Point(x=rg.left, y=rg.bottom), Point(x=rg.right, y=rg.bottom)))
+            rail_boxes.append((rg.left, rg.top - half_rail, rg.right, rg.top + half_rail))
+            rail_boxes.append((rg.left, rg.bottom - half_rail, rg.right, rg.bottom + half_rail))
+            for ry, rlabel in ((rg.top - 1.2, rg.hot), (rg.bottom + 3.4, rg.ret)):
+                tbox = text_box(rg.left + 1.2, ry, rlabel, RAIL_LABEL_MM, "start")
+                if tbox is not None:
+                    rail_label_boxes.append(tbox)
+
+    wx, wy, ww, wh = working_rect(sheet)
+    tl, tr = Point(x=wx, y=wy), Point(x=wx + ww, y=wy)
+    bl, br = Point(x=wx, y=wy + wh), Point(x=wx + ww, y=wy + wh)
+    border_segments = ((tl, tr), (tr, br), (br, bl), (bl, tl))
+    working_bounds = (wx, wy, wx + ww, wy + wh)
+
+    callout_text_boxes: list[tuple[float, float, float, float]] = []
+    callout_cap_boxes: list[tuple[float, float, float, float]] = []
+    callout_segments: list[tuple[Point, Point]] = []
+    if project is not None:
+        from panelcad.render.phase_ink import line_side_callouts
+
+        try:
+            callouts = list(line_side_callouts(project, sheet, catalog, runs=side_runs))
+        except (KeyError, ValueError, IndexError):
+            callouts = []
+        for callout in callouts:
+            if callout.cap is not None and len(callout.cap) >= 2:
+                cpts = [Point(x=float(px), y=float(py)) for px, py in callout.cap]
+                xs = [p.x for p in cpts]
+                ys = [p.y for p in cpts]
+                callout_cap_boxes.append(
+                    (min(xs) - 0.35, min(ys) - 0.35, max(xs) + 0.35, max(ys) + 0.35)
+                )
+                for a, b in zip(cpts, cpts[1:]):
+                    if hypot(b.x - a.x, b.y - a.y) >= 0.15:
+                        callout_segments.append((a, b))
+            cbox = text_box(callout.x, callout.y, callout.text, callout.size, callout.align)
+            if cbox is not None:
+                callout_text_boxes.append(cbox)
+
+    return SheetChromeObstacles(
+        rail_boxes=tuple(rail_boxes),
+        rail_segments=tuple(rail_segments),
+        rail_label_boxes=tuple(rail_label_boxes),
+        callout_text_boxes=tuple(callout_text_boxes),
+        callout_cap_boxes=tuple(callout_cap_boxes),
+        callout_segments=tuple(callout_segments),
+        border_segments=border_segments,
+        working_bounds=working_bounds,
+    )
+
+
+def _knockout_hits_chrome(
+    kb: tuple[float, float, float, float],
+    chrome: SheetChromeObstacles,
+) -> bool:
+    for box in (*chrome.rail_boxes, *chrome.rail_label_boxes, *chrome.callout_text_boxes):
+        if boxes_overlap(kb, box, pad=KNOCKOUT_BOX_PAD):
+            return True
+    seg_probe = (
+        kb[0] - KNOCKOUT_SEG_PAD,
+        kb[1] - KNOCKOUT_SEG_PAD,
+        kb[2] + KNOCKOUT_SEG_PAD,
+        kb[3] + KNOCKOUT_SEG_PAD,
+    )
+    for a, b in (*chrome.rail_segments, *chrome.callout_segments, *chrome.border_segments):
+        if _segment_meets_box(a, b, seg_probe):
+            return True
+    return False
+
+
+def _label_knockout_hits_chrome(
+    x: float,
+    y: float,
+    text: str,
+    align: str,
+    pts: list,
+    chrome: SheetChromeObstacles,
+    *,
+    size: float = MARK_SIZE,
+    spec: str = "",
+) -> bool:
+    if not pts or len(pts) < 2:
+        return False
+    if text:
+        kb = wire_label_knockout_box(x, y, text, align, pts, size=size)
+        if kb is not None and _knockout_hits_chrome(kb, chrome):
+            return True
+    if spec:
+        sx, sy, salign, ssize = spec_origin(x, y, text, spec, align, size=size)
+        kb_spec = wire_label_knockout_box(sx, sy, spec, salign, pts, size=ssize)
+        if kb_spec is not None and _knockout_hits_chrome(kb_spec, chrome):
+            return True
+    return False
+
+
+def _box_hits_chrome(
+    box: tuple[float, float, float, float],
+    chrome: SheetChromeObstacles,
+    *,
+    rail_pad: float = CHROME_RAIL_PAD,
+    text_pad: float = CHROME_TEXT_PAD,
+    border_pad: float = CHROME_BORDER_PAD,
+) -> bool:
+    wb = chrome.working_bounds
+    if (
+        box[0] < wb[0] + border_pad
+        or box[1] < wb[1] + border_pad
+        or box[2] > wb[2] - border_pad
+        or box[3] > wb[3] - border_pad
+    ):
+        return True
+    for rbox in chrome.rail_boxes:
+        if boxes_overlap(box, rbox, pad=rail_pad):
+            return True
+    for lbox in chrome.rail_label_boxes:
+        if boxes_overlap(box, lbox, pad=text_pad):
+            return True
+    for cbox in chrome.callout_text_boxes:
+        if boxes_overlap(box, cbox, pad=text_pad):
+            return True
+    for cap_box in chrome.callout_cap_boxes:
+        if boxes_overlap(box, cap_box, pad=text_pad):
+            return True
+    return False
+
+
+def wire_label_hits_chrome(
+    box: tuple[float, float, float, float],
+    x: float,
+    y: float,
+    text: str,
+    align: str,
+    pts: list,
+    chrome: SheetChromeObstacles,
+    *,
+    size: float = MARK_SIZE,
+    spec: str = "",
+    rail_pad: float = CHROME_RAIL_PAD,
+    text_pad: float = CHROME_TEXT_PAD,
+    border_pad: float = CHROME_BORDER_PAD,
+) -> bool:
+    """True when a wire label or its knockout collides with rails, border, or line-side callouts."""
+
+    if _box_hits_chrome(box, chrome, rail_pad=rail_pad, text_pad=text_pad, border_pad=border_pad):
+        return True
+    return _label_knockout_hits_chrome(
+        x, y, text, align, pts, chrome, size=size, spec=spec
+    )
 
 
 def wire_label_knockout_box(
@@ -247,7 +447,7 @@ class SheetKnockoutContext:
         ladder = self._ladder
         from panelcad.core.geometry import rotate_point
         from panelcad.core.ink import symbol_ink_box, text_box
-        from panelcad.core.ladder import rail_geometry, rail_landing_points
+        from panelcad.core.ladder import rail_landing_points
         from panelcad.core.layout import is_generated_io_sheet, is_io_sheet
         from panelcad.core.net_rails import plan_net_rails
         from panelcad.core.notes_geometry import notes_rect
@@ -265,7 +465,6 @@ class SheetKnockoutContext:
         from panelcad.render.junctions import junction_points, sheet_wire_nets
         from panelcad.render.painter import is_control_coil
         from panelcad.render.sheet_labels import pin_caption_boxes
-        from panelcad.render.titleblock import RAIL_LABEL_MM, RAIL_STROKE, working_rect
 
         hand_io = self._hand_io or (is_io_sheet(sheet) and not is_generated_io_sheet(sheet))
         generated_io = is_generated_io_sheet(sheet)
@@ -472,53 +671,13 @@ class SheetKnockoutContext:
                     for jx, jy in trunk.landings:
                         if trunk.y_top + 0.45 < jy < trunk.y_bot - 0.45:
                             dots.append((jx, jy))
-        rg = rail_geometry(sheet, project)
-        if rg is not None:
-            half_rail = RAIL_STROKE * 0.5
-            if rg.kind == "ladder":
-                self._always_segments.append(
-                    (Point(x=rg.left, y=rg.top), Point(x=rg.left, y=rg.bottom))
-                )
-                self._always_segments.append(
-                    (Point(x=rg.right, y=rg.top), Point(x=rg.right, y=rg.bottom))
-                )
-                self._symbol_boxes.append(
-                    (rg.left - half_rail, rg.top, rg.left + half_rail, rg.bottom)
-                )
-                self._symbol_boxes.append(
-                    (rg.right - half_rail, rg.top, rg.right + half_rail, rg.bottom)
-                )
-                for rx, rlabel in ((rg.left, rg.hot), (rg.right, rg.ret)):
-                    tbox = text_box(rx, rg.top - 1.6, rlabel, RAIL_LABEL_MM, "middle")
-                    if tbox is not None:
-                        self._caption_boxes.append(tbox)
-            elif rg.kind == "iec":
-                self._always_segments.append(
-                    (Point(x=rg.left, y=rg.top), Point(x=rg.right, y=rg.top))
-                )
-                self._always_segments.append(
-                    (Point(x=rg.left, y=rg.bottom), Point(x=rg.right, y=rg.bottom))
-                )
-                self._symbol_boxes.append(
-                    (rg.left, rg.top - half_rail, rg.right, rg.top + half_rail)
-                )
-                self._symbol_boxes.append(
-                    (rg.left, rg.bottom - half_rail, rg.right, rg.bottom + half_rail)
-                )
-                for ry, rlabel in ((rg.top - 1.2, rg.hot), (rg.bottom + 3.4, rg.ret)):
-                    tbox = text_box(rg.left + 1.2, ry, rlabel, RAIL_LABEL_MM, "start")
-                    if tbox is not None:
-                        self._caption_boxes.append(tbox)
-        wx, wy, ww, wh = working_rect(sheet)
-        tl, tr = Point(x=wx, y=wy), Point(x=wx + ww, y=wy)
-        bl, br = Point(x=wx, y=wy + wh), Point(x=wx + ww, y=wy + wh)
-        self._always_segments.extend(((tl, tr), (tr, br), (br, bl), (bl, tl)))
         for jx, jy in dots:
             self._junction_boxes.append(_dot_box(jx, jy, 0.9))
 
-        # Phase ink overlays (line-side runs, callouts, and pole runs) belonging to other pins.
+        # Phase ink overlays (line-side runs and pole runs) belonging to other pins.
+        side_runs: list = []
         if project is not None:
-            from panelcad.render.phase_ink import line_side_callouts, line_side_runs, pole_runs
+            from panelcad.render.phase_ink import line_side_runs, pole_runs
 
             try:
                 side_runs = list(line_side_runs(project, sheet, catalog))
@@ -538,19 +697,15 @@ class SheetKnockoutContext:
                         self._pin_lead_segments.append((run.ref, a, b))
                     else:
                         self._always_segments.append((a, b))
-            try:
-                callouts = list(line_side_callouts(project, sheet, catalog, runs=side_runs))
-            except (KeyError, ValueError, IndexError):
-                callouts = []
-            for callout in callouts:
-                if callout.cap is not None and len(callout.cap) >= 2:
-                    cpts = [Point(x=float(px), y=float(py)) for px, py in callout.cap]
-                    for a, b in zip(cpts, cpts[1:]):
-                        if hypot(b.x - a.x, b.y - a.y) >= 0.15:
-                            self._always_segments.append((a, b))
-                cbox = text_box(callout.x, callout.y, callout.text, callout.size, callout.align)
-                if cbox is not None:
-                    self._caption_boxes.append(cbox)
+
+        # Painted ladder/IEC rails, rail headers, frame border, and line-side callouts.
+        chrome = sheet_chrome_obstacles(sheet, catalog, project, side_runs=side_runs)
+        self._always_segments.extend(chrome.rail_segments)
+        self._symbol_boxes.extend(chrome.rail_boxes)
+        self._caption_boxes.extend(chrome.rail_label_boxes)
+        self._always_segments.extend(chrome.border_segments)
+        self._always_segments.extend(chrome.callout_segments)
+        self._caption_boxes.extend(chrome.callout_text_boxes)
 
         # Pin captions, device tags, and sibling wire marks.
         self._caption_boxes.extend(box for _name, box in pin_caption_boxes(sheet, catalog))
@@ -1840,10 +1995,26 @@ def _score(
     ceiling: float | None = None,
     pts_span: float | None = None,
     pts_bounds: tuple[float, float, float, float] | None = None,
+    chrome: SheetChromeObstacles | None = None,
+    mark_text: str = "",
+    spec_text: str = "",
 ) -> float:
     if bounds is not None and not _inside_working(box, bounds):
         return _OFF_SHEET
     score = 0.0
+    if chrome is not None:
+        if _box_hits_chrome(box, chrome):
+            score += _CHROME_COLLISION
+        elif (
+            align == "middle"
+            and anchor is not None
+            and mark_text
+            and pts
+            and _label_knockout_hits_chrome(
+                anchor[0], anchor[1], mark_text, align, pts, chrome, spec=spec_text
+            )
+        ):
+            score += _CHROME_COLLISION
     own_segs, own_ends = parts.get(own_id, ([], []))
     index = route_index
     if pts and index is None:
@@ -2471,6 +2642,8 @@ def _sheet_token(sheet: Sheet) -> tuple:
         sheet.kind,
         str(getattr(sheet, "drawing_style", "") or ""),
         str(getattr(sheet, "standard", "") or ""),
+        str(getattr(sheet, "rail_hot", "") or ""),
+        str(getattr(sheet, "rail_return", "") or ""),
         wires,
         comps,
     )
@@ -2581,6 +2754,7 @@ def place_wire_marks(
     close = iec or bool(io_boxes)
     tight = (not close) and str(getattr(sheet, "standard", "") or "").upper().startswith("IEC")
     bounds = working_rect(sheet)
+    chrome = sheet_chrome_obstacles(sheet, catalog, project=project)
     parts = _route_parts(routes)
     route_index = _RouteIndex(parts)
     stem_segs = _drawn_lead_segments(sheet, catalog)
@@ -2810,10 +2984,64 @@ def place_wire_marks(
                 ceiling=best_score,
                 pts_span=pts_span,
                 pts_bounds=pts_bounds,
+                chrome=chrome,
+                mark_text=mark,
+                spec_text=spec,
             )
             if score < best_score:
                 best = (x, y, align)
                 best_score = score
+        if best is not None and wire_label_hits_chrome(
+            mark_box(best[0], best[1], mark, align=best[2], spec=spec),
+            best[0],
+            best[1],
+            mark,
+            best[2],
+            pts,
+            chrome,
+            spec=spec,
+        ):
+            for x, y, align, length in _chrome_escape_candidates(pts, mark):
+                ckey = (x, y, align)
+                prev_len = scored_len.get(ckey)
+                if prev_len is not None and length <= prev_len:
+                    continue
+                scored_len[ckey] = length
+                box = mark_box(x, y, mark, align=align, spec=spec)
+                score = _score(
+                    box,
+                    pts,
+                    wire.id,
+                    parts,
+                    pin_boxes,
+                    placed,
+                    length,
+                    prefer_vert,
+                    align,
+                    anchor=(x, y),
+                    bounds=bounds,
+                    bundle=is_bundle,
+                    lead_boxes=lead_boxes,
+                    channel_boxes=channel_boxes,
+                    outline_boxes=outline_boxes,
+                    schematic_boxes=schematic_boxes,
+                    io_boxes=io_boxes,
+                    ignore_ids=companions,
+                    tag_bands=tag_bands,
+                    caption_boxes=caption_boxes,
+                    stem_segs=stem_segs,
+                    route_index=route_index,
+                    obstacles=obstacles,
+                    ceiling=best_score,
+                    pts_span=pts_span,
+                    pts_bounds=pts_bounds,
+                    chrome=chrome,
+                    mark_text=mark,
+                    spec_text=spec,
+                )
+                if score < best_score:
+                    best = (x, y, align)
+                    best_score = score
         if best is None:
             best = fallback_anchor(pts)
         out[wire.id] = best
@@ -2821,15 +3049,55 @@ def place_wire_marks(
         seated = mark_box(best[0], best[1], mark, align=best[2], spec=spec)
         placed.append(seated)
         obstacles.add_placed(seated)
-    _separate_marks(out, sheet, routes, ladder=ladder, specs=specs, bounds=bounds)
-    _seat_phase_marks(out, sheet, catalog, routes, ladder=ladder, specs=specs, bounds=bounds)
-    _nudge_off_pins(out, sheet, pin_boxes + io_boxes, routes, ladder=ladder, specs=specs)
+    _separate_marks(out, sheet, routes, ladder=ladder, specs=specs, bounds=bounds, chrome=chrome)
+    _seat_phase_marks(out, sheet, catalog, routes, ladder=ladder, specs=specs, bounds=bounds, chrome=chrome)
+    _nudge_off_pins(out, sheet, pin_boxes + io_boxes, routes, ladder=ladder, specs=specs, chrome=chrome)
     if io_boxes:
         _collapse_close_numbers(out, sheet, routes)
         _drop_body_marks(out, sheet, io_boxes, ladder=ladder)
     if cache is not None and key is not None:
         cache[key] = dict(out)
     return out
+
+
+def _chrome_escape_candidates(
+    pts: list[Point],
+    mark: str,
+) -> list[tuple[float, float, str, float]]:
+    """Extra slid and closer off-wire seats tried only when standard seats collide with rails/border/callouts."""
+
+    if len(pts) < 2:
+        return []
+    ends = (pts[0], pts[-1])
+    found: list[tuple[float, float, str, float]] = []
+    for a, b, length, vertical in _host_segments(pts):
+        if length < MIN_HOST:
+            continue
+        dx, dy = b.x - a.x, b.y - a.y
+        ux, uy = dx / length, dy / length
+        for t in (0.50, 0.42, 0.58, 0.32, 0.68, 0.22, 0.78, 0.14, 0.86):
+            mx = a.x + ux * length * t
+            my = a.y + uy * length * t
+            if vertical or abs(ux) <= 0.25:
+                for dist in (1.4, 1.8, 2.2, CLEAR, CLEAR + 1.4):
+                    found.append((mx + dist, my, "start", length))
+                    found.append((mx - dist, my, "end", length))
+            elif abs(uy) <= 0.25:
+                for dist in (1.4, 1.8, 2.4, CLEAR, CLEAR + 1.6):
+                    for align in ("middle", "start", "end"):
+                        found.append((mx, my - dist, align, length))
+                        found.append((mx, my + dist + MARK_SIZE, align, length))
+    kept: list[tuple[float, float, str, float]] = []
+    for item in found:
+        x, y, align, _length = item
+        glyph = mark_box(x, y, mark, align=align)
+        if any(
+            boxes_overlap(glyph, (end.x - 1.4, end.y - 1.4, end.x + 1.4, end.y + 1.4))
+            for end in ends
+        ):
+            continue
+        kept.append(item)
+    return kept or found
 
 
 def _vertical_column(pts: list[Point]) -> tuple[float, float, float] | None:
@@ -2862,6 +3130,7 @@ def _seat_phase_marks(
     ladder: bool,
     specs: dict[str, str],
     bounds: tuple[float, float, float, float] | None = None,
+    chrome: SheetChromeObstacles | None = None,
 ) -> None:
     """Put each phase number on its own conductor, left to right.
 
@@ -2942,6 +3211,7 @@ def _seat_phase_marks(
                 wires,
                 taken,
                 bounds=bounds,
+                chrome=chrome,
             )
             if seated is None:
                 continue
@@ -2958,6 +3228,7 @@ def _seat_beside(
     wires: dict[str, tuple[list[tuple[Point, Point]], list[tuple[float, float]]]],
     taken: list[tuple[float, float, float, float]],
     bounds: tuple[float, float, float, float] | None = None,
+    chrome: SheetChromeObstacles | None = None,
 ) -> tuple[float, float, str, tuple[float, float, float, float]] | None:
     """Number to the left of this conductor, in the open gap when there is one."""
 
@@ -2975,6 +3246,8 @@ def _seat_beside(
             y = lo + span * i / steps
             box = mark_box(anchor, y, mark, align="end", spec=spec)
             if not _inside_working(box, bounds):
+                continue
+            if chrome is not None and _box_hits_chrome(box, chrome):
                 continue
             if any(boxes_overlap(box, body) for body in bodies):
                 continue
@@ -3046,6 +3319,7 @@ def _separate_marks(
     ladder: bool,
     specs: dict[str, str] | None = None,
     bounds: tuple[float, float, float, float] | None = None,
+    chrome: SheetChromeObstacles | None = None,
 ) -> None:
     """Last pass: if two numbers still overlap, nudge the later one off."""
 
@@ -3091,6 +3365,7 @@ def _separate_marks(
                     if (
                         not _inside_working(moved_box, bounds)
                         or box_gap(box_a, moved_box) < MARK_GAP
+                        or (chrome is not None and _box_hits_chrome(moved_box, chrome))
                     ):
                         out[b] = (bx, by, balign)
                         continue
@@ -3405,6 +3680,7 @@ def _nudge_off_pins(
     *,
     ladder: bool,
     specs: dict[str, str] | None = None,
+    chrome: SheetChromeObstacles | None = None,
 ) -> None:
     """Slide a number off a terminal caption when every candidate still hit one."""
 
@@ -3443,6 +3719,8 @@ def _nudge_off_pins(
                 out[wid] = (x + dx, y + dy, align)
                 trial = _box(wid)
                 if pins.count(trial, 0.05, limit=0) > 0:
+                    continue
+                if chrome is not None and _box_hits_chrome(trial, chrome):
                     continue
                 if any(boxes_overlap(trial, _box(other), pad=MARK_GAP) for other in out if other != wid):
                     continue
