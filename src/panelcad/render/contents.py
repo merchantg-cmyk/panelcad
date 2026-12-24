@@ -165,7 +165,7 @@ def draw_sheet_body(
     painter.set_fill(None)
     from panelcad.core.phase_color import wire_phase_pens
     from panelcad.render.painter import draw_wire_caption
-    from panelcad.render.wire_labels import bundle_spec_plan, place_wire_marks
+    from panelcad.render.wire_labels import SheetKnockoutContext, bundle_spec_plan, place_wire_marks
     from panelcad.render.wiring import route_sheet_wires
 
     routes = resolved.routes if resolved is not None else route_sheet_wires(sheet, catalog, project=project)
@@ -232,6 +232,21 @@ def draw_sheet_body(
             )
             painter.set_fill(None)
     if generated_io:
+        io_strokes = {
+            wid: [[(p.x, p.y) for p in seg] for seg in segs]
+            for wid, segs in (paths or {}).items()
+        }
+        knockout_ctx = SheetKnockoutContext(
+            sheet,
+            catalog,
+            routes,
+            project=project,
+            ladder=elementary,
+            marks=marks,
+            specs=specs,
+            tags=tag_at,
+            extra_strokes=io_strokes,
+        )
         for wire in sheet.wires:
             subs = (paths or {}).get(wire.id) or []
             painter.set_layer("WIRES")
@@ -246,7 +261,7 @@ def draw_sheet_body(
                     pen.width if pen is not None else default_width,
                 )
                 _stroke_wire(painter, drawn, inferred=getattr(wire, "inferred", False))
-            host = subs[0] if subs else []
+            host = routes.get(wire.id) or (subs[0] if subs else [])
             draw_wire_caption(
                 painter,
                 wire,
@@ -254,6 +269,7 @@ def draw_sheet_body(
                 ladder=elementary,
                 at=marks.get(wire.id),
                 spec=specs.get(wire.id, ""),
+                knockout_ctx=knockout_ctx,
             )
     else:
         from panelcad.render.crossings import hop_routes
@@ -263,6 +279,17 @@ def draw_sheet_body(
 
         # A swap that ends on another phase's drop does not repaint that drop.
         visible = ink_polylines(hopped)
+        knockout_ctx = SheetKnockoutContext(
+            sheet,
+            catalog,
+            routes,
+            project=project,
+            ladder=elementary,
+            marks=marks,
+            specs=specs,
+            tags=tag_at,
+            extra_strokes=visible,
+        )
         for wire in sheet.wires:
             pts = routes.get(wire.id) or []
             strokes = visible.get(wire.id) or []
@@ -286,6 +313,7 @@ def draw_sheet_body(
                 ladder=elementary,
                 at=marks.get(wire.id),
                 spec=specs.get(wire.id, ""),
+                knockout_ctx=knockout_ctx,
             )
     from panelcad.core.net_rails import (
         RAIL_LABEL_SIZE,

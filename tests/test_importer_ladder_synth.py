@@ -1442,13 +1442,47 @@ def test_power_sheet_synth_keeps_three_phase_labels_in_order_and_flags_swapped()
     for a, b, c in (("L1", "L2", "L3"), ("T1", "T2", "T3"), ("U1", "V1", "W1")):
         assert label_cx[a] < label_cx[b] < label_cx[c], (a, b, c, label_cx)
 
-    # Squeezing the stack to 2 mm gaps triggers wire_label_order on the tightened checker.
+    # Squeezing the stack to 2 mm gaps: label avoidance keeps the phase labels in order.
     power.component("Q1").y = 22.0
     power.component("K1").y = 79.0
     power.component("F1").y = 151.0
     power.component("M1").y = 203.0
     flags = check_converted_sheet_layout(synth, "power")
-    assert any(f.get("flag") == "wire_label_order" for f in flags), flags
+    assert not any(f.get("flag") == "wire_label_order" for f in flags), flags
+
+    resolved = resolve_labels(synth.project, synth.catalog, power, ladder=False)
+    squeezed_cx: dict[str, float] = {}
+    for w in power.wires:
+        mark = resolved.marks.get(w.id)
+        txt = str(w.drawn_mark(ladder=False) or "").strip()
+        if mark is not None and txt:
+            box = mark_box(mark[0], mark[1], txt, align=mark[2], spec=str(specs.get(w.id) or ""))
+            squeezed_cx[txt] = (box[0] + box[2]) * 0.5
+    for a, b, c in (("L1", "L2", "L3"), ("T1", "T2", "T3"), ("U1", "V1", "W1")):
+        assert squeezed_cx[a] < squeezed_cx[b] < squeezed_cx[c], (a, b, c, squeezed_cx)
+
+    # A genuine swap (middle-phase L2 drawn right of L3) must still raise wire_label_order.
+    import dataclasses
+
+    import panelcad.render.label_avoid as label_avoid
+
+    by_text = {str(w.drawn_mark(ladder=False) or "").strip(): w.id for w in power.wires}
+    real_resolve = label_avoid.resolve_labels
+
+    def swapped_resolve(*args, **kwargs):
+        res = real_resolve(*args, **kwargs)
+        marks = dict(res.marks)
+        l2, l3 = by_text["L2"], by_text["L3"]
+        if l2 in marks and l3 in marks:
+            x3, y3, _ = marks[l3]
+            _, y2, align2 = marks[l2]
+            marks[l2] = (x3 + 6.0, y2, "start")
+        return dataclasses.replace(res, marks=marks)
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(label_avoid, "resolve_labels", swapped_resolve)
+        swap_flags = check_converted_sheet_layout(synth, "power")
+    assert any(f.get("flag") == "wire_label_order" for f in swap_flags), swap_flags
 
 
 def test_nema_seal_in_synth_preserves_offpage_links_wire_number_and_no_loop() -> None:

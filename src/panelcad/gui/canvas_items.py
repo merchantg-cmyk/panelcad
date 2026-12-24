@@ -1273,6 +1273,9 @@ class ComponentItem(QGraphicsItem):
         return super().itemChange(change, value)
 
 
+_KNOCKOUT_UNSET = object()
+
+
 class WireItem(QGraphicsPathItem):
     """Schematic / comms link. Right-click to label or delete."""
 
@@ -1283,12 +1286,16 @@ class WireItem(QGraphicsPathItem):
         label: str = "",
         label_xy: tuple[float, float] | None = None,
         label_align: str = "start",
+        route_points: list[tuple[float, float]] | None = None,
+        knockout_box: tuple[float, float, float, float] | None | object = _KNOCKOUT_UNSET,
     ) -> None:
         super().__init__(path)
         self.wire_id = wire_id
         self._label = label
         self._label_xy = label_xy
         self._label_align = label_align
+        self._route_points = list(route_points) if route_points else None
+        self._knockout_box = knockout_box
         self._idle_width = 0.45
         self._core = _qc("wire")
         self._outline: QColor | None = None
@@ -1324,11 +1331,53 @@ class WireItem(QGraphicsPathItem):
     def hit_width_scene(self) -> float:
         return self._hit_width_scene
 
+    def _wire_points(self) -> list[tuple[float, float]]:
+        if self._route_points is not None:
+            return self._route_points
+        pts: list[tuple[float, float]] = []
+        path = self.path()
+        for i in range(path.elementCount()):
+            el = path.elementAt(i)
+            if el.type in (
+                QPainterPath.ElementType.MoveToElement,
+                QPainterPath.ElementType.LineToElement,
+            ):
+                pts.append((float(el.x), float(el.y)))
+        return pts
+
+    def _label_knockout_rect(self) -> QRectF | None:
+        if not self._label:
+            return None
+        if self._knockout_box is not _KNOCKOUT_UNSET:
+            kb = self._knockout_box
+            if kb is None:
+                return None
+            return QRectF(kb[0], kb[1], kb[2] - kb[0], kb[3] - kb[1])
+        from panelcad.render.wire_labels import MARK_SIZE, wire_label_knockout_box
+
+        x, y = self._label_pos()
+        kb = wire_label_knockout_box(
+            x, y, self._label, self._label_align, self._wire_points(), size=MARK_SIZE
+        )
+        if kb is None:
+            return None
+        return QRectF(kb[0], kb[1], kb[2] - kb[0], kb[3] - kb[1])
+
     def _label_rect(self) -> QRectF | None:
         if not self._label:
             return None
         x, y = self._label_pos()
-        return QRectF(x - 2, y - 8, max(24.0, len(self._label) * 2.2), 12)
+        w = max(24.0, len(self._label) * 2.2)
+        if self._label_align == "middle":
+            rect = QRectF(x - w * 0.5, y - 8, w, 12)
+        elif self._label_align == "end":
+            rect = QRectF(x - w + 2, y - 8, w, 12)
+        else:
+            rect = QRectF(x - 2, y - 8, w, 12)
+        knock = self._label_knockout_rect()
+        if knock is not None:
+            rect = rect.united(knock)
+        return rect
 
     def shape(self) -> QPainterPath:
         # Full width is twice the half-width. The half-width is 3 mm or 7 px,
@@ -1422,6 +1471,13 @@ class WireItem(QGraphicsPathItem):
         if not self._label:
             return
         x, y = self._label_pos()
+        knock = self._label_knockout_rect()
+        if knock is not None:
+            painter.save()
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QBrush(_qc("paper")))
+            painter.drawRect(knock)
+            painter.restore()
         draw_world_text(painter, x, y, self._label, 2.4, align=self._label_align)
 
     def itemChange(self, change: QGraphicsItem.GraphicsItemChange, value):

@@ -20,6 +20,10 @@ class Painter(ABC):
     @abstractmethod
     def set_fill(self, color: str | None) -> None: ...
 
+    def knockout_rect(self, x: float, y: float, w: float, h: float) -> None:
+        """Fill a borderless paper-coloured rect behind text. Painters that cannot skip."""
+        return
+
     @abstractmethod
     def rect(self, x: float, y: float, w: float, h: float) -> None: ...
 
@@ -710,6 +714,8 @@ def draw_wire_caption(
     ladder: bool = False,
     at: tuple[float, float, str] | None = None,
     spec: str | None = None,
+    knockout_ctx: object | None = None,
+    allow_knockout: bool = True,
 ) -> None:
     """Wire number beside the conductor, color and gauge underneath.
 
@@ -726,10 +732,29 @@ def draw_wire_caption(
     if at is None:
         return
     x, y, align = at
+    from panelcad.render.wire_labels import wire_label_knockout_box
+
+    def _knockout(
+        kx: float, ky: float, ktext: str, kalign: str, ksize: float
+    ) -> tuple[float, float, float, float] | None:
+        if not allow_knockout:
+            return None
+        if knockout_ctx is not None:
+            return knockout_ctx.knockout_box(
+                wire, (kx, ky, kalign), ktext, pts, size=ksize
+            )
+        return wire_label_knockout_box(kx, ky, ktext, kalign, pts, size=ksize)
+
     if mark:
+        kb = _knockout(x, y, mark, align, MARK_SIZE)
+        if kb is not None:
+            painter.knockout_rect(kb[0], kb[1], kb[2] - kb[0], kb[3] - kb[1])
         painter.text(x, y, mark, MARK_SIZE, align=align)
     if shown:
         from panelcad.render.wire_labels import spec_origin
 
         sx, sy, salign, ssize = spec_origin(x, y, mark, shown, align)
+        kb = _knockout(sx, sy, shown, salign, ssize)
+        if kb is not None:
+            painter.knockout_rect(kb[0], kb[1], kb[2] - kb[0], kb[3] - kb[1])
         painter.text(sx, sy, shown, ssize, align=salign)

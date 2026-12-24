@@ -169,5 +169,11 @@ def draw_network_sheet(painter: Painter, sheet: Sheet, catalog: Catalog, project
             continue
         painter.polyline([(p.x, p.y) for p in pts])
         draw_wire_caption(
-            painter, wire, pts, ladder=False, at=marks.get(wire.id), spec=specs.get(wire.id, "")
+            painter,
+            wire,
+            pts,
+            ladder=False,
+            at=marks.get(wire.id),
+            spec=specs.get(wire.id, ""),
+            allow_knockout=False,
         )

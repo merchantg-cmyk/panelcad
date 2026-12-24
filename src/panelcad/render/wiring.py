@@ -1263,9 +1263,40 @@ def route_wire(
             is_power_pair = _any_category(sheet, catalog, ends, ("protection.fuse", "power.transformer"))
             is_power_lane = _power_lane(sheet, catalog, ends)
             base_aabbs = None
+        if len(plain) == 3:
+            alt = [Point(x=ax, y=ay), Point(x=bx, y=ay), Point(x=bx, y=by)]
+            # Only switch away from the default L-corner when it actually cuts
+            # through a strict symbol interior (body_walls uses pad=-0.5 so
+            # clean horizontal buses along contact tops stay unchanged).
+            plain_hits_foreign = bool(
+                body_walls and path_hits_obstacles(plain, body_walls, skip_ends=False)
+            )
+            plain_hits_own = (
+                not is_power_pair
+                and _path_enters_own_body(sheet, catalog, wire, plain, base_aabbs=base_aabbs)
+            )
+            plain_hits_supply = around
+            if plain_hits_foreign or plain_hits_own or plain_hits_supply:
+                alt_hits_foreign = bool(
+                    body_walls and path_hits_obstacles(alt, body_walls, skip_ends=False)
+                )
+                alt_hits_own = (
+                    not is_power_pair
+                    and _path_enters_own_body(sheet, catalog, wire, alt, base_aabbs=base_aabbs)
+                )
+                alt_hits_supply = bool(blocks and path_hits_obstacles(alt, blocks, skip_ends=True))
+                if not alt_hits_foreign and not alt_hits_own and not alt_hits_supply:
+                    plain = alt
+                    around = False
+        is_offpage_end = (
+            _devs_have_category(_ctx.devs, ends, ("connection.offpage",))
+            if _ctx is not None
+            else _any_category(sheet, catalog, ends, ("connection.offpage",))
+        )
+        offpage_power_walk = False
         if (
             not around
-            and not is_power_lane
+            and (not is_power_lane or (is_iec_col and is_offpage_end))
             and (
                 (body_walls and path_hits_obstacles(plain, body_walls, skip_ends=True))
                 or (
@@ -1276,6 +1307,7 @@ def route_wire(
             )
         ):
             around = True
+            offpage_power_walk = bool(is_power_lane and is_iec_col and is_offpage_end)
         if around:
             # The wire's own symbol is not a wall above, so a far pin can jog
             # through that body on the way to the rail. Put the body back when
@@ -1303,9 +1335,19 @@ def route_wire(
             else:
                 wx, wy, ww, wh = working_rect(sheet)
                 bounds = (wx, wy + 4.0, wx + ww, wy + wh - 2.0)
-            return present_route(
+            routed = present_route(
                 route_orthogonal(ax, ay, a_side, bx, by, b_side, [*walls, *own_walls], bounds=bounds)
             )
+            if offpage_power_walk and body_walls:
+                plain_hits = sum(
+                    1 for wall in body_walls if path_hits_obstacles(plain, [wall], skip_ends=False)
+                )
+                routed_hits = sum(
+                    1 for wall in body_walls if path_hits_obstacles(routed, [wall], skip_ends=False)
+                )
+                if routed_hits >= plain_hits:
+                    return present_route(plain)
+            return routed
         return present_route(plain)
     # Every symbol is an obstacle, including the two this wire lands on.
     # Stubs out of the pin are ignored (path_hits skip_ends); the body is not.

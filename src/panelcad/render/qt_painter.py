@@ -305,6 +305,19 @@ class QtPainter(Painter):
         self._apply()
         self.qp.drawRect(QRectF(x, y, w, h))
 
+    def knockout_rect(self, x: float, y: float, w: float, h: float) -> None:
+        if self._print_paper:
+            color = "#ffffff"
+        else:
+            from panelcad.theme import canvas_hex
+
+            color = str(canvas_hex("paper"))
+        self.qp.save()
+        self.qp.setPen(Qt.PenStyle.NoPen)
+        self.qp.setBrush(_cached_color(color))
+        self.qp.drawRect(QRectF(x, y, w, h))
+        self.qp.restore()
+
     def line(self, x1: float, y1: float, x2: float, y2: float) -> None:
         self._apply()
         self.qp.drawLine(QPointF(x1, y1), QPointF(x2, y2))

@@ -879,7 +879,30 @@ class SchematicView(QGraphicsView):
                     outline=callout.pen.outline,
                 )
             )
+        from panelcad.core.layout import is_generated_io_sheet, is_io_sheet
+        from panelcad.render.overlap import ink_polylines
+        from panelcad.render.wire_labels import MARK_SIZE, SheetKnockoutContext, bundle_spec_plan
+
         hopped = hop_routes(routes)
+        visible = ink_polylines(hopped)
+        specs = (
+            resolved.specs
+            if (resolved is not None and resolved.specs is not None)
+            else bundle_spec_plan(sheet, routes, ladder=elementary)
+        )
+        hand_io = is_io_sheet(sheet) and not is_generated_io_sheet(sheet)
+        knockout_ctx = SheetKnockoutContext(
+            sheet,
+            self.session.catalog,
+            routes,
+            project=self.session.project,
+            ladder=elementary,
+            marks=marks,
+            specs=specs,
+            tags=self._device_tag_layouts(),
+            extra_strokes=visible,
+            hand_io=hand_io,
+        )
         for wire in sheet.wires:
             raw = routes.get(wire.id)
             if raw is None:
@@ -889,7 +912,8 @@ class SchematicView(QGraphicsView):
                     )
                 except (KeyError, ValueError, IndexError):
                     continue
-            pts_xy = hopped.get(wire.id) or [(p.x, p.y) for p in raw]
+            raw_xy = [(p.x, p.y) for p in raw]
+            pts_xy = hopped.get(wire.id) or raw_xy
             if not pts_xy:
                 continue
             path = QPainterPath()
@@ -903,12 +927,19 @@ class SchematicView(QGraphicsView):
             # Blanking every elementary caption hid 201–209 on the control sheet.
             caption = "" if at is None else wire.drawn_mark(ladder=elementary)
             pen = pens.get(wire.id)
+            kb = (
+                knockout_ctx.knockout_box(wire, at, caption, raw_xy, size=MARK_SIZE)
+                if caption and at is not None
+                else None
+            )
             item = WireItem(
                 path,
                 wire.id,
                 caption,
                 label_xy=(at[0], at[1]) if at else None,
                 label_align=at[2] if at else "start",
+                route_points=raw_xy,
+                knockout_box=kb,
             )
             if pen is not None:
                 from panelcad.theme import adapt_print_color
@@ -1809,6 +1840,7 @@ class SchematicView(QGraphicsView):
         path.moveTo(pts[0].x, pts[0].y)
         for p in pts[1:]:
             path.lineTo(p.x, p.y)
+        item._knockout_box = None
         item.setPath(path)
 
     def _clear_route_rail_preview(self) -> None:

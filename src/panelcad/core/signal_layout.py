@@ -811,7 +811,62 @@ def _arrange_layered_sheet(
             return anchor_pre_gutter
         return gutter
 
-    used_w = total_body_w + sum(_gap_after(L) for L in col_order[:-1])
+    gap_after: dict[int, float] = {L: _gap_after(L) for L in col_order[:-1]}
+    if (not top_band_psu) and (not is_io) and len(col_order) > 1:
+        from panelcad.render.wire_labels import MARK_SIZE, _text_w
+
+        # Widen wired inter-layer gutters when descriptive wire marks exceed the
+        # uniform gutter, borrowing from unused sheet slack and unwired spare gaps.
+        layer_of = {cid: L for L in col_order for cid in cols[L]}
+        gap_max_w: dict[int, float] = {}
+        gap_wired: dict[int, bool] = {}
+        idx_of = {L: i for i, L in enumerate(col_order)}
+        for wire in sheet.wires:
+            try:
+                a_id, _ = parse_pin_ref(wire.frm)
+                b_id, _ = parse_pin_ref(wire.to)
+            except ValueError:
+                continue
+            la = layer_of.get(a_id)
+            lb = layer_of.get(b_id)
+            if la is None or lb is None or la == lb:
+                continue
+            ia, ib = idx_of[la], idx_of[lb]
+            if abs(ia - ib) != 1:
+                continue
+            left_layer = col_order[min(ia, ib)]
+            gap_wired[left_layer] = True
+            mark = str(wire.drawn_mark(ladder=False) or "").strip()
+            if mark:
+                lw = _text_w(mark, MARK_SIZE)
+                if lw > gap_max_w.get(left_layer, 0.0):
+                    gap_max_w[left_layer] = lw
+
+        needy = [
+            (gap_max_w[L], L)
+            for L in col_order[:-1]
+            if gap_max_w.get(L, 0.0) > gap_after[L] - 2.0
+        ]
+        if needy:
+            needy.sort(reverse=True)
+            # Only shrink an unwired ancillary gap when wired gaps need the room.
+            if anc_inline_col and len(col_order) >= 2:
+                anc_prev = col_order[-2]
+                if not gap_wired.get(anc_prev, False) and gap_after[anc_prev] > 15.0:
+                    gap_after[anc_prev] = 15.0
+            free_w = max(0.0, avail_w - total_body_w - sum(gap_after.values()))
+            free_grid = math.floor(free_w / GRID) * GRID
+            for max_w, L in needy:
+                if free_grid < GRID:
+                    break
+                want = min(50.0, _snap_up(max_w + 15.0))
+                need = max(0.0, want - gap_after[L])
+                add = min(free_grid, need)
+                if add >= GRID:
+                    gap_after[L] += add
+                    free_grid -= add
+
+    used_w = total_body_w + sum(gap_after[L] for L in col_order[:-1])
     slack_x = max(0.0, avail_w - used_w)
     if top_band_psu:
         start_x = _snap_grid(x_lo)
@@ -822,7 +877,7 @@ def _arrange_layered_sheet(
     cursor_x = start_x
     for L in col_order:
         col_left[L] = _snap_grid(cursor_x)
-        cursor_x = col_left[L] + col_w[L] + _gap_after(L)
+        cursor_x = col_left[L] + col_w[L] + gap_after.get(L, 0.0)
 
     # Assign X positions (respecting comp.mirror so box left == col_left[L]).
     for L in col_order:

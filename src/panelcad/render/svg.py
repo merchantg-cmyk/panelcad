@@ -32,6 +32,12 @@ class SvgPainter(Painter):
     def rect(self, x: float, y: float, w: float, h: float) -> None:
         self.parts.append(f'<rect x="{x:.3f}" y="{y:.3f}" width="{w:.3f}" height="{h:.3f}" {self._style()} />')
 
+    def knockout_rect(self, x: float, y: float, w: float, h: float) -> None:
+        self.parts.append(
+            f'<rect x="{x:.3f}" y="{y:.3f}" width="{w:.3f}" height="{h:.3f}" '
+            f'fill="#f7f4ea" stroke="none" />'
+        )
+
     def line(self, x1: float, y1: float, x2: float, y2: float) -> None:
         self.parts.append(
             f'<line x1="{x1:.3f}" y1="{y1:.3f}" x2="{x2:.3f}" y2="{y2:.3f}" {self._style()} />'
