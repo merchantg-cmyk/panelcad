@@ -1128,6 +1128,82 @@ def _call_vision_backend(
     return None
 
 
+def _resolve_import_job_backend(vision_backend: Any) -> tuple[str, Any]:
+    """Return ``(backend_name, vision_settings)`` matching normal ``panelcad import``.
+
+    Never defaults to ``"fake"``; ``"fake"`` is used only when explicitly passed.
+    """
+
+    from panelcad.importer.vision_config import PRESET_NONE, VisionSettings
+
+    if isinstance(vision_backend, VisionSettings):
+        resolved = vision_backend.resolved()
+        backend = "raster" if resolved.preset == PRESET_NONE else resolved.preset
+        return (backend, resolved)
+    if isinstance(vision_backend, str) and vision_backend.strip():
+        return (vision_backend.strip(), None)
+    return ("auto", None)
+
+
+def _run_import_job_to_draft(
+    paths: list[Path],
+    *,
+    primary: Path,
+    workspace: Path | str | None,
+    vision_backend: Any,
+    confidence_threshold: float,
+) -> tuple[ImportedIECPrintDraft | None, str]:
+    """Run ``ImportJob`` using the real importer backend and extract a draft."""
+
+    from panelcad.importer.pipeline import EmptyImport, ImportJob
+
+    job_backend, job_vision = _resolve_import_job_backend(vision_backend)
+    try:
+        with tempfile.TemporaryDirectory(prefix="pcad-scan-import-") as tmp_dir:
+            ws_dir = Path(workspace) if workspace else (Path(tmp_dir) / "ws")
+            job = ImportJob.start(paths, ws_dir, backend=job_backend, vision=job_vision)
+            status = job.status()
+            if status.get("pending"):
+                return (
+                    None,
+                    "Import is waiting for external vision input; no devices were extracted.",
+                )
+            built = job.build()
+            draft = _extract_from_panelcad_project(
+                built.project,
+                built.catalog,
+                source_path=str(primary),
+                confidence_threshold=confidence_threshold,
+            )
+            for item in job.review_items():
+                conf = float(item.get("confidence", 1.0) or 1.0)
+                if conf < confidence_threshold or item.get("reason") in {
+                    "low_confidence",
+                    "ambiguous",
+                    "unreadable",
+                }:
+                    txt = clean_iec_tag(str(item.get("text") or ""))
+                    draft.decisions.append(
+                        ConversionDecision(
+                            reason_code="imported_low_confidence",
+                            component_id=txt or None,
+                            sheet_id=str(item.get("page_id") or "main"),
+                            before={"text": txt, "kind": item.get("kind")},
+                            after={"text": txt},
+                            needs_review=True,
+                            confidence=conf,
+                            message=f"Low-confidence scan item '{txt or item.get('id')}' ({conf:.2f}).",
+                            chunk_id="import",
+                        )
+                    )
+            draft.refresh_decisions()
+            return (draft, "")
+    except EmptyImport as exc:
+        return (None, str(exc).strip() or "0 devices were read from the print.")
+    except Exception as exc:
+        return (None, str(exc).strip() or type(exc).__name__)
+
+
 def import_iec_print_to_from_to(
     path_or_paths: Path | str | Sequence[Path | str] | dict[str, Any] | ImportedIECPrintDraft,
     *,
@@ -1232,7 +1308,8 @@ def import_iec_print_to_from_to(
             draft.refresh_decisions()
             return draft
 
-    # 3. For PDFs, try PanelCAD's native vector PDF importer first, then pypdf text fallback
+    # 3. For PDFs, try pypdf embedded project/text first, then PanelCAD's real ImportJob
+    import_error = ""
     if suffix == ".pdf":
         # Check embedded pypdf metadata / text wire definitions first if present
         pypdf_draft = _extract_from_pypdf_text(
@@ -1243,71 +1320,38 @@ def import_iec_print_to_from_to(
         if pypdf_draft is not None and (pypdf_draft.source_project_data is not None or pypdf_draft.from_to_rows):
             return pypdf_draft
 
-        try:
-            from panelcad.importer.pipeline import ImportJob
+        draft, import_error = _run_import_job_to_draft(
+            paths,
+            primary=primary,
+            workspace=workspace,
+            vision_backend=vision_backend,
+            confidence_threshold=confidence_threshold,
+        )
+        if draft is not None and draft.devices:
+            return draft
 
-            with tempfile.TemporaryDirectory(prefix="pcad-iec-import-") as tmp_dir:
-                ws_dir = Path(workspace) if workspace else (Path(tmp_dir) / "ws")
-                job = ImportJob.start(paths, ws_dir, backend=vision_backend or "external")
-                status = job.status()
-                if not status.get("pending"):
-                    built = job.build()
-                    draft = _extract_from_panelcad_project(
-                        built.project,
-                        built.catalog,
-                        source_path=str(primary),
-                        confidence_threshold=confidence_threshold,
-                    )
-                    if draft.devices or draft.from_to_rows:
-                        return draft
-        except Exception:
-            pass
-
-        if pypdf_draft is not None:
+        if pypdf_draft is not None and pypdf_draft.devices:
             return pypdf_draft
 
-    # 4. For raster scans (.png, .jpg, etc.) or non-vector PDFs with an ImportJob vision backend
-    try:
-        from panelcad.importer.pipeline import ImportJob
+        detail = import_error or "0 devices were read from the PDF."
+        raise ValueError(
+            f"No devices were read from '{primary.name}': {detail}"
+        )
 
-        with tempfile.TemporaryDirectory(prefix="pcad-scan-import-") as tmp_dir:
-            ws_dir = Path(workspace) if workspace else (Path(tmp_dir) / "ws")
-            job = ImportJob.start(paths, ws_dir, backend=vision_backend or "fake")
-            status = job.status()
-            if not status.get("pending"):
-                built = job.build()
-                draft = _extract_from_panelcad_project(
-                    built.project,
-                    built.catalog,
-                    source_path=str(primary),
-                    confidence_threshold=confidence_threshold,
-                )
-                # Also pull any low-confidence review items from job.review_items()
-                for item in job.review_items():
-                    conf = float(item.get("confidence", 1.0) or 1.0)
-                    if conf < confidence_threshold or item.get("reason") in {"low_confidence", "ambiguous", "unreadable"}:
-                        txt = clean_iec_tag(str(item.get("text") or ""))
-                        draft.decisions.append(
-                            ConversionDecision(
-                                reason_code="imported_low_confidence",
-                                component_id=txt or None,
-                                sheet_id=str(item.get("page_id") or "main"),
-                                before={"text": txt, "kind": item.get("kind")},
-                                after={"text": txt},
-                                needs_review=True,
-                                confidence=conf,
-                                message=f"Low-confidence scan item '{txt or item.get('id')}' ({conf:.2f}).",
-                                chunk_id="import",
-                            )
-                        )
-                return draft
-    except Exception:
-        pass
-
-    return ImportedIECPrintDraft(
-        source_path=str(primary),
-        title=primary.stem,
+    # 4. For raster scans (.png, .jpg, etc.), use the real default ImportJob backend (never "fake")
+    draft, import_error = _run_import_job_to_draft(
+        paths,
+        primary=primary,
+        workspace=workspace,
+        vision_backend=vision_backend,
         confidence_threshold=confidence_threshold,
+    )
+    if draft is not None and draft.devices:
+        return draft
+
+    detail = import_error or "0 devices were read from the scan."
+    raise ValueError(
+        f"No devices were read from '{primary.name}': {detail}"
     )
 
 
@@ -1768,6 +1812,11 @@ def build_iec_project_from_imported_from_to(
     # Fast path if source_project_data is intact and was not invalidated by user edits
     if isinstance(working.source_project_data, dict) and working.source_project_data.get("sheets"):
         proj = Project.model_validate(working.source_project_data)
+        if not any(sh.components for sh in proj.sheets):
+            raise ValueError(
+                "Cannot convert imported print: 0 devices were read from the scan/PDF. "
+                "The open project was not modified."
+            )
         if name:
             proj.name = name
         proj.properties["standard"] = "IEC"
@@ -1783,12 +1832,23 @@ def build_iec_project_from_imported_from_to(
         proj.properties["imported_from_to"] = working.to_dict()
         return Session(project=proj, catalog=cat)
 
-    sess = Session.create(name or working.title or "Imported IEC Print")
-    sess.project.properties["standard"] = "IEC"
-
     # Check if we need to split devices that appear in both 3-phase power rows and 24V control coil/aux rows
     dev_map: dict[str, ImportedDeviceRecord] = {d.tag: ImportedDeviceRecord.from_dict(d) for d in working.devices}
     rows = [ImportedFromToRow.from_dict(r) for r in working.from_to_rows]
+    referenced_tags = {
+        t
+        for r in rows
+        for t in (r.from_tag, r.to_tag)
+        if t and t not in _RAIL_NAMES
+    }
+    if not dev_map and not referenced_tags:
+        raise ValueError(
+            "Cannot convert imported print: 0 devices were read from the scan/PDF. "
+            "The open project was not modified."
+        )
+
+    sess = Session.create(name or working.title or "Imported IEC Print")
+    sess.project.properties["standard"] = "IEC"
 
     # Detect tags like K1 or F1 that have both 3-phase power pins (1..6, L1..T3) AND control pins (A1/A2, 13/14, 95/96)
     pins_per_tag: dict[str, set[str]] = {}

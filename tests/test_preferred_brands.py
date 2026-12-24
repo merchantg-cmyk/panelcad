@@ -1289,3 +1289,38 @@ def test_a_placed_device_without_a_tag_fails(monkeypatch):
 
     faults = device_tag_faults(session.project, session.catalog, sheet, sheet_no=1)
     assert any("ES1 has no visible tag" in row for row in faults), faults
+
+
+def test_ga500_missing_ratings_never_emit_todo() -> None:
+    """Missing HD/ND catalog ratings emit a clean verify-rating label, never literal 'TODO'."""
+
+    from panelcad.core import ga500
+
+    for hd, nd in (("", ""), ("3 HP 4.8 A", ""), ("", "3 HP 5.4 A")):
+        rating = ga500._rating_text("CIMR-VU4A0005", hd, nd)
+        note = ga500._note_text("CIMR-VU4A0005", hd, nd)
+        assert "todo" not in rating.lower()
+        assert "todo" not in note.lower()
+        assert "?" in rating or "verify" in rating.lower()
+        assert "verify" in note.lower() or "unrated" in note.lower()
+
+    # End-to-end apply_ga500_if_assigned with a GA500 description lacking an HD/ND pair.
+    session = Session.create("GA500 unrated")
+    result = session.insert_circuit(
+        kind="vfd",
+        drive="generic_1k5",
+        fla=4.8,
+        voltage=480,
+        line_contactor=False,
+        control="local",
+    )
+    sheet = session.sheet(result["sheet"])
+    drive = next(comp for comp in sheet.components if comp.properties.get("role") == "drive")
+    drive.properties["catalog"] = "CIMR-VU4A0005"
+    drive.properties["description"] = "GA500 AC drive (no ratings listed)"
+    ga500.apply_ga500_if_assigned(session, result)
+
+    drive_after = sheet.component(drive.id)
+    assert "todo" not in str(drive_after.properties.get("rating_lines") or "").lower()
+    note_comp = next(item for item in sheet.components if item.library_id.endswith("notes.block"))
+    assert "todo" not in str(note_comp.properties.get("text") or "").lower()

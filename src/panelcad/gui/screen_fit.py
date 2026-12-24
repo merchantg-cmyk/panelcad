@@ -66,14 +66,14 @@ def fit_dialog_to_work_area(dialog: QDialog) -> None:
         hint = dialog.sizeHint()
         # Prefer the layout's hint (a tall form) and any explicit resize.
         # The cap below is what keeps Insert/Apply on the work area.
-        width = max(dialog.width(), hint.width(), dialog.minimumWidth())
-        height = max(dialog.height(), hint.height(), dialog.minimumHeight())
+        width = max(QWidget.width(dialog), hint.width(), dialog.minimumWidth())
+        height = max(QWidget.height(dialog), hint.height(), dialog.minimumHeight())
         width = min(width, max_w)
         height = min(height, max_h)
         dialog.resize(int(width), int(height))
         frame = dialog.frameGeometry()
-        frame_w = max(dialog.width(), frame.width())
-        frame_h = dialog.height() + chrome_h
+        frame_w = max(QWidget.width(dialog), frame.width())
+        frame_h = QWidget.height(dialog) + chrome_h
         x = avail.x() + max(margin, (avail.width() - frame_w) // 2)
         y = avail.y() + max(margin, (avail.height() - frame_h) // 2)
         x = max(avail.x(), min(x, avail.x() + avail.width() - frame_w))
@@ -118,8 +118,8 @@ def fit_print_dialog(dialog: QDialog) -> None:
     min_hint = dialog.minimumSizeHint()
     # Prefer the larger of sizeHint and the current size so expanded Options
     # (page range / current page) are not clipped.
-    target_w = max(dialog.width(), hint.width(), min_hint.width(), dialog.minimumWidth())
-    target_h = max(dialog.height(), hint.height(), min_hint.height(), dialog.minimumHeight())
+    target_w = max(QWidget.width(dialog), hint.width(), min_hint.width(), dialog.minimumWidth())
+    target_h = max(QWidget.height(dialog), hint.height(), min_hint.height(), dialog.minimumHeight())
     avail = available_work_area(dialog)
     margin = 16
     chrome_h = 40  # title bar reserve before the frame is known

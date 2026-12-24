@@ -2394,8 +2394,13 @@ class Agent:
         return {"path": str(path)}
 
     def op_export_dxf(self, msg: dict[str, Any]) -> dict[str, Any]:
-        path = self._need().export_dxf(msg["path"], sheet_id=msg.get("sheet"))
-        return {"path": str(path)}
+        sess = self._need()
+        path = sess.export_dxf(msg["path"], sheet_id=msg.get("sheet"))
+        result: dict[str, Any] = {"path": str(path)}
+        warnings = sess.last_dxf_warnings()
+        if warnings:
+            result["warnings"] = warnings
+        return result
 
     def op_cutouts_generate(self, msg: dict[str, Any]) -> dict[str, Any]:
         return self._need().cutouts_generate(_cutout_options(msg), persist=bool(msg.get("persist")))

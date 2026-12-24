@@ -402,6 +402,12 @@ def print_cmd(
                 if not json_out:
                     for path in paths:
                         typer.echo(f"dxf {path}")
+            dxf_warnings = s.last_dxf_warnings()
+            if dxf_warnings:
+                payload.setdefault("warnings", []).extend(dxf_warnings)
+                if not json_out:
+                    for warning in dxf_warnings:
+                        typer.echo(f"WARNING: {warning}", err=True)
         if bom:
             s.export_bom(bom)
             payload["bom"] = str(bom)

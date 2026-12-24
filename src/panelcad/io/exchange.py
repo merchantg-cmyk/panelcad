@@ -288,17 +288,18 @@ def export_package_report(
             _unlink_package_file(root, f"dxf/{sheet.id}.dxf", stale)
     if not pdf:
         _unlink_package_file(root, "print.pdf", stale)
+    warnings: list[str] = []
     for sheet in session.project.sheets:
         _write_yaml(sheets_dir / f"{sheet.id}.yaml", sheet.model_dump(mode="json", by_alias=True))
         wrote(f"sheets/{sheet.id}.yaml")
         if draw and (keep is None or sheet.id in keep):
             session.export_svg(root / "svg" / f"{sheet.id}.svg", sheet_id=sheet.id)
             session.export_dxf(root / "dxf" / f"{sheet.id}.dxf", sheet_id=sheet.id)
+            warnings.extend(session.last_dxf_warnings())
             wrote(f"svg/{sheet.id}.svg", f"dxf/{sheet.id}.dxf")
     for lib, payload in used_library_files(session).items():
         _write_yaml(root / "library" / f"{lib}.yaml", payload)
         wrote(f"library/{lib}.yaml")
-    warnings: list[str] = []
     print_result: dict[str, Any] | None = None
     pdf_path: Path | None = root / "print.pdf"
     if pdf:

@@ -212,7 +212,7 @@ def _ratings(description: str) -> tuple[str, str]:
 
 def _rating_text(catalog: str, hd: str, nd: str) -> str:
     if not hd or not nd:
-        return "TODO: HD/ND not in the catalog description"
+        return "HD ? (verify)\nND ? (verify)"
     return f"HD {hd}\nND {nd}"
 
 
@@ -223,7 +223,8 @@ def _note_text(catalog: str, hd: str, nd: str, *, has_sto_estop: bool = True) ->
             "Catalog amps are the Heavy Duty value. SL.GA500.01."
         )
     else:
-        rating = f"TODO: {catalog} description has no HD/ND pair to draw."
+        label = catalog or "Drive"
+        rating = f"{label}: HD/ND rating unrated — verify catalog."
     if has_sto_estop:
         sto_note = (
             "ES1 is the safety switch on H1 and H2. "

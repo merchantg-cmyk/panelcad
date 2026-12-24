@@ -939,6 +939,11 @@ class ConvertDialog(QDialog):
         )
         self.import_scan_btn.clicked.connect(self._on_import_scan)
 
+        self.import_status_label = QLabel("")
+        self.import_status_label.setObjectName("convert-import-status")
+        self.import_status_label.setWordWrap(True)
+        self.import_status_label.hide()
+
         self.import_from_to_table = QTableWidget(0, 6)
         self.import_from_to_table.setObjectName("convert-import-from-to-table")
         self.import_from_to_table.setHorizontalHeaderLabels(
@@ -974,6 +979,7 @@ class ConvertDialog(QDialog):
         form.addWidget(QLabel("Conversion type"))
         form.addWidget(self.mode_combo)
         form.addWidget(self.import_scan_btn)
+        form.addWidget(self.import_status_label)
         form.addWidget(self.import_from_to_table)
         form.addWidget(self.sheets)
         form.addWidget(QLabel("Save as"))
@@ -1114,14 +1120,38 @@ class ConvertDialog(QDialog):
 
         from panelcad.convert.import_convert import import_iec_print_to_from_to
 
-        draft = import_iec_print_to_from_to(
-            source,  # type: ignore[arg-type]
-            vision_backend=vision_backend,
-            confidence_threshold=confidence_threshold,
-            catalog=self.session.catalog,
-        )
+        try:
+            draft = import_iec_print_to_from_to(
+                source,  # type: ignore[arg-type]
+                vision_backend=vision_backend,
+                confidence_threshold=confidence_threshold,
+                catalog=self.session.catalog,
+            )
+        except Exception as exc:
+            self._imported_draft = None
+            self.import_from_to_table.setRowCount(0)
+            self.import_from_to_table.hide()
+            self.import_status_label.setText(str(exc))
+            self.import_status_label.show()
+            raise
+        if not getattr(draft, "devices", None):
+            self._imported_draft = None
+            self.import_from_to_table.setRowCount(0)
+            self.import_from_to_table.hide()
+            src_label = Path(str(source)).name if isinstance(source, (str, Path)) else "imported print"
+            msg = (
+                f"No devices were read from '{src_label}' (0 devices found). "
+                "The open project was not modified."
+            )
+            self.import_status_label.setText(msg)
+            self.import_status_label.show()
+            raise ValueError(msg)
         self._imported_draft = draft
         self._populate_import_table(draft)
+        self.import_status_label.setText(
+            f"Imported {len(draft.devices)} device(s) and {len(draft.from_to_rows)} wire row(s)."
+        )
+        self.import_status_label.show()
         return draft
 
     def _populate_import_table(self, draft: object) -> None:
@@ -1203,6 +1233,11 @@ class ConvertDialog(QDialog):
         w_mode = self.wire_mode()
         if self._imported_draft is not None:
             self.apply_table_corrections()
+            if not getattr(self._imported_draft, "devices", None):
+                raise ValueError(
+                    "Cannot convert: the imported scan/PDF contains 0 devices. "
+                    "The open project was not modified."
+                )
             result = self.session.import_and_convert_standard(
                 self._imported_draft,
                 target=self._target(),
