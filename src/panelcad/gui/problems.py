@@ -338,6 +338,10 @@ _CHECK_LABELS = {
     "transformer_x2_on_hot_rail": "Transformer X2 on hot rail",
     "note_outside_frame": "Note outside frame",
     "note_overlap": "Note overlaps drawing",
+    "rail_to_rail_short": "Rail-to-rail short",
+    "incomplete_rung": "Incomplete rung",
+    "seal_in_wiring": "Seal-in wiring",
+    "different_net_touch": "Different nets touch",
 }
 
 
