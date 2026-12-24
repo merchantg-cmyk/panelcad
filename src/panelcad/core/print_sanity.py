@@ -655,11 +655,14 @@ def _check_open_ended_devices(ctx: _SheetContext) -> list[Finding]:
                 any_pole_wired = any((a in wired_known or b in wired_known) for a, b in present)
                 if not any_pole_wired:
                     continue
-                # Symmetric supply-entry devices (all line pins open, all load pins wired)
-                # represent an implied incoming feeder rather than a half-wired pole.
+                # Symmetric supply-entry (all line pins open, all load pins wired) or
+                # outgoing-exit (all line pins wired, all load pins open) power chains
+                # represent implied feeder/motor terminals rather than half-wired poles.
                 all_line_open = all(a not in wired_known for a, _b in present)
                 all_load_wired = all(b in wired_known for _a, b in present)
-                if all_line_open and all_load_wired:
+                all_line_wired = all(a in wired_known for a, _b in present)
+                all_load_open = all(b not in wired_known for _a, b in present)
+                if (all_line_open and all_load_wired) or (all_line_wired and all_load_open):
                     break
                 for a, b in present:
                     pw = wired_known & {a, b}

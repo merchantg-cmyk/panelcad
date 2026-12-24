@@ -268,3 +268,38 @@ def test_bom_to_layout_omissions_distinguish_door_and_panel():
     assert "QS1" not in missing_panel
     assert "QS1" not in missing_door
     assert missing_door == {"H1"}
+
+
+def test_symmetric_outgoing_power_chain_not_flagged():
+    cat = default_catalog()
+
+    def _proj(extra_wires: list[Wire]) -> Project:
+        return Project(
+            name="OutgoingChain",
+            sheets=[
+                Sheet(
+                    id="pwr",
+                    title="Power",
+                    kind="schematic",
+                    components=[
+                        Component(id="K1", library_id="iec.contactors.ac3_9a", x=40, y=40),
+                        Component(id="F1", library_id="iec.protection.overload_9a", x=40, y=120),
+                        Component(id="M1", library_id="iec.loads.motor_3ph", x=140, y=120),
+                    ],
+                    wires=[
+                        Wire(id="w1", **{"from": "K1.T1", "to": "F1.1"}, number="101"),
+                        Wire(id="w2", **{"from": "K1.T2", "to": "F1.3"}, number="102"),
+                        Wire(id="w3", **{"from": "K1.T3", "to": "F1.5"}, number="103"),
+                        *extra_wires,
+                    ],
+                )
+            ],
+        )
+
+    clean = _proj([])
+    f1_clean = [f for f in _checks(clean, "open_ended_device", cat) if f.ref == "F1"]
+    assert f1_clean == []
+
+    partial = _proj([Wire(id="w4", **{"from": "F1.2", "to": "M1.U1"}, number="201")])
+    f1_partial = [f for f in _checks(partial, "open_ended_device", cat) if f.ref == "F1"]
+    assert {f.target for f in f1_partial} == {"4", "6"}
