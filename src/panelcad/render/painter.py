@@ -307,7 +307,7 @@ def _draw_vertical_coil(painter: Painter, device: Device, component: Component) 
     painter.set_layer("DEVICES")
     painter.set_stroke("#111111", 0.5)
     painter.set_fill("#f7f4ea")
-    if device.standard == "IEC" and "timer" not in (device.category or "").lower():
+    if device.standard == "IEC":
         half_w = r
         half_h = max(r * 0.68, 4.0 * s)
         painter.rect(cx - half_w, cy - half_h, half_w * 2.0, half_h * 2.0)
@@ -338,7 +338,7 @@ def _draw_vertical_coil(painter: Painter, device: Device, component: Component) 
 
 
 def _draw_on_delay_coil(painter: Painter, device: Device, component: Component) -> bool:
-    """IEC on-delay coil: circle, tag, and the delayed-operating mark. Not a boxed K."""
+    """Timer coil standing in an IEC column: IEC rectangle + delay mark, or NEMA circle."""
 
     if not _draw_vertical_coil(painter, device, component):
         return False
@@ -353,10 +353,27 @@ def _draw_on_delay_coil(painter: Painter, device: Device, component: Component) 
     cx, cy = (x1 + x2) / 2.0, (y1 + y2) / 2.0
     span = max(abs(y2 - y1), 8.0 * s)
     r = max(min(span, device.schematic_height * s) * 0.28, 5.0 * s)
-    # IEC delayed operation: a small box with the on-delay diagonal, beside the coil.
-    bx, by = cx + r + 1.4 * s, cy - 3.0 * s
+    token = f"{getattr(device, 'id', '')} {component.library_id}".lower()
     painter.set_layer("DEVICES")
     painter.set_stroke("#111111", 0.35)
+    if device.standard == "IEC":
+        half_w = r
+        half_h = max(r * 0.68, 4.0 * s)
+        bx = cx + half_w
+        by = cy - half_h
+        bw = 5.2 * s
+        bh = half_h * 2.0
+        if "off_delay" in token:
+            painter.set_fill("#222222")
+            painter.rect(bx, by, bw, bh)
+            painter.set_fill(None)
+        else:
+            painter.set_fill(None)
+            painter.rect(bx, by, bw, bh)
+            painter.line(bx, by, bx + bw, by + bh)
+            painter.line(bx, by + bh, bx + bw, by)
+        return True
+    bx, by = cx + r + 1.4 * s, cy - 3.0 * s
     painter.set_fill(None)
     painter.rect(bx, by, 6.2 * s, 6.0 * s)
     painter.line(bx, by + 6.0 * s, bx + 6.2 * s, by)

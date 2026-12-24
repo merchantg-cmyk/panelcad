@@ -555,7 +555,9 @@ devices:
         - line: [18, 16, 22, 26]
         - line: [8, 28, 8, 50]
         - line: [18, 28, 18, 50]
-        - line: [12, 26, 22, 26]
+        - line: [12, 26, 14.5, 26]
+        - line: [16.0, 26, 18.5, 26]
+        - line: [20.0, 26, 22.0, 26]
     panel: { w: 68, h: 68, d: 35, din: false, in_panel: false, mount: door, dims: generic }
     props: { poles: 2, location: door }
 

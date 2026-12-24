@@ -65,6 +65,8 @@ devices:
         - arc: [14, 12.5, 6, 0, 180]
         - line: [8, 12.5, 20, 12.5]
         - line: [14, 12.5, 14, 27.4]
+        - polyline: [[14, 16.5], [17.2, 18.5], [14, 20.5]]
+        - line: [10.5, 18.5, 13.0, 18.5]
         - line: [6.5, 27.4, 21.5, 27.4]
         - line: [0, 26, 7.8, 26]
         - line: [20.2, 26, 28, 26]
@@ -90,6 +92,8 @@ devices:
         - arc: [14, 12.5, 6, 0, 180]
         - line: [8, 12.5, 20, 12.5]
         - line: [14, 12.5, 14, 39.4]
+        - polyline: [[14, 16.5], [17.2, 18.5], [14, 20.5]]
+        - line: [10.5, 18.5, 13.0, 18.5]
         - line: [6.5, 27.4, 21.5, 27.4]
         - line: [0, 26, 7.8, 26]
         - line: [20.2, 26, 28, 26]
@@ -141,7 +145,9 @@ devices:
         - line: [12, 14, 16.2, 9.8]
         - line: [12, 14, 16.2, 18.2]
         - line: [0, 14, 6, 14]
+        - circle: [23, 8, 1.0]
         - line: [24, 8, 30, 8]
+        - circle: [23, 20, 1.0]
         - line: [24, 20, 30, 20]
         - text: [12, 30, "HOA", 2.2]
     panel: { w: 22, h: 22, d: 50, din: false, in_panel: true, mount: door, dims: generic }
@@ -1409,7 +1415,7 @@ devices:
     props: { type: softstarter }
 
   - id: relays.k_4co_24vdc
-    name: Relay 4 C/O 24VDC
+    name: Relay 2 C/O 24VDC
     category: switching.relay
     ref_prefix: CR
     tags: [relay, ice-cube]
@@ -1456,7 +1462,7 @@ devices:
         - line: [34.5, 39.8, 34.5, 44.2]
         - line: [34.5, 42, 48, 42]
     panel: { w: 28, h: 62, d: 70, din: true }
-    props: { contacts: 4CO, coil: 24VDC, Ith: 6A }
+    props: { contacts: 2CO, coil: 24VDC, Ith: 6A }
 
   - id: plc.compact_16dio
     name: Compact PLC 16DI / 16DO
@@ -1994,10 +2000,11 @@ devices:
         - { id: A1, x: 0, y: 16, side: left, electrical: input }
         - { id: A2, x: 36, y: 16, side: right, electrical: input }
       draw:
-        - rect: [8, 6, 20, 20]
-        - text: [18, 18, "AR", 3]
-        - line: [0, 16, 8, 16]
-        - line: [28, 16, 36, 16]
+        - circle: [18, 16, 8.5]
+        - text: [18, 17.2, "AR", 2.8]
+        - text: [18, 29.2, "ALT", 1.8]
+        - line: [0, 16, 9.5, 16]
+        - line: [26.5, 16, 36, 16]
     panel: { w: 0, h: 0, d: 0, din: false, in_panel: false, mount: none, dims: generic, symbol_only: true }
     props: { type: alternating }
 
@@ -2429,7 +2436,9 @@ devices:
         - line: [22, 16, 18, 26]
         - line: [8, 26, 8, 50]
         - line: [18, 26, 18, 50]
-        - line: [10, 21, 20, 21]
+        - line: [10.0, 21, 12.6, 21]
+        - line: [14.2, 21, 16.8, 21]
+        - line: [18.4, 21, 20.0, 21]
     panel: { w: 68, h: 68, d: 35, din: false, in_panel: false, mount: door, dims: generic }
     props: { poles: 2, location: door }
 
@@ -2765,7 +2774,9 @@ devices:
       draw:
         - arc: [8, 24, 6, 90, 180]
         - line: [8, 18, 8, 30]
-        - line: [8, 24, 12.5, 24]
+        - line: [8, 24, 13.0, 24]
+        - polyline: [[9.2, 24], [10.8, 21.2], [12.4, 24]]
+        - line: [10.8, 25.0, 10.8, 27.3]
         - line: [14.5, 24, 17.5, 24]
         - line: [19.5, 24, 22.5, 24]
         - line: [24.5, 24, 27.5, 24]
@@ -2805,6 +2816,8 @@ devices:
         - arc: [8, 26, 5.5, 90, 180]
         - line: [8, 20.5, 8, 31.5]
         - line: [8, 26, 14, 26]
+        - polyline: [[9.4, 26.0], [11.0, 23.2], [12.6, 26.0]]
+        - line: [11.0, 27.0, 11.0, 29.3]
         - line: [14, 15, 14, 18]
         - line: [14, 20, 14, 23]
         - line: [14, 24.5, 14, 27.5]

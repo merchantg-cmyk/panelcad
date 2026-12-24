@@ -283,3 +283,276 @@ def test_new_load_categories_and_importer_precedence():
     assert cat.get("nema.loads.brake_coil").ref_prefix == "BRK"
     assert resolve_symbol(cat, tag="CR2", type_text="", standard="NEMA/ANSI")["library_id"] == "nema.relays.cr"
     assert resolve_symbol(cat, tag="S1", type_text="nc", standard="IEC")["library_id"] == "iec.operators.limit_nc"
+
+
+ROUND2_UPGRADED_IDS = (
+    "iec.contactors.ac3_9a",
+    "iec.contactors.ac3_32a",
+    "iec.contactors.aux_no",
+    "iec.contactors.aux_nc",
+    "iec.protection.ol_contact",
+    "iec.relays.k_4co_24vdc",
+    "nema.relays.k_4co_24vdc",
+    "iec.timers.off_delay",
+    "iec.relays.alternating",
+    "nema.relays.alternating",
+    "iec.breakers.mcb_1p_16a",
+    "iec.breakers.mcb_2p",
+    "iec.breakers.mcb_3p_32a",
+    "iec.breakers.mccb_3p_100a",
+    "iec.breakers.mpcb_3p",
+    "iec.protection.disconnect_2p",
+    "nema.protection.disconnect_2p",
+    "iec.operators.estop",
+    "iec.operators.estop_2nc",
+    "iec.operators.estop_2nc_v",
+    "iec.operators.estop_2nc_right",
+    "nema.operators.estop",
+    "nema.operators.estop_2nc",
+    "nema.operators.estop_2nc_v",
+    "nema.operators.estop_2nc_right",
+    "iec.operators.pb_no",
+    "iec.operators.pb_nc",
+    "iec.operators.pb_illum",
+    "iec.operators.selector_no",
+    "iec.operators.selector_2pos",
+    "iec.operators.selector_3pos",
+    "nema.operators.selector_3pos",
+    "iec.operators.limit_no",
+    "iec.operators.limit_nc",
+    "iec.operators.float_no",
+    "iec.operators.float_nc",
+    "iec.operators.pressure_no",
+    "iec.operators.pressure_nc",
+    "iec.operators.foot_no",
+    "iec.operators.foot_nc",
+)
+
+
+@pytest.mark.parametrize("library_id", ROUND2_UPGRADED_IDS)
+def test_round2_upgraded_symbols_pins_and_render(library_id: str):
+    cat = default_catalog()
+    device = cat.get(library_id)
+    assert device.primitives
+    for pin in device.pins:
+        assert _pin_gap(device, pin) <= 0.05, (library_id, pin.id)
+    painter = SvgPainter()
+    comp = Component(id=f"{device.ref_prefix}1", library_id=library_id, x=20.0, y=20.0)
+    draw_device(painter, device, comp)
+    assert painter.parts, library_id
+
+
+def test_iec_contactors_ac3_use_rectangle_coils():
+    cat = default_catalog()
+    for lid in ("iec.contactors.ac3_9a", "iec.contactors.ac3_32a"):
+        dev = cat.get(lid)
+        assert not any(p.type == "circle" for p in dev.primitives), lid
+        rects = [p for p in dev.primitives if p.type == "rect"]
+        assert len(rects) == 2, lid
+        coil = min(rects, key=lambda r: r.w * r.h)
+        assert coil.w < 10.0 and coil.h >= 6.0, (lid, coil)
+        # Coil leads join top and bottom of the coil rectangle.
+        cx = coil.x + coil.w / 2.0
+        lines = [p for p in dev.primitives if p.type == "line"]
+        ends = {(round(ln.x, 2), round(ln.y, 2)) for ln in lines} | {
+            (round(ln.x2, 2), round(ln.y2, 2)) for ln in lines
+        }
+        assert (round(cx, 2), round(coil.y, 2)) in ends, (lid, coil)
+        assert (round(cx, 2), round(coil.y + coil.h, 2)) in ends, (lid, coil)
+
+
+def test_iec_off_delay_and_vertical_timers_use_iec_rectangle_coils():
+    cat = default_catalog()
+    tof = cat.get("iec.timers.off_delay")
+    assert not any(p.type == "circle" for p in tof.primitives)
+    rects = [p for p in tof.primitives if p.type == "rect"]
+    assert len(rects) == 3
+    assert any(r.fill for r in rects)
+    texts = {p.text for p in tof.primitives if p.type == "text"}
+    assert {"KT", "TOF"} <= texts
+
+    for lid in ("iec.timers.on_delay", "iec.timers.off_delay"):
+        dev = cat.get(lid)
+        painter = SvgPainter()
+        draw_device(
+            painter,
+            dev,
+            Component(id="KT1", library_id=lid, x=40.0, y=40.0, rotation=90),
+            captions=False,
+        )
+        svg = "\n".join(painter.parts)
+        assert "<rect " in svg and "<circle " not in svg, lid
+
+    nema_ton = cat.get("nema.timers.on_delay")
+    painter_nema = SvgPainter()
+    draw_device(
+        painter_nema,
+        nema_ton,
+        Component(id="TR1", library_id="nema.timers.on_delay", x=40.0, y=40.0, rotation=90),
+        captions=False,
+    )
+    assert "<circle " in "\n".join(painter_nema.parts)
+
+
+def test_k_4co_24vdc_display_name_matches_two_changeover_poles():
+    cat = default_catalog()
+    expected_pins = {"A1", "A2", "11", "12", "14", "21", "22", "24"}
+    for lid in ("iec.relays.k_4co_24vdc", "nema.relays.k_4co_24vdc"):
+        dev = cat.get(lid)
+        assert dev.name == "Relay 2 C/O 24VDC", lid
+        assert dev.properties.get("contacts") == "2CO", lid
+        assert {p.id for p in dev.pins} == expected_pins, lid
+
+
+def test_iec_breakers_have_x_fixed_contact_marks():
+    cat = default_catalog()
+    cases = (
+        ("iec.breakers.mcb_1p_16a", [(10.0, 14.0)]),
+        ("iec.breakers.mcb_2p", [(8.0, 16.0), (18.0, 16.0)]),
+        ("iec.breakers.mcb_3p_32a", [(8.0, 16.0), (18.0, 16.0), (28.0, 16.0)]),
+        ("iec.breakers.mccb_3p_100a", [(9.0, 18.0), (21.0, 18.0), (33.0, 18.0)]),
+        ("iec.breakers.mpcb_3p", [(8.0, 16.0), (18.0, 16.0), (28.0, 16.0)]),
+    )
+    for lid, contacts in cases:
+        dev = cat.get(lid)
+        lines = [p for p in dev.primitives if p.type == "line"]
+        for cx, cy in contacts:
+            # No horizontal disconnect bar at the fixed contact.
+            assert not any(
+                ln.y == ln.y2 == pytest.approx(cy) and min(ln.x, ln.x2) < cx < max(ln.x, ln.x2)
+                for ln in lines
+            ), (lid, cx, cy)
+            # Two crossing short diagonals forming an 'x' centered at (cx, cy).
+            crosses = [
+                ln
+                for ln in lines
+                if abs((ln.x + ln.x2) / 2.0 - cx) <= 0.1
+                and abs((ln.y + ln.y2) / 2.0 - cy) <= 0.1
+                and 2.0 <= abs(ln.x2 - ln.x) <= 3.8
+                and 2.0 <= abs(ln.y2 - ln.y) <= 3.8
+            ]
+            assert len(crosses) == 2, (lid, cx, cy, crosses)
+            slopes = {(ln.y2 - ln.y) / (ln.x2 - ln.x) > 0 for ln in crosses}
+            assert slopes == {True, False}, (lid, cx, cy)
+
+
+def test_estop_symbols_have_maintained_latch_notch_clear_of_head_and_contacts():
+    cat = default_catalog()
+    for lid in (
+        "iec.operators.estop",
+        "iec.operators.estop_2nc",
+        "nema.operators.estop",
+        "nema.operators.estop_2nc",
+    ):
+        dev = cat.get(lid)
+        notches = [p for p in dev.primitives if p.type == "polyline" and len(p.points) == 3]
+        assert len(notches) == 1, lid
+        pts = notches[0].points
+        assert pts[0][0] == pytest.approx(14.0) and pts[2][0] == pytest.approx(14.0), lid
+        assert pts[1][0] > 16.0, lid
+        mid_y = pts[1][1]
+        assert 14.0 < mid_y < 23.0, (lid, mid_y)
+        pawls = [
+            p
+            for p in dev.primitives
+            if p.type == "line" and p.y == p.y2 == pytest.approx(mid_y) and max(p.x, p.x2) < 14.0
+        ]
+        assert len(pawls) == 1, lid
+        if lid.startswith("iec."):
+            detent = next(p for p in dev.primitives if p.type == "circle")
+            assert detent.y + detent.r < min(pt[1] for pt in pts) - 0.5, (lid, detent, pts)
+
+    for lid in (
+        "iec.operators.estop_2nc_v",
+        "nema.operators.estop_2nc_v",
+        "iec.operators.estop_2nc_right",
+        "nema.operators.estop_2nc_right",
+    ):
+        dev = cat.get(lid)
+        notches = [p for p in dev.primitives if p.type == "polyline" and len(p.points) == 3]
+        assert len(notches) == 1, lid
+        pts = notches[0].points
+        assert pts[0][1] == pytest.approx(pts[2][1]) and pts[1][1] < pts[0][1] - 1.5, lid
+        mid_x = pts[1][0]
+        assert 8.5 < mid_x < 13.5, (lid, mid_x)
+        pawls = [
+            p
+            for p in dev.primitives
+            if p.type == "line" and p.x == p.x2 == pytest.approx(mid_x) and min(p.y, p.y2) > pts[0][1]
+        ]
+        assert len(pawls) == 1, lid
+
+
+def test_round2_audit_upgrades_contacts_alternating_selectors_disconnects_and_process_switches():
+    cat = default_catalog()
+
+    # IEC contacts upgraded off old tall double vertical bars.
+    for lid in (
+        "iec.contactors.aux_no",
+        "iec.contactors.aux_nc",
+        "iec.protection.ol_contact",
+        "iec.operators.pb_no",
+        "iec.operators.pb_nc",
+        "iec.operators.pb_illum",
+        "iec.operators.selector_no",
+        "iec.operators.limit_no",
+        "iec.operators.limit_nc",
+    ):
+        dev = cat.get(lid)
+        pin_y = dev.pins[0].y
+        tall_bars = [
+            p
+            for p in dev.primitives
+            if p.type == "line"
+            and p.x == p.x2
+            and min(p.y, p.y2) < pin_y - 0.5
+            and max(p.y, p.y2) > pin_y + 0.5
+        ]
+        assert tall_bars == [], (lid, tall_bars)
+
+    # Alternating relays match standard coil conventions.
+    iec_alt = cat.get("iec.relays.alternating")
+    alt_rect = next(p for p in iec_alt.primitives if p.type == "rect")
+    assert alt_rect.w > alt_rect.h
+    assert any(p.type == "polyline" and len(p.points) == 4 for p in iec_alt.primitives)
+
+    nema_alt = cat.get("nema.relays.alternating")
+    assert any(p.type == "circle" for p in nema_alt.primitives)
+    assert not any(p.type == "rect" for p in nema_alt.primitives)
+
+    # 2P disconnects use dashed mechanical gang lines.
+    for lid in ("iec.protection.disconnect_2p", "nema.protection.disconnect_2p"):
+        dev = cat.get(lid)
+        gang_y = 26.0 if lid.startswith("iec.") else 21.0
+        dashes = [
+            p for p in dev.primitives if p.type == "line" and p.y == p.y2 == pytest.approx(gang_y)
+        ]
+        assert len(dashes) >= 3, (lid, dashes)
+        assert all(abs(d.x2 - d.x) <= 4.0 for d in dashes), (lid, dashes)
+
+    # Selectors have stationary contact ticks (IEC) or contact circles (NEMA).
+    for lid in ("iec.operators.selector_2pos", "iec.operators.selector_3pos"):
+        dev = cat.get(lid)
+        ticks = [p for p in dev.primitives if p.type == "line" and p.x == p.x2 and p.x >= 20.0]
+        assert len(ticks) == 2, (lid, ticks)
+    nema_sel3 = cat.get("nema.operators.selector_3pos")
+    right_dots = [p for p in nema_sel3.primitives if p.type == "circle" and p.x >= 20.0]
+    assert len(right_dots) == 2
+
+    # IEC pressure switches use IEC 60617 [P] square actuator; foot switches use angled pedal; floats meet blades.
+    for lid in ("iec.operators.pressure_no", "iec.operators.pressure_nc"):
+        dev = cat.get(lid)
+        assert any(p.type == "rect" for p in dev.primitives), lid
+        assert not any(p.type == "circle" for p in dev.primitives), lid
+        assert any(p.type == "text" and p.text == "P" for p in dev.primitives), lid
+
+    for lid in ("iec.operators.foot_no", "iec.operators.foot_nc"):
+        dev = cat.get(lid)
+        assert not any(p.type == "polyline" for p in dev.primitives), lid
+        pedals = [p for p in dev.primitives if p.type == "line" and p.y < 10.0 and p.x != p.x2 and p.y != p.y2]
+        assert len(pedals) == 1, lid
+
+    for lid, expected_bot in (("iec.operators.float_no", 16.4), ("iec.operators.float_nc", 18.4)):
+        dev = cat.get(lid)
+        stem = next(p for p in dev.primitives if p.type == "line" and p.x == p.x2 == 14.0)
+        assert max(stem.y, stem.y2) == pytest.approx(expected_bot, abs=0.05), lid

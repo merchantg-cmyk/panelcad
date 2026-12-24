@@ -2,7 +2,7 @@ library: iec
 version: "0.1"
 devices:
   - id: relays.k_4co_24vdc
-    name: Relay 4 C/O 24VDC
+    name: Relay 2 C/O 24VDC
     category: switching.relay
     ref_prefix: K
     tags: [relay, ice-cube]
@@ -37,7 +37,7 @@ devices:
         - line: [34, 42, 48, 42]
         - line: [34, 40, 34, 44]
     panel: { w: 28, h: 62, d: 70, din: true }
-    props: { contacts: 4CO, coil: 24VDC, Ith: 6A }
+    props: { contacts: 2CO, coil: 24VDC, Ith: 6A }
 
   - id: relays.safety_24vdc
     name: Safety relay 24VDC
@@ -147,11 +147,12 @@ devices:
         - { id: A2, x: 36, y: 20, side: right, electrical: input }
       draw:
         - rect: [6, 6, 24, 28]
-        - circle: [18, 20, 5]
-        - text: [18, 21.6, "KT", 2.2]
-        - text: [25, 32, "TOF", 2]
-        - line: [0, 20, 13, 20]
-        - line: [23, 20, 36, 20]
+        - rect: [10, 14, 16, 12]
+        - { rect: [10, 14, 3.2, 12], fill: true }
+        - text: [19.6, 21.0, "KT", 2.2]
+        - text: [18, 31.8, "TOF", 2.0]
+        - line: [0, 20, 10, 20]
+        - line: [26, 20, 36, 20]
     panel: { w: 0, h: 0, d: 0, din: false, in_panel: false, mount: none, dims: generic, symbol_only: true }
     props: { function: off-delay }
 
@@ -253,10 +254,12 @@ devices:
         - { id: A1, x: 0, y: 16, side: left, electrical: input }
         - { id: A2, x: 36, y: 16, side: right, electrical: input }
       draw:
-        - rect: [8, 6, 20, 20]
-        - text: [18, 18, "KA", 3]
-        - line: [0, 16, 8, 16]
-        - line: [28, 16, 36, 16]
+        - rect: [6, 9, 24, 14]
+        - line: [12, 9, 12, 23]
+        - polyline: [[7.5, 19.0], [9.0, 19.0], [9.0, 13.0], [10.5, 13.0]]
+        - text: [21, 17.2, "KA", 2.8]
+        - line: [0, 16, 6, 16]
+        - line: [30, 16, 36, 16]
     panel: { w: 0, h: 0, d: 0, din: false, in_panel: false, mount: none, dims: generic, symbol_only: true }
     props: { type: alternating }
 

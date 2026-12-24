@@ -4981,6 +4981,12 @@ def _score_indexes(
                 pm = (float(pts[len(pts) // 2][0]), float(pts[len(pts) // 2][1]))
                 body.append((p0, pm))
                 body.append((pm, p1))
+            else:
+                ends.append((p0, p1))
+                if len(pts) >= 5:
+                    pm = (float(pts[len(pts) // 2][0]), float(pts[len(pts) // 2][1]))
+                    ends.append((p0, pm))
+                    ends.append((pm, p1))
     if len(_SCORE_CACHE) > 6:
         _SCORE_CACHE.clear()
     cached = (_SegIndex(ends), _SegIndex(body), curves)
@@ -5216,11 +5222,16 @@ def _symbol_circles(device: Any, ox: float, oy: float, scale: float = 1.0) -> li
 
 def _circle_hit(cx: float, cy: float, radius: float, curves: list[dict[str, Any]], tol: float = 1.8) -> bool:
     near = 0
+    quads = 0
+    need_quads = 3 if radius > tol * 0.5 else 1
     for stroke in curves:
         for point in stroke.get("points") or []:
-            if abs(_dist((cx, cy), (float(point[0]), float(point[1]))) - radius) <= tol:
+            dx = float(point[0]) - cx
+            dy = float(point[1]) - cy
+            if abs((dx * dx + dy * dy) ** 0.5 - radius) <= tol:
                 near += 1
-                if near >= 4:
+                quads |= 1 << ((0 if dx >= 0 else 1) + (0 if dy >= 0 else 2))
+                if near >= 4 and quads.bit_count() >= need_quads:
                     return True
     return False
 

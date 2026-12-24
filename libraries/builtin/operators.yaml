@@ -13,13 +13,11 @@ devices:
         - { id: "13", x: 0, y: 24, side: left }
         - { id: "14", x: 24, y: 24, side: right }
       draw:
-        - circle: [12, 7, 5.5]
-        - line: [12, 12.5, 12, 20]
+        - circle: [12, 8.5, 4.2]
+        - line: [12, 12.7, 12, 20.67]
         - line: [0, 24, 7, 24]
         - line: [17, 24, 24, 24]
-        - line: [7, 21, 7, 27]
-        - line: [17, 21, 17, 27]
-        - line: [7, 24, 14, 18]
+        - line: [7, 24, 16, 18]
     panel: { w: 22, h: 22, d: 50, din: false, in_panel: true, mount: door, dims: generic }
     props: { contact: "NO", color: green, mounting: 22mm }
 
@@ -35,13 +33,12 @@ devices:
         - { id: "11", x: 0, y: 24, side: left }
         - { id: "12", x: 24, y: 24, side: right }
       draw:
-        - circle: [12, 7, 5.5]
-        - line: [12, 12.5, 12, 20]
+        - circle: [12, 8.5, 4.2]
+        - line: [12, 12.7, 12, 22.5]
         - line: [0, 24, 7, 24]
+        - line: [17, 20.7, 17, 24]
         - line: [17, 24, 24, 24]
-        - line: [7, 21, 7, 27]
-        - line: [17, 21, 17, 27]
-        - line: [7, 24, 17, 21]
+        - line: [7, 24, 18, 20.7]
     panel: { w: 22, h: 22, d: 50, din: false, in_panel: true, mount: door, dims: generic }
     props: { contact: NC, color: red, mounting: 22mm }
 
@@ -58,13 +55,11 @@ devices:
         - { id: "14", x: 24, y: 24, side: right }
       draw:
         - circle: [12, 8, 6]
-        - line: [12, 8, 16.4, 4.2]
-        - line: [12, 14, 12, 20]
+        - line: [12, 8, 16.24, 3.76]
+        - line: [12, 14, 12, 20.67]
         - line: [0, 24, 7, 24]
         - line: [17, 24, 24, 24]
-        - line: [7, 21, 7, 27]
-        - line: [17, 21, 17, 27]
-        - line: [7, 24, 14, 18]
+        - line: [7, 24, 16, 18]
     panel: { w: 22, h: 22, d: 50, din: false, in_panel: true, mount: door, dims: generic }
     props: { contact: "NO", positions: 2, maintained: true, mounting: 22mm }
 
@@ -84,9 +79,11 @@ devices:
       draw:
         - arc: [14, 11, 7, 0, 180]
         - line: [7, 11, 21, 11]
-        - circle: [14, 16, 1.1]
-        - line: [14, 11, 14, 14.9]
-        - line: [14, 17.1, 14, 36.4]
+        - circle: [14, 14.5, 1.1]
+        - line: [14, 11, 14, 13.4]
+        - line: [14, 15.6, 14, 36.4]
+        - polyline: [[14, 17.8], [17.0, 19.5], [14, 21.2]]
+        - line: [10.8, 19.5, 13.0, 19.5]
         - line: [0, 26, 8, 26]
         - line: [18, 23, 18, 26]
         - line: [18, 26, 28, 26]
@@ -135,7 +132,9 @@ devices:
         - circle: [12, 12, 6]
         - line: [12, 12, 16.8, 8.8]
         - line: [0, 12, 6, 12]
+        - line: [22, 6.8, 22, 9.2]
         - line: [22, 8, 28, 8]
+        - line: [22, 14.8, 22, 17.2]
         - line: [22, 16, 28, 16]
         - text: [12, 28, "S", 2.5]
     panel: { w: 22, h: 22, d: 50, din: false, in_panel: true, mount: door, dims: generic }
@@ -158,7 +157,9 @@ devices:
         - line: [12, 14, 16.2, 9.8]
         - line: [12, 14, 16.2, 18.2]
         - line: [0, 14, 6, 14]
+        - line: [24, 6.8, 24, 9.2]
         - line: [24, 8, 30, 8]
+        - line: [24, 18.8, 24, 21.2]
         - line: [24, 20, 30, 20]
         - text: [12, 30, "HOA", 2.2]
     panel: { w: 22, h: 22, d: 50, din: false, in_panel: true, mount: door, dims: generic }
@@ -176,13 +177,11 @@ devices:
         - { id: "13", x: 0, y: 18, side: left }
         - { id: "14", x: 26, y: 18, side: right }
       draw:
-        - polyline: [[8.5, 9], [14.5, 9], [14.5, 4], [8.5, 9]]
-        - line: [11.5, 9, 11.5, 15]
+        - polyline: [[9.5, 9], [15.5, 9], [15.5, 4], [9.5, 9]]
+        - line: [12.5, 9, 12.5, 15.0]
         - line: [0, 18, 8, 18]
         - line: [18, 18, 26, 18]
-        - line: [8, 15, 8, 21]
-        - line: [18, 15, 18, 21]
-        - line: [8, 18, 15, 12]
+        - line: [8, 18, 17, 12]
     panel: { w: 0, h: 0, d: 0, din: false, in_panel: false, mount: field, dims: generic }
     props: { contact: "NO", location: field }
 
@@ -198,13 +197,12 @@ devices:
         - { id: "11", x: 0, y: 18, side: left }
         - { id: "12", x: 26, y: 18, side: right }
       draw:
-        - polyline: [[10, 9], [16, 9], [16, 4], [10, 9]]
-        - line: [13, 9, 13, 16.5]
+        - polyline: [[10.5, 9], [16.5, 9], [16.5, 4], [10.5, 9]]
+        - line: [13.5, 9, 13.5, 16.5]
         - line: [0, 18, 8, 18]
+        - line: [18, 15, 18, 18]
         - line: [18, 18, 26, 18]
-        - line: [8, 15, 8, 21]
-        - line: [18, 15, 18, 21]
-        - line: [8, 18, 18, 15]
+        - line: [8, 18, 19, 15]
     panel: { w: 0, h: 0, d: 0, din: false, in_panel: false, mount: field, dims: generic }
     props: { contact: NC, location: field }
 
@@ -292,14 +290,12 @@ devices:
         - { id: "14", x: 24, y: 28, side: right }
       draw:
         - circle: [12, 8, 6]
-        - line: [8, 4, 16, 12]
-        - line: [16, 4, 8, 12]
-        - line: [12, 14, 12, 24]
+        - line: [7.76, 3.76, 16.24, 12.24]
+        - line: [16.24, 3.76, 7.76, 12.24]
+        - line: [12, 14, 12, 24.67]
         - line: [0, 28, 7, 28]
         - line: [17, 28, 24, 28]
-        - line: [7, 25, 7, 31]
-        - line: [17, 25, 17, 31]
-        - line: [7, 28, 14, 22]
+        - line: [7, 28, 16, 22]
     panel: { w: 22, h: 22, d: 50, din: false, in_panel: true, mount: door, dims: generic }
     props: { contact: "NO", lamp: true, mounting: 22mm }
 
@@ -338,7 +334,7 @@ devices:
         - { id: "14", x: 28, y: 20, side: right }
       draw:
         - circle: [14, 6, 4]
-        - line: [14, 10, 14, 16]
+        - line: [14, 10, 14, 16.4]
         - line: [0, 20, 8, 20]
         - line: [20, 20, 28, 20]
         - line: [8, 20, 18, 14]
@@ -358,7 +354,7 @@ devices:
         - { id: "12", x: 28, y: 20, side: right }
       draw:
         - circle: [14, 6, 4]
-        - line: [14, 10, 14, 16]
+        - line: [14, 10, 14, 18.4]
         - line: [0, 20, 8, 20]
         - line: [18, 17, 18, 20]
         - line: [18, 20, 28, 20]
@@ -419,9 +415,9 @@ devices:
         - { id: "13", x: 0, y: 20, side: left }
         - { id: "14", x: 28, y: 20, side: right }
       draw:
-        - circle: [14, 7, 5]
-        - line: [11, 7, 17, 7]
-        - line: [14, 12, 14, 16]
+        - rect: [9.5, 2.5, 9, 9]
+        - text: [14, 8.2, "P", 2.4]
+        - line: [14, 11.5, 14, 16.4]
         - line: [0, 20, 8, 20]
         - line: [20, 20, 28, 20]
         - line: [8, 20, 18, 14]
@@ -440,9 +436,9 @@ devices:
         - { id: "11", x: 0, y: 20, side: left }
         - { id: "12", x: 28, y: 20, side: right }
       draw:
-        - circle: [14, 7, 5]
-        - line: [11, 7, 17, 7]
-        - line: [14, 12, 14, 16]
+        - rect: [9.5, 2.5, 9, 9]
+        - text: [14, 8.2, "P", 2.4]
+        - line: [14, 11.5, 14, 18.4]
         - line: [0, 20, 8, 20]
         - line: [18, 17, 18, 20]
         - line: [18, 20, 28, 20]
@@ -544,8 +540,9 @@ devices:
         - { id: "13", x: 0, y: 20, side: left }
         - { id: "14", x: 28, y: 20, side: right }
       draw:
-        - polyline: [[8, 8], [14, 3], [20, 8]]
-        - line: [14, 8, 14, 16]
+        - line: [8, 8.5, 20, 4.5]
+        - line: [8, 8.5, 8, 6.0]
+        - line: [14, 6.5, 14, 16.4]
         - line: [0, 20, 8, 20]
         - line: [20, 20, 28, 20]
         - line: [8, 20, 18, 14]
@@ -564,8 +561,9 @@ devices:
         - { id: "11", x: 0, y: 20, side: left }
         - { id: "12", x: 28, y: 20, side: right }
       draw:
-        - polyline: [[8, 8], [14, 3], [20, 8]]
-        - line: [14, 8, 14, 16]
+        - line: [8, 8.5, 20, 4.5]
+        - line: [8, 8.5, 8, 6.0]
+        - line: [14, 6.5, 14, 18.4]
         - line: [0, 20, 8, 20]
         - line: [18, 17, 18, 20]
         - line: [18, 20, 28, 20]
@@ -654,9 +652,11 @@ devices:
       draw:
         - arc: [14, 11, 7, 0, 180]
         - line: [7, 11, 21, 11]
-        - circle: [14, 16, 1.1]
-        - line: [14, 11, 14, 14.9]
-        - line: [14, 17.1, 14, 36.4]
+        - circle: [14, 14.5, 1.1]
+        - line: [14, 11, 14, 13.4]
+        - line: [14, 15.6, 14, 36.4]
+        - polyline: [[14, 17.8], [17.0, 19.5], [14, 21.2]]
+        - line: [10.8, 19.5, 13.0, 19.5]
         - line: [0, 26, 8, 26]
         - line: [18, 23, 18, 26]
         - line: [18, 26, 28, 26]
@@ -684,8 +684,10 @@ devices:
       draw:
         - arc: [8, 24, 6, 90, 180]
         - line: [8, 18, 8, 30]
-        - line: [8, 24, 12.5, 24]
-        - line: [14.5, 24, 17.5, 24]
+        - line: [8, 24, 13.2, 24]
+        - polyline: [[9.4, 24], [11.0, 21.2], [12.6, 24]]
+        - line: [11.0, 25.0, 11.0, 27.3]
+        - line: [14.8, 24, 17.5, 24]
         - line: [19.5, 24, 22.5, 24]
         - line: [24.5, 24, 27.5, 24]
         - line: [29.5, 24, 32.5, 24]
@@ -720,6 +722,8 @@ devices:
         - arc: [8, 26.5, 5.5, 90, 180]
         - line: [8, 21.0, 8, 32.0]
         - line: [8, 26.5, 14, 26.5]
+        - polyline: [[9.4, 26.5], [11.0, 23.7], [12.6, 26.5]]
+        - line: [11.0, 27.5, 11.0, 29.8]
         - line: [14, 15.5, 14, 18.5]
         - line: [14, 20.5, 14, 23.5]
         - line: [14, 25.0, 14, 28.0]
