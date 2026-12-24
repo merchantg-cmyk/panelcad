@@ -543,6 +543,8 @@ def _counts(device: Device, comp: Component) -> bool:
     footprint = effective_footprint(device, comp)
     if footprint.mount == "door":
         return True
+    if footprint.mount == "none" and not footprint.in_panel and category == "control.plc":
+        return True
     if footprint.mount in {"field", "none"} and not footprint.in_panel:
         return False
     return bool(footprint.in_panel)
@@ -689,9 +691,30 @@ def part_rows(
     parts: PartsCatalog | None,
     settings: ThermalSettings,
 ) -> list[dict[str, Any]]:
+    from panelcad.core.terminal_strip import has_schematic_terminal_strips, is_stale_terminal_furniture
+
+    has_real_strips = has_schematic_terminal_strips(project, catalog)
+    non_layout_ids = (
+        {
+            c.id
+            for sh in project.sheets
+            if sh.kind not in {"panel_layout", "door_layout", "layout"}
+            for c in sh.components
+        }
+        if has_real_strips
+        else set()
+    )
     merged: dict[str, dict[str, Any]] = {}
     for sheet in project.sheets:
         for comp in sheet.components:
+            if sheet.kind in {"panel_layout", "door_layout", "layout"} and is_stale_terminal_furniture(
+                project,
+                catalog,
+                comp,
+                has_real_strips=has_real_strips,
+                non_layout_ids=non_layout_ids,
+            ):
+                continue
             try:
                 device = catalog.get(comp.library_id)
             except KeyError:
@@ -727,6 +750,12 @@ def part_rows(
         user_estimate = _num(comp.properties.get("watt_estimate"))
         if user_estimate is None:
             user_estimate = _num(props.get("watt_estimate"))
+        if user_estimate is None:
+            for key in ("watts", "Pd", "pd", "heat", "dissipation", "power_loss", "loss_w"):
+                val = _num(comp.properties.get(key))
+                if val is not None:
+                    user_estimate = val
+                    break
         ref_estimate = settings.estimates.get(ref)
         if user_estimate is not None:
             watts = user_estimate

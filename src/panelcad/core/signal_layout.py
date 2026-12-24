@@ -1500,7 +1500,10 @@ def issue_signal_sheets(session: Any) -> int:
 def seated_project(project: Any, catalog: Catalog) -> Any:
     """A copy with signal sheets seated for the page. ``project`` stays put."""
 
+    from panelcad.core.terminal_strip import reconcile_panel_strips
+
     printed = project.model_copy(deep=True)
+    reconcile_panel_strips(printed, catalog)
     _issue_signal_project(printed, catalog)
     return printed
 

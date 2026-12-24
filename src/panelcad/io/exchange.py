@@ -195,6 +195,35 @@ def export_package_report(
     substitute PDF is written.
     """
 
+    from panelcad.core.terminal_strip import panel_strips_need_reconcile, reconcile_panel_strips
+
+    saved_project = session.project
+    if panel_strips_need_reconcile(session.project, session.catalog):
+        working = session.project.model_copy(deep=True)
+        reconcile_panel_strips(working, session.catalog)
+        session.project = working
+    try:
+        return _export_package_report_body(
+            session,
+            dest,
+            pdf=pdf,
+            paper=paper,
+            sections=sections,
+            sheet_ids=sheet_ids,
+        )
+    finally:
+        session.project = saved_project
+
+
+def _export_package_report_body(
+    session: Any,
+    dest: Path | str,
+    *,
+    pdf: bool = True,
+    paper: str = "mixed",
+    sections: list[str] | None = None,
+    sheet_ids: list[str] | None = None,
+) -> dict[str, Any]:
     import logging
 
     from panelcad.core.troubleshoot import write_troubleshoot

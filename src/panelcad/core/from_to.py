@@ -291,6 +291,17 @@ def _merged_spec(project: Project, wires: list[Wire], number: str, ends: list[_E
         color = color or str(wire.color or "").strip()
         wire_type = wire_type or str(getattr(wire, "wire_type", "") or "").strip()
         net = net or str(wire.net or "").strip()
+    num_key = str(number or "").strip().upper()
+    if (not size or not color or not wire_type) and num_key:
+        for sh in project.sheets:
+            if sh.kind in {"panel_layout", "door_layout"}:
+                continue
+            for w in sh.wires:
+                if str(w.number or "").strip().upper() != num_key:
+                    continue
+                size = size or _report_size(str(w.gauge or ""))
+                color = color or str(w.color or "").strip()
+                wire_type = wire_type or str(getattr(w, "wire_type", "") or "").strip()
     return _fill_spec(project, size, color, wire_type, net=net, number=number, ends=ends)
 
 

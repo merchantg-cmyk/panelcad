@@ -1085,6 +1085,7 @@ def _empty_scene(project: Project, sheet: Sheet, message: str) -> dict[str, Any]
 
 
 def _ink_rail(painter: Painter, rail: dict[str, Any]) -> None:
+    painter.set_layer("RAIL")
     x, y, w, h = float(rail["x"]), float(rail["y"]), float(rail["w"]), float(rail["h"])
     lip = float(rail.get("lip") or 1.0)
     painter.set_fill(RAIL_FILL)
@@ -1096,6 +1097,7 @@ def _ink_rail(painter: Painter, rail: dict[str, Any]) -> None:
 
 
 def _ink_block(painter: Painter, block: dict[str, Any]) -> None:
+    painter.set_layer("DEVICES")
     painter.set_fill(str(block.get("fill") or TERMINAL_FILL))
     painter.set_stroke(INK, 0.55 if block.get("kind") == "end_stop" else 0.45)
     painter.rect(float(block["x"]), float(block["y"]), float(block["w"]), float(block["h"]))
@@ -1118,6 +1120,7 @@ def _ink_block(painter: Painter, block: dict[str, Any]) -> None:
 
 
 def _ink_jumper(painter: Painter, jumper: dict[str, Any]) -> None:
+    painter.set_layer("WIRES")
     painter.set_stroke(JUMPER, 0.85)
     painter.set_fill(None)
     y = float(jumper["y"])
@@ -1128,6 +1131,8 @@ def _ink_jumper(painter: Painter, jumper: dict[str, Any]) -> None:
 
 
 def _ink_text(painter: Painter, label: dict[str, Any]) -> None:
+    role = str(label.get("role") or "")
+    painter.set_layer("WIRE_NUMBERS" if role in {"panel", "field"} else "TEXT")
     painter.set_stroke(INK, 0.2)
     painter.text(
         float(label["x"]),

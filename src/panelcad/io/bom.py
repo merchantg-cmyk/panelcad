@@ -300,6 +300,39 @@ def _component_panel_tag(project: Project, sheet: Any, comp: Component) -> str:
     return component_panel_tag(project, sheet, comp)
 
 
+def _bom_display_library_id(
+    project: Project,
+    catalog: Catalog,
+    comp: Component,
+    nema_strips: set[str],
+) -> str:
+    lid = comp.library_id
+    if not lid.startswith("iec.accessories."):
+        return lid
+    strip = str((comp.properties or {}).get("strip") or "").strip()
+    if strip and strip in nema_strips:
+        candidate = "nema." + lid[len("iec.") :]
+        if candidate in catalog.devices:
+            return candidate
+    return lid
+
+
+def _nema_terminal_strips(project: Project, catalog: Catalog) -> set[str]:
+    from panelcad.core.electrical import _device, terminal_identity
+
+    strips: set[str] = set()
+    for sheet in project.sheets:
+        if sheet.kind in _LAYOUT_SHEET_KINDS:
+            continue
+        for comp in sheet.components:
+            if not str(comp.library_id or "").startswith("nema."):
+                continue
+            ident = terminal_identity(comp, _device(catalog, comp))
+            if ident is not None:
+                strips.add(ident[0])
+    return strips
+
+
 def instance_rows(project: Project, catalog: Catalog) -> list[dict[str, str]]:
     """One row per physical part. The same ref on another sheet is not a second part.
 
@@ -310,10 +343,27 @@ def instance_rows(project: Project, catalog: Catalog) -> list[dict[str, str]]:
     seen: dict[str, dict[str, str]] = {}
     item = 1
     extra_keys: list[str] = []
+    from panelcad.core.terminal_strip import has_schematic_terminal_strips, is_stale_terminal_furniture
     from panelcad.library.panel import export_dimension_mm, is_info_needed_placeholder
+
+    has_real_strips = has_schematic_terminal_strips(project, catalog)
+    non_layout_ids = (
+        {c.id for sh in project.sheets if sh.kind not in _LAYOUT_SHEET_KINDS for c in sh.components}
+        if has_real_strips
+        else set()
+    )
+    nema_strips = _nema_terminal_strips(project, catalog)
 
     for sheet in project.sheets:
         for comp in sheet.components:
+            if sheet.kind in _LAYOUT_SHEET_KINDS and is_stale_terminal_furniture(
+                project,
+                catalog,
+                comp,
+                has_real_strips=has_real_strips,
+                non_layout_ids=non_layout_ids,
+            ):
+                continue
             device = catalog.get(comp.library_id)
             if is_jumper_device(device) or is_child_contact(device, comp):
                 continue
@@ -335,12 +385,13 @@ def instance_rows(project: Project, catalog: Catalog) -> list[dict[str, str]]:
             fp = effective_footprint(device, comp)
             width_s, height_s, depth_s = export_dimension_mm(device, comp)
             stored_item = str(props.get("item") or "").strip()
+            display_lib = _bom_display_library_id(project, catalog, comp, nema_strips)
             row = {
                 "item": stored_item or str(item),
                 "qty": "1",
                 "sheet": sheet.id,
                 "ref": comp.id,
-                "library_id": comp.library_id,
+                "library_id": display_lib,
                 "description": str(props.get("description") or device.name),
                 "manufacturer": str(props.get("manufacturer", "") or ""),
                 "part_number": str(props.get("part_number", "") or ""),
@@ -408,13 +459,29 @@ def grouped_rows(
     buckets: dict[tuple[str, ...], dict[str, Any]] = {}
     order: list[tuple[str, ...]] = []
     counted: set[str] = set()
+    from panelcad.core.terminal_strip import has_schematic_terminal_strips, is_stale_terminal_furniture
     from panelcad.library.panel import export_dimension_mm, is_info_needed_placeholder
 
+    has_real_strips = has_schematic_terminal_strips(project, catalog)
+    non_layout_ids = (
+        {c.id for sh in project.sheets if sh.kind not in _LAYOUT_SHEET_KINDS for c in sh.components}
+        if has_real_strips
+        else set()
+    )
+    nema_strips = _nema_terminal_strips(project, catalog)
     split = bool(project.panels) if by_panel is None else bool(by_panel)
     show_panel = bool(project.panels) and (split or by_panel is False)
 
     for sheet in project.sheets:
         for comp in sheet.components:
+            if sheet.kind in _LAYOUT_SHEET_KINDS and is_stale_terminal_furniture(
+                project,
+                catalog,
+                comp,
+                has_real_strips=has_real_strips,
+                non_layout_ids=non_layout_ids,
+            ):
+                continue
             device = catalog.get(comp.library_id)
             if is_jumper_device(device) or is_child_contact(device, comp):
                 continue
@@ -426,8 +493,9 @@ def grouped_rows(
             fp = effective_footprint(device, comp)
             description = str(props.get("description") or device.name)
             panel_name = _component_panel_tag(project, sheet, comp) if project.panels else ""
+            display_lib = _bom_display_library_id(project, catalog, comp, nema_strips)
             key = (
-                comp.library_id,
+                display_lib,
                 str(props.get("manufacturer", "") or ""),
                 str(props.get("part_number", "") or ""),
                 str(props.get("catalog", "") or ""),
@@ -441,7 +509,7 @@ def grouped_rows(
                     "qty": 0,
                     "sheet": sheet.id,
                     "refs": [],
-                    "library_id": comp.library_id,
+                    "library_id": display_lib,
                     "description": description,
                     "manufacturer": key[1],
                     "part_number": key[2],

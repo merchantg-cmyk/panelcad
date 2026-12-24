@@ -765,6 +765,54 @@ def number_wires(
 def wire_list_rows(project: Project) -> list[dict[str, str]]:
     """From/to report: device and terminal at each end, number, color, gauge."""
 
+    from panelcad.core.from_to import default_power_color
+
+    _power_nets = frozenset({"L1", "L2", "L3", "T1", "T2", "T3", "U1", "V1", "W1"})
+    _power_pins = frozenset(
+        {
+            "L1", "L2", "L3", "T1", "T2", "T3", "T4", "T5", "T6",
+            "U", "V", "W", "U1", "U2", "V1", "V2", "W1", "W2",
+        }
+    )
+
+    specs = getattr(project, "net_wire_specs", None) or {}
+
+    def _spec_for(name: str):
+        if not name:
+            return None
+        if name in specs:
+            return specs[name]
+        upper = name.upper()
+        for key, spec in specs.items():
+            if str(key).upper() == upper:
+                return spec
+        return None
+
+    # Propagate explicit color/gauge across wires sharing the same non-empty net or wire number.
+    net_color: dict[str, str] = {}
+    net_gauge: dict[str, str] = {}
+    num_color: dict[str, str] = {}
+    num_gauge: dict[str, str] = {}
+    for sheet in project.sheets:
+        if sheet.kind in {"panel_layout", "door_layout"}:
+            continue
+        for wire in sheet.wires:
+            net_key = str(wire.net or "").strip().upper()
+            num_key = str(wire.number or "").strip().upper()
+            col = str(wire.color or "").strip()
+            g = str(wire.gauge or "").strip()
+            if net_key:
+                if col and net_key not in net_color:
+                    net_color[net_key] = col
+                if g and net_key not in net_gauge:
+                    net_gauge[net_key] = g
+            if num_key:
+                if col and num_key not in num_color:
+                    num_color[num_key] = col
+                if g and num_key not in num_gauge:
+                    num_gauge[num_key] = g
+
+    starred = _spec_for("*")
     rows: list[dict[str, str]] = []
     for sheet in project.sheets:
         if sheet.kind in {"panel_layout", "door_layout"}:
@@ -772,6 +820,50 @@ def wire_list_rows(project: Project) -> list[dict[str, str]]:
         for wire in sheet.wires:
             frm_dev, frm_pin = split_end(wire.frm)
             to_dev, to_pin = split_end(wire.to)
+            net_raw = str(wire.net or "").strip()
+            num_raw = str(wire.number or "").strip()
+            token = (num_raw or net_raw).upper()
+            is_power = (
+                token in _power_nets
+                or frm_pin.upper() in _power_pins
+                or to_pin.upper() in _power_pins
+            )
+            kind = "power" if is_power else "control"
+            exact = _spec_for(net_raw) or (_spec_for(num_raw) if num_raw.upper() != net_raw.upper() else None)
+            class_spec = _spec_for(kind)
+
+            color = str(wire.color or "").strip()
+            if not color and net_raw:
+                color = net_color.get(net_raw.upper(), "")
+            if not color and num_raw:
+                color = num_color.get(num_raw.upper(), "")
+            if not color:
+                for spec in (exact, class_spec, starred):
+                    if spec is not None and str(getattr(spec, "color", "") or "").strip():
+                        color = str(spec.color).strip()
+                        break
+            if not color:
+                if kind == "power":
+                    pins = tuple(p for p in (frm_pin, to_pin) if p)
+                    color = default_power_color(project, number=num_raw, net=net_raw, pins=pins)
+                else:
+                    color = "BU"
+
+            gauge = wire.gauge
+            if not str(gauge or "").strip():
+                inherited = ""
+                if net_raw:
+                    inherited = net_gauge.get(net_raw.upper(), "")
+                if not inherited and num_raw:
+                    inherited = num_gauge.get(num_raw.upper(), "")
+                if not inherited:
+                    for spec in (exact, class_spec, starred):
+                        if spec is not None and str(getattr(spec, "size", "") or "").strip():
+                            inherited = str(spec.size).strip()
+                            break
+                if inherited:
+                    gauge = inherited
+
             rows.append(
                 {
                     "sheet": sheet.id,
@@ -785,8 +877,8 @@ def wire_list_rows(project: Project) -> list[dict[str, str]]:
                     "to_terminal": to_pin,
                     "net": wire.net or "",
                     "label": wire.label,
-                    "color": wire.color,
-                    "gauge": wire.gauge,
+                    "color": color,
+                    "gauge": gauge,
                     "cable": wire.cable,
                 }
             )

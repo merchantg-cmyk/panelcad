@@ -48,6 +48,31 @@ from typing import Any
 
 ENTRIES: list[dict[str, Any]] = [
     {
+        "id": "accessories.end_plate",
+        "nema": "nema.accessories.end_plate",
+        "iec": "iec.accessories.end_plate",
+    },
+    {
+        "id": "accessories.end_stop",
+        "nema": "nema.accessories.end_stop",
+        "iec": "iec.accessories.end_stop",
+    },
+    {
+        "id": "accessories.partition",
+        "nema": "nema.accessories.partition",
+        "iec": "iec.accessories.partition",
+    },
+    {
+        "id": "loads.transmitter_2wire",
+        "nema": "nema.loads.transmitter_2wire",
+        "iec": "iec.loads.transmitter_2wire",
+    },
+    {
+        "id": "loads.transmitter_4wire",
+        "nema": "nema.loads.transmitter_4wire",
+        "iec": "iec.loads.transmitter_4wire",
+    },
+    {
         "id": "breakers.mcb_1p_16a",
         "nema": "nema.breakers.mcb_1p_16a",
         "iec": "iec.breakers.mcb_1p_16a",
@@ -896,6 +921,36 @@ ROLE_TAG_TABLE: list[dict[str, Any]] = [
         "categories": ("power.supply",),
         "role_tokens": ("psu", "power_supply", "ps"),
         "library_tokens": ("power.psu_",),
+    },
+    {
+        "role": "end_stop",
+        "iec_prefix": "XS",
+        "iec_aliases": ("XS",),
+        "nema_prefix": "XS",
+        "nema_aliases": ("XS",),
+        "categories": ("connection.accessory",),
+        "role_tokens": ("end_stop", "endstop"),
+        "library_tokens": ("accessories.end_stop",),
+    },
+    {
+        "role": "end_plate",
+        "iec_prefix": "XP",
+        "iec_aliases": ("XP",),
+        "nema_prefix": "XP",
+        "nema_aliases": ("XP",),
+        "categories": ("connection.accessory",),
+        "role_tokens": ("end_plate", "endplate"),
+        "library_tokens": ("accessories.end_plate",),
+    },
+    {
+        "role": "partition",
+        "iec_prefix": "XD",
+        "iec_aliases": ("XD",),
+        "nema_prefix": "XD",
+        "nema_aliases": ("XD",),
+        "categories": ("connection.accessory",),
+        "role_tokens": ("partition",),
+        "library_tokens": ("accessories.partition",),
     },
     {
         "role": "receptacle",

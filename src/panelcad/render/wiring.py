@@ -1263,11 +1263,18 @@ def route_wire(
             is_power_pair = _any_category(sheet, catalog, ends, ("protection.fuse", "power.transformer"))
             is_power_lane = _power_lane(sheet, catalog, ends)
             base_aabbs = None
+        plain_hits_pins = bool(foreign_pins and _hits_foreign_pins(plain, foreign_pins, tol=1.05))
+        plain_hits_foreign_path = bool(
+            foreign_paths
+            and not is_power_lane
+            and (_touches_foreign(plain, foreign_paths) or shared_lane_length(plain, foreign_paths) > 0.5)
+        )
         if len(plain) == 3:
             alt = [Point(x=ax, y=ay), Point(x=bx, y=ay), Point(x=bx, y=by)]
             # Only switch away from the default L-corner when it actually cuts
             # through a strict symbol interior (body_walls uses pad=-0.5 so
-            # clean horizontal buses along contact tops stay unchanged).
+            # clean horizontal buses along contact tops stay unchanged), or hits
+            # a foreign pin or foreign conductor.
             plain_hits_foreign = bool(
                 body_walls and path_hits_obstacles(plain, body_walls, skip_ends=False)
             )
@@ -1276,7 +1283,13 @@ def route_wire(
                 and _path_enters_own_body(sheet, catalog, wire, plain, base_aabbs=base_aabbs)
             )
             plain_hits_supply = around
-            if plain_hits_foreign or plain_hits_own or plain_hits_supply:
+            if (
+                plain_hits_foreign
+                or plain_hits_own
+                or plain_hits_supply
+                or plain_hits_pins
+                or plain_hits_foreign_path
+            ):
                 alt_hits_foreign = bool(
                     body_walls and path_hits_obstacles(alt, body_walls, skip_ends=False)
                 )
@@ -1285,9 +1298,23 @@ def route_wire(
                     and _path_enters_own_body(sheet, catalog, wire, alt, base_aabbs=base_aabbs)
                 )
                 alt_hits_supply = bool(blocks and path_hits_obstacles(alt, blocks, skip_ends=True))
-                if not alt_hits_foreign and not alt_hits_own and not alt_hits_supply:
+                alt_hits_pins = bool(foreign_pins and _hits_foreign_pins(alt, foreign_pins, tol=1.05))
+                alt_hits_fpath = bool(
+                    foreign_paths
+                    and not is_power_lane
+                    and (_touches_foreign(alt, foreign_paths) or shared_lane_length(alt, foreign_paths) > 0.5)
+                )
+                if (
+                    not alt_hits_foreign
+                    and not alt_hits_own
+                    and not alt_hits_supply
+                    and not alt_hits_pins
+                    and not alt_hits_fpath
+                ):
                     plain = alt
                     around = False
+                    plain_hits_pins = False
+                    plain_hits_foreign_path = False
         is_offpage_end = (
             _devs_have_category(_ctx.devs, ends, ("connection.offpage",))
             if _ctx is not None
@@ -1296,22 +1323,30 @@ def route_wire(
         offpage_power_walk = False
         if (
             not around
-            and (not is_power_lane or (is_iec_col and is_offpage_end))
             and (
-                (body_walls and path_hits_obstacles(plain, body_walls, skip_ends=True))
+                plain_hits_pins
+                or plain_hits_foreign_path
                 or (
-                    is_ladder
-                    and not is_power_pair
-                    and _path_enters_own_body(sheet, catalog, wire, plain, base_aabbs=base_aabbs)
+                    (not is_power_lane or (is_iec_col and is_offpage_end))
+                    and (
+                        (body_walls and path_hits_obstacles(plain, body_walls, skip_ends=True))
+                        or (
+                            is_ladder
+                            and not is_power_pair
+                            and _path_enters_own_body(sheet, catalog, wire, plain, base_aabbs=base_aabbs)
+                        )
+                    )
                 )
             )
         ):
             around = True
-            offpage_power_walk = bool(is_power_lane and is_iec_col and is_offpage_end)
+            offpage_power_walk = bool(
+                is_power_lane and is_iec_col and is_offpage_end and not plain_hits_pins
+            )
         if around:
             # The wire's own symbol is not a wall above, so a far pin can jog
             # through that body on the way to the rail. Put the body back when
-            # the straight run enters it. The pin stub stays exempt.
+            # the straight run enters it or grazes a foreign pin.
             own_walls: list[Rect] = []
             for ref in ends:
                 if _ctx is not None:
@@ -1326,8 +1361,11 @@ def route_wire(
                         continue
                     wall = component_obstacle(sheet, catalog, comp)
                     base_box = component_obstacle(sheet, catalog, comp, pad=0.0)
-                if path_hits_obstacles(plain, [wall], skip_ends=True) or path_hits_obstacles(
-                    plain, [_body_interior(base_box)], skip_ends=False
+                if (
+                    plain_hits_pins
+                    or plain_hits_foreign_path
+                    or path_hits_obstacles(plain, [wall], skip_ends=True)
+                    or path_hits_obstacles(plain, [_body_interior(base_box)], skip_ends=False)
                 ):
                     own_walls.append(wall)
             if _ctx is not None:
@@ -1335,9 +1373,60 @@ def route_wire(
             else:
                 wx, wy, ww, wh = working_rect(sheet)
                 bounds = (wx, wy + 4.0, wx + ww, wy + wh - 2.0)
+            obs = [*walls, *own_walls]
             routed = present_route(
-                route_orthogonal(ax, ay, a_side, bx, by, b_side, [*walls, *own_walls], bounds=bounds)
+                route_orthogonal(
+                    ax,
+                    ay,
+                    a_side,
+                    bx,
+                    by,
+                    b_side,
+                    obs,
+                    bounds=bounds,
+                    lanes=lanes,
+                    foreign_paths=foreign_paths,
+                    foreign_pins=foreign_pins,
+                )
             )
+            still_bad_pins = bool(foreign_pins and _hits_foreign_pins(routed, foreign_pins, tol=1.05))
+            still_bad_foreign = bool(
+                foreign_paths
+                and (_touches_foreign(routed, foreign_paths) or shared_lane_length(routed, foreign_paths) > 0.5)
+            )
+            if still_bad_pins or still_bad_foreign:
+                extra_pin_obs: list[Rect] = []
+                if foreign_pins:
+                    for px, py in foreign_pins:
+                        if abs(px - ax) + abs(py - ay) > 1.5 and abs(px - bx) + abs(py - by) > 1.5:
+                            extra_pin_obs.append((px - 1.35, py - 1.35, px + 1.35, py + 1.35))
+                corridors = lanes if lanes is not None else (_lane_corridors(foreign_paths) if foreign_paths else None)
+                retry = present_route(
+                    route_orthogonal(
+                        ax,
+                        ay,
+                        a_side,
+                        bx,
+                        by,
+                        b_side,
+                        [*obs, *extra_pin_obs],
+                        bounds=bounds,
+                        lanes=corridors,
+                        foreign_paths=foreign_paths,
+                        foreign_pins=foreign_pins,
+                    )
+                )
+                r_pins = int(bool(foreign_pins and _hits_foreign_pins(retry, foreign_pins, tol=1.05)))
+                r_for = int(
+                    bool(
+                        foreign_paths
+                        and (_touches_foreign(retry, foreign_paths) or shared_lane_length(retry, foreign_paths) > 0.5)
+                    )
+                )
+                o_pins = int(still_bad_pins)
+                o_for = int(still_bad_foreign)
+                if (r_pins, r_for) < (o_pins, o_for):
+                    routed = retry
             if offpage_power_walk and body_walls:
                 plain_hits = sum(
                     1 for wall in body_walls if path_hits_obstacles(plain, [wall], skip_ends=False)
@@ -1475,7 +1564,10 @@ def _straight_routes(
     manual_ids: set[str] = set(rail_planned)
     wire_keys: dict[str, str] = {}
     wire_sides: dict[str, tuple[Side, Side]] = {}
-    need_foreign = (not skip_pull) or hand_io
+    need_foreign = not is_layout_sheet(sheet)
+    elem_sheet = (ctx.is_ladder or ctx.is_iec_col) and not hand_io
+    elem_symbols = [*ctx.walls_08.values(), ctx.title_rect] if elem_sheet else []
+    elem_walls = [*elem_symbols, *pin_keepouts(sheet, catalog)] if elem_sheet else []
     all_sheet_pins: list[tuple[str, float, float]] = []
     wire_net_of: dict[str, str] = {}
     net_own_pins: dict[str, set[str]] = {}
@@ -1550,9 +1642,10 @@ def _straight_routes(
 
     for wire in remaining_wires:
         key = _conductor_key(wire)
-        wire_keys[wire.id] = key
+        net_key = wire_net_of.get(str(wire.id), key) if elem_sheet else key
+        wire_keys[wire.id] = net_key
         foreign = (
-            [path for path, prior_key in zip(prior, prior_keys) if prior_key != key]
+            [path for path, prior_key in zip(prior, prior_keys) if prior_key != net_key]
             if need_foreign
             else []
         )
@@ -1657,9 +1750,45 @@ def _straight_routes(
                     pts = pulled
             else:
                 pts = pulled
+        if (
+            elem_sheet
+            and prior
+            and not manual
+            and foreign
+            and len(pts) >= 4
+            and (_touches_foreign(pts, foreign) or shared_lane_length(pts, foreign) > 0.5)
+        ):
+            pulled = pull_path(pts, prior, elem_walls, keys=prior_keys, own=net_key)
+            if (
+                not _cuts_symbol(pulled, elem_symbols)
+                and not (foreign_pins and _hits_foreign_pins(pulled, foreign_pins, tol=1.05))
+                and not _touches_foreign(pulled, foreign)
+                and shared_lane_length(pulled, foreign) <= 0.5
+            ):
+                pts = pulled
+            elif _touches_foreign(pts, foreign) or shared_lane_length(pts, foreign) > 0.5:
+                corridors = _lane_corridors(foreign)
+                repaired = route_wire(
+                    sheet,
+                    catalog,
+                    wire,
+                    project=project,
+                    lanes=corridors,
+                    foreign_paths=foreign,
+                    foreign_pins=foreign_pins,
+                    check_terminal=False,
+                    _ctx=ctx,
+                )
+                if (
+                    not _cuts_symbol(repaired, elem_symbols)
+                    and not (foreign_pins and _hits_foreign_pins(repaired, foreign_pins, tol=1.05))
+                    and not _touches_foreign(repaired, foreign)
+                    and shared_lane_length(repaired, foreign) <= 0.5
+                ):
+                    pts = repaired
         out[wire.id] = pts
         prior.append(pts)
-        prior_keys.append(key)
+        prior_keys.append(net_key)
     if (hand_io or not skip_pull) and len(out) >= 1:
         active_symbols = io_symbols if hand_io else symbols
         active_walls = io_walls if hand_io else walls

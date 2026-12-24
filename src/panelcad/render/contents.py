@@ -49,6 +49,16 @@ def draw_sheet_body(
 
         draw_terminal_sheet(painter, sheet, project, catalog)
         return
+    if (
+        sheet.kind == "schematic"
+        and not sheet.components
+        and not sheet.wires
+        and project is not None
+        and len(project.sheets) > 1
+        and str(sheet.title or "").strip().lower() in {"cover", "cover sheet", "title sheet"}
+    ):
+        _draw_cover_sheet(painter, sheet, project)
+        return
     from panelcad.core.pins import pin_already_drawn, pin_caption, shadowed_terminal_texts
     from panelcad.render.sheet import pin_side_world
     from panelcad.render.titleblock import INK
@@ -418,3 +428,90 @@ def _stroke_wire(painter: Painter, points: list[tuple[float, float]], *, inferre
                 painter.line(sx, sy, ex, ey)
             walked += take
             draw = not draw
+
+
+def _draw_cover_sheet(painter: Painter, sheet: Sheet, project) -> None:
+    """Render an engineering title/index layout on an empty project Cover sheet."""
+
+    from panelcad.render.titleblock import CELL, HEADER, INK, RULE, working_rect
+
+    wx, wy, ww, wh = working_rect(sheet)
+    tb = project.title_block
+    rev = ""
+    date_s = ""
+    for item in getattr(tb, "revisions", ()) or ():
+        if str(item.rev or "").strip():
+            rev = str(item.rev).strip()
+            date_s = str(item.date or "").strip()
+            break
+    cx = wx + ww * 0.5
+    top = wy + min(26.0, wh * 0.12)
+
+    painter.set_layer("TEXT")
+    painter.set_stroke(INK, 0.3)
+    painter.set_fill(INK)
+    if str(tb.company or "").strip():
+        painter.text(cx, top, str(tb.company).strip(), 4.2, align="middle")
+        top += 12.0
+    painter.text(cx, top + 4.0, str(project.name or "Control Panel"), 8.0, align="middle")
+    subtitle = str(project.properties.get("description") or "").strip()
+    if not subtitle:
+        subtitle = f"{len(project.sheets)}-Sheet Electrical Drawing Set"
+    painter.text(cx, top + 14.0, subtitle, 3.4, align="middle")
+    meta = "   |   ".join(
+        part
+        for part in (
+            f"DWG: {tb.drawing_number}" if str(tb.drawing_number or "").strip() else "",
+            f"REV: {rev}" if rev else "",
+            f"DATE: {date_s}" if date_s else "",
+            f"STANDARD: {tb.standard}" if str(tb.standard or "").strip() else "",
+        )
+        if part
+    )
+    if meta:
+        painter.text(cx, top + 22.0, meta, 2.6, align="middle")
+    painter.set_fill(None)
+
+    painter.set_layer("OUTLINE")
+    painter.set_stroke(RULE, 0.35)
+    rule_w = min(ww * 0.72, 220.0)
+    painter.line(cx - rule_w * 0.5, top + 27.5, cx + rule_w * 0.5, top + 27.5)
+
+    # Sheet index table centered below the title block header.
+    table_w = min(ww - 24.0, 210.0)
+    tx = cx - table_w * 0.5
+    ty = top + 36.0
+    col_no = 22.0
+    col_kind = 44.0
+    col_title = max(60.0, table_w - col_no - col_kind)
+    row_h = 7.2
+    max_rows = max(1, int((wy + wh - 10.0 - ty - row_h) // row_h))
+    listed = list(project.sheets)[:max_rows]
+
+    def _draw_row(y_pos: float, cells: tuple[str, str, str], *, is_header: bool) -> None:
+        widths = (col_no, col_title, col_kind)
+        x_cur = tx
+        painter.set_layer("OUTLINE")
+        painter.set_stroke(RULE, 0.28)
+        painter.set_fill(HEADER if is_header else CELL)
+        for w_col in widths:
+            painter.rect(x_cur, y_pos, w_col, row_h)
+            x_cur += w_col
+        painter.set_fill(None)
+        painter.set_layer("TEXT")
+        painter.set_stroke(INK, 0.25)
+        painter.set_fill(INK)
+        x_cur = tx
+        fsize = 2.3 if is_header else 2.5
+        for w_col, text_val in zip(widths, cells, strict=True):
+            painter.text(x_cur + 2.2, y_pos + row_h * 0.68, text_val, fsize, align="start")
+            x_cur += w_col
+        painter.set_fill(None)
+
+    _draw_row(ty, ("SHEET", "TITLE", "TYPE"), is_header=True)
+    y_cur = ty + row_h
+    for idx, sh in enumerate(listed, 1):
+        title = str(sh.title or sh.id).strip()
+        kind = str(sh.kind or "schematic").replace("_", " ")
+        _draw_row(y_cur, (str(idx), title, kind), is_header=False)
+        y_cur += row_h
