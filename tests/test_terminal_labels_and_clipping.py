@@ -9,7 +9,7 @@ from panelcad.core.ink import symbol_ink_box, text_box
 from panelcad.core.layout import rects_overlap
 from panelcad.core.models import Component
 from panelcad.library.panel import display_footprint_size
-from panelcad.render.label_avoid import resolve_labels
+from panelcad.render.label_avoid import covered_labels, resolve_labels
 from panelcad.render.layout import plan_terminal_labels
 from panelcad.render.qt_painter import text_advance_mm
 from panelcad.render.sheet_labels import place_device_tags
@@ -145,3 +145,18 @@ def test_tight_pitch_terminal_strip_labels_complete_centered_and_clear_of_marker
                 assert not rects_overlap(*ar, *br), f"{label}: {aid} overlaps {bid}"
 
     assert text_advance_mm("TB10-12", 0.55) < text_advance_mm("TB10-12", 0.90)
+
+
+def test_short_stub_wire_number_avoids_adjacent_collinear_wire() -> None:
+    """A wire number on a tight horizontal stub must not jump onto an adjacent wire."""
+    s = Session.create("Tight stub wire mark")
+    sheet = s.sheet()
+    s.place("iec.operators.pb_nc", ref="PB1", x=155.0, y=93.5, snap=False)
+    s.place("iec.operators.pb_no", ref="PB2", x=209.5, y=93.5, snap=False)
+    s.place("iec.plc.compact_16dio", ref="PLC1", x=240.0, y=77.5, snap=False)
+    s.wire("PB1.12", "PB2.13", number="CMD_A")
+    s.wire("PB2.14", "PLC1.I0_1", number="CMD_B")
+
+    resolved = resolve_labels(s.project, s.catalog, sheet)
+    assert len(resolved.marks) == 2
+    assert covered_labels(s.project, s.catalog, sheet) == []
