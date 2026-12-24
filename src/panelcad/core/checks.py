@@ -22,6 +22,8 @@ from panelcad.core.electrical import (
     is_coil_only_device,
     is_power_pole_device,
     symbol_role,
+    terminal_identity,
+    terminal_lands,
     wire_number_conflicts,
 )
 from panelcad.core.ladder import endpoint_is_rail, is_rail_ref, rail_names
@@ -80,6 +82,8 @@ CHECK_IDS: tuple[str, ...] = (
     "dangling_wire",
     "unconnected_device",
     "wire_number_conflict",
+    "cross_sheet_wire_number",
+    "safety_test_pulse",
     "missing_panel",
     "missing_door",
     "missing_schematic",
@@ -656,6 +660,7 @@ def run_checks(
         _layout_not_ready(project, catalog, loc=loc, on_layout=on_layout, kinds=kinds)
     )
     findings.extend(_unconnected_devices(project, catalog, wires_by_ref=wires_by_ref))
+    findings.extend(_cross_sheet_wire_number_findings(project, catalog))
     findings.extend(_audit_findings(project, catalog, loc=loc))
     findings.extend(_terminal_findings(project, catalog, comp_by_id=comp_by_id))
     findings.extend(_missing_part_numbers(project, catalog))
@@ -1556,12 +1561,37 @@ def _placeholder_footprints(project: Project, catalog: Catalog) -> list[Finding]
     return findings
 
 
+def _is_intentional_unwired(comp: Component, device: Device, refs: dict[int, object]) -> bool:
+    """True for intentional spares, test points, and unwired reference copies."""
+
+    from panelcad.core.references import reference_target
+
+    if id(comp) in refs or reference_target(comp):
+        return True
+    props = comp.properties or {}
+    if str(props.get("accessory") or "").strip().lower() == "reference":
+        return True
+    if str(props.get("spare") or "").strip().lower() in {"1", "true", "yes", "y", "spare"}:
+        return True
+    lid = (comp.library_id or device.library_id or "").lower()
+    cat = (device.category or "").lower()
+    tags = {str(t).lower() for t in (device.tags or ())}
+    if "spare" in lid or "spare" in tags:
+        return True
+    if cat.startswith("connection.test") or "test_point" in lid or "testpoint" in lid or "test_point" in tags:
+        return True
+    return False
+
+
 def _unconnected_devices(
     project: Project,
     catalog: Catalog,
     *,
     wires_by_ref: dict[int, dict[str, list[Wire]]] | None = None,
 ) -> list[Finding]:
+    from panelcad.core.references import reference_map
+
+    refs = reference_map(project, catalog)
     findings: list[Finding] = []
     for sheet in project.sheets:
         if sheet.kind in LAYOUT_KINDS or sheet.kind == "terminal":
@@ -1569,6 +1599,8 @@ def _unconnected_devices(
         for comp in sheet.components:
             device = _device(catalog, comp)
             if device is None or _skip_device(device):
+                continue
+            if _is_intentional_unwired(comp, device, refs):
                 continue
             role = symbol_role(device)
             if role == "terminal":
@@ -1590,6 +1622,118 @@ def _unconnected_devices(
                     y=comp.y,
                 )
             )
+    return findings
+
+
+def _cross_sheet_wire_number_findings(project: Project, catalog: Catalog) -> list[Finding]:
+    """Flag conflicting wire numbers on the same side of the same terminal across sheets.
+
+    Feed-through terminals normally carry different numbers on opposite sides
+    (panel/internal pin A vs field/external pin B), so sides are compared
+    independently. Unnumbered ends and matching numbers are not flagged.
+    """
+
+    from panelcad.render.terminal_strip import _family_strips
+
+    # Map strip name -> terminal strip sheet ids showing that strip.
+    strip_sheets: dict[str, list[str]] = {}
+    for sheet in project.sheets:
+        if sheet.kind != "terminal":
+            continue
+        key = str(sheet.strip or "")
+        for strip_name in _family_strips(project, catalog, key):
+            strip_sheets.setdefault(strip_name, [])
+            if sheet.id not in strip_sheets[strip_name]:
+                strip_sheets[strip_name].append(sheet.id)
+
+    # (ref, side) -> list of (sheet_id, ordered_unique_nums, norm_set, x, y, is_ref)
+    records: dict[tuple[str, str], list[tuple[str, list[str], frozenset[str], float, float, bool]]] = {}
+    ref_strip: dict[str, str] = {}
+
+    for sheet in project.sheets:
+        if sheet.kind in LAYOUT_KINDS or sheet.kind == "terminal":
+            continue
+        for comp in sheet.components:
+            device = _device(catalog, comp)
+            if device is None or symbol_role(device) != "terminal":
+                continue
+            ident = terminal_identity(comp, device)
+            if ident is not None:
+                ref_strip.setdefault(comp.id, ident[0])
+            internal, external = terminal_lands(sheet, comp, device)
+            is_ref = (
+                str((comp.properties or {}).get("accessory") or "").strip().lower() == "reference"
+                or bool(str((comp.properties or {}).get("reference_of") or "").strip())
+            )
+            for side, wires in (("internal", internal), ("external", external)):
+                nums: list[str] = []
+                for wire in wires:
+                    num = str(wire.number or "").strip()
+                    if not num or num.startswith("?"):
+                        continue
+                    if num not in nums:
+                        nums.append(num)
+                if not nums:
+                    continue
+                norm = frozenset(n.upper() for n in nums)
+                records.setdefault((comp.id, side), []).append(
+                    (sheet.id, nums, norm, comp.x, comp.y, is_ref)
+                )
+
+    findings: list[Finding] = []
+    for (ref, side), entries in sorted(records.items()):
+        # Group by sheet id in order of appearance.
+        by_sheet: dict[str, tuple[list[str], set[str], float, float, bool]] = {}
+        for sheet_id, nums, norm, x, y, is_ref in entries:
+            if sheet_id not in by_sheet:
+                by_sheet[sheet_id] = (list(nums), set(norm), x, y, is_ref)
+            else:
+                prev_nums, prev_norm, px, py, prev_ref = by_sheet[sheet_id]
+                for n in nums:
+                    if n not in prev_nums:
+                        prev_nums.append(n)
+                prev_norm.update(norm)
+                by_sheet[sheet_id] = (prev_nums, prev_norm, px, py, prev_ref and is_ref)
+        if len(by_sheet) < 2:
+            continue
+        unique_sets = {frozenset(vals[1]) for vals in by_sheet.values()}
+        if len(unique_sets) < 2:
+            continue
+
+        strip_name = ref_strip.get(ref, "")
+        tsheets = strip_sheets.get(strip_name, [])
+        primary_sheet = next(
+            (sid for sid, (_n, _s, _x, _y, is_ref) in by_sheet.items() if not is_ref),
+            next(iter(by_sheet)),
+        )
+        parts: list[str] = []
+        sheet_names: list[str] = []
+        for sid, (nums, _norm, _x, _y, _is_ref) in by_sheet.items():
+            label = sid
+            if sid == primary_sheet and tsheets:
+                label = f"{sid} ({', '.join(tsheets)})"
+            parts.append(f"{label}: {'/'.join(nums)}")
+            sheet_names.append(sid)
+        for ts in tsheets:
+            if ts not in sheet_names:
+                sheet_names.append(ts)
+
+        first_sheet = next(iter(by_sheet))
+        first_x = by_sheet[first_sheet][2]
+        first_y = by_sheet[first_sheet][3]
+        findings.append(
+            Finding(
+                "cross_sheet_wire_number",
+                "error",
+                f"{ref} ({side} side) has conflicting wire numbers across sheets: {' vs '.join(parts)}",
+                sheet=first_sheet,
+                ref=ref,
+                target=side,
+                x=first_x,
+                y=first_y,
+                extra={"sheets": ",".join(sheet_names)},
+            )
+        )
     return findings
 
 
