@@ -136,7 +136,10 @@ class _Probe(Painter):
         size: float,
         align: str = "middle",
         rotate: float = 0,
+        *,
+        bold: bool = False,
     ) -> None:
+        _ = bold
         self.texts.append((str(text or ""), float(size)))
 
 

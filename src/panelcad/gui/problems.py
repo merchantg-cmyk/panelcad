@@ -336,6 +336,8 @@ _CHECK_LABELS = {
     "transformer_x1_unprotected": "Transformer X1 missing secondary protection",
     "transformer_x1_on_return_rail": "Transformer X1 on return rail",
     "transformer_x2_on_hot_rail": "Transformer X2 on hot rail",
+    "note_outside_frame": "Note outside frame",
+    "note_overlap": "Note overlaps drawing",
 }
 
 

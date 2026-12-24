@@ -601,8 +601,8 @@ class ComponentItem(QGraphicsItem):
         from panelcad.render.painter import notes_rect
 
         nx, ny, nw, nh = notes_rect(component, sheet=sheet, scale=self._scale)
-        ndx = float(nx) - float(component.x)
-        ndy = float(ny) - float(component.y)
+        ndx = float(nx) - float(self.pos().x())
+        ndy = float(ny) - float(self.pos().y())
         if (
             abs(ndx - self._note_dx) <= 1e-6
             and abs(ndy - self._note_dy) <= 1e-6
@@ -619,6 +619,30 @@ class ComponentItem(QGraphicsItem):
         self._h = nh
         self._handle.reposition()
         self.update()
+
+    def anchor_note_to_rendered_rect(self, component: Component, sheet: object) -> bool:
+        """Rebase a clamped note's scene origin to its rendered ``notes_rect``.
+
+        Leaves the drawn box, hit-test shape, and resize handle at the exact
+        same scene coordinates so an inward drag moves immediately with no dead
+        zone, while leaving the model untouched until actual movement occurs.
+        """
+
+        if not self._is_note or self.layout or self.io_card or self.network:
+            return False
+        self.sync_note_geometry(component, sheet)
+        if abs(self._note_dx) <= 1e-6 and abs(self._note_dy) <= 1e-6:
+            return False
+        rx = float(self.pos().x()) + float(self._note_dx)
+        ry = float(self.pos().y()) + float(self._note_dy)
+        self.prepareGeometryChange()
+        self._note_dx = 0.0
+        self._note_dy = 0.0
+        self.setPos(rx, ry)
+        self._model_xy = (rx, ry)
+        self._handle.reposition()
+        self.update()
+        return True
 
     def boundingRect(self) -> QRectF:
         rect = QRectF(self._note_dx - 28, self._note_dy - 16, self._w + 56, self._h + 24)
@@ -670,8 +694,8 @@ class ComponentItem(QGraphicsItem):
                     sheet = view.session.sheet()
                     comp = sheet.component(self.component_id)
                     nx, ny, nw, nh = notes_rect(comp, sheet=sheet, scale=self._scale)
-                    self._note_dx = float(nx) - float(comp.x)
-                    self._note_dy = float(ny) - float(comp.y)
+                    self._note_dx = float(nx) - float(self.pos().x())
+                    self._note_dy = float(ny) - float(self.pos().y())
                     self._base_w = nw / self._scale if self._scale > 0 else nw
                     self._base_h = nh / self._scale if self._scale > 0 else nh
                 except (KeyError, ValueError, AttributeError):

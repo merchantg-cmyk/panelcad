@@ -252,33 +252,79 @@ def _label_zone_rect(
     painter.set_fill(None)
 
 
+def _psu_label_band_fracs(
+    device: Device,
+    component: Component,
+    w: float,
+    h: float,
+) -> tuple[float, float]:
+    """Exact nameplate ``(top_frac, bot_frac)`` for DIN and backplate PSUs/transformers."""
+    from panelcad.library.panel import effective_footprint
+
+    fp = effective_footprint(device, component)
+    is_backplate = not fp.din_rail and fp.mount == "backplate" and w >= 8 and h >= 8
+    if not is_backplate or h <= 1e-6:
+        return (0.24, 0.72)
+    term_h = max(2.2, min(h * 0.14, 6.8))
+    mh_inset = min(2.2, w * 0.12, h * 0.08)
+    mh_r = max(0.35, min(0.9, w * 0.06, h * 0.05))
+    bot_margin = max(4.6, mh_inset + mh_r + 1.2)
+    bot_rel = max(h * 0.66, h - term_h - bot_margin)
+    band_bot_rel = min(h * 0.66, bot_rel - 1.0)
+    top_rel = h * 0.24
+    actual_bot_rel = max(top_rel + 4.0, band_bot_rel)
+    return (0.24, min(0.88, actual_bot_rel / h))
+
+
 def silhouette_label_band(
     device: Device,
     component: Component,
     w: float,
     h: float,
 ) -> tuple[float, float]:
-    """Return ``(top_frac, bot_frac)`` of the clean central label band (0..1 of height)."""
+    """Return ``(top_frac, bot_frac)`` of the clean central label band (0..1 of height).
+
+    Every silhouette's ``_label_zone_rect`` reads its vertical span from this
+    function so drawn nameplate borders and text placement never drift apart.
+    """
     cat = (device.category or "").lower()
     if cat.startswith("drive.") or "softstarter" in cat:
         return (0.34, 0.72)
     if cat.startswith("protection.breaker") or cat.startswith("protection.mpcb"):
-        return (0.18, 0.50)
+        return (0.18, 0.48)
     if cat.startswith("protection.fuse"):
-        return (0.17, 0.46)
+        return (0.17, 0.45)
     if cat.startswith("protection.overload"):
-        return (0.14, 0.42)
+        return (0.14, 0.41)
     if cat.startswith("switching.contactor"):
-        return (0.24, 0.70)
+        return (0.25, 0.67)
     if cat.startswith("switching.relay") or cat.startswith("switching.safety") or cat.startswith("timing."):
-        return (0.20, 0.66)
+        return (0.20, 0.64)
     if cat.startswith("control.plc"):
-        return (0.24, 0.68)
+        return (0.23, 0.65)
     if cat.startswith("power.supply") or cat.startswith("power.transformer"):
-        return (0.24, 0.72)
+        return _psu_label_band_fracs(device, component, w, h)
     if cat.startswith("control.hmi"):
         return (0.18, 0.82)
     return (0.12, 0.88)
+
+
+def silhouette_label_inset_x(device: Device, w: float) -> float:
+    """Horizontal inset (mm) from device edge to the silhouette nameplate border."""
+    cat = (device.category or "").lower()
+    if cat.startswith("switching.contactor"):
+        return max(0.4, min(1.5, w * 0.05)) * 1.6
+    if cat.startswith("drive.") or "softstarter" in cat:
+        return max(0.5, min(2.0, w * 0.06))
+    if cat.startswith("protection.fuse"):
+        return max(0.35, min(1.2, w * 0.06))
+    if cat.startswith("switching.relay") or cat.startswith("switching.safety") or cat.startswith("timing."):
+        return max(0.35, min(1.2, w * 0.07))
+    if cat.startswith("protection.overload"):
+        return max(0.4, min(1.4, w * 0.05))
+    if cat.startswith("power.supply") or cat.startswith("power.transformer"):
+        return max(0.4, min(1.5, w * 0.05))
+    return max(0.35, min(1.4, w * 0.05))
 
 
 def _draw_breaker(
@@ -307,9 +353,8 @@ def _draw_breaker(
             _safe_line(painter, px, body_top, px, body_bot, x, y, w, h)
 
     # Clean upper nameplate zone for bold tag & catalog
-    lbl_top = y + h * 0.18
-    lbl_h = h * 0.30
-    _label_zone_rect(painter, x + pad, lbl_top, w - 2 * pad, lbl_h, x, y, w, h)
+    b_top, b_bot = silhouette_label_band(device, component, w, h)
+    _label_zone_rect(painter, x + pad, y + h * b_top, w - 2 * pad, h * (b_bot - b_top), x, y, w, h)
 
     if cat.startswith("protection.mpcb"):
         # MPCB rotary handle dial + trip-setting wheel
@@ -371,7 +416,8 @@ def _draw_fuse_holder(
     _terminal_row(
         painter, x + pad, y + h - term_h - pad * 0.7, w - 2 * pad, term_h, poles, x, y, w, h
     )
-    _label_zone_rect(painter, x + pad, y + h * 0.17, w - 2 * pad, h * 0.28, x, y, w, h)
+    b_top, b_bot = silhouette_label_band(device, component, w, h)
+    _label_zone_rect(painter, x + pad, y + h * b_top, w - 2 * pad, h * (b_bot - b_top), x, y, w, h)
     # Pull-out fuse carrier block with grip ribs
     car_y = y + h * 0.50
     car_h = h * 0.30
@@ -407,7 +453,10 @@ def _draw_contactor(
     painter.set_stroke(INK_DETAIL, DETAIL_LW)
     _safe_rect(painter, x + pad, mid_y, w - 2 * pad, mid_h, x, y, w, h)
     # Clean crisp nameplate band
-    _label_zone_rect(painter, x + pad * 1.6, y + h * 0.25, w - 3.2 * pad, h * 0.42, x, y, w, h)
+    b_top, b_bot = silhouette_label_band(device, component, w, h)
+    _label_zone_rect(
+        painter, x + pad * 1.6, y + h * b_top, w - 3.2 * pad, h * (b_bot - b_top), x, y, w, h
+    )
     # Bottom mechanical indicator window (plunger flag)
     win_w = min(w * 0.36, 7.5)
     win_h = max(1.4, min(h * 0.06, 3.0))
@@ -429,7 +478,8 @@ def _draw_relay_or_timer(
     _terminal_row(
         painter, x + pad, y + h - term_h - pad * 0.7, w - 2 * pad, term_h, cols, x, y, w, h
     )
-    _label_zone_rect(painter, x + pad, y + h * 0.20, w - 2 * pad, h * 0.44, x, y, w, h)
+    b_top, b_bot = silhouette_label_band(device, component, w, h)
+    _label_zone_rect(painter, x + pad, y + h * b_top, w - 2 * pad, h * (b_bot - b_top), x, y, w, h)
 
     if cat.startswith("timing."):
         # Rotary time-range dial
@@ -472,7 +522,8 @@ def _draw_overload(
     _terminal_row(painter, x + pad, y + h - term_h - pad * 0.7, w - 2 * pad, term_h, 4, x, y, w, h)
 
     # Upper clean label band
-    _label_zone_rect(painter, x + pad, y + h * 0.14, w - 2 * pad, h * 0.27, x, y, w, h)
+    b_top, b_bot = silhouette_label_band(device, component, w, h)
+    _label_zone_rect(painter, x + pad, y + h * b_top, w - 2 * pad, h * (b_bot - b_top), x, y, w, h)
 
     # Control deck frame: FLA current dial + RESET (blue) + STOP (red)
     deck_y = y + h * 0.45
@@ -521,7 +572,8 @@ def _draw_plc(
     )
 
     # Clean nameplate area
-    _label_zone_rect(painter, x + pad, y + h * 0.23, w - 2 * pad, h * 0.42, x, y, w, h)
+    b_top, b_bot = silhouette_label_band(device, component, w, h)
+    _label_zone_rect(painter, x + pad, y + h * b_top, w - 2 * pad, h * (b_bot - b_top), x, y, w, h)
 
     if is_wide:
         # Status LED bar above the label band (PWR / RUN / ERR / TX / RX)
@@ -634,7 +686,8 @@ def _draw_vfd(
         _safe_rect(painter, bx, btn_y, btn_w, btn_h, x, y, w, h)
 
     # Clean middle label band for tag / wire note / catalog
-    _label_zone_rect(painter, x + pad, y + h * 0.34, w - 2 * pad, h * 0.38, x, y, w, h)
+    b_top, b_bot = silhouette_label_band(device, component, w, h)
+    _label_zone_rect(painter, x + pad, y + h * b_top, w - 2 * pad, h * (b_bot - b_top), x, y, w, h)
 
     # Lower terminal cover seam & power/control terminals
     term_y = y + h * 0.76
@@ -690,8 +743,9 @@ def _draw_psu(
             _safe_line(painter, vx, band_bot_y + 0.3, vx, bot_y - 0.3, x, y, w, h)
 
     # Clean central nameplate band
-    band_top_y = y + h * 0.24
-    _label_zone_rect(painter, x + pad, band_top_y, w - 2 * pad, max(4.0, band_bot_y - band_top_y), x, y, w, h)
+    b_top, b_bot = silhouette_label_band(device, component, w, h)
+    band_top_y = y + h * b_top
+    _label_zone_rect(painter, x + pad, band_top_y, w - 2 * pad, h * (b_bot - b_top), x, y, w, h)
 
     # DC OK LED + Vadj slotted trim-pot for switching power supplies (not passive AC transformers)
     if not is_transformer:

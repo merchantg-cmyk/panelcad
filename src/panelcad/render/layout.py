@@ -38,6 +38,7 @@ from panelcad.render.panel_silhouettes import (
     resolve_part_footprint_draw,
     silhouette_label_band,
     terminal_marker_inset_x,
+    silhouette_label_inset_x,
 )
 from panelcad.render.titleblock import resolve_logo
 
@@ -1171,6 +1172,8 @@ def _draw_footprint_captions(
         b_top_f, b_bot_f = silhouette_label_band(device, component, width, height)
         body_top = component.y + height * b_top_f + 0.6
         body_bot = component.y + height * b_bot_f - 0.8
+        band_inset = silhouette_label_inset_x(device, width)
+        inner = min(inner, max(0.0, width - 2.0 * (band_inset + 0.4)))
     else:
         body_top = component.y + 0.6
         body_bot = component.y + height - 0.8

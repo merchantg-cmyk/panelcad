@@ -428,6 +428,8 @@ class SchematicView(QGraphicsView):
                     continue
                 item.setPos(float(comp.x), float(comp.y))
                 item._model_xy = (float(comp.x), float(comp.y))
+                if getattr(item, "_is_note", False):
+                    item.sync_note_geometry(comp, sheet)
         finally:
             self._applying_model_pos = False
 
@@ -1178,6 +1180,7 @@ class SchematicView(QGraphicsView):
         self._finish_gesture(moved=bool(moved or user_moved))
         self._moved_since_press = False
         self._dragged_ids.clear()
+        self._resync_items_from_model()
 
     def _begin_gesture(self, name: str) -> None:
         self._close_open_gesture()
@@ -1393,6 +1396,8 @@ class SchematicView(QGraphicsView):
         if abs(comp.x - nx) < 1e-6 and abs(comp.y - ny) < 1e-6:
             return
         comp.x, comp.y = nx, ny
+        if getattr(item, "_is_note", False):
+            item.sync_note_geometry(comp, sheet)
         # Full routing waits for mouse release. A straight segment keeps the
         # wire on the pin until then. Release drops stored waypoints and reroutes.
         self._preview_drag_wires(item.component_id)
@@ -2510,6 +2515,42 @@ class SchematicView(QGraphicsView):
         super().mousePressEvent(press)
         super().mouseMoveEvent(event)
 
+    def _anchor_clamped_notes_for_drag(self, device: object) -> None:
+        """Anchor any clamped note involved in a drag to its rendered ``notes_rect``.
+
+        Without this, a note saved far off-sheet renders clamped at the frame
+        edge while its item origin stays off-sheet, creating a dead zone when
+        dragged inward. Rebasing only the scene item before Qt records the drag
+        anchor keeps a plain click a no-op (0 undo steps) and lets the very
+        first inward movement move the drawn box immediately in one undo step.
+        """
+
+        candidates: list[ComponentItem] = []
+        seen: set[int] = set()
+        for item in [device, *self.scene.selectedItems()]:
+            if (
+                isinstance(item, ComponentItem)
+                and getattr(item, "_is_note", False)
+                and id(item) not in seen
+            ):
+                seen.add(id(item))
+                candidates.append(item)
+        if not candidates:
+            return
+        self._applying_model_pos = True
+        try:
+            for item in candidates:
+                sheet = self._sheet_for_item(item)
+                if sheet is None:
+                    continue
+                try:
+                    comp = sheet.component(item.component_id)
+                except KeyError:
+                    continue
+                item.anchor_note_to_rendered_rect(comp, sheet)
+        finally:
+            self._applying_model_pos = False
+
     def mousePressEvent(self, event) -> None:
         self._moved_since_press = False
         self._dragged_ids.clear()
@@ -2685,6 +2726,7 @@ class SchematicView(QGraphicsView):
         # Existing device: always select/drag. Never place-on-top, never clear the scene.
         if device is not None:
             self._begin_gesture("move")
+            self._anchor_clamped_notes_for_drag(device)
             self.setDragMode(QGraphicsView.DragMode.NoDrag)
             super().mousePressEvent(event)
             return

@@ -2642,7 +2642,18 @@ def _render_drawn_symbol(device: Any, ppm: float, coil_style: str) -> np.ndarray
             pts = np.array([self._pt(x, y) for x, y in points], np.int32)
             cv2.polylines(self.image, [pts], False, 1, self._thick())
 
-        def text(self, x: float, y: float, text: str, size: float, align: str = "middle", rotate: float = 0) -> None:
+        def text(
+            self,
+            x: float,
+            y: float,
+            text: str,
+            size: float,
+            align: str = "middle",
+            rotate: float = 0,
+            *,
+            bold: bool = False,
+        ) -> None:
+            _ = bold
             return
 
     ink = _Ink()

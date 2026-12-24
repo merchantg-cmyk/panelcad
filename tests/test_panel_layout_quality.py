@@ -11,6 +11,7 @@ import pytest
 from panelcad import Session
 from panelcad.core.layout import enclosure_drawn_size, rail_aabb, rects_overlap, tray_aabb
 from panelcad.examples.dol import build_dol
+from panelcad.examples.scan_ladder_demo import build_scan_ladder_demo
 from panelcad.library.panel import display_footprint_size, effective_footprint, is_layout_ready
 from panelcad.library.vendor_import import import_verified_catalog
 from panelcad.render.layout import (
@@ -24,6 +25,7 @@ from panelcad.render.layout import (
     plan_terminal_labels,
 )
 from panelcad.render.painter import Painter
+from panelcad.render.panel_silhouettes import FILL_LABEL_BAND
 
 FIX_DIR = Path(__file__).resolve().parent / "fixtures" / "synthetic_vendor_cad"
 FIX_JSON = FIX_DIR / "verified_dimensions.json"
@@ -36,7 +38,9 @@ class MeasuringPainter(Painter):
     def __init__(self, *, true_scale: bool = False) -> None:
         self._true_scale = true_scale
         self.layer = "0"
+        self._fill: str | None = None
         self.geom_boxes: list[tuple[float, float, float, float]] = []
+        self.label_band_rects: list[tuple[float, float, float, float]] = []
         self.text_boxes: list[tuple[str, float, float, float, float]] = []
         self.primitive_count = 0
 
@@ -50,10 +54,12 @@ class MeasuringPainter(Painter):
         return
 
     def set_fill(self, color: str | None) -> None:
-        return
+        self._fill = color
 
     def rect(self, x: float, y: float, w: float, h: float) -> None:
         self.geom_boxes.append((x, y, x + w, y + h))
+        if self.layer == "DEVICES_DETAIL" and self._fill == FILL_LABEL_BAND:
+            self.label_band_rects.append((x, y, x + w, y + h))
         self.primitive_count += 1
 
     def line(self, x1: float, y1: float, x2: float, y2: float) -> None:
@@ -161,6 +167,7 @@ def _assert_sheet_quality(session: Session, sheet_id: str, label: str) -> None:
     dw, dh, scale = enclosure_drawn_size(enc)
 
     # 1. Dimensional verification per device: drawn bbox == footprint W x H within 0.1 mm
+    strip_labels = plan_terminal_labels(sheet, session.catalog)
     boxes: list[tuple[str, float, float, float, float]] = []
     for comp in sheet.components:
         dev = session.catalog.get(comp.library_id)
@@ -170,7 +177,7 @@ def _assert_sheet_quality(session: Session, sheet_id: str, label: str) -> None:
         if w <= 0 or h <= 0:
             continue
         mp = MeasuringPainter()
-        draw_panel_device(mp, dev, comp)
+        draw_panel_device(mp, dev, comp, strip_label=strip_labels.get(comp.id))
         bbox = mp.drawn_bbox()
         assert bbox is not None, f"{label}:{comp.id} drew nothing"
         bw = bbox[2] - bbox[0]
@@ -188,6 +195,18 @@ def _assert_sheet_quality(session: Session, sheet_id: str, label: str) -> None:
         )
         # Detail check: every silhouette draws more than a single plain rectangle
         assert mp.primitive_count >= 3, f"{label}:{comp.id} too plain ({mp.primitive_count} prims)"
+        # Nameplate containment: captions inside a silhouette nameplate must not cross its border
+        if mp.label_band_rects and mp.text_boxes and comp.id not in strip_labels:
+            lx0, ly0, lx1, ly1 = max(
+                mp.label_band_rects, key=lambda r: (r[2] - r[0]) * (r[3] - r[1])
+            )
+            for txt, tx0, ty0, tx1, ty1 in mp.text_boxes:
+                if txt.startswith("panel mount"):
+                    continue
+                assert tx0 >= lx0 + 0.05 and tx1 <= lx1 - 0.05 and ty0 >= ly0 + 0.05 and ty1 <= ly1 - 0.05, (
+                    f"{label}:{comp.id} caption {txt!r} {(tx0, ty0, tx1, ty1)} "
+                    f"crosses nameplate border {(lx0, ly0, lx1, ly1)}"
+                )
         boxes.append((comp.id, comp.x, comp.y, w, h))
 
     # 2. Zero overlapping parts
@@ -380,6 +399,10 @@ def test_panel_quality_demo_imported_catalog(tmp_path: Path, monkeypatch: pytest
             math.isclose(bw, fp.width_mm, abs_tol=0.1) and math.isclose(bh, fp.height_mm, abs_tol=0.1)
             for bw, bh in boxes
         ), f"DXF missing true-scale box for {comp.id} ({fp.width_mm}x{fp.height_mm})"
+
+
+def test_panel_quality_demo_controls_backplate() -> None:
+    _assert_sheet_quality(build_scan_ladder_demo(), "backplate", "demo_controls")
 
 
 def test_enclosure_rail_and_duct_detail() -> None:
