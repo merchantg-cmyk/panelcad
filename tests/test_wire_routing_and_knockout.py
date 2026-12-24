@@ -219,3 +219,48 @@ def test_roundtrip_offpage_and_seal_in_avoid_wire_through_symbol(tmp_path: Path)
     assert all(sheet_flags(s, page.id) == [] for page in s.project.sheets)
     _convert(s, "iec", tmp_path, "seal-iec")
     assert all(sheet_flags(s, page.id) == [] for page in s.project.sheets)
+
+
+def test_clean_iec_roundtrip_routes_keep_default_corners(tmp_path: Path) -> None:
+    """Clean contact-top and drop-then-branch routes must not be detoured."""
+    from panelcad.core.pin_geometry import pin_world
+    from panelcad.render.junctions import junction_points, sheet_wire_nets
+
+    def _pts_xy(pts: list[Point]) -> list[tuple[float, float]]:
+        return [(round(float(p.x), 1), round(float(p.y), 1)) for p in pts]
+
+    # Conveyor round-trip: w24, w17 on s2 and w29 on s3 keep their clean default corners.
+    conv = build_multipage_conveyor_iec(include_power_sheet=True)
+    _convert(conv, "nema", tmp_path, "conv-clean-nema")
+    _convert(conv, "iec", tmp_path, "conv-clean-iec")
+
+    cs2 = conv.sheet("s2")
+    cs2_routes = route_sheet_wires(cs2, conv.catalog, conv.project)
+    assert _pts_xy(cs2_routes["w24"]) == [(165.0, 103.0), (165.0, 160.0), (224.0, 160.0)]
+    assert _pts_xy(cs2_routes["w17"]) == [(46.0, 89.0), (46.0, 100.0), (95.0, 100.0)]
+
+    cs2_pins = [
+        (*pin_world(comp, pin), comp.id)
+        for comp in cs2.components
+        for pin in conv.catalog.get(comp.library_id).pins
+    ]
+    cs2_dots = junction_points(cs2_routes, cs2_pins, wire_nets=sheet_wire_nets(cs2))
+    assert not any(abs(x - 165.0) <= 0.5 and abs(y - 103.0) <= 0.5 for x, y in cs2_dots)
+
+    cs3 = conv.sheet("s3")
+    cs3_routes = route_sheet_wires(cs3, conv.catalog, conv.project)
+    assert _pts_xy(cs3_routes["w29"]) == [(64.0, 67.0), (64.0, 80.0), (150.0, 80.0)]
+
+    # Hoist round-trip: w12 on s2 and w18 / w22 on s3 run straight across the contact tops.
+    hoist = build_multipage_reversing_hoist_iec()
+    _convert(hoist, "nema", tmp_path, "hoist-clean-nema")
+    _convert(hoist, "iec", tmp_path, "hoist-clean-iec")
+
+    hs2 = hoist.sheet("s2")
+    hs2_routes = route_sheet_wires(hs2, hoist.catalog, hoist.project)
+    assert _pts_xy(hs2_routes["w12"]) == [(64.0, 60.0), (64.0, 65.0), (146.0, 65.0)]
+
+    hs3 = hoist.sheet("s3")
+    hs3_routes = route_sheet_wires(hs3, hoist.catalog, hoist.project)
+    assert _pts_xy(hs3_routes["w18"]) == [(64.0, 67.0), (64.0, 85.0), (100.0, 85.0)]
+    assert _pts_xy(hs3_routes["w22"]) == [(64.0, 67.0), (64.0, 85.0), (165.0, 85.0)]

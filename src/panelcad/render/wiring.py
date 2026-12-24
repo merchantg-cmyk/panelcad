@@ -1265,24 +1265,24 @@ def route_wire(
             base_aabbs = None
         if len(plain) == 3:
             alt = [Point(x=ax, y=ay), Point(x=bx, y=ay), Point(x=bx, y=by)]
-            if _ctx is not None:
-                foreign_aabbs = [r for cid, r in _ctx.base_aabbs.items() if cid not in ends]
-                foreign_aabbs.append(_ctx.title_rect)
-            else:
-                foreign_aabbs = sheet_obstacles(sheet, catalog, skip=ends, pad=0.0)
+            # Only switch away from the default L-corner when it actually cuts
+            # through a strict symbol interior (body_walls uses pad=-0.5 so
+            # clean horizontal buses along contact tops stay unchanged).
             plain_hits_foreign = bool(
-                foreign_aabbs and path_hits_obstacles(plain, foreign_aabbs, skip_ends=False)
+                body_walls and path_hits_obstacles(plain, body_walls, skip_ends=False)
             )
-            plain_hits_own = _path_enters_own_body(
-                sheet, catalog, wire, plain, base_aabbs=base_aabbs
+            plain_hits_own = (
+                not is_power_pair
+                and _path_enters_own_body(sheet, catalog, wire, plain, base_aabbs=base_aabbs)
             )
-            plain_hits_supply = bool(blocks and path_hits_obstacles(plain, blocks, skip_ends=True))
+            plain_hits_supply = around
             if plain_hits_foreign or plain_hits_own or plain_hits_supply:
                 alt_hits_foreign = bool(
-                    foreign_aabbs and path_hits_obstacles(alt, foreign_aabbs, skip_ends=False)
+                    body_walls and path_hits_obstacles(alt, body_walls, skip_ends=False)
                 )
-                alt_hits_own = _path_enters_own_body(
-                    sheet, catalog, wire, alt, base_aabbs=base_aabbs
+                alt_hits_own = (
+                    not is_power_pair
+                    and _path_enters_own_body(sheet, catalog, wire, alt, base_aabbs=base_aabbs)
                 )
                 alt_hits_supply = bool(blocks and path_hits_obstacles(alt, blocks, skip_ends=True))
                 if not alt_hits_foreign and not alt_hits_own and not alt_hits_supply:

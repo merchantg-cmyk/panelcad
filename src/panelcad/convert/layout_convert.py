@@ -1506,47 +1506,6 @@ def _relayout_generic_sheet(session: Any, sheet: Any, std: str) -> None:
     _route_generic_branches_and_subbuses(session, sheet, parallel_comp_ids)
 
 
-def _pin_world_side(session: Any, sheet: Any, end: str) -> str:
-    from panelcad.core.pin_geometry import pin_side_world, resolve_pin
-
-    text = str(end or "")
-    if "." not in text:
-        return ""
-    cid, pid = text.split(".", 1)
-    try:
-        comp = sheet.component(cid)
-        dev = session.catalog.get(comp.library_id)
-        pin = resolve_pin(dev, comp, pid)
-    except KeyError:
-        return ""
-    return str(pin_side_world(comp, pin) or "")
-
-
-def _corner_enters_own(
-    ax: float,
-    ay: float,
-    a_side: str,
-    bx: float,
-    by: float,
-    b_side: str,
-    corner_x: float,
-    corner_y: float,
-) -> bool:
-    if abs(corner_x - bx) <= 0.5 and abs(corner_y - ay) <= 0.5:
-        if (a_side == "right" and bx < ax - 0.5) or (a_side == "left" and bx > ax + 0.5):
-            return True
-        if (b_side == "bottom" and ay < by - 0.5) or (b_side == "top" and ay > by + 0.5):
-            return True
-        return False
-    if abs(corner_x - ax) <= 0.5 and abs(corner_y - by) <= 0.5:
-        if (a_side == "bottom" and by < ay - 0.5) or (a_side == "top" and by > ay + 0.5):
-            return True
-        if (b_side == "right" and ax < bx - 0.5) or (b_side == "left" and ax > bx + 0.5):
-            return True
-        return False
-    return False
-
-
 def _clear_offpage_overlaps(session: Any, sheet: Any) -> None:
     """Nudge restored offpage arrows clear of overlapping symbol bodies."""
 
@@ -1637,6 +1596,8 @@ def _route_generic_branches_and_subbuses(
     """Assign clean L-bend waypoints for parallel branches and cross-rung sub-buses."""
 
     from panelcad.core.geometry import Point
+    from panelcad.core.route import path_hits_obstacles
+    from panelcad.render.wiring import _path_enters_own_body, sheet_obstacles
 
     for wire in sheet.wires:
         a_ref = str(wire.frm or "")
@@ -1666,14 +1627,16 @@ def _route_generic_branches_and_subbuses(
             else:
                 pref, alt = (bx, ay), (ax, by)
         if pref is not None and alt is not None:
-            a_side = _pin_world_side(session, sheet, a_ref)
-            b_side = _pin_world_side(session, sheet, b_ref)
-            if _corner_enters_own(ax, ay, a_side, bx, by, b_side, pref[0], pref[1]) and not _corner_enters_own(
-                ax, ay, a_side, bx, by, b_side, alt[0], alt[1]
+            pref_pts = [Point(x=ax, y=ay), Point(x=pref[0], y=pref[1]), Point(x=bx, y=by)]
+            alt_pts = [Point(x=ax, y=ay), Point(x=alt[0], y=alt[1]), Point(x=bx, y=by)]
+            if _path_enters_own_body(sheet, session.catalog, wire, pref_pts) and not _path_enters_own_body(
+                sheet, session.catalog, wire, alt_pts
             ):
-                wire.points = [Point(x=alt[0], y=alt[1])]
-            else:
-                wire.points = [Point(x=pref[0], y=pref[1])]
+                foreign_body = sheet_obstacles(sheet, session.catalog, skip={cid_a, cid_b}, pad=-0.5)
+                if not path_hits_obstacles(alt_pts, foreign_body, skip_ends=False):
+                    wire.points = [Point(x=alt[0], y=alt[1])]
+                    continue
+            wire.points = [Point(x=pref[0], y=pref[1])]
 
 
 def consolidate_control_sheets(session: Any, ctrl_sids: list[str]) -> dict[str, Any]:
