@@ -522,6 +522,81 @@ def _sync_pages(session: Any, name: str) -> int:
     return parts
 
 
+def _strip_names(project: Project, catalog: Catalog) -> list[str]:
+    order: list[str] = []
+    seen: set[str] = set()
+    for page in project.sheets:
+        if page.kind in LAYOUT_KINDS:
+            continue
+        for comp in page.components:
+            ident = terminal_identity(comp, _device(catalog, comp))
+            if ident is None or ident[0] in seen:
+                continue
+            seen.add(ident[0])
+            order.append(ident[0])
+    for row in list_terminal_strips(project, catalog):
+        name = str(row.get("strip") or "")
+        if name and name not in seen:
+            seen.add(name)
+            order.append(name)
+    return order
+
+
+def _terminal_sheets(project: Project) -> list[Sheet]:
+    return [sheet for sheet in project.sheets if sheet.kind == "terminal"]
+
+
+def _terminal_home_sheet(project: Project) -> Sheet | None:
+    sheets = _terminal_sheets(project)
+    if not sheets:
+        return None
+    primaries = [sheet for sheet in sheets if int(sheet.strip_part or 1) == 1]
+    return primaries[0] if primaries else sheets[0]
+
+
+def _board_key(project: Project) -> str | None:
+    """Family that draws strips which do not have a sheet of their own.
+
+    An unnamed terminal sheet is that board. Otherwise the first terminal
+    sheet takes those strips, so a strip is never left off the print.
+    """
+
+    for sheet in _terminal_sheets(project):
+        if int(sheet.strip_part or 1) == 1 and not str(sheet.strip or "").strip():
+            return ""
+    home = _terminal_home_sheet(project)
+    if home is None:
+        return None
+    return str(home.strip or "")
+
+
+def family_strips(project: Project, catalog: Catalog, key: str) -> list[str]:
+    """Strips drawn by every page of one sheet family."""
+
+    names = _strip_names(project, catalog)
+    dedicated = {
+        str(sheet.strip or "").strip()
+        for sheet in _terminal_sheets(project)
+        if str(sheet.strip or "").strip()
+    }
+    board = _board_key(project)
+    picked: list[str] = []
+    if key and (key == board or key in dedicated or key in names):
+        picked.append(key)
+    if board is not None and key == board:
+        for name in names:
+            if name == key or name in dedicated:
+                continue
+            picked.append(name)
+    seen: set[str] = set()
+    ordered: list[str] = []
+    for name in picked:
+        if name and name not in seen:
+            seen.add(name)
+            ordered.append(name)
+    return ordered
+
+
 def list_terminal_strips(project: Project, catalog: Catalog) -> list[dict[str, Any]]:
     counts: dict[str, int] = {}
     sheets: dict[str, str] = {}
