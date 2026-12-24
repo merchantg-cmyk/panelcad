@@ -687,10 +687,22 @@ def _asked_rating(text: str) -> bool:
     return parse_volts(text) is not None
 
 
+def _is_two_pole(device: Any) -> bool:
+    lib = device.library_id.lower()
+    if "_2p" in lib or lib.endswith("2p"):
+        return True
+    poles = str((getattr(device, "properties", None) or {}).get("poles") or "").strip()
+    return poles == "2"
+
+
 def _choose_symbol(devices: list[Any], asked: str) -> Any:
     """A symbol with no catalog size wins when the print did not state a voltage."""
 
-    if not _asked_rating(asked):
+    if re.search(r"\b2\s*-?\s*p(?:ole)?\b", asked or "", re.I):
+        two_pole = [device for device in devices if _is_two_pole(device)]
+        if two_pole:
+            devices = two_pole
+    elif not _asked_rating(asked):
         plain = [device for device in devices if _symbol_only(device)]
         if plain:
             devices = plain
@@ -698,11 +710,18 @@ def _choose_symbol(devices: list[Any], asked: str) -> Any:
 
 
 def _prefer(devices: list[Any]) -> Any:
-    """Stable choice. A 3-pole power symbol beats a coil, an aux contact, or a 1-phase motor."""
+    """Stable choice. A 3-pole power symbol beats a 2-pole symbol, coil, aux contact, or 1-phase motor."""
 
     def weak(device: Any) -> bool:
         lib = device.library_id.lower()
-        return "1ph" in lib or "aux" in lib or "duct" in lib or lib.endswith("coil") or ".coil" in lib
+        return (
+            "1ph" in lib
+            or "aux" in lib
+            or "duct" in lib
+            or lib.endswith("coil")
+            or ".coil" in lib
+            or _is_two_pole(device)
+        )
 
     rich = [device for device in devices if len(device.pins) >= 3 and not weak(device)]
     pool = rich or devices

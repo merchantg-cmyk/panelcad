@@ -645,7 +645,7 @@ def pin_caption_boxes(
     """Pin captions as ``draw_sheet_body`` paints them."""
 
     from panelcad.core.ink import pin_label_anchor, stacked_power_tuck
-    from panelcad.core.pins import pin_caption
+    from panelcad.core.pins import pin_already_drawn, pin_caption, shadowed_terminal_texts
     from panelcad.render.sheet import pin_side_world, pin_world
 
     style = str(getattr(sheet, "drawing_style", "") or "")
@@ -665,20 +665,22 @@ def pin_caption_boxes(
         device = catalog.devices.get(comp.library_id)
         if device is None:
             continue
-        drawn_text = {str(prim.text).strip() for prim in device.primitives if prim.type == "text" and prim.text}
         hidden = {str(pin_id) for pin_id in (comp.properties.get("hidden_pins") or [])}
+        shadowed = shadowed_terminal_texts(device, comp)
         selector = "selector" in (device.category or "").lower()
         for pin in device.pins:
             if pin.id in hidden:
                 continue
             cap = pin_caption(pin, comp)
-            override = bool(cap) and cap != pin.id
-            show_id = iec_numbers and cap == pin.id and pin.id not in drawn_text
+            if not cap or pin_already_drawn(device, pin, cap, shadowed=shadowed):
+                continue
+            override = cap != pin.id
+            show_id = iec_numbers and cap == pin.id
             if column and selector and cap in {"H", "A"}:
                 continue
             if ladder and not override:
                 continue
-            if not cap or (cap == pin.id and not show_id):
+            if cap == pin.id and not show_id:
                 continue
             wx, wy = pin_world(comp, pin)
             side = pin_side_world(comp, pin)

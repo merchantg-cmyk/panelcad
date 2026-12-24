@@ -127,6 +127,10 @@ _NUMERIC_POWER_POLES: tuple[tuple[str, str], ...] = (("1", "2"), ("3", "4"), ("5
 _LETTER_POWER_POLES: tuple[tuple[str, str], ...] = (("L1", "T1"), ("L2", "T2"), ("L3", "T3"))
 
 _POS_SUPPLY_RE = re.compile(r"^(?:\+?24\s*V(?:DC|AC)?|\+24|24V\+|L\+)$", re.IGNORECASE)
+_RET_SUPPLY_RE = re.compile(
+    r"^(?:0\s*V(?:DC)?|-24\s*V(?:DC)?|24\s*V-|GND|COM|COMMON|DC\s*-|V-)$",
+    re.IGNORECASE,
+)
 _TRUTHY_FLAG = frozenset({"1", "true", "yes", "y", "spare"})
 
 
@@ -1404,9 +1408,10 @@ def note_placement_findings(
     """Report note boxes that overlap symbols/wires or extend outside the drawing frame."""
 
     from panelcad.core.checks import Finding
-    from panelcad.core.layout import is_notes_device, symbol_body_size
+    from panelcad.core.layout import is_notes_device
     from panelcad.core.route import component_aabb
     from panelcad.core.zones import zone_grid
+    from panelcad.render.painter import notes_rect
     from panelcad.render.wiring import route_sheet_wires
 
     findings: list[Finding] = []
@@ -1447,8 +1452,8 @@ def note_placement_findings(
                 routes = {}
 
         for comp, dev in notes:
-            nw, nh = symbol_body_size(sheet, dev, comp)
-            px0, py0, px1, py1 = float(comp.x), float(comp.y), float(comp.x) + nw, float(comp.y) + nh
+            nx, ny, nw, nh = notes_rect(comp, sheet=sheet)
+            px0, py0, px1, py1 = nx, ny, nx + nw, ny + nh
             if px0 < fx0 - 0.6 or py0 < fy0 - 0.6 or px1 > fx1 + 0.6 or py1 > fy1 + 0.6:
                 findings.append(
                     Finding(
@@ -1457,8 +1462,8 @@ def note_placement_findings(
                         f"{sheet.id}:{comp.id} note box extends outside the drawing frame",
                         sheet=sheet.id,
                         ref=comp.id,
-                        x=comp.x,
-                        y=comp.y,
+                        x=nx,
+                        y=ny,
                     )
                 )
             for oid, (ox0, oy0, ox1, oy1) in other_bodies:
@@ -1471,8 +1476,8 @@ def note_placement_findings(
                             sheet=sheet.id,
                             ref=comp.id,
                             target=oid,
-                            x=comp.x,
-                            y=comp.y,
+                            x=nx,
+                            y=ny,
                         )
                     )
             if routes:
@@ -1496,8 +1501,8 @@ def note_placement_findings(
                             sheet=sheet.id,
                             ref=comp.id,
                             target="wires",
-                            x=comp.x,
-                            y=comp.y,
+                            x=nx,
+                            y=ny,
                         )
                     )
     return findings
@@ -1513,10 +1518,12 @@ def _is_safety_relay_device(comp: Component, dev: Device | None) -> bool:
 
 
 def _check_safety_test_pulse(ctx: _SheetContext) -> list[Finding]:
-    """Flag safety-relay test-pulse outputs tied to +24V, bridged, or cross-shorted.
+    """Flag safety-relay test-pulse outputs tied to +24V/0V, input bypasses, bridges, or cross-shorts.
 
     Checks S11, S21 (dual-channel E-stop test pulses) and S33 (monitored reset
-    pulse output). Safety output contacts (13/14, 23/24, 33/34) are never flagged.
+    pulse output) against +24V supply shorts, S11/S21 against 0V/GND/COM/-24V
+    return shorts, and safety inputs S12/S22 against direct +24V bypasses.
+    Safety output contacts (13/14, 23/24, 33/34) are never flagged.
     """
 
     from panelcad.core.checks import Finding
@@ -1531,14 +1538,21 @@ def _check_safety_test_pulse(ctx: _SheetContext) -> list[Finding]:
 
     passive_nets = _passive_net_map(ctx)
     hot_node: Node | None = ("RAIL", ctx.hot_up) if ctx.has_rails and ctx.hot_up else None
+    ret_node: Node | None = ("RAIL", ctx.ret_up) if ctx.has_rails and ctx.ret_up else None
 
-    # Gather passive nets connected to a positive DC control supply.
+    # Gather passive nets connected to a positive DC control supply or DC return rail.
     supply_nets: set[int] = set()
+    return_nets: set[int] = set()
     if hot_node is not None:
         for nxt in ctx.passive_adj.get(hot_node, ()):
             nid = passive_nets.get(nxt)
             if nid is not None:
                 supply_nets.add(nid)
+    if ret_node is not None:
+        for nxt in ctx.passive_adj.get(ret_node, ()):
+            nid = passive_nets.get(nxt)
+            if nid is not None:
+                return_nets.add(nid)
 
     for comp in ctx.sheet.components:
         dev = ctx.dev_map.get(comp.id)
@@ -1547,18 +1561,26 @@ def _check_safety_test_pulse(ctx: _SheetContext) -> list[Finding]:
         cat = (dev.category or "").lower()
         if cat.startswith("power.supply"):
             for pin in dev.pins:
-                if pin.id.lower() in {"plus", "+24v", "24v", "v+", "+"}:
+                pid_low = pin.id.lower()
+                if pid_low in {"plus", "+24v", "24v", "v+", "+"}:
                     nid = passive_nets.get(_pin_node(comp.id, pin.id))
                     if nid is not None:
                         supply_nets.add(nid)
+                elif pid_low in {"minus", "-24v", "0v", "v-", "-", "com", "gnd"}:
+                    nid = passive_nets.get(_pin_node(comp.id, pin.id))
+                    if nid is not None:
+                        return_nets.add(nid)
+        elif cat == "connection.ground":
+            for pin in dev.pins:
+                nid = passive_nets.get(_pin_node(comp.id, pin.id))
+                if nid is not None:
+                    return_nets.add(nid)
 
     for wire in ctx.sheet.wires:
-        is_pos = any(
-            _POS_SUPPLY_RE.match(str(val or "").strip())
-            for val in (wire.number, wire.net, wire.label)
-            if str(val or "").strip()
-        )
-        if not is_pos:
+        vals = [str(val or "").strip() for val in (wire.number, wire.net, wire.label) if str(val or "").strip()]
+        is_pos = any(_POS_SUPPLY_RE.match(v) for v in vals)
+        is_ret = any(_RET_SUPPLY_RE.match(v) for v in vals)
+        if not is_pos and not is_ret:
             continue
         for end in (wire.frm, wire.to):
             node = _endpoint_node(end, ctx.hot, ctx.ret)
@@ -1567,7 +1589,10 @@ def _check_safety_test_pulse(ctx: _SheetContext) -> list[Finding]:
             if node is not None:
                 nid = passive_nets.get(node)
                 if nid is not None:
-                    supply_nets.add(nid)
+                    if is_pos:
+                        supply_nets.add(nid)
+                    if is_ret:
+                        return_nets.add(nid)
 
     findings: list[Finding] = []
     for ks, dev in safety_relays:
@@ -1581,22 +1606,31 @@ def _check_safety_test_pulse(ctx: _SheetContext) -> list[Finding]:
             if a1_nid is not None:
                 ks_supply_nets.add(a1_nid)
 
-        def _pin_net(upper_id: str) -> tuple[str | None, int | None, bool]:
+        ks_return_nets = set(return_nets)
+        a2_id = pin_lookup.get("A2")
+        if a2_id and a2_id in wired:
+            a2_nid = passive_nets.get(_pin_node(ks.id, a2_id))
+            if a2_nid is not None:
+                ks_return_nets.add(a2_nid)
+
+        def _pin_net(upper_id: str) -> tuple[str | None, int | None, bool, bool]:
             actual = pin_lookup.get(upper_id)
             if not actual or actual not in wired:
-                return (actual, None, False)
+                return (actual, None, False, False)
             pnode = _pin_node(ks.id, actual)
             nid = passive_nets.get(pnode)
             on_hot = hot_node is not None and hot_node in ctx.passive_adj.get(pnode, ())
-            return (actual, nid, on_hot)
+            on_ret = ret_node is not None and ret_node in ctx.passive_adj.get(pnode, ())
+            return (actual, nid, on_hot, on_ret)
 
         flagged_supply: set[str] = set()
+        flagged_return: set[str] = set()
         for pulse_key, msg_tail in (
             ("S11", "test-pulse output S11 is tied directly to +24V supply (defeats dual-channel cross-short monitoring)"),
             ("S21", "test-pulse output S21 is tied directly to +24V supply (defeats dual-channel cross-short monitoring)"),
             ("S33", "start/reset pulse output S33 is tied directly to +24V supply (defeats monitored reset)"),
         ):
-            actual, nid, on_hot = _pin_net(pulse_key)
+            actual, nid, on_hot, _on_ret = _pin_net(pulse_key)
             if not actual:
                 continue
             if on_hot or (nid is not None and nid in ks_supply_nets):
@@ -1614,10 +1648,50 @@ def _check_safety_test_pulse(ctx: _SheetContext) -> list[Finding]:
                     )
                 )
 
+        # Test-pulse outputs shorted to 0V / GND / COM / -24V return rail.
+        for pulse_key in ("S11", "S21"):
+            actual, nid, _on_hot, on_ret = _pin_net(pulse_key)
+            if not actual:
+                continue
+            if on_ret or (nid is not None and nid in ks_return_nets):
+                flagged_return.add(pulse_key)
+                findings.append(
+                    Finding(
+                        "safety_test_pulse",
+                        "error",
+                        f"{ctx.sheet.id}:{ks.id} test-pulse output {actual} is shorted to 0V/return rail",
+                        sheet=ctx.sheet.id,
+                        ref=ks.id,
+                        target=actual,
+                        x=ks.x,
+                        y=ks.y,
+                    )
+                )
+
+        # Safety inputs tied directly to +24V bypass the E-stop / test-pulse channel.
+        for in_key in ("S12", "S22"):
+            actual, nid, on_hot, _on_ret = _pin_net(in_key)
+            if not actual:
+                continue
+            if on_hot or (nid is not None and nid in ks_supply_nets):
+                flagged_supply.add(in_key)
+                findings.append(
+                    Finding(
+                        "safety_test_pulse",
+                        "error",
+                        f"{ctx.sheet.id}:{ks.id} safety input {actual} is tied directly to +24V supply (bypasses E-stop / test-pulse channel)",
+                        sheet=ctx.sheet.id,
+                        ref=ks.id,
+                        target=actual,
+                        x=ks.x,
+                        y=ks.y,
+                    )
+                )
+
         # Direct bypass/bridge across E-stop channels.
         for p_out_k, p_in_k in (("S11", "S12"), ("S21", "S22")):
-            a_out, n_out, _ = _pin_net(p_out_k)
-            a_in, n_in, _ = _pin_net(p_in_k)
+            a_out, n_out, _, _ = _pin_net(p_out_k)
+            a_in, n_in, _, _ = _pin_net(p_in_k)
             if a_out and a_in and n_out is not None and n_out == n_in:
                 findings.append(
                     Finding(
@@ -1633,8 +1707,8 @@ def _check_safety_test_pulse(ctx: _SheetContext) -> list[Finding]:
                 )
 
         # Reset contact bridged in parallel (S33 and S34 share the same passive net).
-        a33, n33, _ = _pin_net("S33")
-        a34, n34, _ = _pin_net("S34")
+        a33, n33, _, _ = _pin_net("S33")
+        a34, n34, _, _ = _pin_net("S34")
         if a33 and a34 and n33 is not None and n33 == n34:
             findings.append(
                 Finding(
@@ -1651,10 +1725,12 @@ def _check_safety_test_pulse(ctx: _SheetContext) -> list[Finding]:
 
         # Cross-channel short between S11/S21 or S12/S22.
         for k1, k2 in (("S11", "S21"), ("S12", "S22")):
-            if k1 in flagged_supply and k2 in flagged_supply:
+            if (k1 in flagged_supply and k2 in flagged_supply) or (
+                k1 in flagged_return and k2 in flagged_return
+            ):
                 continue
-            a1, n1, _ = _pin_net(k1)
-            a2, n2, _ = _pin_net(k2)
+            a1, n1, _, _ = _pin_net(k1)
+            a2, n2, _, _ = _pin_net(k2)
             if a1 and a2 and n1 is not None and n1 == n2:
                 findings.append(
                     Finding(

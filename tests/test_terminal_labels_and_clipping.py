@@ -144,7 +144,8 @@ def test_tight_pitch_terminal_strip_labels_complete_centered_and_clear_of_marker
             for bid, br in rects[i + 1 :]:
                 assert not rects_overlap(*ar, *br), f"{label}: {aid} overlaps {bid}"
 
-    assert text_advance_mm("TB10-12", 0.55) < text_advance_mm("TB10-12", 0.90)
+    assert text_advance_mm("TB10-12", 0.55) == text_advance_mm("TB10-12", 0.90)
+    assert text_advance_mm("TB10-12", 0.55, min_size_mm=0.45) < text_advance_mm("TB10-12", 0.90)
 
 
 def test_short_stub_wire_number_avoids_adjacent_collinear_wire() -> None:

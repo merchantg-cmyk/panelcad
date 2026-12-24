@@ -44,11 +44,14 @@ def test_clip_aligned_and_centered_din_devices_pass_while_off_rail_fails():
     q_center = _din_comp("Q2", br_dev.library_id, 70.0, rail.y - (100.0 * scale) / 2.0, 18.0, 100.0, scale)
     assert sits_fully_on_a_rail(q_center, br_dev, [rail])
 
-    # 3. Body-centered on rail band edge (center == rail.y + rh/2) for both breaker & 47 mm terminal
-    q_band = _din_comp("Q3", br_dev.library_id, 90.0, rail.y + 7.0 - (105.0 * scale) / 2.0, 35.4, 105.0, scale)
-    t_band = _din_comp("X1-1", tm_dev.library_id, 120.0, rail.y + 7.0 - (47.0 * scale) / 2.0, 5.0, 47.0, scale)
-    assert sits_fully_on_a_rail(q_band, br_dev, [rail])
-    assert sits_fully_on_a_rail(t_band, tm_dev, [rail])
+    # 3. Body-centered within 3.0 mm passes; 7.0 mm off-center is flagged.
+    q_near = _din_comp("Q3", br_dev.library_id, 90.0, rail.y + 2.0 - (105.0 * scale) / 2.0, 35.4, 105.0, scale)
+    t_near = _din_comp("X1-1", tm_dev.library_id, 120.0, rail.y + 2.0 - (47.0 * scale) / 2.0, 5.0, 47.0, scale)
+    assert sits_fully_on_a_rail(q_near, br_dev, [rail])
+    assert sits_fully_on_a_rail(t_near, tm_dev, [rail])
+
+    q_band_edge = _din_comp("Q_EDGE", br_dev.library_id, 105.0, rail.y + 7.0 - (105.0 * scale) / 2.0, 12.0, 105.0, scale)
+    assert not sits_fully_on_a_rail(q_band_edge, br_dev, [rail])
 
     # 4. Genuinely off-rail: shifted down off rail band
     q_low = _din_comp("Q_LOW", br_dev.library_id, 140.0, rail.y + 30.0, 18.0, 80.0, scale)
@@ -70,12 +73,12 @@ def test_clip_aligned_and_centered_din_devices_pass_while_off_rail_fails():
                 title="Backplate",
                 kind="panel_layout",
                 rails=[rail],
-                components=[q_clip, q_center, q_band, t_band, q_low, q_over, t_high],
+                components=[q_clip, q_center, q_near, t_near, q_band_edge, q_low, q_over, t_high],
             )
         ],
     )
     flagged = {f.ref for f in run_checks(proj, cat) if f.check == "device_off_din_rail"}
-    assert flagged == {"Q_LOW", "Q_OVER", "X1-BAD"}
+    assert flagged == {"Q_EDGE", "Q_LOW", "Q_OVER", "X1-BAD"}
 
     # Empty rails must still flag DIN devices.
     proj_empty = proj.model_copy(deep=True)
@@ -126,3 +129,31 @@ def test_door_reference_footprint_excluded_from_device_off_din_rail():
     )
     off = [f for f in run_checks(proj, cat) if f.check == "device_off_din_rail"]
     assert off == []
+
+
+def test_centered_din_rail_offsets_tolerance():
+    cat = default_catalog()
+    br_dev = cat.get("iec.breakers.mcb_1p_16a")
+    rail = Rail(id="r1", x=20.0, y=100.0, length_mm=200.0, height_mm=35.0)
+    comps = []
+    for idx, offset in enumerate((0.0, 2.0, 5.0, 10.0, 18.0)):
+        ref = f"Q_{int(offset)}"
+        comp = _din_comp(ref, br_dev.library_id, 30.0 + idx * 25.0, rail.y + offset - 40.0, 18.0, 80.0, scale=1.0)
+        comps.append(comp)
+        expected = offset <= 3.0
+        assert sits_fully_on_a_rail(comp, br_dev, [rail]) is expected, (offset, expected)
+
+    proj = Project(
+        name="RailOffsets",
+        sheets=[
+            Sheet(
+                id="layout",
+                title="Backplate",
+                kind="panel_layout",
+                rails=[rail],
+                components=comps,
+            )
+        ],
+    )
+    flagged = {f.ref for f in run_checks(proj, cat) if f.check == "device_off_din_rail"}
+    assert flagged == {"Q_5", "Q_10", "Q_18"}

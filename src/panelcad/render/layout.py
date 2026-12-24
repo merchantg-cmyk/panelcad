@@ -1030,7 +1030,7 @@ def _ink_advance(text: str, size: float) -> float:
     try:
         from panelcad.render.qt_painter import text_advance_mm
 
-        drawn = text_advance_mm(text, size)
+        drawn = text_advance_mm(text, size, min_size_mm=0.45)
     except Exception:
         drawn = estimate
     return max(estimate, drawn)
@@ -1129,14 +1129,25 @@ def _draw_footprint_captions(
     if strip_label is not None:
         # Rotated -90 tag fitted strictly inside the terminal block bounds.
         shown = strip_label.text or tag
-        painter.text(
-            strip_label.x,
-            strip_label.y,
-            shown,
-            strip_label.size,
-            align="start",
-            rotate=strip_label.rotate,
-        )
+        try:
+            painter.text(
+                strip_label.x,
+                strip_label.y,
+                shown,
+                strip_label.size,
+                align="start",
+                rotate=strip_label.rotate,
+                min_size_mm=0.45,
+            )
+        except TypeError:
+            painter.text(
+                strip_label.x,
+                strip_label.y,
+                shown,
+                strip_label.size,
+                align="start",
+                rotate=strip_label.rotate,
+            )
         return
 
     if cad_badge:

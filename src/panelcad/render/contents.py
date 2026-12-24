@@ -49,7 +49,7 @@ def draw_sheet_body(
 
         draw_terminal_sheet(painter, sheet, project, catalog)
         return
-    from panelcad.core.pins import pin_caption
+    from panelcad.core.pins import pin_already_drawn, pin_caption, shadowed_terminal_texts
     from panelcad.render.sheet import pin_side_world
     from panelcad.render.titleblock import INK
 
@@ -121,20 +121,22 @@ def draw_sheet_body(
         )
         if comp.properties.get("ladder_card") or comp.properties.get("ladder_coil"):
             continue
-        drawn_text = {str(prim.text).strip() for prim in device.primitives if prim.type == "text" and prim.text}
         hidden_pins = {str(pin_id) for pin_id in (comp.properties.get("hidden_pins") or [])}
+        shadowed = shadowed_terminal_texts(device, comp)
         selector = "selector" in (device.category or "").lower()
         for pin in device.pins:
             if pin.id in hidden_pins:
                 continue
             cap = pin_caption(pin, comp)
-            override = bool(cap) and cap != pin.id
-            show_id = iec_numbers and cap == pin.id and pin.id not in drawn_text
+            if not cap or pin_already_drawn(device, pin, cap, shadowed=shadowed):
+                continue
+            override = cap != pin.id
+            show_id = iec_numbers and cap == pin.id
             if column and selector and cap in {"H", "A"}:
                 continue
             if ladder and not override:
                 continue
-            if not cap or (cap == pin.id and not show_id):
+            if cap == pin.id and not show_id:
                 continue
             wx, wy = pin_world(comp, pin)
             if not elementary:

@@ -149,12 +149,69 @@ def _has_explicit_note_size(component: Component) -> bool:
     )
 
 
-def note_lines(raw: str, width: float, size: float = 2.6) -> list[str]:
-    """Wrap note text so each line fits the box. Advance matches schematic_ink text metrics."""
+def _approx_note_text_width(text: str, size: float) -> float:
+    """Conservative proportional glyph-width estimate for Arial/DejaVu sans-serif."""
 
-    usable = max(8.0, float(width) - 8.0)
-    advance = max(float(size) * 0.62, 0.8)
-    max_chars = max(4, int(usable // advance))
+    total_em = 0.0
+    for ch in text:
+        if ch in "W@":
+            total_em += 0.98
+        elif ch in "M%":
+            total_em += 0.88
+        elif ch in "wm":
+            total_em += 0.82
+        elif ch in "OQGDCHNU":
+            total_em += 0.78
+        elif "A" <= ch <= "Z":
+            if ch in "IJ":
+                total_em += 0.42
+            elif ch == "L":
+                total_em += 0.60
+            else:
+                total_em += 0.72
+        elif ch in "iljtfr.,:;!' ":
+            total_em += 0.40
+        else:
+            total_em += 0.62
+    return total_em * float(size) * 1.03
+
+
+def _note_text_width(text: str, size: float) -> float:
+    """Real glyph width on GUI thread, or conservative proportional estimate off-thread."""
+
+    if not text:
+        return 0.0
+    approx = _approx_note_text_width(text, size)
+    try:
+        from panelcad.render.qt_painter import _on_gui_thread, text_advance_mm
+
+        if _on_gui_thread():
+            return max(approx, text_advance_mm(text, size))
+    except (ImportError, RuntimeError, TypeError, ValueError):
+        pass
+    return approx
+
+
+def _break_long_token(word: str, usable: float, size: float) -> list[str]:
+    chunks: list[str] = []
+    cur = ""
+    for ch in word:
+        trial = cur + ch
+        if cur and _note_text_width(trial, size) > usable:
+            chunks.append(cur)
+            cur = ch
+        else:
+            cur = trial
+    if cur:
+        chunks.append(cur)
+    return chunks
+
+
+def note_lines(raw: str, width: float, size: float = 2.6) -> list[str]:
+    """Wrap note text so each line fits inside the box with padding."""
+
+    pad = 8.0 * (float(size) / 2.6)
+    usable = max(8.0, float(width) - pad)
     lines: list[str] = []
     for para in str(raw or "").replace("\r", "").split("\n"):
         words = para.split()
@@ -163,19 +220,16 @@ def note_lines(raw: str, width: float, size: float = 2.6) -> list[str]:
             continue
         line = ""
         for word in words:
-            if len(word) * advance > usable:
+            if _note_text_width(word, size) > usable:
                 if line:
                     lines.append(line)
                     line = ""
-                for idx in range(0, len(word), max_chars):
-                    chunk = word[idx : idx + max_chars]
-                    if idx + max_chars < len(word):
-                        lines.append(chunk)
-                    else:
-                        line = chunk
+                chunks = _break_long_token(word, usable, size)
+                lines.extend(chunks[:-1])
+                line = chunks[-1] if chunks else ""
                 continue
             trial = word if not line else f"{line} {word}"
-            if len(trial) * advance <= usable or not line:
+            if _note_text_width(trial, size) <= usable or not line:
                 line = trial
             else:
                 lines.append(line)
@@ -202,9 +256,8 @@ def notes_box(
     elif not raw.strip():
         width = 40.0 * s
     else:
-        advance = max(size * 0.62, 0.8)
         longest = max(
-            (len(" ".join(p.split())) * advance for p in raw.replace("\r", "").split("\n")),
+            (_note_text_width(" ".join(p.split()), size) for p in raw.replace("\r", "").split("\n")),
             default=0.0,
         )
         cap = NOTE_DEFAULT_MAX_WIDTH_MM * s

@@ -24,7 +24,7 @@ standards:
     switching.contactor: M
     switching.aux: M
     switching.relay: CR
-    switching.safety: CR
+    switching.safety: SR
     switching.softstarter: SS
     timing.timer: TR
     load.motor: MTR

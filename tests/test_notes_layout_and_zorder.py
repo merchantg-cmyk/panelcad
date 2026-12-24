@@ -171,7 +171,21 @@ def test_note_placement_checks_flag_overlap_and_outside_frame_without_false_posi
         x=wx + ww - 20.0,
         y=wy + 20.0,
         snap=False,
-        properties={"text": "Note extending past right border."},
+        properties={"text": "Note extending past right border.", "width": 80.0},
     )
     out_hits = _note_findings(outside, "note_outside_frame", "N1")
-    assert out_hits, "expected note_outside_frame finding"
+    assert out_hits, "expected note_outside_frame finding for explicit oversized note"
+
+    clamped = Session.create("Clamped onto symbol")
+    clamped.place("iec.operators.estop_2nc_right", ref="SF1", x=330.0, y=200.0, snap=False)
+    clamped.place(
+        "iec.notes.block",
+        ref="N1",
+        x=395.0,
+        y=200.0,
+        snap=False,
+        properties={"text": "Note clamped inside frame onto E-stop."},
+    )
+    assert _note_findings(clamped, "note_outside_frame", "N1") == []
+    clamp_overlaps = _note_findings(clamped, "note_overlap", "N1")
+    assert any(row.get("target") == "SF1" for row in clamp_overlaps), clamp_overlaps

@@ -1734,6 +1734,104 @@ def _cross_sheet_wire_number_findings(project: Project, catalog: Catalog) -> lis
                 extra={"sheets": ",".join(sheet_names)},
             )
         )
+
+    # Also compare wire numbers across paired off-page arrows/connectors.
+    from panelcad.core.xref import is_offpage_component, offpage_from_match, offpage_partner
+
+    def _offpage_wire_numbers(sheet: Sheet, comp_id: str) -> list[str]:
+        prefix = f"{comp_id}."
+        nums: list[str] = []
+        for wire in sheet.wires:
+            frm = str(wire.frm or "")
+            to = str(wire.to or "")
+            if not (frm == comp_id or frm.startswith(prefix) or to == comp_id or to.startswith(prefix)):
+                continue
+            num = str(wire.number or "").strip()
+            if not num or num.startswith("?"):
+                continue
+            if num not in nums:
+                nums.append(num)
+        return nums
+
+    offpages: list[tuple[Sheet, Component]] = []
+    sheet_map: dict[str, Sheet] = {}
+    for sheet in project.sheets:
+        if sheet.kind in LAYOUT_KINDS or sheet.kind == "terminal":
+            continue
+        sheet_map[sheet.id] = sheet
+        for comp in sheet.components:
+            if is_offpage_component(comp, _device(catalog, comp)):
+                offpages.append((sheet, comp))
+
+    paired_seen: set[frozenset[tuple[str, str]]] = set()
+    by_link: dict[str, list[tuple[Sheet, Component]]] = {}
+    for sheet, comp in offpages:
+        link = str((comp.properties or {}).get("link") or "").strip()
+        if link:
+            by_link.setdefault(link, []).append((sheet, comp))
+
+    candidate_pairs: list[tuple[Sheet, Component, Sheet, Component]] = []
+    for sheet, comp in offpages:
+        props = comp.properties or {}
+        for matched in (
+            offpage_from_match(project, catalog, sheet, comp),
+            offpage_partner(project, catalog, sheet, comp),
+        ):
+            if matched is not None and matched[0].id != sheet.id:
+                candidate_pairs.append((sheet, comp, matched[0], matched[1]))
+        dest_sid = str(props.get("dest_sheet") or "").strip()
+        dest_ref = str(props.get("dest_ref") or "").strip()
+        if dest_sid and dest_sid != sheet.id and dest_ref and dest_sid in sheet_map:
+            dest_sheet = sheet_map[dest_sid]
+            for other in dest_sheet.components:
+                if other.id == dest_ref and is_offpage_component(other, _device(catalog, other)):
+                    candidate_pairs.append((sheet, comp, dest_sheet, other))
+        if dest_sid and dest_sid != sheet.id and dest_sid in sheet_map:
+            dest_sheet = sheet_map[dest_sid]
+            tag = str(props.get("tag") or "").strip()
+            for other in dest_sheet.components:
+                if not is_offpage_component(other, _device(catalog, other)):
+                    continue
+                oprops = other.properties or {}
+                if str(oprops.get("dest_sheet") or "").strip() != sheet.id:
+                    continue
+                otag = str(oprops.get("tag") or "").strip()
+                if (tag and otag and tag == otag) or (other.id == comp.id):
+                    candidate_pairs.append((sheet, comp, dest_sheet, other))
+
+    for members in by_link.values():
+        if len(members) < 2:
+            continue
+        for idx, (sa, ca) in enumerate(members):
+            for sb, cb in members[idx + 1 :]:
+                if sa.id != sb.id:
+                    candidate_pairs.append((sa, ca, sb, cb))
+
+    for sheet_a, comp_a, sheet_b, comp_b in candidate_pairs:
+        key = frozenset({(sheet_a.id, comp_a.id), (sheet_b.id, comp_b.id)})
+        if key in paired_seen:
+            continue
+        paired_seen.add(key)
+        nums_a = _offpage_wire_numbers(sheet_a, comp_a.id)
+        nums_b = _offpage_wire_numbers(sheet_b, comp_b.id)
+        if not nums_a or not nums_b:
+            continue
+        if {n.upper() for n in nums_a} == {n.upper() for n in nums_b}:
+            continue
+        findings.append(
+            Finding(
+                "cross_sheet_wire_number",
+                "error",
+                f"{comp_a.id}/{comp_b.id} off-page pair has conflicting wire numbers across sheets: "
+                f"{sheet_a.id}: {'/'.join(nums_a)} vs {sheet_b.id}: {'/'.join(nums_b)}",
+                sheet=sheet_a.id,
+                ref=comp_a.id,
+                target=f"{sheet_b.id}:{comp_b.id}",
+                x=comp_a.x,
+                y=comp_a.y,
+                extra={"sheets": f"{sheet_a.id},{sheet_b.id}"},
+            )
+        )
     return findings
 
 

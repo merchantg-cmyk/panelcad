@@ -1029,8 +1029,8 @@ def sits_fully_on_a_rail(component: Component, device: Device | None, rails: lis
 
     Accepts either clip-aligned seating (clip line within 0.8 mm of rail
     centerline) or centered-on-rail seating (rail centerline runs through the
-    body and body center sits within the rail height band). Parts that are not
-    DIN modules are left to the other checks.
+    body and body center sits within 3.0 mm of the rail centerline). Parts that
+    are not DIN modules are left to the other checks.
     """
 
     if device is None or not is_rail_module(device, component):
@@ -1050,8 +1050,7 @@ def sits_fully_on_a_rail(component: Component, device: Device | None, rails: lis
             continue
         if abs(seat - rail_y) <= 0.8:
             return True
-        rh = rail_height(rail)
-        if abs(body_center - rail_y) <= rh / 2.0 + 0.8 and comp_y < rail_y < comp_y + height:
+        if abs(body_center - rail_y) <= 3.0 and comp_y < rail_y < comp_y + height:
             return True
     return False
 
