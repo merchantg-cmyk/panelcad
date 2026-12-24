@@ -287,10 +287,12 @@ def _blades(device, y: float):
     for prim in device.primitives:
         if prim.type != "line":
             continue
-        if abs(prim.x - prim.x2) < 4:
+        if abs(prim.x - prim.x2) < 4 or abs(prim.y - prim.y2) < 0.4:
             continue
         ys = (prim.y, prim.y2)
-        if min(ys) < y - 0.2 and max(ys) >= y - 1.0:
+        upward = min(ys) < y - 0.2 and max(ys) >= y - 1.0
+        downward = max(ys) > y + 0.2 and min(ys) <= y + 1.0
+        if upward or downward:
             found.append(prim)
     return found
 

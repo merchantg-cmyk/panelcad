@@ -601,12 +601,14 @@ devices:
         - { id: X1, x: 0, y: 12, side: left, electrical: input }
         - { id: X2, x: 28, y: 12, side: right, electrical: input }
       draw:
-        - arc: [14, 15, 7, 0, 180]
+        - arc: [14, 12, 6, 0, 180]
+        - line: [8, 12, 8, 15]
+        - line: [20, 12, 20, 15]
         - line: [7, 15, 21, 15]
         - line: [14, 15, 14, 18.2]
         - circle: [14, 19.2, 1.0]
-        - line: [0, 12, 7.675, 12]
-        - line: [20.325, 12, 28, 12]
+        - line: [0, 12, 8, 12]
+        - line: [20, 12, 28, 12]
     panel: { w: 0, h: 0, d: 0, din: false, in_panel: false, mount: field, dims: generic }
     props: { type: buzzer }
 

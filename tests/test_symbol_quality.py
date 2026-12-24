@@ -439,23 +439,34 @@ def test_operators_estop_2nc_selector_and_limit_switches():
         assert len(cams) == 1, lib_id
         pts = cams[0].points
         assert len(pts) == 4 and pts[0] == pts[-1], (lib_id, pts)
-        cam_bottom_y = max(pt[1] for pt in pts)
-        stems = [
-            p
-            for p in dev.primitives
-            if p.type == "line" and p.x == p.x2 and min(p.y, p.y2) == pytest.approx(cam_bottom_y)
-        ]
-        assert len(stems) == 1, lib_id
         blade = max(
             (p for p in dev.primitives if p.type == "line" and p.x != p.x2 and p.y != p.y2),
             key=lambda p: abs(p.x2 - p.x),
         )
-        stem_x = stems[0].x
-        stem_bot = max(stems[0].y, stems[0].y2)
+        if lib_id.startswith("nema."):
+            cam_top_y = min(pt[1] for pt in pts)
+            stems = [
+                p
+                for p in dev.primitives
+                if p.type == "line" and p.x == p.x2 and max(p.y, p.y2) == pytest.approx(cam_top_y)
+            ]
+            assert len(stems) == 1, lib_id
+            stem_x = stems[0].x
+            stem_blade_y = min(stems[0].y, stems[0].y2)
+        else:
+            cam_bottom_y = max(pt[1] for pt in pts)
+            stems = [
+                p
+                for p in dev.primitives
+                if p.type == "line" and p.x == p.x2 and min(p.y, p.y2) == pytest.approx(cam_bottom_y)
+            ]
+            assert len(stems) == 1, lib_id
+            stem_x = stems[0].x
+            stem_blade_y = max(stems[0].y, stems[0].y2)
         t = (stem_x - blade.x) / (blade.x2 - blade.x)
         assert 0.0 < t < 1.0
         blade_y_at_stem = blade.y + t * (blade.y2 - blade.y)
-        assert stem_bot == pytest.approx(blade_y_at_stem, abs=0.05), lib_id
+        assert stem_blade_y == pytest.approx(blade_y_at_stem, abs=0.05), lib_id
 
 
 def test_timer_labels_clear_leads_and_contacts_have_valid_delay_marks():

@@ -103,7 +103,7 @@ devices:
         - line: [33.2, 58.3, 33.2, 61.7]
         - text: [25, 68.3, "Sfty", 1.8]
     panel: { w: 22.5, h: 99, d: 114, din: true }
-    props: { category: 4, coil: 24VDC, channels: 2, standard: EN ISO 13849-1 }
+    props: { coil: 24VDC, channels: 2 }
 
   - id: timers.on_delay
     name: On-delay timer

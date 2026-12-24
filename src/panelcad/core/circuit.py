@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 MOTOR_POWER_PINS = frozenset({"T1", "T2", "T3", "T4", "T5", "T6", "U1", "U2", "V1", "V2", "W1", "W2"})
-COIL_PINS = frozenset({"A1", "A2"})
+COIL_PINS = frozenset({"A1", "A2", "F_A1", "F_A2", "R_A1", "R_A2"})
 LADDER_RAILS = frozenset(
     {
         "L1",
@@ -39,6 +39,8 @@ def is_coil_control_pin(library_id: str, pin: str) -> bool:
     if str(pin or "").upper() not in COIL_PINS:
         return False
     lib = _lib(library_id)
+    if ".loads." in lib or lib.startswith(("loads.", "load.")):
+        return False
     return any(token in lib for token in ("contactor", "coil", "relay", "timer"))
 
 

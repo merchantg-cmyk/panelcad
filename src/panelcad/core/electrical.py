@@ -39,7 +39,30 @@ def _device(catalog: Catalog, comp: Component) -> Device | None:
         return None
 
 
-_POWER_POLE_PINS = frozenset({"L1", "L2", "L3", "T1", "T2", "T3"})
+_POWER_POLE_PINS = frozenset(
+    {
+        "L1",
+        "L2",
+        "L3",
+        "L4",
+        "T1",
+        "T2",
+        "T3",
+        "T4",
+        "F_L1",
+        "F_L2",
+        "F_L3",
+        "F_T1",
+        "F_T2",
+        "F_T3",
+        "R_L1",
+        "R_L2",
+        "R_L3",
+        "R_T1",
+        "R_T2",
+        "R_T3",
+    }
+)
 
 
 def is_power_pole_device(device: Device | None) -> bool:
@@ -76,7 +99,14 @@ def symbol_role(device: Device | None) -> str:
         return "terminal"
     if cat.startswith("control.plc") or ".plc." in lid:
         return "plc"
-    if cat == "switching.aux" or "aux_no" in lid or "aux_nc" in lid or "ol_contact" in lid:
+    if (
+        cat == "switching.aux"
+        or "aux_no" in lid
+        or "aux_nc" in lid
+        or "ol_contact" in lid
+        or ".relays.contact_" in lid
+        or str((device.properties or {}).get("type") or "").lower() == "relay_contact"
+    ):
         return "contact"
     tags = {str(tag).lower() for tag in device.tags}
     if "contact" in tags and ("aux" in tags or "overload" in tags or cat.startswith("protection")):
@@ -90,7 +120,9 @@ def symbol_role(device: Device | None) -> str:
         return "parent"
     if cat.startswith("timing.") and "A1" in pins and "A2" in pins:
         return "parent"
-    if cat.startswith("switching.") and "A1" in pins and "A2" in pins:
+    if cat.startswith("switching.") and (
+        {"A1", "A2"} <= pins or {"F_A1", "F_A2"} <= pins or {"R_A1", "R_A2"} <= pins
+    ):
         return "parent"
     if cat.startswith("protection.breaker") or cat.startswith("protection.mpcb"):
         return "breaker"

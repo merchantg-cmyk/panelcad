@@ -256,18 +256,18 @@ devices:
     tags: [limit, "no"]
     schematic:
       width: 26
-      height: 26
+      height: 28
       pins:
         - { id: "3", x: 0, y: 18, side: left }
         - { id: "4", x: 26, y: 18, side: right }
       draw:
-        - polyline: [[9.5, 9], [15.5, 9], [15.5, 4], [9.5, 9]]
-        - line: [12.5, 9, 12.5, 14.965]
         - line: [0, 18, 6.8, 18]
         - line: [19.2, 18, 26, 18]
         - circle: [8, 18, 1.2]
         - circle: [18, 18, 1.2]
-        - line: [9.0, 17.32, 17.5, 11.6]
+        - line: [9.05, 18.58, 18.2, 22.4]
+        - line: [12.5, 20.02, 12.5, 22.8]
+        - polyline: [[10.0, 22.8], [15.0, 22.8], [15.0, 26.2], [10.0, 22.8]]
     panel: { w: 0, h: 0, d: 0, din: false, in_panel: false, mount: field, dims: generic }
     props: { contact: "NO", location: field }
 
@@ -278,18 +278,18 @@ devices:
     tags: [limit, nc]
     schematic:
       width: 26
-      height: 26
+      height: 28
       pins:
         - { id: "1", x: 0, y: 18, side: left }
         - { id: "2", x: 26, y: 18, side: right }
       draw:
-        - polyline: [[10.5, 9], [16.5, 9], [16.5, 4], [10.5, 9]]
-        - line: [13.5, 9, 13.5, 17.019]
         - line: [0, 18, 6.8, 18]
         - line: [19.2, 18, 26, 18]
         - circle: [8, 18, 1.2]
         - circle: [18, 18, 1.2]
-        - line: [9.0, 17.32, 19.0, 16.65]
+        - line: [9.0, 17.34, 19.2, 16.74]
+        - line: [13.0, 17.105, 13.0, 22.2]
+        - polyline: [[10.5, 22.2], [15.5, 22.2], [15.5, 25.6], [10.5, 22.2]]
     panel: { w: 0, h: 0, d: 0, din: false, in_panel: false, mount: field, dims: generic }
     props: { contact: NC, location: field }
 
@@ -300,7 +300,7 @@ devices:
     tags: [limit, "no", held, operated]
     schematic:
       width: 26
-      height: 26
+      height: 28
       pins:
         - { id: "3", x: 0, y: 18, side: left }
         - { id: "4", x: 26, y: 18, side: right }
@@ -309,9 +309,9 @@ devices:
         - line: [19.2, 18, 26, 18]
         - circle: [8, 18, 1.2]
         - circle: [18, 18, 1.2]
-        - line: [9.0, 18.68, 19.0, 19.35]
-        - polyline: [[9.5, 21.5], [15.5, 21.5], [15.5, 25.5], [9.5, 21.5]]
-        - line: [12.5, 18.92, 12.5, 21.5]
+        - line: [9.0, 18.66, 19.2, 19.26]
+        - line: [12.5, 18.866, 12.5, 22.4]
+        - polyline: [[10.0, 22.4], [15.0, 22.4], [15.0, 25.8], [10.0, 22.4]]
     panel: { w: 0, h: 0, d: 0, din: false, in_panel: false, mount: field, dims: generic }
     props: { contact: "NO", state: held_closed, location: field }
 
@@ -322,7 +322,7 @@ devices:
     tags: [limit, nc, held, operated]
     schematic:
       width: 26
-      height: 26
+      height: 28
       pins:
         - { id: "1", x: 0, y: 18, side: left }
         - { id: "2", x: 26, y: 18, side: right }
@@ -331,10 +331,9 @@ devices:
         - line: [19.2, 18, 26, 18]
         - circle: [8, 18, 1.2]
         - circle: [18, 18, 1.2]
-        - line: [18, 16.8, 18, 14.5]
-        - line: [9.0, 17.32, 17.5, 11.2]
-        - polyline: [[9.5, 21.0], [15.5, 21.0], [15.5, 25.0], [9.5, 21.0]]
-        - line: [12.5, 14.8, 12.5, 21.0]
+        - line: [9.0, 17.34, 17.6, 11.4]
+        - line: [13.0, 14.577, 13.0, 22.0]
+        - polyline: [[10.5, 22.0], [15.5, 22.0], [15.5, 25.4], [10.5, 22.0]]
     panel: { w: 0, h: 0, d: 0, din: false, in_panel: false, mount: field, dims: generic }
     props: { contact: NC, state: held_open, location: field }
 
@@ -1551,18 +1550,18 @@ devices:
     tags: [float, switch, "no"]
     schematic:
       width: 28
-      height: 28
+      height: 32
       pins:
         - { id: "3", x: 0, y: 20, side: left }
         - { id: "4", x: 28, y: 20, side: right }
       draw:
-        - circle: [14, 6, 3.8]
-        - line: [14, 9.8, 14, 15.5]
-        - line: [5.5, 15.5, 22.5, 15.5]
         - line: [0, 20, 6.8, 20]
         - line: [21.2, 20, 28, 20]
         - circle: [8, 20, 1.2]
         - circle: [20, 20, 1.2]
+        - line: [9.05, 20.58, 19.6, 23.8]
+        - line: [14, 22.09, 14, 24.8]
+        - circle: [14, 27.6, 2.8]
     panel: { w: 0, h: 0, d: 0, din: false, in_panel: false, mount: none, dims: generic, symbol_only: true }
     props: { contact: "NO", location: field }
 
@@ -1573,18 +1572,18 @@ devices:
     tags: [float, switch, nc]
     schematic:
       width: 28
-      height: 28
+      height: 32
       pins:
         - { id: "1", x: 0, y: 20, side: left }
         - { id: "2", x: 28, y: 20, side: right }
       draw:
-        - circle: [14, 6, 3.8]
-        - line: [14, 9.8, 14, 21.4]
-        - line: [5.5, 21.4, 22.5, 21.4]
         - line: [0, 20, 6.8, 20]
         - line: [21.2, 20, 28, 20]
         - circle: [8, 20, 1.2]
         - circle: [20, 20, 1.2]
+        - line: [9.0, 19.34, 21.2, 18.74]
+        - line: [14, 19.09, 14, 24.8]
+        - circle: [14, 27.6, 2.8]
     panel: { w: 0, h: 0, d: 0, din: false, in_panel: false, mount: none, dims: generic, symbol_only: true }
     props: { contact: NC, location: field }
 
@@ -1595,18 +1594,18 @@ devices:
     tags: [level, switch, "no"]
     schematic:
       width: 28
-      height: 28
+      height: 32
       pins:
         - { id: "3", x: 0, y: 20, side: left }
         - { id: "4", x: 28, y: 20, side: right }
       draw:
-        - polyline: [[9, 3], [19, 3], [14, 10], [9, 3]]
-        - line: [14, 10, 14, 15.5]
-        - line: [5.5, 15.5, 22.5, 15.5]
         - line: [0, 20, 6.8, 20]
         - line: [21.2, 20, 28, 20]
         - circle: [8, 20, 1.2]
         - circle: [20, 20, 1.2]
+        - line: [9.05, 20.58, 19.6, 23.8]
+        - line: [14, 22.09, 14, 24.8]
+        - polyline: [[10.5, 29.8], [17.5, 29.8], [14, 24.8], [10.5, 29.8]]
     panel: { w: 0, h: 0, d: 0, din: false, in_panel: false, mount: none, dims: generic, symbol_only: true }
     props: { contact: "NO", location: field }
 
@@ -1617,18 +1616,18 @@ devices:
     tags: [level, switch, nc]
     schematic:
       width: 28
-      height: 28
+      height: 32
       pins:
         - { id: "1", x: 0, y: 20, side: left }
         - { id: "2", x: 28, y: 20, side: right }
       draw:
-        - polyline: [[9, 3], [19, 3], [14, 10], [9, 3]]
-        - line: [14, 10, 14, 21.4]
-        - line: [5.5, 21.4, 22.5, 21.4]
         - line: [0, 20, 6.8, 20]
         - line: [21.2, 20, 28, 20]
         - circle: [8, 20, 1.2]
         - circle: [20, 20, 1.2]
+        - line: [9.0, 19.34, 21.2, 18.74]
+        - line: [14, 19.09, 14, 24.8]
+        - polyline: [[10.5, 29.8], [17.5, 29.8], [14, 24.8], [10.5, 29.8]]
     panel: { w: 0, h: 0, d: 0, din: false, in_panel: false, mount: none, dims: generic, symbol_only: true }
     props: { contact: NC, location: field }
 
@@ -1639,19 +1638,19 @@ devices:
     tags: [pressure, switch, "no"]
     schematic:
       width: 28
-      height: 28
+      height: 32
       pins:
         - { id: "3", x: 0, y: 20, side: left }
         - { id: "4", x: 28, y: 20, side: right }
       draw:
-        - arc: [14, 9.5, 4.5, 0, 180]
-        - line: [9.5, 9.5, 18.5, 9.5]
-        - line: [14, 9.5, 14, 15.5]
-        - line: [5.5, 15.5, 22.5, 15.5]
         - line: [0, 20, 6.8, 20]
         - line: [21.2, 20, 28, 20]
         - circle: [8, 20, 1.2]
         - circle: [20, 20, 1.2]
+        - line: [9.05, 20.58, 19.6, 23.8]
+        - line: [14, 22.09, 14, 26.2]
+        - line: [10.2, 26.2, 17.8, 26.2]
+        - arc: [14, 26.2, 3.8, 180, 180]
     panel: { w: 0, h: 0, d: 0, din: false, in_panel: false, mount: none, dims: generic, symbol_only: true }
     props: { contact: "NO", location: field }
 
@@ -1662,19 +1661,19 @@ devices:
     tags: [pressure, switch, nc]
     schematic:
       width: 28
-      height: 28
+      height: 32
       pins:
         - { id: "1", x: 0, y: 20, side: left }
         - { id: "2", x: 28, y: 20, side: right }
       draw:
-        - arc: [14, 9.5, 4.5, 0, 180]
-        - line: [9.5, 9.5, 18.5, 9.5]
-        - line: [14, 9.5, 14, 21.4]
-        - line: [5.5, 21.4, 22.5, 21.4]
         - line: [0, 20, 6.8, 20]
         - line: [21.2, 20, 28, 20]
         - circle: [8, 20, 1.2]
         - circle: [20, 20, 1.2]
+        - line: [9.0, 19.34, 21.2, 18.74]
+        - line: [14, 19.09, 14, 26.2]
+        - line: [10.2, 26.2, 17.8, 26.2]
+        - arc: [14, 26.2, 3.8, 180, 180]
     panel: { w: 0, h: 0, d: 0, din: false, in_panel: false, mount: none, dims: generic, symbol_only: true }
     props: { contact: NC, location: field }
 
@@ -1685,18 +1684,18 @@ devices:
     tags: [temperature, switch, "no"]
     schematic:
       width: 28
-      height: 28
+      height: 32
       pins:
         - { id: "3", x: 0, y: 20, side: left }
         - { id: "4", x: 28, y: 20, side: right }
       draw:
-        - polyline: [[14, 2], [11.2, 4.2], [16.8, 6.4], [11.2, 8.6], [14, 10.8]]
-        - line: [14, 10.8, 14, 15.5]
-        - line: [5.5, 15.5, 22.5, 15.5]
         - line: [0, 20, 6.8, 20]
         - line: [21.2, 20, 28, 20]
         - circle: [8, 20, 1.2]
         - circle: [20, 20, 1.2]
+        - line: [9.05, 20.58, 19.6, 23.8]
+        - line: [14, 22.09, 14, 24.6]
+        - polyline: [[14, 24.6], [11.6, 25.8], [16.4, 27.2], [11.6, 28.6], [16.4, 30.0]]
     panel: { w: 0, h: 0, d: 0, din: false, in_panel: false, mount: none, dims: generic, symbol_only: true }
     props: { contact: "NO", location: field }
 
@@ -1707,18 +1706,18 @@ devices:
     tags: [temperature, switch, nc]
     schematic:
       width: 28
-      height: 28
+      height: 32
       pins:
         - { id: "1", x: 0, y: 20, side: left }
         - { id: "2", x: 28, y: 20, side: right }
       draw:
-        - polyline: [[14, 2], [11.2, 4.2], [16.8, 6.4], [11.2, 8.6], [14, 10.8]]
-        - line: [14, 10.8, 14, 21.4]
-        - line: [5.5, 21.4, 22.5, 21.4]
         - line: [0, 20, 6.8, 20]
         - line: [21.2, 20, 28, 20]
         - circle: [8, 20, 1.2]
         - circle: [20, 20, 1.2]
+        - line: [9.0, 19.34, 21.2, 18.74]
+        - line: [14, 19.09, 14, 24.6]
+        - polyline: [[14, 24.6], [11.6, 25.8], [16.4, 27.2], [11.6, 28.6], [16.4, 30.0]]
     panel: { w: 0, h: 0, d: 0, din: false, in_panel: false, mount: none, dims: generic, symbol_only: true }
     props: { contact: NC, location: field }
 
@@ -1729,18 +1728,18 @@ devices:
     tags: [flow, switch, "no"]
     schematic:
       width: 28
-      height: 28
+      height: 32
       pins:
         - { id: "3", x: 0, y: 20, side: left }
         - { id: "4", x: 28, y: 20, side: right }
       draw:
-        - polyline: [[10, 3.5], [18, 7.5], [10, 11.5], [10, 3.5]]
-        - line: [14, 9.5, 14, 15.5]
-        - line: [5.5, 15.5, 22.5, 15.5]
         - line: [0, 20, 6.8, 20]
         - line: [21.2, 20, 28, 20]
         - circle: [8, 20, 1.2]
         - circle: [20, 20, 1.2]
+        - line: [9.05, 20.58, 19.6, 23.8]
+        - line: [14, 22.09, 14, 30.2]
+        - polyline: [[14, 25.0], [19.5, 27.6], [14, 30.2]]
     panel: { w: 0, h: 0, d: 0, din: false, in_panel: false, mount: none, dims: generic, symbol_only: true }
     props: { contact: "NO", location: field }
 
@@ -1751,18 +1750,18 @@ devices:
     tags: [flow, switch, nc]
     schematic:
       width: 28
-      height: 28
+      height: 32
       pins:
         - { id: "1", x: 0, y: 20, side: left }
         - { id: "2", x: 28, y: 20, side: right }
       draw:
-        - polyline: [[10, 3.5], [18, 7.5], [10, 11.5], [10, 3.5]]
-        - line: [14, 9.5, 14, 21.4]
-        - line: [5.5, 21.4, 22.5, 21.4]
         - line: [0, 20, 6.8, 20]
         - line: [21.2, 20, 28, 20]
         - circle: [8, 20, 1.2]
         - circle: [20, 20, 1.2]
+        - line: [9.0, 19.34, 21.2, 18.74]
+        - line: [14, 19.09, 14, 30.2]
+        - polyline: [[14, 25.0], [19.5, 27.6], [14, 30.2]]
     panel: { w: 0, h: 0, d: 0, din: false, in_panel: false, mount: none, dims: generic, symbol_only: true }
     props: { contact: NC, location: field }
 
@@ -1773,19 +1772,19 @@ devices:
     tags: [foot, switch, "no"]
     schematic:
       width: 28
-      height: 28
+      height: 32
       pins:
         - { id: "3", x: 0, y: 20, side: left }
         - { id: "4", x: 28, y: 20, side: right }
       draw:
-        - line: [8, 8.5, 20, 4.5]
-        - line: [8, 8.5, 8, 6.0]
-        - line: [14, 6.5, 14, 15.5]
-        - line: [5.5, 15.5, 22.5, 15.5]
         - line: [0, 20, 6.8, 20]
         - line: [21.2, 20, 28, 20]
         - circle: [8, 20, 1.2]
         - circle: [20, 20, 1.2]
+        - line: [9.05, 20.58, 19.6, 23.8]
+        - line: [14, 22.09, 14, 27.8]
+        - line: [9.5, 29.2, 18.5, 26.4]
+        - line: [9.5, 29.2, 9.5, 27.2]
     panel: { w: 0, h: 0, d: 0, din: false, in_panel: false, mount: none, dims: generic, symbol_only: true }
     props: { contact: "NO", location: field }
 
@@ -1796,19 +1795,19 @@ devices:
     tags: [foot, switch, nc]
     schematic:
       width: 28
-      height: 28
+      height: 32
       pins:
         - { id: "1", x: 0, y: 20, side: left }
         - { id: "2", x: 28, y: 20, side: right }
       draw:
-        - line: [8, 8.5, 20, 4.5]
-        - line: [8, 8.5, 8, 6.0]
-        - line: [14, 6.5, 14, 21.4]
-        - line: [5.5, 21.4, 22.5, 21.4]
         - line: [0, 20, 6.8, 20]
         - line: [21.2, 20, 28, 20]
         - circle: [8, 20, 1.2]
         - circle: [20, 20, 1.2]
+        - line: [9.0, 19.34, 21.2, 18.74]
+        - line: [14, 19.09, 14, 27.8]
+        - line: [9.5, 29.2, 18.5, 26.4]
+        - line: [9.5, 29.2, 9.5, 27.2]
     panel: { w: 0, h: 0, d: 0, din: false, in_panel: false, mount: none, dims: generic, symbol_only: true }
     props: { contact: NC, location: field }
 
@@ -1953,12 +1952,14 @@ devices:
         - { id: X1, x: 0, y: 12, side: left, electrical: input }
         - { id: X2, x: 28, y: 12, side: right, electrical: input }
       draw:
-        - arc: [14, 15, 7, 0, 180]
+        - arc: [14, 12, 6, 0, 180]
+        - line: [8, 12, 8, 15]
+        - line: [20, 12, 20, 15]
         - line: [7, 15, 21, 15]
         - line: [14, 15, 14, 18.2]
         - circle: [14, 19.2, 1.0]
-        - line: [0, 12, 7.675, 12]
-        - line: [20.325, 12, 28, 12]
+        - line: [0, 12, 8, 12]
+        - line: [20, 12, 28, 12]
     panel: { w: 0, h: 0, d: 0, din: false, in_panel: false, mount: field, dims: generic }
     props: { type: buzzer }
 
@@ -2717,7 +2718,12 @@ devices:
         - line: [50.2, 20.5, 51.5, 20.5]
         - line: [53, 20.5, 56, 20.5]
     panel: { w: 99, h: 58, d: 57, din: true }
-    props: { poles: 3, type: reversing, interlock: mechanical, coil: 120VAC }
+    props:
+      poles: 3
+      type: reversing
+      interlock: mechanical
+      coil: 120VAC
+      description: "Shows mechanical interlock only; draw electrical interlocking NC auxiliary contacts separately."
 
   - id: protection.overload_1ph
     name: Overload relay 1-phase (2 heaters)
@@ -2728,8 +2734,8 @@ devices:
       width: 30
       height: 50
       pins:
-        - { id: T1, x: 8, y: 0, side: top, electrical: power }
-        - { id: T2, x: 18, y: 0, side: top, electrical: power }
+        - { id: "1", x: 8, y: 0, side: top, electrical: power }
+        - { id: "3", x: 18, y: 0, side: top, electrical: power }
         - { id: "2", x: 8, y: 50, side: bottom, electrical: power }
         - { id: "4", x: 18, y: 50, side: bottom, electrical: power }
         - { id: "95", x: 30, y: 18, side: right, electrical: output }

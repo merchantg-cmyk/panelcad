@@ -72,6 +72,16 @@ _CONTACT_POLE_PAIRS: tuple[tuple[str, str], ...] = (
     ("L1", "T1"),
     ("L2", "T2"),
     ("L3", "T3"),
+    ("L4", "T4"),
+    ("F_L1", "F_T1"),
+    ("F_L2", "F_T2"),
+    ("F_L3", "F_T3"),
+    ("R_L1", "R_T1"),
+    ("R_L2", "R_T2"),
+    ("R_L3", "R_T3"),
+    ("T1", "2"),
+    ("T2", "4"),
+    ("T3", "6"),
 )
 
 _CHANGEOVER_GROUPS: tuple[tuple[str, str, str], ...] = (
@@ -124,7 +134,16 @@ _POWER_POLE_CATEGORIES = (
 )
 
 _NUMERIC_POWER_POLES: tuple[tuple[str, str], ...] = (("1", "2"), ("3", "4"), ("5", "6"))
-_LETTER_POWER_POLES: tuple[tuple[str, str], ...] = (("L1", "T1"), ("L2", "T2"), ("L3", "T3"))
+_LETTER_POWER_POLES: tuple[tuple[str, str], ...] = (("L1", "T1"), ("L2", "T2"), ("L3", "T3"), ("L4", "T4"))
+_REVERSING_POWER_POLES: tuple[tuple[str, str], ...] = (
+    ("F_L1", "F_T1"),
+    ("F_L2", "F_T2"),
+    ("F_L3", "F_T3"),
+    ("R_L1", "R_T1"),
+    ("R_L2", "R_T2"),
+    ("R_L3", "R_T3"),
+)
+_NEMA_OL_POWER_POLES: tuple[tuple[str, str], ...] = (("T1", "2"), ("T2", "4"), ("T3", "6"))
 
 _POS_SUPPLY_RE = re.compile(r"^(?:\+?24\s*V(?:DC|AC)?|\+24|24V\+|L\+)$", re.IGNORECASE)
 _RET_SUPPLY_RE = re.compile(
@@ -585,7 +604,9 @@ def _check_open_ended_devices(ctx: _SheetContext) -> list[Finding]:
             continue
 
         if len(dev.pins) == 2:
-            if pin_ids == {"A1", "A2"} and is_coil_control_pin(lib, "A1"):
+            if pin_ids == {"A1", "A2"} and (
+                is_coil_control_pin(lib, "A1") or cat == "load.brake" or "brake_coil" in lib
+            ):
                 continue
             if len(wired_known) == 1:
                 missing = next(p.id for p in dev.pins if p.id not in wired_known)
@@ -652,7 +673,12 @@ def _check_open_ended_devices(ctx: _SheetContext) -> list[Finding]:
         # Unused or half-wired power poles on multi-pole devices.
         if cat.startswith(_POWER_POLE_CATEGORIES):
             unused_ok = str((comp.properties or {}).get("unused_poles_ok") or "").strip().lower() in _TRUTHY_FLAG
-            for pole_set in (_NUMERIC_POWER_POLES, _LETTER_POWER_POLES):
+            for pole_set in (
+                _NUMERIC_POWER_POLES,
+                _LETTER_POWER_POLES,
+                _REVERSING_POWER_POLES,
+                _NEMA_OL_POWER_POLES,
+            ):
                 present = [(a, b) for a, b in pole_set if a in pin_ids and b in pin_ids]
                 if len(present) < 2:
                     continue

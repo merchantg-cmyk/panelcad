@@ -446,7 +446,13 @@ devices:
         - line: [50.2, 22, 51.5, 22]
         - line: [53, 22, 56, 22]
     panel: { w: 99, h: 58, d: 57, din: true }
-    props: { poles: 3, type: reversing, interlock: mechanical, coil: 24VDC, standard: IEC 60947-4-1 }
+    props:
+      poles: 3
+      type: reversing
+      interlock: mechanical
+      coil: 24VDC
+      standard: IEC 60947-4-1
+      description: "Shows mechanical interlock only; draw electrical interlocking NC auxiliary contacts separately."
 
   - id: protection.overload_1ph
     name: Thermal overload 1-phase (2 heaters)

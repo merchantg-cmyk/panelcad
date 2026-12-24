@@ -556,3 +556,432 @@ def test_round2_audit_upgrades_contacts_alternating_selectors_disconnects_and_pr
         dev = cat.get(lid)
         stem = next(p for p in dev.primitives if p.type == "line" and p.x == p.x2 == 14.0)
         assert max(stem.y, stem.y2) == pytest.approx(expected_bot, abs=0.05), lid
+
+
+def test_resolve_symbol_base_lookups_not_hijacked_by_specialized_symbols():
+    """All 7 generic tag/type lookups match origin/main; specialized symbols still resolve explicitly."""
+
+    cat = default_catalog()
+    cases = (
+        ("K1", "nc", "IEC", "iec.contactors.aux_nc", 0.84),
+        ("K1", "no", "IEC", "iec.contactors.aux_no", 0.84),
+        ("Y1", "coil", "IEC", "iec.contactors.coil", 0.84),
+        ("PB1", "nc", "NEMA/ANSI", "nema.operators.pb_nc", 0.84),
+        ("M1", "no", "NEMA/ANSI", "nema.contactors.aux_no", 0.84),
+        ("K1", "relay", "IEC", "iec.relays.k_4co_24vdc", None),
+        ("H1", "", "IEC", "iec.operators.pilot_light", None),
+    )
+    for tag, type_text, std, expected_lib, expected_conf in cases:
+        res = resolve_symbol(cat, tag=tag, type_text=type_text, standard=std)
+        assert res["library_id"] == expected_lib, (tag, type_text, std, res)
+        if expected_conf is not None:
+            assert res["confidence"] == pytest.approx(expected_conf, abs=1e-6), (tag, type_text, std, res)
+
+    # Specialized symbols remain resolvable by explicit name or exact library_id.
+    explicit_name_cases = (
+        ("Y1", "brake", "IEC", "iec.loads.brake_coil"),
+        ("BRK1", "", "NEMA/ANSI", "nema.loads.brake_coil"),
+        ("K1", "latching", "IEC", "iec.relays.latching"),
+        ("PB1", "mushroom", "NEMA/ANSI", "nema.operators.pb_mushroom_maintained"),
+        ("H1", "beacon", "IEC", "iec.operators.beacon"),
+        ("M1", "1no", "NEMA/ANSI", "nema.contactors.contactor_2p_1no"),
+        ("CR1", "changeover", "NEMA/ANSI", "nema.relays.contact_co"),
+    )
+    for tag, type_text, std, expected_lib in explicit_name_cases:
+        res = resolve_symbol(cat, tag=tag, type_text=type_text, standard=std)
+        assert res["library_id"] == expected_lib, (tag, type_text, std, res)
+
+    for suffix in (
+        "loads.brake_coil",
+        "relays.latching",
+        "operators.pb_mushroom_maintained",
+        "operators.beacon",
+        "contactors.contactor_2p_1no",
+        "relays.contact_no",
+        "relays.contact_nc",
+        "relays.contact_co",
+    ):
+        for prefix, std in (("iec", "IEC"), ("nema", "NEMA/ANSI")):
+            lid = f"{prefix}.{suffix}"
+            res = resolve_symbol(cat, tag="X1", library_id=lid, standard=std)
+            assert res["library_id"] == lid, (lid, res)
+
+
+def test_relay_contacts_role_shared_tag_and_seal_in_erc():
+    """relays.contact_no/nc/co have role 'contact', share coil tags cleanly, and participate in seal-in."""
+
+    from panelcad.core.checks import run_checks
+    from panelcad.core.electrical import contact_state, symbol_role
+    from panelcad.core.models import Project, Sheet, Wire
+    from panelcad.core.print_sanity import print_sanity_findings
+
+    cat = default_catalog()
+    for prefix in ("iec", "nema"):
+        assert symbol_role(cat.get(f"{prefix}.relays.contact_no")) == "contact"
+        assert symbol_role(cat.get(f"{prefix}.relays.contact_nc")) == "contact"
+        assert symbol_role(cat.get(f"{prefix}.relays.contact_co")) == "contact"
+        assert contact_state(cat.get(f"{prefix}.relays.contact_no")) == "NO"
+        assert contact_state(cat.get(f"{prefix}.relays.contact_nc")) == "NC"
+
+    # Shared CR1 tag across coil (sheet s1) and NO contact (sheet s2) must not raise duplicate_device_tag.
+    s1 = Sheet(
+        id="s1",
+        name="Control 1",
+        kind="schematic",
+        standard="NEMA/ANSI",
+        components=[
+            Component(id="PB1", library_id="nema.operators.pb_nc", x=40.0, y=40.0),
+            Component(id="PB2", library_id="nema.operators.pb_no", x=100.0, y=40.0),
+            Component(id="CR1", library_id="nema.relays.cr", x=220.0, y=40.0),
+            Component(id="CR1-3", library_id="nema.relays.contact_no", x=100.0, y=90.0),
+        ],
+        wires=[
+            Wire(id="w1", frm="L1", to="PB1.1", number="101"),
+            Wire(id="w2", frm="PB1.2", to="PB2.3", number="102"),
+            Wire(id="w3", frm="PB2.4", to="CR1.A1", number="103"),
+            Wire(id="w4", frm="CR1.A2", to="L2", number="104"),
+            # Seal-in intentionally bypasses NC stop PB1 to verify print_sanity sees relays.contact_no.
+            Wire(id="w5", frm="L1", to="CR1-3.3", number="101"),
+            Wire(id="w6", frm="CR1-3.4", to="CR1.A1", number="103"),
+        ],
+    )
+    s2 = Sheet(
+        id="s2",
+        name="Control 2",
+        kind="schematic",
+        standard="NEMA/ANSI",
+        components=[
+            Component(id="CR1", library_id="nema.relays.contact_no", x=60.0, y=40.0),
+            Component(id="PL1", library_id="nema.operators.pilot_light", x=180.0, y=40.0),
+        ],
+        wires=[
+            Wire(id="w7", frm="L1", to="CR1.3", number="201"),
+            Wire(id="w8", frm="CR1.4", to="PL1.X1", number="202"),
+            Wire(id="w9", frm="PL1.X2", to="L2", number="203"),
+        ],
+    )
+    proj = Project(name="RelayContactERC", sheets=[s1, s2])
+    findings = run_checks(proj, cat)
+    dup_tags = [f for f in findings if f.code == "duplicate_device_tag" and f.ref == "CR1"]
+    assert dup_tags == [], dup_tags
+
+    sanity = print_sanity_findings(proj, cat)
+    seal_in_hits = [f for f in sanity if f.code == "seal_in_wiring" and "bypasses_stop" in f.target]
+    assert seal_in_hits, sanity
+
+
+def test_reversing_pair_erc_role_coils_poles_trace_and_description():
+    """contactors.reversing_pair participates in role, coil/pole ERC, trace, and documents interlock scope."""
+
+    from panelcad.core.checks import run_checks
+    from panelcad.core.electrical import is_power_pole_device, symbol_role
+    from panelcad.core.models import Project, Sheet, Wire
+    from panelcad.core.print_sanity import print_sanity_findings
+    from panelcad.core.troubleshoot import build_graph
+
+    cat = default_catalog()
+    for lid in ("iec.contactors.reversing_pair", "nema.contactors.reversing_pair"):
+        dev = cat.get(lid)
+        assert symbol_role(dev) == "parent", lid
+        assert is_power_pole_device(dev), lid
+        desc = str((dev.properties or {}).get("description") or "").lower()
+        assert "mechanical interlock" in desc and "electrical" in desc, (lid, desc)
+
+    # Half-wired forward pole (F_L2 without F_T2) and open reverse coil (R_A1/R_A2) must both be flagged.
+    sheet = Sheet(
+        id="pwr",
+        name="Power",
+        kind="schematic",
+        standard="IEC",
+        components=[
+            Component(id="Q1", library_id="iec.breakers.mcb_3p_32a", x=40.0, y=20.0),
+            Component(id="K1", library_id="iec.contactors.reversing_pair", x=40.0, y=100.0),
+            Component(id="M1", library_id="iec.loads.motor_3ph", x=40.0, y=200.0),
+        ],
+        wires=[
+            Wire(id="w1", frm="Q1.2", to="K1.F_L1", number="L1"),
+            Wire(id="w2", frm="Q1.4", to="K1.F_L2", number="L2"),
+            Wire(id="w3", frm="Q1.6", to="K1.F_L3", number="L3"),
+            Wire(id="w4", frm="K1.F_T1", to="M1.U1", number="U1"),
+            # Intentionally omit K1.F_T2 -> M1.V1 and leave R_A1/R_A2 unwired.
+            Wire(id="w5", frm="K1.F_T3", to="M1.W1", number="W1"),
+            Wire(id="w6", frm="L+", to="K1.F_A1", number="101"),
+            Wire(id="w7", frm="K1.F_A2", to="0V", number="0V"),
+        ],
+    )
+    proj = Project(name="RevERC", sheets=[sheet])
+    unwired = [f for f in run_checks(proj, cat) if f.code == "unwired_coil" and f.ref == "K1"]
+    assert any("R_A1" in f.target and "R_A2" in f.target for f in unwired), unwired
+
+    sanity = [f for f in print_sanity_findings(proj, cat) if f.code == "open_ended_device" and f.ref == "K1"]
+    assert any("F_T2" in f.target for f in sanity), sanity
+
+    graph = build_graph(proj, cat)
+    power_edges = [e for e in graph.edges if e.ref == "K1" and e.domain == "power"]
+    assert any({e.pin_a, e.pin_b} == {"F_L1", "F_T1"} for e in power_edges), power_edges
+
+
+def test_contactor_4p_l4_t4_erc():
+    """contactors.contactor_4p checks the 4th pole L4/T4 in _POWER_POLE_PINS and print_sanity."""
+
+    from panelcad.core.electrical import _POWER_POLE_PINS, is_power_pole_device
+    from panelcad.core.models import Project, Sheet, Wire
+    from panelcad.core.print_sanity import print_sanity_findings
+
+    cat = default_catalog()
+    assert {"L4", "T4"} <= _POWER_POLE_PINS
+    assert is_power_pole_device(cat.get("iec.contactors.contactor_4p"))
+    assert is_power_pole_device(cat.get("nema.contactors.contactor_4p"))
+
+    sheet = Sheet(
+        id="pwr",
+        name="Power",
+        kind="schematic",
+        standard="IEC",
+        components=[
+            Component(id="K1", library_id="iec.contactors.contactor_4p", x=40.0, y=80.0),
+            Component(id="X1", library_id="iec.terminals.x_2p5", x=140.0, y=80.0),
+        ],
+        wires=[
+            Wire(id="w1", frm="L1", to="K1.L1", number="L1"),
+            Wire(id="w2", frm="L2", to="K1.L2", number="L2"),
+            Wire(id="w3", frm="L3", to="K1.L3", number="L3"),
+            Wire(id="w4", frm="N", to="K1.L4", number="N"),
+            Wire(id="w5", frm="K1.T1", to="X1.A", number="T1"),
+            Wire(id="w6", frm="K1.T2", to="X1.A", number="T2"),
+            Wire(id="w7", frm="K1.T3", to="X1.A", number="T3"),
+            # Intentionally omit K1.T4
+        ],
+    )
+    proj = Project(name="C4P", sheets=[sheet])
+    sanity = [f for f in print_sanity_findings(proj, cat) if f.code == "open_ended_device" and f.ref == "K1"]
+    assert any(f.target == "T4" for f in sanity), sanity
+
+
+def test_nema_overloads_erc_and_overload_1ph_pins():
+    """nema.protection.overload_1ph uses 1/3 line and 2/4 load; both NEMA overloads trace & check poles."""
+
+    from panelcad.core.models import Project, Sheet, Wire
+    from panelcad.core.print_sanity import print_sanity_findings
+    from panelcad.core.troubleshoot import build_graph
+
+    cat = default_catalog()
+    ol1 = cat.get("nema.protection.overload_1ph")
+    top_pins = sorted(p.id for p in ol1.pins if p.side == "top")
+    bot_pins = sorted(p.id for p in ol1.pins if p.side == "bottom")
+    assert top_pins == ["1", "3"]
+    assert bot_pins == ["2", "4"]
+
+    # Missing load pin "4" on overload_1ph and missing load pin "4" on 3-phase NEMA overload (T1/2, T2/4, T3/6).
+    sheet = Sheet(
+        id="pwr",
+        name="Power",
+        kind="schematic",
+        standard="NEMA/ANSI",
+        components=[
+            Component(id="OL1", library_id="nema.protection.overload", x=40.0, y=60.0),
+            Component(id="OL2", library_id="nema.protection.overload_1ph", x=120.0, y=60.0),
+            Component(id="MTR1", library_id="nema.loads.motor_3ph", x=40.0, y=150.0),
+            Component(id="MTR2", library_id="nema.loads.motor_1ph", x=120.0, y=150.0),
+        ],
+        wires=[
+            Wire(id="w1", frm="L1", to="OL1.T1", number="101"),
+            Wire(id="w2", frm="L2", to="OL1.T2", number="102"),
+            Wire(id="w3", frm="L3", to="OL1.T3", number="103"),
+            Wire(id="w4", frm="OL1.2", to="MTR1.T1", number="104"),
+            # Omit OL1.4
+            Wire(id="w5", frm="OL1.6", to="MTR1.T3", number="106"),
+            Wire(id="w6", frm="L1", to="OL2.1", number="201"),
+            Wire(id="w7", frm="L2", to="OL2.3", number="202"),
+            Wire(id="w8", frm="OL2.2", to="MTR2.T1", number="203"),
+            # Omit OL2.4
+        ],
+    )
+    proj = Project(name="NemaOL", sheets=[sheet])
+    sanity = print_sanity_findings(proj, cat)
+    assert any(f.code == "open_ended_device" and f.ref == "OL1" and f.target == "4" for f in sanity), sanity
+    assert any(f.code == "open_ended_device" and f.ref == "OL2" and f.target == "4" for f in sanity), sanity
+
+    graph = build_graph(proj, cat)
+    ol1_edges = [e for e in graph.edges if e.ref == "OL1" and e.domain == "power"]
+    assert any({e.pin_a, e.pin_b} == {"T1", "2"} for e in ol1_edges), ol1_edges
+    ol2_edges = [e for e in graph.edges if e.ref == "OL2" and e.domain == "power"]
+    assert any({e.pin_a, e.pin_b} == {"1", "2"} for e in ol2_edges), ol2_edges
+
+
+def test_brake_coil_accepts_motor_hookup_and_reports_brake_open_lead():
+    """loads.brake_coil is not a control coil; motor T1/T2 hookup is allowed and open leads say brake coil."""
+
+    from panelcad.api.session import Session
+    from panelcad.core.checks import run_checks
+    from panelcad.core.circuit import control_power_conflict, is_coil_control_pin
+    from panelcad.core.models import Project, Sheet, Wire
+    from panelcad.core.print_sanity import print_sanity_findings
+
+    cat = default_catalog()
+    for lid in ("nema.loads.brake_coil", "iec.loads.brake_coil"):
+        assert not is_coil_control_pin(lid, "A1"), lid
+        assert not is_coil_control_pin(lid, "A2"), lid
+    assert control_power_conflict("nema.loads.motor_3ph", "T1", "nema.loads.brake_coil", "A1") is None
+    assert control_power_conflict("iec.loads.motor_3ph", "U1", "iec.loads.brake_coil", "A1") is None
+
+    # End-to-end Session.wire must accept wiring motor T1/T2 to BRK1.A1/A2.
+    sess = Session(
+        Project(
+            name="BrakeTest",
+            sheets=[Sheet(id="pwr", name="Power", kind="schematic", standard="NEMA/ANSI")],
+        ),
+        catalog=cat,
+    )
+    sess.place("nema.loads.motor_3ph", ref="MTR1", x=60.0, y=120.0)
+    sess.place("nema.loads.brake_coil", ref="BRK1", x=140.0, y=120.0)
+    sess.wire("MTR1.T1", "BRK1.A1")
+    sess.wire("MTR1.T2", "BRK1.A2")
+
+    # Open brake coil lead reports a brake-specific warning (never "contactor coil") without double-reporting.
+    sheet = Sheet(
+        id="pwr",
+        name="Power",
+        kind="schematic",
+        standard="NEMA/ANSI",
+        components=[
+            Component(id="MTR1", library_id="nema.loads.motor_3ph", x=60.0, y=120.0),
+            Component(id="BRK1", library_id="nema.loads.brake_coil", x=140.0, y=120.0),
+        ],
+        wires=[Wire(id="w1", frm="MTR1.T1", to="BRK1.A1", number="101")],
+    )
+    proj = Project(name="BrakeOpen", sheets=[sheet])
+    unwired = [f for f in run_checks(proj, cat) if f.code == "unwired_coil" and f.ref == "BRK1"]
+    assert len(unwired) == 1, unwired
+    assert "brake coil" in unwired[0].message.lower()
+    assert "contactor coil" not in unwired[0].message.lower()
+    assert unwired[0].target == "A2"
+
+    open_ended = [f for f in print_sanity_findings(proj, cat) if f.code == "open_ended_device" and f.ref == "BRK1"]
+    assert open_ended == [], open_ended
+
+
+def test_nema_process_and_foot_switches_use_jic_hinged_blades_and_lower_actuators():
+    """All 12 NEMA process/foot switches use JIC hinged blades and actuators below the blade."""
+
+    cat = default_catalog()
+    for base in ("float", "level", "pressure", "temperature", "flow", "foot"):
+        for state, expected_pins in (("no", ("3", "4")), ("nc", ("1", "2"))):
+            lid = f"nema.operators.{base}_{state}"
+            dev = cat.get(lid)
+            assert tuple(p.id for p in dev.pins) == expected_pins, lid
+            assert [(p.x, p.y) for p in dev.pins] == [(0.0, 20.0), (28.0, 20.0)], lid
+            blades = [p for p in dev.primitives if p.type == "line" and p.x != p.x2 and p.y != p.y2]
+            assert blades, (lid, "expected JIC angled hinged blade")
+            # No old flat bridging bar above or below contacts spanning x=5.5..22.5.
+            flat_bars = [
+                p
+                for p in dev.primitives
+                if p.type == "line" and p.y == p.y2 and abs(p.x2 - p.x) >= 14.0
+            ]
+            assert flat_bars == [], (lid, flat_bars)
+            # Vertical stem hangs down below contact row (y > 20).
+            stems = [
+                p
+                for p in dev.primitives
+                if p.type == "line" and p.x == p.x2 == pytest.approx(14.0) and max(p.y, p.y2) > 23.0
+            ]
+            assert len(stems) == 1, (lid, stems)
+
+    # Pressure switch diaphragm arc hangs downward (below y=24), distinct from E-stop mushroom dome.
+    for lid in ("nema.operators.pressure_no", "nema.operators.pressure_nc"):
+        dev = cat.get(lid)
+        arcs = [p for p in dev.primitives if p.type == "arc"]
+        assert len(arcs) == 1 and arcs[0].y > 24.0 and arcs[0].start == pytest.approx(180.0), (lid, arcs)
+
+
+def test_nema_limit_switches_distinguish_all_four_jic_states():
+    """NEMA limit_no, limit_nc, limit_no_held, and limit_nc_held are all geometrically distinct per JIC."""
+
+    cat = default_catalog()
+    blades = {}
+    for suffix in ("limit_no", "limit_nc", "limit_no_held", "limit_nc_held"):
+        lid = f"nema.operators.{suffix}"
+        dev = cat.get(lid)
+        cams = [p for p in dev.primitives if p.type == "polyline"]
+        assert len(cams) == 1, lid
+        cam_top_y = min(pt[1] for pt in cams[0].points)
+        assert cam_top_y > 20.0, (lid, cam_top_y)
+        blade = max(
+            (p for p in dev.primitives if p.type == "line" and p.x != p.x2 and p.y != p.y2),
+            key=lambda p: abs(p.x2 - p.x),
+        )
+        stems = [
+            p
+            for p in dev.primitives
+            if p.type == "line" and p.x == p.x2 and max(p.y, p.y2) == pytest.approx(cam_top_y)
+        ]
+        assert len(stems) == 1, lid
+        t = (stems[0].x - blade.x) / (blade.x2 - blade.x)
+        assert 0.0 < t < 1.0, lid
+        assert min(stems[0].y, stems[0].y2) == pytest.approx(blade.y + t * (blade.y2 - blade.y), abs=0.05), lid
+        blades[suffix] = (round(blade.x, 2), round(blade.y, 2), round(blade.x2, 2), round(blade.y2, 2))
+
+    # All 4 blade endpoints are distinct and match JIC open/closed positions around contact dot (18, 18, r=1.2).
+    assert len(set(blades.values())) == 4, blades
+    assert blades["limit_no"][3] > 20.5  # NO: open below right dot
+    assert 18.8 <= blades["limit_no_held"][3] <= 19.6  # NO held closed: touches bottom of right dot
+    assert 16.4 <= blades["limit_nc"][3] <= 17.2  # NC: touches top of right dot
+    assert blades["limit_nc_held"][3] < 14.0  # NC held open: lifted above right dot
+
+
+def test_buzzer_leads_connect_cleanly_to_body_vertices():
+    """Both NEMA and IEC operators.buzzer connect leads cleanly to bell body vertices with no through-wire."""
+
+    cat = default_catalog()
+    for lid in ("nema.operators.buzzer", "iec.operators.buzzer"):
+        dev = cat.get(lid)
+        lines = [p for p in dev.primitives if p.type == "line"]
+        # No through-wire spanning full width.
+        assert not any(min(ln.x, ln.x2) <= 0.1 and max(ln.x, ln.x2) >= dev.schematic_width - 0.1 for ln in lines), lid
+        arc = next(p for p in dev.primitives if p.type == "arc")
+        arc_pts = arc_polyline(arc.x, arc.y, arc.r, arc.start, arc.sweep)
+        body_pts = [arc_pts[0], arc_pts[-1]]
+        for ln in lines:
+            if not (min(ln.x, ln.x2) <= 0.1 or max(ln.x, ln.x2) >= dev.schematic_width - 0.1):
+                body_pts.extend([(ln.x, ln.y), (ln.x2, ln.y2)])
+
+        for pin in dev.pins:
+            lead = next(
+                ln
+                for ln in lines
+                if math.hypot(ln.x - pin.x, ln.y - pin.y) <= 0.05
+                or math.hypot(ln.x2 - pin.x, ln.y2 - pin.y) <= 0.05
+            )
+            inner = (
+                (lead.x2, lead.y2)
+                if math.hypot(lead.x - pin.x, lead.y - pin.y) <= 0.05
+                else (lead.x, lead.y)
+            )
+            min_gap = min(math.hypot(inner[0] - bx, inner[1] - by) for bx, by in body_pts)
+            assert min_gap <= 0.05, (lid, pin.id, inner, min_gap)
+
+
+def test_standard_map_and_safety_relay_nonblocking_cleanups():
+    """All 29 new pairs + heater/brake roles are mapped; mushroom PB is distinct from E-stop; safety relay has no Cat 4 claim."""
+
+    from panelcad.convert.standard_map import ENTRIES, ROLE_TAG_TABLE
+    from panelcad.convert.table import counterpart
+
+    cat = default_catalog()
+    by_id = {entry["id"]: entry for entry in ENTRIES}
+    for suffix in NEW_PAIRED_IDS:
+        assert suffix in by_id, suffix
+        assert counterpart(f"nema.{suffix}", "IEC") == f"iec.{suffix}", suffix
+        assert counterpart(f"iec.{suffix}", "NEMA/ANSI") == f"nema.{suffix}", suffix
+
+    assert "not an emergency stop" in str(by_id["operators.pb_mushroom_maintained"].get("note") or "").lower()
+    roles = {row["role"]: row for row in ROLE_TAG_TABLE}
+    assert "mushroom" not in roles["estop"]["role_tokens"]
+    assert roles["heater"]["iec_prefix"] == "E" and roles["heater"]["nema_prefix"] == "HTR"
+    assert roles["brake"]["iec_prefix"] == "Y" and roles["brake"]["nema_prefix"] == "BRK"
+
+    iec_sr = cat.get("iec.relays.safety_24vdc")
+    assert "category" not in (iec_sr.properties or {})
+    assert "standard" not in (iec_sr.properties or {})
+
