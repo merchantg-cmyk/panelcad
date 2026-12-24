@@ -879,7 +879,18 @@ class SchematicView(QGraphicsView):
                     outline=callout.pen.outline,
                 )
             )
+        from panelcad.render.wire_labels import SheetKnockoutContext
+
         hopped = hop_routes(routes)
+        knockout_ctx = SheetKnockoutContext(
+            sheet,
+            self.session.catalog,
+            routes,
+            project=self.session.project,
+            ladder=elementary,
+            marks=marks,
+            tags=self._device_tag_layouts(),
+        )
         for wire in sheet.wires:
             raw = routes.get(wire.id)
             if raw is None:
@@ -903,6 +914,11 @@ class SchematicView(QGraphicsView):
             # Blanking every elementary caption hid 201–209 on the control sheet.
             caption = "" if at is None else wire.drawn_mark(ladder=elementary)
             pen = pens.get(wire.id)
+            kb = (
+                knockout_ctx.knockout_box(wire, at, caption, pts_xy, size=2.4)
+                if caption and at is not None
+                else None
+            )
             item = WireItem(
                 path,
                 wire.id,
@@ -910,6 +926,7 @@ class SchematicView(QGraphicsView):
                 label_xy=(at[0], at[1]) if at else None,
                 label_align=at[2] if at else "start",
                 route_points=pts_xy,
+                knockout_box=kb,
             )
             if pen is not None:
                 from panelcad.theme import adapt_print_color
@@ -1810,6 +1827,7 @@ class SchematicView(QGraphicsView):
         path.moveTo(pts[0].x, pts[0].y)
         for p in pts[1:]:
             path.lineTo(p.x, p.y)
+        item._knockout_box = None
         item.setPath(path)
 
     def _clear_route_rail_preview(self) -> None:

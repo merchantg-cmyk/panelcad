@@ -1273,6 +1273,9 @@ class ComponentItem(QGraphicsItem):
         return super().itemChange(change, value)
 
 
+_KNOCKOUT_UNSET = object()
+
+
 class WireItem(QGraphicsPathItem):
     """Schematic / comms link. Right-click to label or delete."""
 
@@ -1284,6 +1287,7 @@ class WireItem(QGraphicsPathItem):
         label_xy: tuple[float, float] | None = None,
         label_align: str = "start",
         route_points: list[tuple[float, float]] | None = None,
+        knockout_box: tuple[float, float, float, float] | None | object = _KNOCKOUT_UNSET,
     ) -> None:
         super().__init__(path)
         self.wire_id = wire_id
@@ -1291,6 +1295,7 @@ class WireItem(QGraphicsPathItem):
         self._label_xy = label_xy
         self._label_align = label_align
         self._route_points = list(route_points) if route_points else None
+        self._knockout_box = knockout_box
         self._idle_width = 0.45
         self._core = _qc("wire")
         self._outline: QColor | None = None
@@ -1343,6 +1348,11 @@ class WireItem(QGraphicsPathItem):
     def _label_knockout_rect(self) -> QRectF | None:
         if not self._label:
             return None
+        if self._knockout_box is not _KNOCKOUT_UNSET:
+            kb = self._knockout_box
+            if kb is None:
+                return None
+            return QRectF(kb[0], kb[1], kb[2] - kb[0], kb[3] - kb[1])
         from panelcad.render.wire_labels import wire_label_knockout_box
 
         x, y = self._label_pos()

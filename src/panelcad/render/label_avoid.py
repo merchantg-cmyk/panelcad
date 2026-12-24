@@ -556,6 +556,14 @@ def _avoid(
                 xrefs[index] = (ann, found[0], found[1], found[2])
                 changed = True
         phase_groups = _parallel_vertical_groups(routes, marks)
+        ink_strokes_cache: list | None = None
+
+        def _get_ink_strokes():
+            nonlocal ink_strokes_cache
+            if ink_strokes_cache is None:
+                ink_strokes_cache = [_symbol_ink_strokes(sheet, catalog)]
+            return ink_strokes_cache[0]
+
         for wid, at in list(marks.items()):
             pts = routes.get(wid) or []
             own = mark_boxes(wid, at)
@@ -621,6 +629,7 @@ def _avoid(
                     corridor=corridor,
                     x_own=x_own,
                     sibling_marks=sib_marks,
+                    symbol_strokes=_get_ink_strokes(),
                 )
             else:
                 # A number may graze its own terminals. Sitting on the symbol body
@@ -650,6 +659,7 @@ def _avoid(
                     route_limit=42.0 if beside else ON_WIRE,
                     beside_stub=beside,
                     end_bodies=ignore,
+                    symbol_strokes=_get_ink_strokes(),
                 )
             if found is not None and found != at:
                 marks[wid] = found
@@ -1122,6 +1132,122 @@ def _tight_phase_seats(pts: list[Point]) -> list[tuple[float, float, str]]:
     return seats
 
 
+def _symbol_ink_strokes(
+    sheet: Sheet, catalog: Catalog
+) -> tuple[list[tuple[Point, Point]], list[tuple[float, float, float, float]]]:
+    """Drawn symbol outline edges, strokes, and internal texts (excluding hollow rect interiors)."""
+
+    from panelcad.core.geometry import rotate_point
+    from panelcad.core.ink import symbol_ink_box
+    from panelcad.core.primitives import Primitive, arc_polyline
+    from panelcad.render.painter import is_control_coil
+
+    segs: list[tuple[Point, Point]] = []
+    texts: list[tuple[float, float, float, float]] = []
+    cards = _hand_io_cards(sheet, catalog)
+
+    def _add_rect_edges(x0: float, y0: float, x1: float, y1: float) -> None:
+        p00 = Point(x=x0, y=y0)
+        p10 = Point(x=x1, y=y0)
+        p11 = Point(x=x1, y=y1)
+        p01 = Point(x=x0, y=y1)
+        segs.extend(((p00, p10), (p10, p11), (p11, p01), (p01, p00)))
+
+    for comp in sheet.components:
+        device = catalog.devices.get(comp.library_id)
+        if device is None:
+            continue
+        if comp.id in cards:
+            _add_rect_edges(*cards[comp.id])
+            continue
+        scale = float(comp.visual_scale() or 1.0)
+        s = scale if scale > 0 else 1.0
+        rotation = int(comp.rotation or 0)
+        mirror = bool(comp.mirror)
+        cat = (device.category or "").lower()
+        if (
+            comp.properties.get("ladder_card")
+            or comp.properties.get("ladder_coil")
+            or cat.startswith("connection.notes")
+            or is_control_coil(device, comp.library_id)
+            or not device.primitives
+        ):
+            _add_rect_edges(*symbol_ink_box(comp, device))
+            continue
+
+        def _xf(lx: float, ly: float, _s: float = s, _r: int = rotation, _m: bool = mirror, _c=comp) -> Point:
+            rx, ry = rotate_point(lx * _s, ly * _s, _r)
+            if _m:
+                rx = -rx
+            return Point(x=_c.x + rx, y=_c.y + ry)
+
+        for raw in device.primitives:
+            prim = raw if isinstance(raw, Primitive) else Primitive.model_validate(raw)
+            ptype = prim.type
+            if ptype == "rect":
+                c0 = _xf(prim.x, prim.y)
+                c1 = _xf(prim.x + prim.w, prim.y)
+                c2 = _xf(prim.x + prim.w, prim.y + prim.h)
+                c3 = _xf(prim.x, prim.y + prim.h)
+                segs.extend(((c0, c1), (c1, c2), (c2, c3), (c3, c0)))
+            elif ptype == "line":
+                a = _xf(prim.x, prim.y)
+                b = _xf(prim.x2, prim.y2)
+                if hypot(b.x - a.x, b.y - a.y) >= 0.15:
+                    segs.append((a, b))
+            elif ptype == "polyline" and len(prim.points) >= 2:
+                wpts = [_xf(float(lx), float(ly)) for lx, ly in prim.points]
+                for a, b in zip(wpts, wpts[1:]):
+                    if hypot(b.x - a.x, b.y - a.y) >= 0.15:
+                        segs.append((a, b))
+            elif ptype == "circle":
+                wpts = [_xf(lx, ly) for lx, ly in arc_polyline(prim.x, prim.y, prim.r, 0.0, 360.0)]
+                for a, b in zip(wpts, wpts[1:]):
+                    segs.append((a, b))
+            elif ptype == "arc":
+                wpts = [
+                    _xf(lx, ly)
+                    for lx, ly in arc_polyline(prim.x, prim.y, prim.r, prim.start, prim.sweep)
+                ]
+                for a, b in zip(wpts, wpts[1:]):
+                    segs.append((a, b))
+            elif ptype == "text" and str(prim.text or "").strip():
+                pt = _xf(prim.x, prim.y)
+                tbox = text_box(pt.x, pt.y, str(prim.text), float(prim.size or 2.2) * s, "middle")
+                if tbox is not None:
+                    texts.append(tbox)
+    return segs, texts
+
+
+def _box_hits_own_route(
+    box: tuple[float, float, float, float],
+    pts: list[Point],
+    *,
+    pad: float = 0.35,
+) -> bool:
+    from panelcad.render.wire_labels import _segment_meets_box
+
+    probe = (box[0] - pad, box[1] - pad, box[2] + pad, box[3] + pad)
+    return any(_segment_meets_box(a, b, probe) for a, b in zip(pts, pts[1:]))
+
+
+def _count_stroke_hits(
+    box: tuple[float, float, float, float],
+    symbol_strokes: tuple[list[tuple[Point, Point]], list[tuple[float, float, float, float]]] | None,
+    *,
+    pad: float = 0.35,
+) -> int:
+    if symbol_strokes is None:
+        return 0
+    from panelcad.render.wire_labels import _segment_meets_box
+
+    segs, texts = symbol_strokes
+    probe = (box[0] - pad, box[1] - pad, box[2] + pad, box[3] + pad)
+    hits = sum(1 for a, b in segs if _segment_meets_box(a, b, probe))
+    hits += sum(1 for tbox in texts if boxes_overlap(box, tbox, pad=pad))
+    return hits
+
+
 def _search_on_wire(
     wid,
     at,
@@ -1138,6 +1264,7 @@ def _search_on_wire(
     corridor: tuple[float | None, float | None] | None = None,
     x_own: float | None = None,
     sibling_marks: list[tuple[float, float, float]] | None = None,
+    symbol_strokes: tuple[list[tuple[Point, Point]], list[tuple[float, float, float, float]]] | None = None,
 ):
     """A seat on this wire. A blocked seat still beats a number left off the run."""
 
@@ -1166,6 +1293,8 @@ def _search_on_wire(
         seats.extend(extra)
     best_clear = None
     best_rank = 10**9
+    best_clear_on_wire = None
+    best_clear_on_wire_rank = 10**9
     best_overlap = None
     best_area = 10**9
     best_overlap_rank = 10**9
@@ -1190,25 +1319,39 @@ def _search_on_wire(
         )
         if not is_current and not on_route:
             continue
+        on_own_wire = _box_hits_own_route(box, pts, pad=0.85)
+        stroke_hits = _count_stroke_hits(box, symbol_strokes, pad=0.35)
         rank = abs(sx - at[0]) + abs(sy - at[1]) + (0.0 if _inside(box, bounds) else 30.0)
         if _inside(box, bounds) and not _hits([box], obstacles) and in_corridor and in_order:
-            if rank < best_rank:
-                best_clear = (sx, sy, align)
-                best_rank = rank
+            near_stroke = _count_stroke_hits(box, symbol_strokes, pad=0.80) > 0
+            if not on_own_wire and not near_stroke:
+                if rank < best_rank:
+                    best_clear = (sx, sy, align)
+                    best_rank = rank
+            elif on_own_wire:
+                if rank < best_clear_on_wire_rank:
+                    best_clear_on_wire = (sx, sy, align)
+                    best_clear_on_wire_rank = rank
             continue
         # Crossing a foreign conductor or foreign body produces a covered-label
         # error, whereas grazing an own end body does not. When no completely
-        # clear seat exists, strongly prefer seats free of conductors and
-        # foreign bodies over seats that trade an end-body graze for a wire hit.
+        # clear seat exists, strongly prefer seats free of conductors, symbol
+        # outline strokes, and the wire's own stroke over seats that straddle
+        # an outline border or conductor.
         wire_hits = sum(
             1 for other in obstacles if (other[0] > other[2] or other[1] > other[3]) and _hits([box], [other])
         )
         end_list = end_bodies or ()
         end_area = _overlap_area(box, end_list) if end_list else 0.0
+        end_body_pen = 40.0 if end_area > 0.0 else 0.0
+        own_wire_pen = 20.0 if on_own_wire else 0.0
         total_area = _overlap_area(box, obstacles)
         foreign_area = max(0.0, total_area - end_area)
         area = (
             wire_hits * 100.0
+            + stroke_hits * 80.0
+            + end_body_pen
+            + own_wire_pen
             + foreign_area * 10.0
             + end_area
             + (0.0 if in_corridor else 500.0)
@@ -1218,7 +1361,11 @@ def _search_on_wire(
             best_overlap = (sx, sy, align)
             best_area = area
             best_overlap_rank = rank
-    return best_clear if best_clear is not None else best_overlap
+    if best_clear is not None:
+        return best_clear
+    if best_clear_on_wire is not None:
+        return best_clear_on_wire
+    return best_overlap
 
 
 def _end_bodies(wire, body_of: dict) -> list[tuple[float, float, float, float]]:

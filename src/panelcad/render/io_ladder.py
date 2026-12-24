@@ -312,7 +312,7 @@ def draw_io_sheet(
     painter.set_stroke("#0b4ea2", 0.45)
     painter.set_fill(None)
     from panelcad.render.painter import draw_wire_caption
-    from panelcad.render.wire_labels import bundle_spec_plan, place_wire_marks
+    from panelcad.render.wire_labels import SheetKnockoutContext, bundle_spec_plan, place_wire_marks
     from panelcad.render.wiring import route_sheet_wires
 
     if resolved is not None:
@@ -330,6 +330,18 @@ def draw_io_sheet(
 
     hopped = hop_routes(routes)
     visible = ink_polylines(hopped)
+    knockout_ctx = SheetKnockoutContext(
+        sheet,
+        catalog,
+        routes,
+        project=project,
+        ladder=False,
+        marks=marks,
+        specs=specs,
+        tags=tag_at,
+        extra_strokes=visible,
+        hand_io=True,
+    )
     for wire in sheet.wires:
         pts = routes.get(wire.id) or []
         strokes = visible.get(wire.id) or []
@@ -340,7 +352,13 @@ def draw_io_sheet(
         for drawn in strokes:
             painter.polyline(drawn)
         draw_wire_caption(
-            painter, wire, pts, ladder=False, at=marks.get(wire.id), spec=specs.get(wire.id, "")
+            painter,
+            wire,
+            pts,
+            ladder=False,
+            at=marks.get(wire.id),
+            spec=specs.get(wire.id, ""),
+            knockout_ctx=knockout_ctx,
         )
     # Paint each 24V / 0V vertical bus rail strictly across its own taps (no hanging tails).
     (sup_top, sup_bot), (ret_top, ret_bot) = io_bus_spans(

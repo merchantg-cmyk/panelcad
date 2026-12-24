@@ -120,6 +120,11 @@ def mark_box(
     )
 
 
+KNOCKOUT_MIN_LEN = 6
+KNOCKOUT_BOX_PAD = 0.25
+KNOCKOUT_SEG_PAD = 0.45
+
+
 def wire_label_knockout_box(
     x: float,
     y: float,
@@ -130,14 +135,19 @@ def wire_label_knockout_box(
     size: float = MARK_SIZE,
     pad_x: float = 0.55,
     pad_y: float = 0.35,
+    blocked_boxes: list[tuple[float, float, float, float]] | None = None,
+    blocked_segments: list[tuple[Point, Point]] | None = None,
 ) -> tuple[float, float, float, float] | None:
-    """Return a tight knockout rect (x0, y0, x1, y1) iff *text* sits over its own wire *pts*.
+    """Return a tight knockout rect (x0, y0, x1, y1) iff a long centered label sits over its own vertical wire.
 
-    Normal off-wire labels (e.g. 102/105/108 beside their conductors) do not
-    intersect *pts* and return None.
+    Only long on-wire middle-phase labels (6+ chars, ``align == "middle"``) on
+    predominantly vertical runs qualify, and only when the knockout rectangle
+    is clear of every symbol outline, terminal, and other wire segment. Short
+    marks (e.g. T2, L1, 102) and off-wire labels always return None.
     """
 
-    if not text or len(pts) < 2:
+    clean = str(text or "").strip()
+    if len(clean) < KNOCKOUT_MIN_LEN or align != "middle" or len(pts) < 2:
         return None
     w = _text_w(text, size)
     try:
@@ -150,18 +160,403 @@ def wire_label_knockout_box(
         pass
     top = y - size * 0.85
     bottom = y + size * 0.25
-    if align == "middle":
-        left = x - w * 0.5
-    elif align == "end":
-        left = x - w
-    else:
-        left = x
+    left = x - w * 0.5
     right = left + w
     probe = (left - 0.25, top - 0.25, right + 0.25, bottom + 0.25)
     norm = [p if hasattr(p, "x") else Point(x=float(p[0]), y=float(p[1])) for p in pts]
-    if not any(_segment_meets_box(a, b, probe) for a, b in zip(norm, norm[1:])):
+    xs = [p.x for p in norm]
+    ys = [p.y for p in norm]
+    span_x = max(xs) - min(xs)
+    span_y = max(ys) - min(ys)
+    if span_y < 0.4 or span_y < span_x * 0.55:
         return None
-    return (left - pad_x, top - pad_y, right + pad_x, bottom + pad_y)
+    hitting = [(a, b) for a, b in zip(norm, norm[1:]) if _segment_meets_box(a, b, probe)]
+    if not hitting:
+        return None
+    # Never knock out across a long horizontal conductor stretch.
+    if any(abs(a.y - b.y) <= 0.4 and abs(b.x - a.x) >= 8.0 for a, b in hitting):
+        return None
+    kb = (left - pad_x, top - pad_y, right + pad_x, bottom + pad_y)
+    if blocked_boxes:
+        for box in blocked_boxes:
+            if boxes_overlap(kb, box, pad=KNOCKOUT_BOX_PAD):
+                return None
+    if blocked_segments:
+        seg_probe = (
+            kb[0] - KNOCKOUT_SEG_PAD,
+            kb[1] - KNOCKOUT_SEG_PAD,
+            kb[2] + KNOCKOUT_SEG_PAD,
+            kb[3] + KNOCKOUT_SEG_PAD,
+        )
+        for a, b in blocked_segments:
+            if _segment_meets_box(a, b, seg_probe):
+                return None
+    return kb
+
+
+class SheetKnockoutContext:
+    """Lazy sheet-wide obstacle guard so wire-label knockouts never erase symbols or other wires."""
+
+    def __init__(
+        self,
+        sheet: Sheet,
+        catalog: Catalog,
+        routes: dict[str, list[Point]],
+        *,
+        project: Project | None = None,
+        ladder: bool = False,
+        marks: dict[str, tuple[float, float, str]] | None = None,
+        specs: dict[str, str] | None = None,
+        tags: dict[str, tuple[float, float, str, float]] | None = None,
+        extra_strokes: dict[str, list[list[tuple[float, float]]]] | None = None,
+        hand_io: bool = False,
+    ) -> None:
+        self._sheet = sheet
+        self._catalog = catalog
+        self._routes = routes
+        self._project = project
+        self._ladder = ladder
+        self._marks = marks or {}
+        self._specs = specs or {}
+        self._tags = tags
+        self._extra_strokes = extra_strokes
+        self._hand_io = hand_io
+        self._built = False
+        self._symbol_boxes: list[tuple[float, float, float, float]] = []
+        self._always_segments: list[tuple[Point, Point]] = []
+        self._pin_lead_segments: list[tuple[str, Point, Point]] = []
+        self._pin_dots: list[tuple[str, bool, tuple[float, float, float, float]]] = []
+        self._junction_boxes: list[tuple[float, float, float, float]] = []
+        self._wire_segments: dict[str, list[tuple[Point, Point]]] = {}
+        self._caption_boxes: list[tuple[float, float, float, float]] = []
+        self._mark_boxes: dict[str, tuple[float, float, float, float]] = {}
+
+    def _ensure_built(self) -> None:
+        if self._built:
+            return
+        self._built = True
+        sheet = self._sheet
+        catalog = self._catalog
+        project = self._project
+        ladder = self._ladder
+        from panelcad.core.geometry import rotate_point
+        from panelcad.core.ink import symbol_ink_box, text_box
+        from panelcad.core.ladder import rail_landing_points
+        from panelcad.core.layout import is_generated_io_sheet, is_io_sheet
+        from panelcad.core.net_rails import plan_net_rails
+        from panelcad.core.notes_geometry import notes_rect
+        from panelcad.core.pin_geometry import pin_world
+        from panelcad.core.pin_ink import pin_lead
+        from panelcad.core.pins import pin_already_drawn, pin_caption, shadowed_terminal_texts
+        from panelcad.core.primitives import Primitive, arc_polyline
+        from panelcad.render.io_ladder import (
+            io_bus_spans,
+            io_bus_xs,
+            io_card_size,
+            io_pin_layout,
+            is_io_module,
+        )
+        from panelcad.render.junctions import junction_points, sheet_wire_nets
+        from panelcad.render.painter import is_control_coil
+        from panelcad.render.sheet_labels import pin_caption_boxes
+
+        hand_io = self._hand_io or (is_io_sheet(sheet) and not is_generated_io_sheet(sheet))
+        generated_io = is_generated_io_sheet(sheet)
+        iec_numbers = str(getattr(sheet, "drawing_style", "") or "") == "iec" or (
+            str(getattr(sheet, "standard", "") or "") == "IEC"
+        )
+        pin_pts: list[tuple[float, float, str]] = []
+        for comp in sheet.components:
+            try:
+                device = catalog.get(comp.library_id)
+            except KeyError:
+                continue
+            scale = float(comp.visual_scale() or 1.0)
+            s = scale if scale > 0 else 1.0
+            rotation = int(comp.rotation or 0)
+            mirror = bool(comp.mirror)
+            cat = (device.category or "").lower()
+            hidden = {str(pid) for pid in (comp.properties.get("hidden_pins") or [])}
+
+            def _xf(lx: float, ly: float, _s: float = s, _r: int = rotation, _m: bool = mirror, _c=comp) -> Point:
+                rx, ry = rotate_point(lx * _s, ly * _s, _r)
+                if _m:
+                    rx = -rx
+                return Point(x=_c.x + rx, y=_c.y + ry)
+
+            world_pins: list[tuple[str, float, float]] = []
+            if hand_io and is_io_module(device):
+                cw, ch = io_card_size(device, comp)
+                self._symbol_boxes.append((comp.x, comp.y, comp.x + cw, comp.y + ch))
+                laid = io_pin_layout(device)
+                for pid, (lx, ly) in laid.items():
+                    wx, wy = comp.x + lx * s, comp.y + ly * s
+                    world_pins.append((pid, wx, wy))
+                    pin_pts.append((wx, wy, comp.id))
+                    self._pin_dots.append((f"{comp.id}.{pid}", True, _dot_box(wx, wy, 0.9)))
+                continue
+
+            shadowed = shadowed_terminal_texts(device, comp)
+            selector = "selector" in cat
+            is_special_card = bool(comp.properties.get("ladder_card"))
+            is_special_coil = bool(comp.properties.get("ladder_coil"))
+            for pin in device.pins:
+                if pin.id in hidden:
+                    continue
+                wx, wy = pin_world(comp, pin)
+                world_pins.append((pin.id, wx, wy))
+                pin_pts.append((wx, wy, comp.id))
+                visible_dot = False
+                if hand_io:
+                    visible_dot = True
+                elif not ladder and not is_special_card and not is_special_coil:
+                    cap = pin_caption(pin, comp)
+                    if cap and not pin_already_drawn(device, pin, cap, shadowed=shadowed):
+                        override = cap != pin.id
+                        show_id = iec_numbers and cap == pin.id
+                        if not (selector and cap in {"H", "A"}) and (override or show_id):
+                            visible_dot = True
+                self._pin_dots.append((f"{comp.id}.{pin.id}", visible_dot, _dot_box(wx, wy, 0.85)))
+
+            if is_special_card:
+                cw = float(comp.properties.get("card_w") or device.schematic_width) * s
+                ch = float(comp.properties.get("card_h") or device.schematic_height) * s
+                self._symbol_boxes.append((comp.x, comp.y, comp.x + cw, comp.y + ch))
+                continue
+            if cat.startswith("connection.notes"):
+                nx, ny, nw, nh = notes_rect(comp, sheet=sheet, scale=s)
+                self._symbol_boxes.append((nx, ny, nx + nw, ny + nh))
+                continue
+            if (
+                is_special_coil
+                or is_control_coil(device, comp.library_id)
+                or ("timer" in cat and rotation in {90, 270})
+                or (selector and rotation in {90, 270})
+                or not device.primitives
+            ):
+                self._symbol_boxes.append(symbol_ink_box(comp, device))
+                continue
+
+            pin_tol = 0.95 * max(s, 1.0)
+            for raw in device.primitives:
+                prim = raw if isinstance(raw, Primitive) else Primitive.model_validate(raw)
+                ptype = prim.type
+                if ptype == "rect":
+                    corners = (
+                        _xf(prim.x, prim.y),
+                        _xf(prim.x + prim.w, prim.y),
+                        _xf(prim.x + prim.w, prim.y + prim.h),
+                        _xf(prim.x, prim.y + prim.h),
+                    )
+                    self._symbol_boxes.append(
+                        (
+                            min(p.x for p in corners),
+                            min(p.y for p in corners),
+                            max(p.x for p in corners),
+                            max(p.y for p in corners),
+                        )
+                    )
+                elif ptype == "circle":
+                    c = _xf(prim.x, prim.y)
+                    r = abs(float(prim.r)) * s
+                    self._symbol_boxes.append((c.x - r, c.y - r, c.x + r, c.y + r))
+                elif ptype == "arc":
+                    pts_arc = [_xf(lx, ly) for lx, ly in arc_polyline(prim.x, prim.y, prim.r, prim.start, prim.sweep)]
+                    if pts_arc:
+                        self._symbol_boxes.append(
+                            (
+                                min(p.x for p in pts_arc),
+                                min(p.y for p in pts_arc),
+                                max(p.x for p in pts_arc),
+                                max(p.y for p in pts_arc),
+                            )
+                        )
+                elif ptype == "text" and str(prim.text or "").strip():
+                    pt = _xf(prim.x, prim.y)
+                    tbox = text_box(pt.x, pt.y, str(prim.text), float(prim.size or 2.2) * s, "middle")
+                    if tbox is not None:
+                        self._symbol_boxes.append(tbox)
+                elif ptype == "line":
+                    a = _xf(prim.x, prim.y)
+                    b = _xf(prim.x2, prim.y2)
+                    if hypot(b.x - a.x, b.y - a.y) < 0.15:
+                        continue
+                    owner_pin = None
+                    for pid, wx, wy in world_pins:
+                        if hypot(a.x - wx, a.y - wy) <= pin_tol or hypot(b.x - wx, b.y - wy) <= pin_tol:
+                            owner_pin = f"{comp.id}.{pid}"
+                            break
+                    if owner_pin is not None:
+                        self._pin_lead_segments.append((owner_pin, a, b))
+                    else:
+                        self._always_segments.append((a, b))
+                elif ptype == "polyline" and len(prim.points) >= 2:
+                    wpts = [_xf(float(lx), float(ly)) for lx, ly in prim.points]
+                    owner_pin = None
+                    for pid, wx, wy in world_pins:
+                        if hypot(wpts[0].x - wx, wpts[0].y - wy) <= pin_tol or hypot(
+                            wpts[-1].x - wx, wpts[-1].y - wy
+                        ) <= pin_tol:
+                            owner_pin = f"{comp.id}.{pid}"
+                            break
+                    for a, b in zip(wpts, wpts[1:]):
+                        if hypot(b.x - a.x, b.y - a.y) < 0.15:
+                            continue
+                        if owner_pin is not None:
+                            self._pin_lead_segments.append((owner_pin, a, b))
+                        else:
+                            self._always_segments.append((a, b))
+
+            for pin in device.pins:
+                if pin.id in hidden:
+                    continue
+                end = pin_lead(device, comp, pin)
+                if end is None:
+                    continue
+                px, py = comp.pin_xy(pin)
+                a = _xf(float(px), float(py))
+                b = _xf(float(end[0]), float(end[1]))
+                if hypot(b.x - a.x, b.y - a.y) >= 0.15:
+                    self._pin_lead_segments.append((f"{comp.id}.{pin.id}", a, b))
+
+        # Other wires and any hopped strokes.
+        for wid, pts in self._routes.items():
+            segs = [
+                (a, b)
+                for a, b in zip(pts, pts[1:])
+                if hypot(b.x - a.x, b.y - a.y) >= 0.15
+            ]
+            self._wire_segments[str(wid)] = segs
+        if self._extra_strokes:
+            for wid, stroke_list in self._extra_strokes.items():
+                bucket = self._wire_segments.setdefault(str(wid), [])
+                for stroke in stroke_list:
+                    npts = [Point(x=float(px), y=float(py)) for px, py in stroke]
+                    for a, b in zip(npts, npts[1:]):
+                        if hypot(b.x - a.x, b.y - a.y) >= 0.15:
+                            bucket.append((a, b))
+
+        # Junction dots and painted rails.
+        dots = list(junction_points(self._routes, pin_pts, wire_nets=sheet_wire_nets(sheet)))
+        for jx, jy in rail_landing_points(sheet, self._routes, project):
+            dots.append((jx, jy))
+        if hand_io:
+            supply_x, zero_x = io_bus_xs()
+            (sup_top, sup_bot), (ret_top, ret_bot) = io_bus_spans(
+                sheet, catalog, project=project, routes=self._routes
+            )
+            self._always_segments.append((Point(x=supply_x, y=sup_top), Point(x=supply_x, y=sup_bot)))
+            self._always_segments.append((Point(x=zero_x, y=ret_top), Point(x=zero_x, y=ret_bot)))
+            net_plan = plan_net_rails(sheet, catalog, project)
+            for trunk in (net_plan.supply, net_plan.ret):
+                if trunk is not None:
+                    for jx, jy in trunk.landings:
+                        if trunk.y_top + 0.45 < jy < trunk.y_bot - 0.45:
+                            dots.append((jx, jy))
+        elif not ladder and not generated_io:
+            net_plan = plan_net_rails(sheet, catalog, project)
+            if net_plan.draw_rails:
+                for trunk in (net_plan.supply, net_plan.ret):
+                    if trunk is None:
+                        continue
+                    self._always_segments.append(
+                        (Point(x=trunk.x, y=trunk.y_top), Point(x=trunk.x, y=trunk.y_bot))
+                    )
+                    for jx, jy in trunk.landings:
+                        if trunk.y_top + 0.45 < jy < trunk.y_bot - 0.45:
+                            dots.append((jx, jy))
+        for jx, jy in dots:
+            self._junction_boxes.append(_dot_box(jx, jy, 0.9))
+
+        # Phase ink overlays (line-side runs and pole runs) belonging to other pins.
+        if project is not None:
+            from panelcad.render.phase_ink import line_side_runs, pole_runs
+
+            try:
+                runs = [
+                    *line_side_runs(project, sheet, catalog),
+                    *pole_runs(project, sheet, catalog),
+                ]
+            except (KeyError, ValueError, IndexError):
+                runs = []
+            for run in runs:
+                npts = [Point(x=float(px), y=float(py)) for px, py in run.points]
+                for a, b in zip(npts, npts[1:]):
+                    if hypot(b.x - a.x, b.y - a.y) < 0.15:
+                        continue
+                    if run.ref:
+                        self._pin_lead_segments.append((run.ref, a, b))
+                    else:
+                        self._always_segments.append((a, b))
+
+        # Pin captions, device tags, and sibling wire marks.
+        self._caption_boxes.extend(box for _name, box in pin_caption_boxes(sheet, catalog))
+        if self._tags:
+            for cid, (tx, ty, talign, tsize) in self._tags.items():
+                tbox = text_box(tx, ty, cid, tsize, talign)
+                if tbox is not None:
+                    self._caption_boxes.append(tbox)
+        by_id = {w.id: w for w in sheet.wires}
+        for wid, at in self._marks.items():
+            w = by_id.get(wid)
+            if w is None or at is None:
+                continue
+            m = w.drawn_mark(ladder=ladder)
+            if not m:
+                continue
+            self._mark_boxes[str(wid)] = mark_box(
+                at[0], at[1], m, align=at[2], spec=self._specs.get(wid, "")
+            )
+
+    def knockout_box(
+        self,
+        wire: object,
+        at: tuple[float, float, str] | None,
+        text: str,
+        pts: list,
+        *,
+        size: float = MARK_SIZE,
+        pad_x: float = 0.55,
+        pad_y: float = 0.35,
+    ) -> tuple[float, float, float, float] | None:
+        if at is None or not text or len(pts) < 2:
+            return None
+        x, y, align = at
+        candidate = wire_label_knockout_box(
+            x, y, text, align, pts, size=size, pad_x=pad_x, pad_y=pad_y
+        )
+        if candidate is None:
+            return None
+        self._ensure_built()
+        own_wid = str(getattr(wire, "id", "") or "")
+        own_refs = {
+            str(getattr(wire, "frm", "") or ""),
+            str(getattr(wire, "to", "") or ""),
+        }
+        blocked_boxes = [
+            *self._symbol_boxes,
+            *self._junction_boxes,
+            *self._caption_boxes,
+            *(dbox for ref, visible, dbox in self._pin_dots if visible or ref not in own_refs),
+            *(mbox for wid, mbox in self._mark_boxes.items() if wid != own_wid),
+        ]
+        blocked_segments = [
+            *self._always_segments,
+            *((a, b) for ref, a, b in self._pin_lead_segments if ref not in own_refs),
+            *(seg for wid, segs in self._wire_segments.items() if wid != own_wid for seg in segs),
+        ]
+        return wire_label_knockout_box(
+            x,
+            y,
+            text,
+            align,
+            pts,
+            size=size,
+            pad_x=pad_x,
+            pad_y=pad_y,
+            blocked_boxes=blocked_boxes,
+            blocked_segments=blocked_segments,
+        )
 
 
 def boxes_overlap(

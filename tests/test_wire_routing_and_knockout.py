@@ -264,3 +264,307 @@ def test_clean_iec_roundtrip_routes_keep_default_corners(tmp_path: Path) -> None
     hs3_routes = route_sheet_wires(hs3, hoist.catalog, hoist.project)
     assert _pts_xy(hs3_routes["w18"]) == [(64.0, 67.0), (64.0, 85.0), (100.0, 85.0)]
     assert _pts_xy(hs3_routes["w22"]) == [(64.0, 67.0), (64.0, 85.0), (165.0, 85.0)]
+
+
+def _render_pdf_bitmap(session: Session, sheet, scale: float = 10.0) -> QImage:
+    w_mm, h_mm = sheet.page.dimensions()
+    img = QImage(int(round(w_mm * scale)), int(round(h_mm * scale)), QImage.Format.Format_ARGB32)
+    img.fill(QColor("#ffffff"))
+    p = QPainter(img)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    p.scale(scale, scale)
+    paint_sheet(p, session.project, sheet, session.catalog, sheet_index=0, sheet_count=1)
+    p.end()
+    return img
+
+
+def _render_canvas_bitmap(session: Session, sheet_id: str, *, mode: str = "paper", scale: float = 10.0) -> QImage:
+    from panelcad.gui.canvas import SchematicView
+    from panelcad.theme import canvas_hex, get_canvas, push_screen_ink, reset_screen_ink, set_canvas
+
+    orig = get_canvas()
+    set_canvas(mode)
+    try:
+        session.set_active_sheet(sheet_id)
+        sheet = session.sheet(sheet_id)
+        w_mm, h_mm = sheet.page.dimensions()
+        view = SchematicView(session)
+        try:
+            img = QImage(int(round(w_mm * scale)), int(round(h_mm * scale)), QImage.Format.Format_ARGB32)
+            img.fill(QColor(str(canvas_hex("paper", mode))))
+            cp = QPainter(img)
+            cp.setRenderHint(QPainter.RenderHint.Antialiasing)
+            tok = push_screen_ink(canvas_hex("ink", mode))
+            try:
+                view.scene.render(
+                    cp,
+                    QRectF(0, 0, img.width(), img.height()),
+                    QRectF(0, 0, w_mm, h_mm),
+                    Qt.AspectRatioMode.IgnoreAspectRatio,
+                )
+            finally:
+                reset_screen_ink(tok)
+            cp.end()
+            return img
+        finally:
+            view.release_scenes()
+            view.close()
+    finally:
+        set_canvas(orig)
+
+
+def _pixel_is_paper(img: QImage, x_mm: float, y_mm: float, paper_rgb: tuple[int, int, int], scale: float = 10.0) -> bool:
+    c = img.pixelColor(int(round(x_mm * scale)), int(round(y_mm * scale)))
+    return (
+        abs(c.red() - paper_rgb[0]) <= 12
+        and abs(c.green() - paper_rgb[1]) <= 12
+        and abs(c.blue() - paper_rgb[2]) <= 12
+    )
+
+
+def _has_ink_near(
+    img: QImage,
+    x_mm: float,
+    y_mm: float,
+    paper_rgb: tuple[int, int, int],
+    *,
+    radius_px: int = 2,
+    scale: float = 10.0,
+) -> bool:
+    cx = int(round(x_mm * scale))
+    cy = int(round(y_mm * scale))
+    for dx in range(-radius_px, radius_px + 1):
+        for dy in range(-radius_px, radius_px + 1):
+            px, py = cx + dx, cy + dy
+            if 0 <= px < img.width() and 0 <= py < img.height():
+                c = img.pixelColor(px, py)
+                if (
+                    abs(c.red() - paper_rgb[0]) > 20
+                    or abs(c.green() - paper_rgb[1]) > 20
+                    or abs(c.blue() - paper_rgb[2]) > 20
+                ):
+                    return True
+    return False
+
+
+def test_short_t2_mark_near_symbol_border_never_erases_outline_or_wire() -> None:
+    """Short terminal mark T2 near M1/OL1 borders never punches a gap in symbol outlines or phase wires."""
+    from panelcad.render.painter import Painter, draw_wire_caption
+    from panelcad.render.wire_labels import SheetKnockoutContext, mark_box
+
+    _app()
+    s = Session.create("ShortMarkNearBorder")
+    sh = s.sheet()
+    sh.drawing_style = "freeform"
+    s.place("iec.contactors.ac3_9a", ref="M1", x=40.0, y=120.0, snap=False)
+    s.place("iec.protection.overload_9a", ref="OL1", x=40.0, y=175.0, snap=False)
+    s.wire("M1.T1", "OL1.1", number="T1")
+    w_t2 = s.wire("M1.T2", "OL1.3", number="T2")
+    s.wire("M1.T3", "OL1.5", number="T3")
+
+    clear_resolved_labels()
+    resolved = resolve_labels(s.project, s.catalog, sh, ladder=False)
+    pts_t2 = resolved.routes[w_t2.id]
+    at_t2 = resolved.marks[w_t2.id]
+
+    # Short marks like T2 must never qualify for a knockout even when forced on-wire.
+    assert wire_label_knockout_box(59.5, 182.5, "T2", "middle", pts_t2) is None
+    assert wire_label_knockout_box(at_t2[0], at_t2[1], "T2", at_t2[2], pts_t2) is None
+
+    # Placement keeps T2 off both M1's bottom border (y=182) and OL1's top border (y=183).
+    t2_box = mark_box(at_t2[0], at_t2[1], "T2", align=at_t2[2])
+    assert t2_box[3] < 181.8 or t2_box[1] > 183.2, (at_t2, t2_box)
+
+    # Real PDF bitmap render: M1 bottom border (y=182) and OL1 top border (y=183) stay continuous,
+    # and all vertical phase leads at y=182.5 stay unbroken.
+    pdf_img = _render_pdf_bitmap(s, sh, scale=10.0)
+    for sample_x in (56.0, 57.5, 58.5, 59.5, 60.5, 61.5, 63.0):
+        assert _has_ink_near(pdf_img, sample_x, 182.0, (255, 255, 255), radius_px=2), (
+            f"M1 bottom border erased at x={sample_x}"
+        )
+        assert _has_ink_near(pdf_img, sample_x, 183.0, (255, 255, 255), radius_px=2), (
+            f"OL1 top border erased at x={sample_x}"
+        )
+    for wire_x in (48.0, 50.0, 58.0, 60.0, 68.0, 70.0):
+        assert _has_ink_near(pdf_img, wire_x, 182.5, (255, 255, 255), radius_px=2), (
+            f"phase conductor erased at x={wire_x}"
+        )
+
+    # Real SVG output emits zero knockout rectangles.
+    svg = sheet_to_svg(sh, s.catalog, project=s.project)
+    assert 'fill="#f7f4ea" stroke="none"' not in svg
+
+    # Real Qt canvas output preserves both borders and phase conductors across all themes.
+    canvas_img = _render_canvas_bitmap(s, sh.id, mode="paper", scale=10.0)
+    for sample_x in (56.0, 58.0, 59.5, 61.0, 63.0):
+        assert _has_ink_near(canvas_img, sample_x, 182.0, (247, 244, 234), radius_px=2)
+        assert _has_ink_near(canvas_img, sample_x, 183.0, (247, 244, 234), radius_px=2)
+
+    # Defense-in-depth: even forcing draw_wire_caption directly onto the border emits zero knockouts.
+    knockouts: list[tuple[float, float, float, float]] = []
+
+    class _SpyPainter(Painter):
+        def set_stroke(self, color: str, width: float) -> None: ...
+        def set_fill(self, color: str | None) -> None: ...
+        def rect(self, x: float, y: float, w: float, h: float) -> None: ...
+        def line(self, x1: float, y1: float, x2: float, y2: float) -> None: ...
+        def circle(self, x: float, y: float, r: float) -> None: ...
+        def polyline(self, points: list[tuple[float, float]]) -> None: ...
+        def text(self, x: float, y: float, text: str, size: float, align: str = "middle", rotate: float = 0, *, bold: bool = False) -> None: ...
+        def knockout_rect(self, x: float, y: float, w: float, h: float) -> None:
+            knockouts.append((x, y, w, h))
+
+    kctx = SheetKnockoutContext(sh, s.catalog, resolved.routes, project=s.project, ladder=False)
+    draw_wire_caption(_SpyPainter(), w_t2, pts_t2, at=(59.5, 182.5, "middle"), spec="", knockout_ctx=kctx)
+    assert knockouts == []
+
+
+def test_wide_safety_label_near_adjacent_wire_and_block_border_never_erases_ink() -> None:
+    """Wide SAFETY_OUT_CH2 near an adjacent wire and PLC1 block border never knocks out either."""
+    from panelcad.render.wire_labels import SheetKnockoutContext
+
+    _app()
+    s = Session.create("WideSafetyLabel")
+    sh = s.sheet()
+    sh.drawing_style = "freeform"
+    s.place("iec.relays.safety_24vdc", ref="CR1", x=100.0, y=70.0, snap=False)
+    s.place("iec.plc.compact_16dio", ref="PLC1", x=190.0, y=60.0, snap=False)
+    # PLC1 outer border rect is at local x=8 (world x=198), y=6..74 (world y=66..134).
+    s.wire("CR1.13", "PLC1.I0_0", number="SAFETY_OUT_CH1")
+    w_ch2 = s.wire("CR1.23", "PLC1.I0_1", number="SAFETY_OUT_CH2")
+    # Adjacent vertical-branch wire running right in the gap next to SAFETY_OUT_CH2.
+    w_adj = s.wire("CR1.24", "PLC1.I0_3", number="AUX_RET")
+
+    clear_resolved_labels()
+    resolved = resolve_labels(s.project, s.catalog, sh, ladder=False)
+    pts_ch2 = resolved.routes[w_ch2.id]
+    pts_adj = resolved.routes[w_adj.id]
+
+    # Context-aware knockout check blocks any knockout overlapping PLC1 border or the adjacent wire,
+    # even if forced directly over a vertical segment right next to PLC1's left border (x=198).
+    kctx = SheetKnockoutContext(
+        sh,
+        s.catalog,
+        resolved.routes,
+        project=s.project,
+        ladder=False,
+        marks=resolved.marks,
+        tags=resolved.tags,
+    )
+    assert kctx.knockout_box(w_ch2, resolved.marks[w_ch2.id], "SAFETY_OUT_CH2", pts_ch2) is None
+    forced_vert = [Point(x=185.0, y=80.0), Point(x=185.0, y=125.0)]
+    # Centered at (188, 104), SAFETY_OUT_CH2 (~21 mm wide) reaches x=198.5 (PLC1 left border at 198).
+    assert kctx.knockout_box(w_ch2, (188.0, 104.0, "middle"), "SAFETY_OUT_CH2", forced_vert) is None
+    # Centered over a vertical segment next to the adjacent wire (away from PLC1) is also blocked.
+    adj_vert_x = next(
+        (a.x + b.x) * 0.5
+        for a, b in zip(pts_adj, pts_adj[1:])
+        if abs(a.x - b.x) <= 0.4 and abs(b.y - a.y) >= 4.0
+    )
+    adj_mid_y = next(
+        (a.y + b.y) * 0.5
+        for a, b in zip(pts_adj, pts_adj[1:])
+        if abs(a.x - b.x) <= 0.4 and abs(b.y - a.y) >= 4.0
+    )
+    nearby_vert = [Point(x=adj_vert_x - 3.0, y=adj_mid_y - 20.0), Point(x=adj_vert_x - 3.0, y=adj_mid_y + 20.0)]
+    assert (
+        kctx.knockout_box(w_ch2, (adj_vert_x - 3.0, adj_mid_y, "middle"), "SAFETY_OUT_CH2", nearby_vert)
+        is None
+    )
+
+    # SVG emits zero knockout rects on this sheet.
+    svg = sheet_to_svg(sh, s.catalog, project=s.project)
+    assert 'fill="#f7f4ea" stroke="none"' not in svg
+
+    # Real PDF bitmap render: PLC1's black left border (x=198, y=70..130) and the adjacent
+    # vertical segment of w_adj stay 100% continuous with zero erased gaps.
+    pdf_img = _render_pdf_bitmap(s, sh, scale=10.0)
+    for sample_y in range(72, 130, 3):
+        assert _has_ink_near(pdf_img, 198.0, float(sample_y), (255, 255, 255), radius_px=2), (
+            f"PLC1 left border erased at y={sample_y}"
+        )
+    adj_vert = next(
+        (a, b) for a, b in zip(pts_adj, pts_adj[1:]) if abs(a.x - b.x) <= 0.4 and abs(b.y - a.y) >= 4.0
+    )
+    vx = (adj_vert[0].x + adj_vert[1].x) * 0.5
+    vy0, vy1 = min(adj_vert[0].y, adj_vert[1].y), max(adj_vert[0].y, adj_vert[1].y)
+    for step in range(1, 8):
+        sy = vy0 + (vy1 - vy0) * step / 8.0
+        assert _has_ink_near(pdf_img, vx, sy, (255, 255, 255), radius_px=2), (
+            f"Adjacent wire erased at ({vx}, {sy})"
+        )
+
+    # Real Qt canvas render also keeps PLC1 border and adjacent wire intact.
+    canvas_img = _render_canvas_bitmap(s, sh.id, mode="paper", scale=10.0)
+    for sample_y in range(72, 130, 6):
+        assert _has_ink_near(canvas_img, 198.0, float(sample_y), (247, 244, 234), radius_px=2)
+    for step in range(1, 8):
+        sy = vy0 + (vy1 - vy0) * step / 8.0
+        assert _has_ink_near(canvas_img, vx, sy, (247, 244, 234), radius_px=2)
+
+
+def test_long_middle_phase_labels_cv1_105_and_m1_105_across_themes_pdf_and_svg() -> None:
+    """CV1-105 and M1_105 stay readable with safe knockouts across PDF, SVG, and paper/white/dark canvas."""
+    _app()
+    session = _build_long_mid_phase_session()
+    sheet = session.sheet("power")
+    clear_resolved_labels()
+    resolved = resolve_labels(session.project, session.catalog, sheet, ladder=False)
+
+    targets = []
+    for num in ("CV1-105", "M1_105"):
+        wire = next(w for w in sheet.wires if w.number == num)
+        pts = resolved.routes[wire.id]
+        mx, my, malign = resolved.marks[wire.id]
+        kb = wire_label_knockout_box(mx, my, num, malign, pts)
+        assert kb is not None, (num, (mx, my, malign))
+        targets.append((num, wire, pts, (mx, my, malign), kb))
+
+    # SVG emits exactly two borderless knockout rects (CV1-105 and M1_105 only).
+    svg = sheet_to_svg(sheet, session.catalog, project=session.project)
+    assert svg.count('fill="#f7f4ea" stroke="none"') == 2
+
+    # PDF bitmap: both CV1-105 and M1_105 clear their own conductor, have readable glyph ink,
+    # and keep neighbouring phase conductors (wire_x +/- 10) unbroken.
+    pdf_img = _render_pdf_bitmap(session, sheet, scale=10.0)
+    for num, _wire, pts, (mx, my, _malign), kb in targets:
+        top_x = pts[0].x
+        bot_x = pts[-1].x
+        inside_top_y = kb[1] + 0.15
+        inside_bot_y = kb[3] - 0.15
+        assert _pixel_is_paper(pdf_img, top_x, inside_top_y, (255, 255, 255)), num
+        assert _pixel_is_paper(pdf_img, bot_x, inside_bot_y, (255, 255, 255)), num
+        assert not _pixel_is_paper(pdf_img, top_x - 10.0, inside_top_y, (255, 255, 255)), num
+        assert not _pixel_is_paper(pdf_img, top_x + 10.0, inside_top_y, (255, 255, 255)), num
+        assert not _pixel_is_paper(pdf_img, bot_x - 10.0, inside_bot_y, (255, 255, 255)), num
+        assert not _pixel_is_paper(pdf_img, bot_x + 10.0, inside_bot_y, (255, 255, 255)), num
+        # Glyph ink is visibly painted inside the label text band.
+        assert any(
+            _has_ink_near(pdf_img, mx + dx, my - 0.8, (255, 255, 255), radius_px=1)
+            for dx in (-2.5, -1.0, 0.0, 1.0, 2.5)
+        ), f"Missing readable glyph ink for {num}"
+
+    # Qt canvas across paper, white, and dark themes: knockouts match sheet paper color,
+    # break only the middle phase, keep neighbours continuous, and render readable text ink.
+    theme_papers = {
+        "paper": (247, 244, 234),
+        "white": (255, 255, 255),
+        "dark": (42, 46, 52),
+    }
+    for mode, paper_rgb in theme_papers.items():
+        c_img = _render_canvas_bitmap(session, "power", mode=mode, scale=10.0)
+        for num, _wire, pts, (mx, my, _malign), kb in targets:
+            top_x = pts[0].x
+            bot_x = pts[-1].x
+            inside_top_y = kb[1] + 0.15
+            inside_bot_y = kb[3] - 0.15
+            assert _pixel_is_paper(c_img, top_x, inside_top_y, paper_rgb), (mode, num)
+            assert _pixel_is_paper(c_img, bot_x, inside_bot_y, paper_rgb), (mode, num)
+            assert _has_ink_near(c_img, top_x - 10.0, inside_top_y, paper_rgb, radius_px=1), (mode, num)
+            assert _has_ink_near(c_img, top_x + 10.0, inside_top_y, paper_rgb, radius_px=1), (mode, num)
+            assert _has_ink_near(c_img, bot_x - 10.0, inside_bot_y, paper_rgb, radius_px=1), (mode, num)
+            assert _has_ink_near(c_img, bot_x + 10.0, inside_bot_y, paper_rgb, radius_px=1), (mode, num)
+            assert any(
+                _has_ink_near(c_img, mx + dx, my - 0.8, paper_rgb, radius_px=1)
+                for dx in (-2.5, -1.0, 0.0, 1.0, 2.5)
+            ), (mode, num)
