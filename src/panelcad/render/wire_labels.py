@@ -120,6 +120,50 @@ def mark_box(
     )
 
 
+def wire_label_knockout_box(
+    x: float,
+    y: float,
+    text: str,
+    align: str,
+    pts: list,
+    *,
+    size: float = MARK_SIZE,
+    pad_x: float = 0.55,
+    pad_y: float = 0.35,
+) -> tuple[float, float, float, float] | None:
+    """Return a tight knockout rect (x0, y0, x1, y1) iff *text* sits over its own wire *pts*.
+
+    Normal off-wire labels (e.g. 102/105/108 beside their conductors) do not
+    intersect *pts* and return None.
+    """
+
+    if not text or len(pts) < 2:
+        return None
+    w = _text_w(text, size)
+    try:
+        from panelcad.render.qt_painter import text_advance_mm
+
+        actual = text_advance_mm(text, size)
+        if actual > 0.0:
+            w = actual
+    except (ImportError, RuntimeError, TypeError, ValueError):
+        pass
+    top = y - size * 0.85
+    bottom = y + size * 0.25
+    if align == "middle":
+        left = x - w * 0.5
+    elif align == "end":
+        left = x - w
+    else:
+        left = x
+    right = left + w
+    probe = (left - 0.25, top - 0.25, right + 0.25, bottom + 0.25)
+    norm = [p if hasattr(p, "x") else Point(x=float(p[0]), y=float(p[1])) for p in pts]
+    if not any(_segment_meets_box(a, b, probe) for a, b in zip(norm, norm[1:])):
+        return None
+    return (left - pad_x, top - pad_y, right + pad_x, bottom + pad_y)
+
+
 def boxes_overlap(
     a: tuple[float, float, float, float],
     b: tuple[float, float, float, float],

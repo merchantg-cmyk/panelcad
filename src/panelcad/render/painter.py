@@ -20,6 +20,10 @@ class Painter(ABC):
     @abstractmethod
     def set_fill(self, color: str | None) -> None: ...
 
+    def knockout_rect(self, x: float, y: float, w: float, h: float) -> None:
+        """Fill a borderless paper-coloured rect behind text. Painters that cannot skip."""
+        return
+
     @abstractmethod
     def rect(self, x: float, y: float, w: float, h: float) -> None: ...
 
@@ -726,10 +730,18 @@ def draw_wire_caption(
     if at is None:
         return
     x, y, align = at
+    from panelcad.render.wire_labels import wire_label_knockout_box
+
     if mark:
+        kb = wire_label_knockout_box(x, y, mark, align, pts, size=MARK_SIZE)
+        if kb is not None:
+            painter.knockout_rect(kb[0], kb[1], kb[2] - kb[0], kb[3] - kb[1])
         painter.text(x, y, mark, MARK_SIZE, align=align)
     if shown:
         from panelcad.render.wire_labels import spec_origin
 
         sx, sy, salign, ssize = spec_origin(x, y, mark, shown, align)
+        kb = wire_label_knockout_box(sx, sy, shown, salign, pts, size=ssize)
+        if kb is not None:
+            painter.knockout_rect(kb[0], kb[1], kb[2] - kb[0], kb[3] - kb[1])
         painter.text(sx, sy, shown, ssize, align=salign)

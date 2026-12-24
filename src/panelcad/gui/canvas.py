@@ -909,6 +909,7 @@ class SchematicView(QGraphicsView):
                 caption,
                 label_xy=(at[0], at[1]) if at else None,
                 label_align=at[2] if at else "start",
+                route_points=pts_xy,
             )
             if pen is not None:
                 from panelcad.theme import adapt_print_color
