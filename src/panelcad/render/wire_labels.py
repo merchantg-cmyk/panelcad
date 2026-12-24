@@ -44,6 +44,11 @@ _OFF_SHEET = 1.0e12
 # Colliding with a painted ladder/IEC rail, frame border, or line-side callout loses to clear slots.
 _CHROME_COLLISION = 50000.0
 CHROME_RAIL_PAD = 0.35
+# Conservative mark_box overestimates glyph width by ~0.15 mm per side, so a
+# <= 0.18 mm graze of the rail stroke edge (e.g. "0V" beside L2) does not touch
+# painted rail ink and must not trigger relocation. Relocated seats still prefer
+# CHROME_RAIL_PAD clearance.
+CHROME_RAIL_TOUCH_PAD = -0.18
 CHROME_TEXT_PAD = 0.25
 CHROME_BORDER_PAD = 0.25
 
@@ -1016,7 +1021,11 @@ def _drawn_lead_segments(sheet: Sheet, catalog: Catalog) -> list[tuple[Point, Po
     """
 
     from panelcad.core.geometry import rotate_point
+    from panelcad.core.layout import is_generated_io_sheet, is_io_sheet
+    from panelcad.core.pin_ink import lead_segments
+    from panelcad.render.io_ladder import is_io_module
 
+    hand_io = is_io_sheet(sheet) and not is_generated_io_sheet(sheet)
     segs: list[tuple[Point, Point]] = []
     for comp in sheet.components:
         try:
@@ -1059,6 +1068,14 @@ def _drawn_lead_segments(sheet: Sheet, catalog: Catalog) -> list[tuple[Point, Po
             for a, b in zip(world, world[1:]):
                 if hypot(b.x - a.x, b.y - a.y) >= 0.2:
                     segs.append((a, b))
+        if device.primitives and not (hand_io and is_io_module(device)):
+            try:
+                pin_leads = lead_segments(device, comp)
+            except (KeyError, ValueError):
+                pin_leads = []
+            for _pid, (x1, y1, x2, y2) in pin_leads:
+                if hypot(x2 - x1, y2 - y1) >= 0.2:
+                    segs.append((Point(x=x1, y=y1), Point(x=x2, y=y2)))
     return segs
 
 
@@ -1998,12 +2015,14 @@ def _score(
     chrome: SheetChromeObstacles | None = None,
     mark_text: str = "",
     spec_text: str = "",
+    chrome_rail_pad: float = CHROME_RAIL_TOUCH_PAD,
+    chrome_escape: bool = False,
 ) -> float:
     if bounds is not None and not _inside_working(box, bounds):
         return _OFF_SHEET
     score = 0.0
     if chrome is not None:
-        if _box_hits_chrome(box, chrome):
+        if _box_hits_chrome(box, chrome, rail_pad=CHROME_RAIL_TOUCH_PAD):
             score += _CHROME_COLLISION
         elif (
             align == "middle"
@@ -2015,6 +2034,21 @@ def _score(
             )
         ):
             score += _CHROME_COLLISION
+        elif chrome_rail_pad > CHROME_RAIL_TOUCH_PAD and _box_hits_chrome(
+            box, chrome, rail_pad=chrome_rail_pad
+        ):
+            score += _CHROME_COLLISION * 0.5
+    if chrome_escape:
+        for a, b in stem_segs or []:
+            if boxes_overlap(box, _seg_box(a, b, 0.85)):
+                score += 12000.0
+                break
+        for a, b in stem_segs or []:
+            if boxes_overlap(box, _seg_box(a, b, 1.50)):
+                score += 1500.0
+                break
+        if any(boxes_overlap(box, outline, pad=0.85) for outline in (outline_boxes or [])):
+            score += 4000.0
     own_segs, own_ends = parts.get(own_id, ([], []))
     index = route_index
     if pts and index is None:
@@ -2987,6 +3021,7 @@ def place_wire_marks(
                 chrome=chrome,
                 mark_text=mark,
                 spec_text=spec,
+                chrome_rail_pad=CHROME_RAIL_TOUCH_PAD,
             )
             if score < best_score:
                 best = (x, y, align)
@@ -3000,6 +3035,7 @@ def place_wire_marks(
             pts,
             chrome,
             spec=spec,
+            rail_pad=CHROME_RAIL_TOUCH_PAD,
         ):
             for x, y, align, length in _chrome_escape_candidates(pts, mark):
                 ckey = (x, y, align)
@@ -3038,6 +3074,8 @@ def place_wire_marks(
                     chrome=chrome,
                     mark_text=mark,
                     spec_text=spec,
+                    chrome_rail_pad=CHROME_RAIL_PAD,
+                    chrome_escape=True,
                 )
                 if score < best_score:
                     best = (x, y, align)
@@ -3075,7 +3113,12 @@ def _chrome_escape_candidates(
             continue
         dx, dy = b.x - a.x, b.y - a.y
         ux, uy = dx / length, dy / length
-        for t in (0.50, 0.42, 0.58, 0.32, 0.68, 0.22, 0.78, 0.14, 0.86):
+        ts = (
+            (0.50, 0.44, 0.56, 0.38, 0.62, 0.32, 0.68, 0.25, 0.75, 0.18, 0.82, 0.12, 0.88)
+            if (vertical or abs(ux) <= 0.25)
+            else (0.50, 0.45, 0.55, 0.40, 0.60, 0.35, 0.65, 0.28, 0.72, 0.20, 0.80, 0.12, 0.88)
+        )
+        for t in ts:
             mx = a.x + ux * length * t
             my = a.y + uy * length * t
             if vertical or abs(ux) <= 0.25:
@@ -3083,7 +3126,7 @@ def _chrome_escape_candidates(
                     found.append((mx + dist, my, "start", length))
                     found.append((mx - dist, my, "end", length))
             elif abs(uy) <= 0.25:
-                for dist in (1.4, 1.8, 2.4, CLEAR, CLEAR + 1.6):
+                for dist in (CLEAR, 2.4, 1.8, 1.4, CLEAR + 1.6):
                     for align in ("middle", "start", "end"):
                         found.append((mx, my - dist, align, length))
                         found.append((mx, my + dist + MARK_SIZE, align, length))

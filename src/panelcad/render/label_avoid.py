@@ -25,8 +25,11 @@ from panelcad.render.sheet_labels import (
 )
 from panelcad.render.titleblock import title_block_rect, working_rect
 from panelcad.render.wire_labels import (
+    CHROME_RAIL_PAD,
+    CHROME_RAIL_TOUCH_PAD,
     MARK_SIZE,
     SheetChromeObstacles,
+    _drawn_lead_segments,
     boxes_overlap,
     bundle_spec_plan,
     mark_box,
@@ -570,12 +573,19 @@ def _avoid(
                 changed = True
         phase_groups = _parallel_vertical_groups(routes, marks)
         ink_strokes_cache: list | None = None
+        pin_leads_cache: list | None = None
 
         def _get_ink_strokes():
             nonlocal ink_strokes_cache
             if ink_strokes_cache is None:
                 ink_strokes_cache = [_symbol_ink_strokes(sheet, catalog)]
             return ink_strokes_cache[0]
+
+        def _get_pin_leads():
+            nonlocal pin_leads_cache
+            if pin_leads_cache is None:
+                pin_leads_cache = [_drawn_lead_segments(sheet, catalog)]
+            return pin_leads_cache[0]
 
         for wid, at in list(marks.items()):
             pts = routes.get(wid) or []
@@ -587,7 +597,23 @@ def _avoid(
             mark_text = wire_obj.drawn_mark(ladder=ladder) if wire_obj is not None else ""
             spec_text = specs.get(wid, "")
             chrome_hit = bool(mark_text) and wire_label_hits_chrome(
-                own[0], at[0], at[1], mark_text, at[2], pts, chrome, spec=spec_text
+                own[0],
+                at[0],
+                at[1],
+                mark_text,
+                at[2],
+                pts,
+                chrome,
+                spec=spec_text,
+                rail_pad=CHROME_RAIL_TOUCH_PAD,
+            )
+            on_rail_stub = bool(
+                pts
+                and chrome.rail_segments
+                and any(
+                    _point_on_segments(end, chrome.rail_segments, tol=1.0)
+                    for end in (pts[0], pts[-1])
+                )
             )
             others = _others(own, bodies, fixed, _all_tags(tags, tag_boxes), _all_marks(marks, mark_boxes, skip=wid), xref_boxes())
             mine = {wid}
@@ -644,7 +670,7 @@ def _avoid(
                     span_y = max(p.y for p in pts) - min(p.y for p in pts)
                     stub = span_x < 8.0 and span_y < 8.0
                 is_middle = x_left is not None and x_right is not None
-                beside = (not is_middle) and stub and (on_end_body or far)
+                beside = (not is_middle) and (not chrome_hit) and (not on_rail_stub) and stub and (on_end_body or far)
                 found = _search_on_wire(
                     wid,
                     at,
@@ -663,7 +689,9 @@ def _avoid(
                     own_x_span=own_x_span,
                     sibling_marks=sib_marks,
                     symbol_strokes=_get_ink_strokes(),
+                    pin_leads=_get_pin_leads(),
                     chrome=chrome,
+                    chrome_hit=chrome_hit,
                     non_body_others=non_body_others,
                     solid_bodies=solid_bodies,
                 )
@@ -685,8 +713,8 @@ def _avoid(
                     span_y = max(p.y for p in pts) - min(p.y for p in pts)
                     stub = span_x < 8.0 and span_y < 8.0
                 # Far column seats are only for millimetre-scale jumpers. A long
-                # rung that grazes a body stays within ON_WIRE of the conductor.
-                beside = stub and (on_end_body or far)
+                # rung or a rail stub stays within ON_WIRE of the conductor.
+                beside = (not chrome_hit) and (not on_rail_stub) and stub and (on_end_body or far)
                 found = _search_on_wire(
                     wid,
                     at,
@@ -701,7 +729,9 @@ def _avoid(
                     beside_stub=beside,
                     end_bodies=ignore,
                     symbol_strokes=_get_ink_strokes(),
+                    pin_leads=_get_pin_leads(),
                     chrome=chrome,
+                    chrome_hit=chrome_hit,
                     non_body_others=non_body_others,
                     solid_bodies=solid_bodies,
                 )
@@ -1293,7 +1323,41 @@ def _symbol_ink_strokes(
                 tbox = text_box(pt.x, pt.y, str(prim.text), float(prim.size or 2.2) * s, "middle")
                 if tbox is not None:
                     texts.append(tbox)
+        from panelcad.core.pin_ink import lead_segments
+
+        try:
+            pin_leads = lead_segments(device, comp)
+        except (KeyError, ValueError):
+            pin_leads = []
+        for _pid, (x1, y1, x2, y2) in pin_leads:
+            if hypot(x2 - x1, y2 - y1) >= 0.15:
+                seg = (Point(x=x1, y=y1), Point(x=x2, y=y2))
+                segs.append(seg)
+                feature_segs.append(seg)
     return segs, feature_segs, texts
+
+
+def _point_on_segments(
+    pt: Point,
+    segs: tuple[tuple[Point, Point], ...] | list[tuple[Point, Point]],
+    *,
+    tol: float = 1.0,
+) -> bool:
+    return any(point_to_segment_dist(pt.x, pt.y, a.x, a.y, b.x, b.y) <= tol for a, b in segs)
+
+
+def _count_segment_hits(
+    box: tuple[float, float, float, float],
+    segs: list[tuple[Point, Point]] | None,
+    *,
+    pad: float = 0.45,
+) -> int:
+    if not segs:
+        return 0
+    from panelcad.render.wire_labels import _segment_meets_box
+
+    probe = (box[0] - pad, box[1] - pad, box[2] + pad, box[3] + pad)
+    return sum(1 for a, b in segs if _segment_meets_box(a, b, probe))
 
 
 def _box_hits_own_route(
@@ -1341,7 +1405,23 @@ def _squeezed_seats(pts: list[Point]) -> list[tuple[float, float, str]]:
         if length < 2.0:
             continue
         vertical = abs(a.x - b.x) <= abs(a.y - b.y)
-        for t in (0.50, 0.45, 0.55, 0.40, 0.60, 0.32, 0.68, 0.25, 0.75, 0.18, 0.82, 0.12, 0.88):
+        for t in (
+            0.50,
+            0.45,
+            0.55,
+            0.40,
+            0.60,
+            0.35,
+            0.65,
+            0.30,
+            0.70,
+            0.24,
+            0.76,
+            0.18,
+            0.82,
+            0.12,
+            0.88,
+        ):
             mx = a.x + (b.x - a.x) * t
             my = a.y + (b.y - a.y) * t
             if vertical:
@@ -1379,7 +1459,9 @@ def _search_on_wire(
         list[tuple[float, float, float, float]],
     ]
     | None = None,
+    pin_leads: list[tuple[Point, Point]] | None = None,
     chrome: SheetChromeObstacles | None = None,
+    chrome_hit: bool = False,
     non_body_others: list[tuple[float, float, float, float]] | None = None,
     solid_bodies: list[tuple[float, float, float, float]] | None = None,
 ):
@@ -1417,7 +1499,23 @@ def _search_on_wire(
     best_overlap = None
     best_area = 10**9
     best_overlap_rank = 10**9
-    chrome_blocked = False
+    chrome_blocked = bool(chrome_hit)
+    if not chrome_blocked and chrome is not None:
+        for sx, sy, align in seats:
+            probe_box = mark_box(sx, sy, text, align=align, spec=spec)
+            if not _inside(probe_box, bounds) or wire_label_hits_chrome(
+                probe_box,
+                sx,
+                sy,
+                text,
+                align,
+                pts,
+                chrome,
+                spec=spec,
+                rail_pad=CHROME_RAIL_TOUCH_PAD,
+            ):
+                chrome_blocked = True
+                break
 
     def _consider(candidates: list[tuple[float, float, str]]) -> None:
         nonlocal best_clear, best_rank, best_clear_near, best_clear_near_rank
@@ -1449,15 +1547,36 @@ def _search_on_wire(
             on_own_wire = _box_hits_own_route(box, pts, pad=0.85)
             stroke_hits = _count_stroke_hits(box, symbol_strokes, pad=0.35)
             seat_inside = _inside(box, bounds)
-            seat_chrome_hit = chrome is not None and wire_label_hits_chrome(
-                box, sx, sy, text, align, pts, chrome, spec=spec
+            seat_chrome_touch = chrome is not None and wire_label_hits_chrome(
+                box,
+                sx,
+                sy,
+                text,
+                align,
+                pts,
+                chrome,
+                spec=spec,
+                rail_pad=CHROME_RAIL_TOUCH_PAD,
             )
-            if seat_chrome_hit or not seat_inside:
-                chrome_blocked = True
+            seat_chrome_pad = chrome is not None and (
+                seat_chrome_touch
+                or wire_label_hits_chrome(
+                    box,
+                    sx,
+                    sy,
+                    text,
+                    align,
+                    pts,
+                    chrome,
+                    spec=spec,
+                    rail_pad=CHROME_RAIL_PAD,
+                )
+            )
+            chrome_reject = seat_chrome_pad if chrome_blocked else seat_chrome_touch
             rank = abs(sx - at[0]) + abs(sy - at[1]) + (0.0 if seat_inside else 30.0)
             if (
                 seat_inside
-                and not seat_chrome_hit
+                and not chrome_reject
                 and not _hits([box], obstacles)
                 and in_corridor
                 and in_order
@@ -1482,8 +1601,8 @@ def _search_on_wire(
             # Crossing a foreign conductor or foreign body produces a covered-label
             # error, whereas grazing an own end body does not. When no completely
             # clear seat exists, strongly prefer seats free of rails/border/callouts,
-            # conductors, symbol outline strokes, and the wire's own stroke over
-            # seats that straddle chrome, an outline border, or a conductor.
+            # pin leads, conductors, symbol outline strokes, solid device bodies,
+            # and the wire's own stroke.
             wire_hits = sum(
                 1 for other in obstacles if (other[0] > other[2] or other[1] > other[3]) and _hits([box], [other])
             )
@@ -1502,11 +1621,38 @@ def _search_on_wire(
             non_body_hits = (
                 1 if (non_body_others is not None and _hits([box], non_body_others)) else 0
             )
+            chrome_pen = (
+                50000.0
+                if seat_chrome_touch
+                else (25000.0 if (chrome_blocked and seat_chrome_pad) else 0.0)
+            )
+            chrome_obstacle_pen = 0.0
+            if chrome_blocked:
+                lead_hits_touch = _count_segment_hits(box, pin_leads, pad=0.45)
+                lead_hits_near = _count_segment_hits(box, pin_leads, pad=1.25)
+                lead_hits_comfort = _count_segment_hits(box, pin_leads, pad=2.5)
+                near_stroke_hits = _count_stroke_hits(box, symbol_strokes, pad=0.95)
+                solid_pad_hit = (
+                    any(boxes_overlap(box, sb, pad=0.6) for sb in solid_bodies)
+                    if solid_bodies
+                    else False
+                )
+                chrome_obstacle_pen = (
+                    lead_hits_touch * 5000.0
+                    + lead_hits_near * 1200.0
+                    + lead_hits_comfort * 100.0
+                    + stroke_hits * 2000.0
+                    + near_stroke_hits * 600.0
+                    + (4000.0 if solid_area > 0.0 else 0.0)
+                    + solid_area * 200.0
+                    + (400.0 if solid_pad_hit else 0.0)
+                    + non_body_hits * 1000.0
+                )
             total_area = _overlap_area(box, obstacles)
             foreign_area = max(0.0, total_area - end_area)
             area = (
                 (100000.0 if not seat_inside else 0.0)
-                + (50000.0 if seat_chrome_hit else 0.0)
+                + chrome_pen
                 + wire_hits * 200.0
                 + stroke_hits * 80.0
                 + ambig_pen
@@ -1514,8 +1660,7 @@ def _search_on_wire(
                 + own_wire_pen
                 + own_dist_pen
                 + feature_pen
-                + (solid_area * 40.0 if chrome_blocked else 0.0)
-                + (non_body_hits * 500.0 if chrome_blocked else 0.0)
+                + chrome_obstacle_pen
                 + foreign_area * 10.0
                 + end_area
                 + (0.0 if in_corridor else 500.0)

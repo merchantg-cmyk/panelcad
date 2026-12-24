@@ -1136,3 +1136,146 @@ def test_wire_label_relocates_clear_of_right_rail_frame_border_and_callouts() ->
             ys = [pt[1] for pt in callout.cap]
             cap_box = (min(xs) - 0.35, min(ys) - 0.35, max(xs) + 0.35, max(ys) + 0.35)
             assert not boxes_overlap(box_c, cap_box, pad=0.15), (at_c, box_c, cap_box)
+
+
+def test_l2_squeezed_ctrl_102_clears_rail_and_plc_pin_leads() -> None:
+    """L2-squeezed CTRL-102 must clear both L2 rail AND PLC1 pin leads/stubs/strokes while staying on route."""
+    from panelcad.core.ladder import rail_geometry
+    from panelcad.core.pin_ink import lead_segments
+    from panelcad.render.label_avoid import _count_stroke_hits, _symbol_ink_strokes, anchor_on_route
+    from panelcad.render.titleblock import RAIL_STROKE, working_rect
+    from panelcad.render.wire_labels import (
+        _axis_box_distance,
+        _drawn_lead_segments,
+        boxes_overlap,
+        drawn_mark_box,
+        mark_box,
+    )
+
+    _app()
+    half_rail = RAIL_STROKE * 0.5
+    s = Session.create("LadderRightRailPinClear")
+    s.set_title_block(standard="NEMA/ANSI")
+    sh = s.sheet()
+    sh.drawing_style = "ladder"
+    rg = rail_geometry(sh, s.project)
+    assert rg is not None and rg.kind == "ladder"
+    s.place("nema.terminals.feed_through", ref="X1A", x=rg.right - 19.0, y=60.0, snap=False)
+    s.place("nema.terminals.feed_through", ref="X1B", x=rg.right - 19.0, y=140.0, snap=False)
+    plc = s.place("nema.plc.motion_controller", ref="PLC1", x=rg.right - 106.0, y=75.0, snap=False)
+    w = s.wire("X1A.B", "X1B.B", number="CTRL-102")
+
+    clear_resolved_labels()
+    res = resolve_labels(s.project, s.catalog, sh, ladder=True)
+    at = res.marks[w.id]
+    pts = res.routes[w.id]
+    dbox = drawn_mark_box(at[0], at[1], "CTRL-102", at[2])
+    fbox = mark_box(at[0], at[1], "CTRL-102", align=at[2])
+
+    # 1. Clears L2 rail band and stays inside working_rect and on its own wire.
+    l2_band = (rg.right - half_rail, rg.top, rg.right + half_rail, rg.bottom)
+    assert not boxes_overlap(dbox, l2_band, pad=0.25), (at, dbox, l2_band)
+    assert not boxes_overlap(fbox, l2_band, pad=0.25), (at, fbox, l2_band)
+    wx, wy, ww, wh = working_rect(sh)
+    assert wx + 0.2 <= dbox[0] and dbox[2] <= wx + ww - 0.2, (dbox, (wx, wy, ww, wh))
+    assert wy + 0.2 <= dbox[1] and dbox[3] <= wy + wh - 0.2, (dbox, (wx, wy, ww, wh))
+    assert anchor_on_route(at[0], at[1], pts), (at, pts)
+
+    # 2. Clears every PLC1 pin lead / stub and every symbol stroke with real air.
+    plc_leads = list(_drawn_lead_segments(sh, s.catalog))
+    for _pid, (x1, y1, x2, y2) in lead_segments(s.catalog.get(plc.library_id), plc):
+        plc_leads.append((Point(x=x1, y=y1), Point(x=x2, y=y2)))
+    for a, b in plc_leads:
+        dist_d = _axis_box_distance(dbox, a, b)
+        dist_f = _axis_box_distance(fbox, a, b)
+        assert dist_d >= 0.65, f"CTRL-102 drawn box {dbox} overlaps/grazes pin lead {(a, b)} (dist={dist_d:.3f})"
+        assert dist_f >= 0.65, f"CTRL-102 mark box {fbox} overlaps/grazes pin lead {(a, b)} (dist={dist_f:.3f})"
+
+    strokes = _symbol_ink_strokes(sh, s.catalog)
+    assert _count_stroke_hits(dbox, strokes, pad=0.65) == 0, (at, dbox)
+    assert _count_stroke_hits(fbox, strokes, pad=0.65) == 0, (at, fbox)
+
+    # 3. Rendered bitmap: zero background ink inside label box padded by 0.5 mm, L2 rail continuous.
+    scale = 10.0
+    img = _render_pdf_bitmap(s, sh, scale=scale)
+    for y_mm in (dbox[1], (dbox[1] + dbox[3]) * 0.5, dbox[3]):
+        c = img.pixelColor(int(round(rg.right * scale)), int(round(y_mm * scale)))
+        assert c.red() < 80 and c.green() < 80 and c.blue() < 80, f"L2 rail erased at y={y_mm}"
+
+    w.number = ""
+    clear_resolved_labels()
+    img_bg = _render_pdf_bitmap(s, sh, scale=scale)
+    w.number = "CTRL-102"
+    clear_resolved_labels()
+
+    padded = (dbox[0] - 0.5, dbox[1] - 0.5, dbox[2] + 0.5, dbox[3] + 0.5)
+    bg_dark = 0
+    for py in range(int(round(padded[1] * scale)), int(round(padded[3] * scale)) + 1):
+        for px in range(int(round(padded[0] * scale)), int(round(padded[2] * scale)) + 1):
+            c = img_bg.pixelColor(px, py)
+            if c.red() < 220 or c.green() < 220 or c.blue() < 220:
+                bg_dark += 1
+    assert bg_dark == 0, f"Background ink (pin lead/body/rail) inside padded CTRL-102 box {padded}: {bg_dark}"
+
+
+def test_ladder_0v_labels_near_l2_stay_on_wire_and_near_main(tmp_path: Path) -> None:
+    """0V labels beside L2 on NEMA ladder sheets stay on their own wire and within 1 mm of main 9608fc6."""
+    from math import hypot
+
+    from panelcad.core.ladder import is_ladder_sheet
+    from panelcad.render.label_avoid import anchor_on_route
+    from tests.test_convert_multipage import build_multipage_duplex_pump_iec
+
+    _app()
+
+    # 1. Multipage IEC->NEMA ladder sheets (Safety & Supply, Hoist Permissive, Duplex Pump Level Sensing).
+    cases = [
+        ("conveyor_iec", lambda: build_multipage_conveyor_iec(include_power_sheet=False)),
+        ("conveyor_iec_pw", lambda: build_multipage_conveyor_iec(include_power_sheet=True)),
+        ("hoist_permissive", build_multipage_reversing_hoist_iec),
+        ("duplex_level_sensing", build_multipage_duplex_pump_iec),
+    ]
+    checked_0v = 0
+    for slug, builder in cases:
+        sess = builder()
+        _convert(sess, "nema", tmp_path, f"ov_{slug}")
+        for idx, sh in enumerate(sess.project.sheets, start=1):
+            if not sh.wires or not is_ladder_sheet(sh, sess.project):
+                continue
+            clear_resolved_labels()
+            res = resolve_labels(sess.project, sess.catalog, sh, ladder=True, sheet_no=idx)
+            by_id = {w.id: w for w in sh.wires}
+            for wid, at in res.marks.items():
+                wire = by_id[wid]
+                if wire.drawn_mark(ladder=True) != "0V":
+                    continue
+                pts = res.routes.get(wid) or []
+                assert pts, (slug, sh.id, wid)
+                checked_0v += 1
+                assert anchor_on_route(at[0], at[1], pts), (
+                    f"{slug} {sh.title} {wid} displaced off its own wire: at={at} pts={pts}"
+                )
+                # On main 9608fc6 every 0V on a horizontal stub into L2 sat at (mid_x, wire_y - 2.8).
+                mid_x = (pts[0].x + pts[-1].x) * 0.5
+                expected_y = pts[0].y - 2.8
+                delta = hypot(at[0] - mid_x, at[1] - expected_y)
+                assert delta <= 1.0, (
+                    f"{slug} {sh.title} {wid} moved {delta:.2f} mm from main ({mid_x}, {expected_y}) to {at}"
+                )
+    assert checked_0v == 21, f"Expected 21 0V labels across the 4 NEMA ladder sheets, checked {checked_0v}"
+
+    # 2. Read-only check across examples/*.pcad.yaml ladder sheets: no L2/0V wire label displaced off route.
+    examples_dir = Path(__file__).resolve().parents[1] / "examples"
+    for yaml_path in sorted(examples_dir.rglob("*.pcad.yaml")):
+        sess = Session.open(yaml_path)
+        for idx, sh in enumerate(sess.project.sheets, start=1):
+            if not sh.wires or not is_ladder_sheet(sh, sess.project):
+                continue
+            clear_resolved_labels()
+            res = resolve_labels(sess.project, sess.catalog, sh, ladder=True, sheet_no=idx)
+            for wid, at in res.marks.items():
+                pts = res.routes.get(wid) or []
+                if pts:
+                    assert anchor_on_route(at[0], at[1], pts), (
+                        f"{yaml_path.name} {sh.id} {wid} off route: at={at}"
+                    )
