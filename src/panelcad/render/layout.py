@@ -248,7 +248,8 @@ def draw_enclosure(
     painter.set_layer("TEXT")
     label = enclosure_header_label(enc, scale, true_scale=painter.layout_is_true_scale())
     if omitted_refs and painter.layout_is_true_scale():
-        label = f"{label} ({len(omitted_refs)} unconfirmed omitted)"
+        tags = ", ".join(omitted_refs)
+        label = f"{label} ({len(omitted_refs)} unconfirmed omitted: {tags})"
     strip = NAME_STRIP_MM * scale
     extras = {"color": label_color} if label_color and hasattr(painter, "qp") else {}
     txt_size = min(2.8, max(1.85, strip * 0.36))

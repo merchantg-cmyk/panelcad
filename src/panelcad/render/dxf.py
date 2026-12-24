@@ -384,23 +384,17 @@ def _draw_layout_omitted_note(
     omitted: list[str],
     y0: float,
 ) -> None:
-    """List omitted unconfirmed parts on the TEXT layer below the layout title strip."""
+    """List omitted unconfirmed parts on the TEXT layer in the gap above the layout title strip."""
 
     painter.set_layer("TEXT")
     painter.set_stroke("#cc0000", 0.35)
     painter.set_fill(None)
-    chunk_size = 12
-    y = y0
-    for idx in range(0, len(omitted), chunk_size):
-        chunk = ", ".join(omitted[idx : idx + chunk_size])
-        prefix = f"OMITTED UNCONFIRMED PARTS ({len(omitted)}): " if idx == 0 else "OMITTED (CONT.): "
-        painter.text(4.0, y, prefix + chunk, 2.4, align="start")
-        y += 4.2
+    # One line keeps the note inside the 8 mm gap; the header lists the tags too.
     painter.text(
         4.0,
-        y,
-        "Assign a catalog part or confirm envelope dimensions to include 1:1 footprints.",
-        2.0,
+        y0,
+        f"OMITTED UNCONFIRMED PARTS ({len(omitted)}): {', '.join(omitted)}",
+        2.4,
         align="start",
     )
 
@@ -472,7 +466,9 @@ def sheet_to_dxf(
             title_y,
         )
         if omitted:
-            _draw_layout_omitted_note(painter, omitted, title_y + TITLE_H + 6.0)
+            # The gap between the enclosure bottom and the title strip is on the page;
+            # below the title strip is outside the plotted sheet.
+            _draw_layout_omitted_note(painter, omitted, title_y - 4.0)
         painter.origin_x, painter.origin_y, painter.unit_scale = saved
 
     path = Path(dest)

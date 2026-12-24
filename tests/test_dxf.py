@@ -318,7 +318,7 @@ def test_dxf_layout_notes_and_warns_on_omitted_unconfirmed_parts(tmp_path: Path)
     doc = _open(dest)
     texts = _texts(doc)
     joined = "\n".join(texts)
-    assert "6 unconfirmed omitted" in joined
+    assert "6 unconfirmed omitted: Q1, K1, F1, G1, A1, K2" in joined
     assert "OMITTED UNCONFIRMED PARTS (6):" in joined
     for tag in expected_omitted:
         assert tag in joined
