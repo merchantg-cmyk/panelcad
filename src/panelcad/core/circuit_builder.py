@@ -14,6 +14,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
+from panelcad.core.circuit import sto_pins_for_device
 from panelcad.core.coerce import strict_optional_float as _optional_float
 from panelcad.core.ink import schematic_ink_rect
 from panelcad.core.refs import resolve_drawing_standard, resolve_ref_prefix
@@ -39,6 +40,7 @@ DEFAULT_STANDARD = "NEMA/ANSI"
 DOOR_ROLES = frozenset(
     {
         "estop",
+        "estop_reset",
         "stop",
         "start",
         "fwd_pb",
@@ -879,6 +881,8 @@ def build_motor_circuit(
     shared_supply: bool = True,
     shared_estop: bool = True,
     standard: str | None = None,
+    _preferred_manufacturer: str | None = None,
+    _secondary_manufacturer: str | None = None,
 ) -> dict[str, Any]:
     """Place and wire one motor circuit. Caller owns the undo checkpoint.
 
@@ -948,6 +952,29 @@ def build_motor_circuit(
         standard=symbols.standard,
         phases=phases,
     )
+    defer_ga500 = False
+    if (
+        control_s == "local"
+        and spec is not None
+        and not line
+        and kind_s in {"vfd", "plc_motor"}
+    ):
+        drive_dev = _device(session, str(spec["library_id"]))
+        if sto_pins_for_device(drive_dev) is None:
+            if kind_s == "vfd" and _preferred_manufacturer:
+                from panelcad.library.preferred import will_assign_ga500
+
+                defer_ga500 = will_assign_ga500(
+                    session,
+                    _preferred_manufacturer,
+                    drive_library_id=str(spec["library_id"]),
+                    standard=symbols.standard,
+                    voltage=volt_v,
+                    fla=motor_props.get("FLA"),
+                    secondary_manufacturer=_secondary_manufacturer,
+                )
+            if not defer_ga500:
+                line = True
     from panelcad.core.motor_apply import layout_kw_for, prepare_sizing
 
     ol_factor = 0.58 if kind_s == "star_delta" and place_s != "line" else 1.0
@@ -1001,6 +1028,22 @@ def build_motor_circuit(
         y=origin_y,
         extra=extra,
     )
+    existing_ctrl_sheet: str | None = None
+    if any(part.page == "control" for part in parts):
+        if use_columns:
+            from panelcad.core.circuit_iec import iec_rail_pair
+
+            _hot, _ret = iec_rail_pair(extra)
+            existing_ctrl_sheet = _find_control_target_sheet(
+                session, style="iec", hot=_hot, ret=_ret, exclude=sheet
+            )
+        else:
+            from panelcad.core.circuit_ladder import rail_pair
+
+            _hot, _ret = rail_pair(extra)
+            existing_ctrl_sheet = _find_control_target_sheet(
+                session, style="ladder", hot=_hot, ret=_ret, exclude=sheet
+            )
     share_warnings = _share_panel_controls(
         session,
         parts,
@@ -1008,6 +1051,7 @@ def build_motor_circuit(
         symbols,
         shared_supply=_as_bool(shared_supply),
         shared_estop=_as_bool(shared_estop),
+        control_sheet_id=existing_ctrl_sheet,
     )
     power_parts = [part for part in parts if part.page == "power"]
     control_parts = [part for part in parts if part.page == "control"]
@@ -1020,13 +1064,17 @@ def build_motor_circuit(
             from panelcad.core.circuit_iec import iec_rail_pair, prepare_iec_sheet
 
             hot, ret = iec_rail_pair(extra)
-            control_sheet = _control_target_sheet(session, style="iec", hot=hot, ret=ret)
+            control_sheet = _control_target_sheet(
+                session, style="iec", hot=hot, ret=ret, exclude=sheet
+            )
             prepare_iec_sheet(session, control_sheet, extra)
         else:
             from panelcad.core.circuit_ladder import prepare_ladder_sheet, rail_pair
 
             hot, ret = rail_pair(extra)
-            control_sheet = _control_target_sheet(session, style="ladder", hot=hot, ret=ret)
+            control_sheet = _control_target_sheet(
+                session, style="ladder", hot=hot, ret=ret, exclude=sheet
+            )
             prepare_ladder_sheet(session, control_sheet, extra)
         _clear_existing(session, control_sheet, control_parts)
     if io_parts:
@@ -1053,7 +1101,16 @@ def build_motor_circuit(
     )
     from panelcad.core.spacing import distribute_power_columns
 
-    column_warnings = distribute_power_columns(session, sheet, power_parts)
+    column_warnings: list[str] = []
+    if kind_s == "vfd" or (kind_s == "plc_motor" and starter_s == "vfd" and line):
+        column_warnings = _place_wide_power_group(
+            session,
+            sheet,
+            power_parts,
+            reserve_width=330.0 if (defer_ga500 and control_s == "local") else 0.0,
+        )
+    if not column_warnings and not any(part.sheet_override for part in power_parts):
+        column_warnings = distribute_power_columns(session, sheet, power_parts)
     staying = [part for part in power_parts if not getattr(part, "sheet_override", "")]
     fit_warnings = list(column_warnings)
     fit_warnings.extend(_fit_with_overflow(session, sheet, staying))
@@ -1109,9 +1166,13 @@ def build_motor_circuit(
             rotation=int(part.rotation or 0),
         )
 
+    power_sheet_id = next(
+        (str(part.sheet_override) for part in power_parts if part.sheet_override),
+        sheet,
+    )
     wires = _wire(
         session,
-        sheet,
+        power_sheet_id,
         parts,
         symbols,
         kind=kind_s,
@@ -1124,14 +1185,14 @@ def build_motor_circuit(
     from panelcad.core.motor_apply import stamp_inserted_circuit
 
     stamp_inserted_circuit(session, sizing, motor_ref, wires, parts)
-    _unstack_placed(session, sheet)
-    _clamp_placed(session, sheet)
+    _unstack_placed(session, power_sheet_id)
+    _clamp_placed(session, power_sheet_id)
     if kind_s == "vfd" and control_s == "local":
-        _repark_vfd_operators(session, sheet)
+        _repark_vfd_operators(session, power_sheet_id, parts)
     if kind_s in EXTRA_KINDS or kind_s == "vfd":
         from panelcad.core.circuit_extra import finish_power_routes
 
-        finish_power_routes(session, sheet, parts, kind_s)
+        finish_power_routes(session, power_sheet_id, parts, kind_s)
     layout = _pack_layouts(session, parts, kind=kind_s, place_layout=_as_bool(place_layout))
     if fit_warnings:
         layout.setdefault("warnings", []).extend(fit_warnings)
@@ -1276,6 +1337,50 @@ def _strip_rung_roles(extra: dict[str, Any], roles: set[str]) -> None:
                 rung["contacts"] = [item for item in contacts if getattr(item, "role", "") not in roles]
 
 
+def _existing_control_sheet_estop(session: Any, control_sheet_id: str | None) -> Any | None:
+    """Only reuse an E-stop on a motor-control sheet (never a power-sheet or STO E-stop)."""
+
+    candidates: list[Any] = []
+    if control_sheet_id:
+        try:
+            candidates.append(session.sheet(control_sheet_id))
+        except KeyError:
+            pass
+    for sheet in session.project.sheets:
+        if sheet in candidates:
+            continue
+        if sheet.kind == "schematic" and "control" in (sheet.title or "").lower():
+            candidates.append(sheet)
+    for sheet in candidates:
+        if sheet.kind != "schematic":
+            continue
+        for comp in sheet.components:
+            if str(comp.properties.get("role") or "") != "estop":
+                continue
+            # Never reuse a dedicated STO E-stop wired to a drive's STO terminals.
+            wired_sto = False
+            for wire in sheet.wires:
+                ends = (wire.frm, wire.to)
+                if not any(e.startswith(f"{comp.id}.") for e in ends):
+                    continue
+                other_end = next((e for e in ends if not e.startswith(f"{comp.id}.")), "")
+                if "." not in other_end:
+                    continue
+                oref, opin = other_end.split(".", 1)
+                try:
+                    ocomp = sheet.component(oref)
+                    odev = session.catalog.get(ocomp.library_id)
+                except KeyError:
+                    continue
+                sto = sto_pins_for_device(odev)
+                if sto is not None and opin in {*sto[0], sto[1]}:
+                    wired_sto = True
+                    break
+            if not wired_sto:
+                return comp
+    return None
+
+
 def _share_panel_controls(
     session: Any,
     parts: list[_Part],
@@ -1284,8 +1389,9 @@ def _share_panel_controls(
     *,
     shared_supply: bool,
     shared_estop: bool,
+    control_sheet_id: str | None = None,
 ) -> list[str]:
-    """Drop a second supply or E-stop when the panel already has one."""
+    """Drop a second supply or E-stop when the panel already has one on motor-control."""
 
     warnings: list[str] = []
     if shared_supply:
@@ -1305,13 +1411,15 @@ def _share_panel_controls(
                 warnings.append(
                     f"Reusing control supply {standin.ref} ({role}); this circuit asked for {wanted}."
                 )
-    if shared_estop:
-        existing = _existing_control(session, {"estop"})
-        if existing is not None and any(part.role == "estop" for part in parts):
+    if shared_estop and any(part.role == "estop" and part.page == "control" for part in parts):
+        existing = _existing_control_sheet_estop(session, control_sheet_id)
+        if existing is not None:
             standin = _standin(existing, "estop")
             extra["estop_part"] = standin
             extra["shared_estop"] = standin.ref
-            parts[:] = [part for part in parts if part.role != "estop"]
+            parts[:] = [
+                part for part in parts if not (part.role == "estop" and part.page == "control")
+            ]
             for key in ("_rungs", "_io_rungs"):
                 for rung in extra.get(key) or []:
                     contacts = list(rung.get("contacts") or [])
@@ -1509,14 +1617,14 @@ def _add_motor_sheet(session: Any, preferred: str | None) -> str:
     return sheet.id
 
 
-def _control_target_sheet(session: Any, *, style: str, hot: str, ret: str) -> str:
-    """Reuse a Motor control sheet only when its style and rails already match.
-
-    A NEMA ladder must not rewrite an IEC column sheet. The wires on L+ would
-    be left pointing at a rail that no longer exists.
-    """
+def _find_control_target_sheet(
+    session: Any, *, style: str, hot: str, ret: str, exclude: str | None = None
+) -> str | None:
+    """Find an existing compatible Motor control sheet, or None if none exists yet."""
 
     for sheet in session.project.sheets:
+        if sheet.id == exclude:
+            continue
         if sheet.kind != "schematic" or "control" not in (sheet.title or "").lower():
             continue
         current_style = str(getattr(sheet, "drawing_style", "") or "")
@@ -1525,7 +1633,69 @@ def _control_target_sheet(session: Any, *, style: str, hot: str, ret: str) -> st
         unset = not current_style and not current_hot and not current_ret
         if unset or (current_style == style and current_hot == hot and current_ret == ret):
             return sheet.id
+    return None
+
+
+def _control_target_sheet(
+    session: Any, *, style: str, hot: str, ret: str, exclude: str | None = None
+) -> str:
+    """Reuse a Motor control sheet only when its style and rails already match.
+
+    A NEMA ladder must not rewrite an IEC column sheet. The wires on L+ would
+    be left pointing at a rail that no longer exists.
+    """
+
+    found = _find_control_target_sheet(session, style=style, hot=hot, ret=ret, exclude=exclude)
+    if found is not None:
+        return found
     return _add_named_sheet(session, "motor-control", "Motor control", "Motor control circuit")
+
+
+def _place_wide_power_group(
+    session: Any,
+    sheet_id: str,
+    power_parts: list[_Part],
+    *,
+    reserve_width: float = 0.0,
+) -> list[str]:
+    """Keep a VFD/multi-part power insert off existing circuits on *sheet_id*.
+
+    If the new circuit (including local operators or GA500 notes width) does not
+    fit in the remaining space to the right of existing components, spill it
+    cleanly onto a continuation power sheet so neither circuit overlaps.
+    """
+
+    if not power_parts:
+        return []
+    sheet = session.sheet(sheet_id)
+    if not sheet.components:
+        return []
+    xs = [float(p.x) for p in power_parts]
+    is_wide = (max(xs) - min(xs) > 14.0) or reserve_width > 0.0
+    if not is_wide:
+        return []
+    wx, _wy, ww, _wh = working_rect(sheet)
+    right_limit = wx + ww - 8.0
+    content_right = wx + 12.0
+    for comp in sheet.components:
+        try:
+            box = _comp_body(session, comp)
+        except KeyError:
+            continue
+        content_right = max(content_right, box[2])
+    rects = [_rect(session, p) for p in power_parts]
+    group_left = min(r[0] for r in rects)
+    group_w = max(max(r[2] for r in rects) - group_left, float(reserve_width))
+    target_x = content_right + CLEAR
+    if target_x + group_w <= right_limit + 0.5:
+        dx = target_x - group_left
+        if abs(dx) > 0.4:
+            for part in power_parts:
+                part.x += dx
+        return []
+    from panelcad.core.spacing import _spill_column
+
+    return _spill_column(session, sheet, power_parts, group_left, group_w)
 
 
 def _add_named_sheet(session: Any, base: str, title: str, description: str) -> str:
@@ -2014,6 +2184,57 @@ def _size(device: Any) -> tuple[float, float]:
     return float(device.schematic_width), float(device.schematic_height)
 
 
+def _fit_power_column_scale(
+    session: Any,
+    parts: list[_Part],
+    anchor: float,
+    top_y: float,
+) -> None:
+    """Scale a tall single-column power stack (e.g., CB -> M -> VFD -> Motor) to fit working_rect."""
+
+    stack = [p for p in parts if p.role in _STACK_ROLES]
+    if len(stack) < 4:
+        return
+    try:
+        _wx, wy, _ww, wh = working_rect(session.sheet())
+        avail_h = (wy + wh - WORKING_PAD) - max(top_y, wy + 4.0)
+    except (KeyError, AttributeError, ValueError):
+        avail_h = 224.0
+    # Group side-by-side 1-phase breakers as one vertical row.
+    rows: list[list[_Part]] = []
+    for part in stack:
+        if rows and part.role == "breaker" and rows[-1][0].role == "breaker" and abs(part.y - rows[-1][0].y) < 1.0:
+            rows[-1].append(part)
+        else:
+            rows.append([part])
+    row_heights = [max(_size(_device(session, p.library_id))[1] for p in row) for row in rows]
+    total_h = sum(row_heights)
+    gap = GAP
+    if total_h + gap * (len(rows) - 1) <= avail_h:
+        return
+    scale = max(0.55, min(0.84, (avail_h - gap * (len(rows) - 1)) / max(total_h, 1.0)))
+    cursor = top_y
+    for row, row_h in zip(rows, row_heights, strict=True):
+        if len(row) == 2 and row[0].role == "breaker":
+            dev0 = _device(session, row[0].library_id)
+            w0 = _size(dev0)[0] * scale
+            p0 = _pin_x(dev0, row[0].align_pin or "1") * scale
+            row[0].scale = scale
+            row[0].x = anchor - p0
+            row[0].y = cursor
+            row[1].scale = scale
+            row[1].x = row[0].x + w0 + GAP * scale
+            row[1].y = cursor
+        else:
+            for part in row:
+                dev = _device(session, part.library_id)
+                part.scale = scale
+                pin_x = _pin_x(dev, part.align_pin) * scale if part.align_pin else 0.0
+                part.x = anchor - pin_x
+                part.y = cursor
+        cursor += row_h * scale + gap
+
+
 def _layout(
     session: Any,
     symbols: SymbolSet,
@@ -2070,21 +2291,42 @@ def _layout(
         anchor = x + pin_x
         cursor_y = y + height + GAP
 
-    def add_below(library_id: str, role: str, align_pin: str) -> _Part:
+    def add_below(
+        library_id: str,
+        role: str,
+        align_pin: str,
+        *,
+        properties: dict[str, Any] | None = None,
+    ) -> _Part:
         nonlocal cursor_y
         device = _device(session, library_id)
         _width, height = _size(device)
-        part = _Part(library_id, role, anchor - _pin_x(device, align_pin), cursor_y, align_pin=align_pin)
+        part = _Part(
+            library_id,
+            role,
+            anchor - _pin_x(device, align_pin),
+            cursor_y,
+            align_pin=align_pin,
+            properties=dict(properties or {}),
+        )
         parts.append(part)
         cursor_y += height + GAP
         return part
 
     want_contactor = kind == "dol" or line_contactor
     if want_contactor:
-        add_below(symbols.contactor(rating_kw), "contactor", "L1")
+        cont_props = {"unused_poles_ok": True} if (phases == 1 and kind == "vfd") else None
+        add_below(symbols.contactor(rating_kw), "contactor", "L1", properties=cont_props)
     if kind == "dol":
         add_below(symbols.overload, "overload", pins.ol_align)
     elif spec is not None:
+        if want_contactor:
+            # A breaker + line contactor + VFD + motor exceeds one full-scale column.
+            # Place drive + motor in a second column with a clean bus channel between them.
+            col1_right = max(_rect(session, p)[2] for p in parts)
+            drive_dev = _device(session, str(spec["library_id"]))
+            anchor = col1_right + 22.0 + _pin_x(drive_dev, str(spec["line"][0]))
+            cursor_y = max(y, 34.0)
         add_below(str(spec["library_id"]), "drive", str(spec["line"][0]))
     add_below(symbols.motor, "motor", pins.motor_align)
 
@@ -2096,25 +2338,48 @@ def _layout(
             parts.extend(dol_control_parts(symbols, extra if extra is not None else {}))
         elif spec is not None:
             drive = next(part for part in power if part.role == "drive")
-            parts.extend(_vfd_controls(session, drive, spec, symbols))
+            drive_dev = _device(session, drive.library_id)
+            sto = sto_pins_for_device(drive_dev)
+            if sto is not None and not line_contactor:
+                parts.extend(_vfd_controls(session, drive, spec, symbols, sto=sto))
+            elif line_contactor:
+                from panelcad.core.circuit_extra import vfd_line_contactor_control_parts
+
+                parts.extend(_vfd_controls(session, drive, spec, symbols, include_estop=False))
+                parts.extend(
+                    vfd_line_contactor_control_parts(symbols, extra if extra is not None else {})
+                )
+            else:
+                parts.extend(_vfd_controls(session, drive, spec, symbols))
     return parts
 
 
 def _vfd_controls(
-    session: Any, drive: _Part, spec: dict[str, Any], symbols: SymbolSet
+    session: Any,
+    drive: _Part,
+    spec: dict[str, Any],
+    symbols: SymbolSet,
+    *,
+    include_estop: bool = True,
+    sto: tuple[tuple[str, str], str | None] | None = None,
 ) -> list[_Part]:
-    """Dry contact to the right of the drive: common, e-stop, stop, start, run."""
+    """Dry contact to the right of the drive: run string, plus STO E-stop when present."""
 
     device = _device(session, drive.library_id)
+    dscale = float(drive.scale or 1.0)
     width, _height = _size(device)
-    common_y = drive.y + _pin_y(device, str(spec["common"]))
+    common_y = drive.y + _pin_y(device, str(spec["common"])) * dscale
     pins = symbols.pins
-    operators = [
-        (symbols.estop, "estop", pins.estop_in),
-        (symbols.pb_nc, "stop", pins.stop_in),
-        (symbols.pb_no, "start", pins.start_in),
-    ]
-    cursor_x = drive.x + width + CLEAR
+    operators: list[tuple[str, str, str]] = []
+    if include_estop and sto is None:
+        operators.append((symbols.estop, "estop", pins.estop_in))
+    operators.extend(
+        [
+            (symbols.pb_nc, "stop", pins.stop_in),
+            (symbols.pb_no, "start", pins.start_in),
+        ]
+    )
+    cursor_x = drive.x + width * dscale + CLEAR
     row: list[_Part] = []
     for library_id, role, pin_id in operators:
         symbol = _device(session, library_id)
@@ -2123,10 +2388,41 @@ def _vfd_controls(
             _Part(library_id, role, cursor_x, common_y - _pin_y(symbol, pin_id), align_pin=pin_id)
         )
         cursor_x += sym_w + GAP
+    if include_estop and sto is not None:
+        sto_ch, sto_com = sto
+        estop_lib = symbols.estop
+        estop_pin = pins.estop_in
+        if sto_com is not None:
+            cand = (
+                "nema.operators.estop_2nc"
+                if symbols.standard == "NEMA/ANSI"
+                else "iec.operators.estop"
+            )
+            if cand in session.catalog.devices:
+                estop_lib = cand
+                estop_dev = _device(session, estop_lib)
+                estop_pin = next(
+                    (p.id for p in estop_dev.pins if p.side == "left"), estop_dev.pins[0].id
+                )
+        estop_sym = _device(session, estop_lib)
+        sto_y = drive.y + _pin_y(device, sto_ch[0]) * dscale
+        row.append(
+            _Part(
+                estop_lib,
+                "estop",
+                cursor_x,
+                sto_y - _pin_y(estop_sym, estop_pin),
+                align_pin=estop_pin,
+            )
+        )
     return row
 
 
-def _repark_vfd_operators(session: Any, sheet_id: str) -> None:
+def _repark_vfd_operators(
+    session: Any,
+    sheet_id: str,
+    parts: list[_Part] | None = None,
+) -> None:
     """Keep the dry-contact string to the right of the drive, on the common pin.
 
     Column fitting can slide the drive into the operator row. A wire from a
@@ -2139,20 +2435,43 @@ def _repark_vfd_operators(session: Any, sheet_id: str) -> None:
 
     sheet = session.sheet(sheet_id)
     order = {"estop": 0, "stop": 1, "start": 2}
-    ops = [c for c in sheet.components if str(c.properties.get("role") or "") in order]
-    power = [c for c in sheet.components if str(c.properties.get("role") or "") in _STACK_ROLES]
+    allowed_refs = {p.ref for p in parts if p.ref} if parts else None
+    scoped = [
+        c for c in sheet.components if allowed_refs is None or c.id in allowed_refs
+    ]
+    ops = [c for c in scoped if str(c.properties.get("role") or "") in order]
+    power = [c for c in scoped if str(c.properties.get("role") or "") in _STACK_ROLES]
     if not ops or not power:
         return
     ops.sort(key=lambda comp: order[str(comp.properties.get("role"))])
     drive = next((comp for comp in power if comp.properties.get("role") == "drive"), None)
-    target_y = None
+    sto_estop = None
     if drive is not None:
-        estop = ops[0]
+        drive_dev = session.catalog.get(drive.library_id)
+        sto = sto_pins_for_device(drive_dev)
+        if sto is not None:
+            sto_pins = set(sto[0])
+            for comp in ops:
+                if str(comp.properties.get("role") or "") != "estop":
+                    continue
+                for wire in sheet.wires:
+                    ends = (wire.frm, wire.to)
+                    drive_end = next((end for end in ends if end.startswith(drive.id + ".")), "")
+                    es_end = next((end for end in ends if end.startswith(comp.id + ".")), "")
+                    if drive_end and es_end and drive_end.split(".", 1)[1] in sto_pins:
+                        sto_estop = (comp, drive_end.split(".", 1)[1])
+                        break
+                if sto_estop is not None:
+                    break
+    row_ops = [c for c in ops if sto_estop is None or c is not sto_estop[0]]
+    target_y = None
+    if drive is not None and row_ops:
+        first_op = row_ops[0]
         for wire in sheet.wires:
             ends = (wire.frm, wire.to)
             drive_end = next((end for end in ends if end.startswith(drive.id + ".")), "")
-            estop_end = next((end for end in ends if end.startswith(estop.id + ".")), "")
-            if not drive_end or not estop_end:
+            op_end = next((end for end in ends if end.startswith(first_op.id + ".")), "")
+            if not drive_end or not op_end:
                 continue
             pin_id = drive_end.split(".", 1)[1]
             device = session.catalog.get(drive.library_id)
@@ -2163,7 +2482,7 @@ def _repark_vfd_operators(session: Any, sheet_id: str) -> None:
     cursor = max(_comp_body(session, comp)[2] for comp in power) + CLEAR
     placed: list[tuple[Any, float, float]] = []
     below = False
-    for comp in ops:
+    for comp in row_ops:
         device = session.catalog.get(comp.library_id)
         pin = next((item for item in device.pins if item.side == "left"), device.pins[0])
         width, _height = _size(device)
@@ -2176,11 +2495,11 @@ def _repark_vfd_operators(session: Any, sheet_id: str) -> None:
             break
         placed.append((comp, cursor, new_y))
         cursor += width + GAP
-    if below or len(placed) != len(ops):
+    if below or len(placed) != len(row_ops):
         floor = max(_comp_body(session, comp)[3] for comp in power) + CLEAR
         cursor = wx + WORKING_PAD
         placed = []
-        for comp in ops:
+        for comp in row_ops:
             device = session.catalog.get(comp.library_id)
             width, _height = _size(device)
             width *= comp.visual_scale()
@@ -2189,13 +2508,24 @@ def _repark_vfd_operators(session: Any, sheet_id: str) -> None:
     for comp, new_x, new_y in placed:
         comp.x = new_x
         comp.y = new_y
+    if sto_estop is not None and drive is not None:
+        es_comp, sto_pin_id = sto_estop
+        es_dev = session.catalog.get(es_comp.library_id)
+        es_pin = next((item for item in es_dev.pins if item.side == "left"), es_dev.pins[0])
+        es_w, _es_h = _size(es_dev)
+        es_w *= es_comp.visual_scale()
+        sto_y = pin_world(drive, session.catalog.get(drive.library_id).pin(sto_pin_id))[1]
+        es_x = min(cursor + GAP, max_x - WORKING_PAD - es_w)
+        es_comp.x = max(es_x, max(_comp_body(session, comp)[2] for comp in power) + CLEAR)
+        es_comp.y = sto_y - float(es_pin.y) * es_comp.visual_scale()
     _unstack_placed(session, sheet_id)
 
 
 def _rect(session: Any, part: _Part) -> tuple[float, float, float, float]:
     device = _device(session, part.library_id)
     width, height = _size(device)
-    return component_aabb(part.x, part.y, width, height)
+    scale = float(part.scale or 1.0)
+    return component_aabb(part.x, part.y, width * scale, height * scale)
 
 
 def _ink_rect(session: Any, part: _Part) -> tuple[float, float, float, float]:
@@ -2207,6 +2537,7 @@ def _ink_rect(session: Any, part: _Part) -> tuple[float, float, float, float]:
         library_id=part.library_id,
         x=part.x,
         y=part.y,
+        scale=float(part.scale or 1.0),
         properties=dict(part.properties),
     )
     return schematic_ink_rect(device, part.x, part.y, part.ref, component=ghost)
@@ -2217,10 +2548,13 @@ def _hits(a: tuple[float, float, float, float], b: tuple[float, float, float, fl
 
 
 def _comp_body(session: Any, comp: Any) -> tuple[float, float, float, float]:
+    width, height = _size(_device(session, comp.library_id))
+    scale = comp.visual_scale()
     return component_aabb(
         comp.x,
         comp.y,
-        *_size(_device(session, comp.library_id)),
+        width * scale,
+        height * scale,
         comp.rotation,
         comp.mirror,
     )
@@ -2370,7 +2704,10 @@ def _clear_existing(session: Any, sheet_id: str, parts: list[_Part]) -> None:
     for comp in sheet.components:
         device = _device(session, comp.library_id)
         width, height = _size(device)
-        existing.append(component_aabb(comp.x, comp.y, width, height, comp.rotation, comp.mirror))
+        scale = comp.visual_scale()
+        existing.append(
+            component_aabb(comp.x, comp.y, width * scale, height * scale, comp.rotation, comp.mirror)
+        )
     if not existing:
         return
     for _ in range(24):
@@ -2681,9 +3018,23 @@ def _wire(
     else:
         assert spec is not None
         _wire_vfd(parts, spec, phases, branch, pins, connect, end)
-        estop = (extra or {}).get("estop_part")
-        if _by_role(parts, "estop") or estop is not None:
-            _wire_vfd_control(parts, spec, pins, connect, end, estop=estop, session=session)
+        bag = extra or {}
+        if bag.get("_rungs") and control_sheet:
+            from panelcad.core.circuit_extra import _wire_control_rungs
+
+            _wire_control_rungs(session, parts, symbols, connect, end, control_sheet, bag)
+        estop = bag.get("estop_part")
+        if _by_role(parts, "stop") or _by_role(parts, "estop") or estop is not None:
+            _wire_vfd_control(
+                parts,
+                spec,
+                pins,
+                connect,
+                end,
+                estop=estop,
+                session=session,
+                line_contactor_estop=bool(bag.get("_rungs") and control_sheet),
+            )
     return wires
 
 
@@ -2818,17 +3169,59 @@ def _wire_vfd_control(
     *,
     estop: _Part | None = None,
     session: Any = None,
+    line_contactor_estop: bool = False,
 ) -> None:
     drive = _one(parts, "drive")
-    estop_found = _by_role(parts, "estop")
-    estop_part = estop_found[0] if estop_found else estop
-    if estop_part is None:
-        raise ValueError("circuit is missing estop")
     stop = _one(parts, "stop")
     start = _one(parts, "start")
     common = str(spec["common"])
     run = str(spec["run"])
     drive_common = end(drive, common)
+    drive_run = end(drive, run)
+
+    if line_contactor_estop:
+        # E-stop opens the upstream input contactor coil on the control sheet.
+        connect(drive_common, end(stop, pins.stop_in), common)
+        connect(end(stop, pins.stop_out), end(start, pins.start_in), "STOP")
+        connect(end(start, pins.start_out), drive_run, "RUN")
+        return
+
+    estop_found = _by_role(parts, "estop")
+    estop_part = estop_found[0] if estop_found else estop
+    if estop_part is None:
+        raise ValueError("circuit is missing estop")
+
+    drive_dev = _device(session, drive.library_id) if session is not None else None
+    sto = sto_pins_for_device(drive_dev)
+    if sto is not None:
+        # Drive exposes explicit STO metadata (channels + source/common): wire 2NC E-stop
+        # to STO and keep the run input string separate. Never wire STO1->E-stop->STO2
+        # without an explicit source/common terminal.
+        connect(drive_common, end(stop, pins.stop_in), common)
+        connect(end(stop, pins.stop_out), end(start, pins.start_in), "STOP")
+        connect(end(start, pins.start_out), drive_run, "RUN")
+        sto_ch, sto_src = sto
+        estop_dev = _device(session, estop_part.library_id) if session is not None else None
+        left_pins = (
+            sorted((p for p in estop_dev.pins if p.side == "left"), key=lambda p: p.y)
+            if estop_dev is not None
+            else []
+        )
+        right_pins = (
+            sorted((p for p in estop_dev.pins if p.side == "right"), key=lambda p: p.y)
+            if estop_dev is not None
+            else []
+        )
+        if len(left_pins) >= 2 and len(right_pins) >= 2:
+            l1, l2 = left_pins[0].id, left_pins[1].id
+            r1, r2 = right_pins[0].id, right_pins[1].id
+            connect(end(drive, sto_ch[0]), end(estop_part, l1), "SD1")
+            connect(end(drive, sto_ch[1]), end(estop_part, l2), "SD2")
+            connect(end(drive, sto_src), end(estop_part, r1), sto_src)
+            connect(end(estop_part, r2), end(estop_part, r1), sto_src)
+            return
+        raise ValueError(f"STO drive {drive.ref} requires a 2NC E-stop symbol")
+
     estop_in = end(estop_part, pins.estop_in)
     if session is None or not _pins_joined(session, drive_common, estop_in):
         connect(drive_common, estop_in, common)
@@ -2837,4 +3230,4 @@ def _wire_vfd_control(
     if session is None or not _pins_joined(session, estop_out, stop_in):
         connect(estop_out, stop_in, "ES")
     connect(end(stop, pins.stop_out), end(start, pins.start_in), "STOP")
-    connect(end(start, pins.start_out), end(drive, run), "RUN")
+    connect(end(start, pins.start_out), drive_run, "RUN")

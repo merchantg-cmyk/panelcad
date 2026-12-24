@@ -481,16 +481,26 @@ def _trace_phase_maps(sheet: Sheet, catalog: Catalog) -> tuple[dict[str, str], d
         device = devices.get(comp.id)
         if device is None:
             continue
+        raw_unused = (comp.properties or {}).get("unused_poles_ok")
+        if raw_unused is True or str(raw_unused or "").strip().lower() in {"1", "true", "yes", "y", "on"}:
+            continue
         pin_ids = {pin.id for pin in device.pins}
         if not ({"1", "3", "5"} <= pin_ids or {"L1", "L2", "L3"} <= pin_ids):
             continue
+        seed_pins: list[tuple[str, str]] = []
+        any_line_wired = False
         for pin in device.pins:
             phase = _SEED.get(pin.id)
             if phase is None:
                 continue
             ref = f"{comp.id}.{pin.id}"
             if adj.get(ref):
-                continue
+                any_line_wired = True
+                break
+            seed_pins.append((ref, phase))
+        if any_line_wired:
+            continue
+        for ref, phase in seed_pins:
             paint(ref, phase, 0)
 
     if len({phase for phase in pin_phase.values()}) < 2:

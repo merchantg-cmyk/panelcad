@@ -2376,6 +2376,8 @@ class Session(
                 shared_supply=shared_supply,
                 shared_estop=shared_estop,
                 standard=standard,
+                _preferred_manufacturer=manufacturer,
+                _secondary_manufacturer=secondary_manufacturer,
             )
             if manufacturer:
                 from panelcad.library.preferred import apply_preferred_parts

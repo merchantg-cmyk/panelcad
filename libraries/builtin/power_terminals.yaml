@@ -205,7 +205,12 @@ devices:
         - line: [0, 50, 12, 50]
         - line: [0, 66, 12, 66]
     panel: { w: 72, h: 150, d: 140, din: false, in_panel: true, mount: backplate, dims: generic }
-    props: { family: GA500 }
+    props:
+      family: GA500
+      sto:
+        channels: [H1, H2]
+        source: HC
+        common: HC
 
   - id: loads.motor_3ph
     name: 3-phase motor
