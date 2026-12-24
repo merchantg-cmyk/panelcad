@@ -2871,6 +2871,19 @@ def _panel_mounting_findings(project: Project, catalog: Catalog) -> list[Finding
     )
     from panelcad.library.panel import is_info_needed_placeholder
 
+    door_refs: set[str] = set()
+    for dsheet in project.sheets:
+        if dsheet.kind != "door_layout":
+            continue
+        for dcomp in dsheet.components:
+            ddev = _device(catalog, dcomp)
+            if ddev is None:
+                continue
+            fp = effective_footprint(ddev, dcomp)
+            cat = (ddev.category or "").lower()
+            if fp.mount == "door" or cat.startswith(("operator.", "control.hmi", "protection.disconnect")):
+                door_refs.add(dcomp.id)
+
     findings: list[Finding] = []
     for sheet in project.sheets:
         if sheet.kind != "panel_layout":
@@ -2900,7 +2913,21 @@ def _panel_mounting_findings(project: Project, catalog: Catalog) -> list[Finding
                         y=comp.y,
                     )
                 )
-            if is_rail_module(device, comp) and not sits_fully_on_a_rail(comp, device, rails):
+            props = comp.properties or {}
+            is_door_ref = (
+                str(props.get("envelope_confirmed_mount") or "").strip().lower() == "door"
+                or bool(str(props.get("reference_of") or "").strip())
+                or str(props.get("accessory") or "").strip().lower() == "reference"
+                or (
+                    comp.id in door_refs
+                    and "reference" in str(props.get("description") or "").lower()
+                )
+            )
+            if (
+                not is_door_ref
+                and is_rail_module(device, comp)
+                and not sits_fully_on_a_rail(comp, device, rails)
+            ):
                 findings.append(
                     Finding(
                         "device_off_din_rail",
