@@ -745,16 +745,30 @@ def draw_wire_caption(
             )
         return wire_label_knockout_box(kx, ky, ktext, kalign, pts, size=ksize)
 
-    if mark:
-        kb = _knockout(x, y, mark, align, MARK_SIZE)
-        if kb is not None:
-            painter.knockout_rect(kb[0], kb[1], kb[2] - kb[0], kb[3] - kb[1])
-        painter.text(x, y, mark, MARK_SIZE, align=align)
+    spec_draw: tuple[float, float, str, float] | None = None
     if shown:
         from panelcad.render.wire_labels import spec_origin
 
-        sx, sy, salign, ssize = spec_origin(x, y, mark, shown, align)
-        kb = _knockout(sx, sy, shown, salign, ssize)
-        if kb is not None:
-            painter.knockout_rect(kb[0], kb[1], kb[2] - kb[0], kb[3] - kb[1])
+        spec_draw = spec_origin(x, y, mark, shown, align)
+
+    # Paint all knockout rectangles before any caption text so a spec knockout
+    # underneath never overwrites descenders on the wire number above it.
+    if mark:
+        kb_mark = _knockout(x, y, mark, align, MARK_SIZE)
+        if kb_mark is not None:
+            painter.knockout_rect(
+                kb_mark[0], kb_mark[1], kb_mark[2] - kb_mark[0], kb_mark[3] - kb_mark[1]
+            )
+    if spec_draw is not None:
+        sx, sy, salign, ssize = spec_draw
+        kb_spec = _knockout(sx, sy, shown, salign, ssize)
+        if kb_spec is not None:
+            painter.knockout_rect(
+                kb_spec[0], kb_spec[1], kb_spec[2] - kb_spec[0], kb_spec[3] - kb_spec[1]
+            )
+
+    if mark:
+        painter.text(x, y, mark, MARK_SIZE, align=align)
+    if spec_draw is not None:
+        sx, sy, salign, ssize = spec_draw
         painter.text(sx, sy, shown, ssize, align=salign)

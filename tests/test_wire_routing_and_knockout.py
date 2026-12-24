@@ -811,3 +811,61 @@ def test_canvas_and_print_knockout_geometry_match_near_wire_hop() -> None:
 
     p_hop, c_hop = _collect_print_and_canvas_knockouts(s, sh.id)
     assert c_hop == p_hop, (c_hop, p_hop)
+
+
+def test_wire_spec_knockout_does_not_erase_wire_number_descenders() -> None:
+    """When a vertical wire draws both a mark and a spec with knockouts, knockouts paint before both texts."""
+    _app()
+    s = Session.create("SpecKnockoutOrder")
+    s.set_title_block(standard="IEC")
+    sh = s.sheet()
+    sh.title = "Power"
+    s.place("iec.breakers.mcb_3p_32a", ref="Q1", x=60.0, y=30.0, snap=False)
+    s.place("iec.contactors.ac3_9a", ref="K1", x=60.0, y=130.0, snap=False)
+    s.wire("Q1.2", "K1.L1", number="CV1_101", gauge="14 AWG", color="BLK")
+    w2 = s.wire("Q1.4", "K1.L2", number="M1_105", gauge="12 AWG", color="RED")
+    s.wire("Q1.6", "K1.L3", number="CV1_103", gauge="14 AWG", color="BLU")
+
+    clear_resolved_labels()
+    resolved = resolve_labels(s.project, s.catalog, sh, ladder=False)
+    mx, my, malign = resolved.marks[w2.id]
+    assert malign == "middle"
+    assert (resolved.specs or {}).get(w2.id) == "RED 12 AWG"
+
+    # 1. SVG order: neither knockout rect may be emitted after the mark text.
+    svg = sheet_to_svg(sh, s.catalog, project=s.project)
+    idx_mark = svg.find(">M1_105</text>")
+    idx_spec = svg.find(">RED 12 AWG</text>")
+    assert idx_mark != -1 and idx_spec != -1
+    assert 'fill="#f7f4ea" stroke="none" />' not in svg[idx_mark:idx_spec]
+
+    # 2. PDF/print render: underscore descender pixels of M1_105 must remain intact.
+    def _count_descender_ink(session: Session) -> int:
+        clear_resolved_labels()
+        res = resolve_labels(session.project, session.catalog, session.sheet(), ladder=False)
+        x0, y0, _align = res.marks[w2.id]
+        scale = 20.0
+        w_mm, h_mm = session.sheet().page.dimensions()
+        img = QImage(int(round(w_mm * scale)), int(round(h_mm * scale)), QImage.Format.Format_ARGB32)
+        img.fill(QColor("#ffffff"))
+        painter = QPainter(img)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.scale(scale, scale)
+        paint_sheet(painter, session.project, session.sheet(), session.catalog, sheet_index=0, sheet_count=1)
+        painter.end()
+        dark = 0
+        for y_px in range(int(round((y0 + 0.22) * scale)), int(round((y0 + 0.55) * scale)) + 1):
+            for x_px in range(int(round((x0 - 4.0) * scale)), int(round((x0 + 4.0) * scale)) + 1):
+                c = img.pixelColor(x_px, y_px)
+                if c.red() < 200 or c.green() < 200 or c.blue() < 200:
+                    dark += 1
+        return dark
+
+    dark_with_spec = _count_descender_ink(s)
+    w2.gauge = ""
+    w2.color = ""
+    dark_without_spec = _count_descender_ink(s)
+    assert dark_without_spec > 20
+    assert dark_with_spec >= int(dark_without_spec * 0.8), (
+        f"spec knockout erased wire-number descenders: with_spec={dark_with_spec}, without_spec={dark_without_spec}"
+    )
