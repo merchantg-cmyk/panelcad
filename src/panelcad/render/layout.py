@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+import re
 
 from dataclasses import dataclass
 
@@ -52,6 +53,20 @@ _FILL = {
     "terminal": "#eef1f4",
     "load": "#eeeeee",
 }
+
+
+_DRAWN_SCALE_SUFFIX_RE = re.compile(r"(?:\s*\(\s*drawn\s+[^()]*\))+\s*$", re.IGNORECASE)
+
+
+def enclosure_header_label(enc: Enclosure, scale: float, *, true_scale: bool = False) -> str:
+    """Header text for an enclosure/door drawing with at most one `(drawn ...)` suffix."""
+    raw = (enc.name or "").strip()
+    base = _DRAWN_SCALE_SUFFIX_RE.sub("", raw).rstrip() if raw else ""
+    if not base:
+        base = f"{enc.width_mm:.0f} × {enc.height_mm:.0f} × {enc.depth_mm:.0f} mm"
+    if scale < 0.999 and not true_scale:
+        return f"{base}  (drawn {format_draw_ratio(scale)})"
+    return base
 
 
 def _fill_for(device: Device) -> str:
@@ -202,9 +217,7 @@ def draw_enclosure(
 
     painter.set_fill(None)
     painter.set_layer("TEXT")
-    label = enc.name or f"{enc.width_mm:.0f} × {enc.height_mm:.0f} × {enc.depth_mm:.0f} mm"
-    if scale < 0.999 and not painter.layout_is_true_scale():
-        label = f"{label}  (drawn {format_draw_ratio(scale)})"
+    label = enclosure_header_label(enc, scale, true_scale=painter.layout_is_true_scale())
     strip = NAME_STRIP_MM * scale
     extras = {"color": label_color} if label_color and hasattr(painter, "qp") else {}
     txt_size = min(2.8, max(1.85, strip * 0.36))
