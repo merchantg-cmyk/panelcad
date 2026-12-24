@@ -277,13 +277,16 @@ def layout_rungs(
                     cursor = other.x + ow + CONTACT_GAP
         rung_bottom = pin_y
         non_seal_bottom = pin_y
-        # Keep tapped contacts compact on the left when a later rung hangs fresh contacts off them.
-        tapped_later = any(
-            later.get("tap") in fresh and later.get("join") is None
+        # Keep explicitly compact rungs (e.g. PLC line-contactor latch) packed on
+        # the left so downstream rungs tapping them have room across the ladder.
+        compact_rung = bool(rung.get("compact")) or any(
+            later.get("tap") in fresh
+            and later.get("join") is None
+            and getattr(later.get("tap"), "role", "") == "estop_reset"
             for later in rungs[idx + 1 :]
         )
         origins = _contact_origins(
-            session, fresh, cursor, right, output, placed, span_lo is None and not tapped_later
+            session, fresh, cursor, right, output, placed, span_lo is None and not compact_rung
         )
         for index, part in enumerate(fresh):
             device = _device(session, part.library_id)

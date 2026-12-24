@@ -1102,7 +1102,7 @@ def build_motor_circuit(
     from panelcad.core.spacing import distribute_power_columns
 
     column_warnings: list[str] = []
-    if kind_s == "vfd":
+    if kind_s == "vfd" or (kind_s == "plc_motor" and starter_s == "vfd" and line):
         column_warnings = _place_wide_power_group(
             session,
             sheet,
