@@ -199,19 +199,22 @@ def dol_control_parts(symbols: Any, extra: dict[str, Any]) -> list[_Part]:
     return [*supplies, estop, stop, start, olc, coil, seal]
 
 
+def _control_coil_voltage(supplies: list[_Part], extra: dict[str, Any]) -> str:
+    supply_role = supplies[0].role if supplies else "psu"
+    ctrl_v = extra.get("control_voltage")
+    if ctrl_v is not None and float(ctrl_v) >= 100:
+        return f"{float(ctrl_v):g}VAC"
+    if supply_role == "transformer":
+        return "120VAC"
+    return "24VDC"
+
+
 def vfd_line_contactor_control_parts(symbols: Any, extra: dict[str, Any]) -> list[_Part]:
     """Safety-rated E-stop rung opening a VFD's upstream input (line) contactor coil."""
 
     pins = symbols.pins
     supplies = _supply_parts(symbols, extra)
-    supply_role = supplies[0].role if supplies else "psu"
-    ctrl_v = extra.get("control_voltage")
-    if ctrl_v is not None and float(ctrl_v) >= 100:
-        coil_volts = f"{float(ctrl_v):g}VAC"
-    elif supply_role == "transformer":
-        coil_volts = "120VAC"
-    else:
-        coil_volts = "24VDC"
+    coil_volts = _control_coil_voltage(supplies, extra)
     estop = _ctrl(symbols.estop, "estop", pins.estop_in)
     coil = _ctrl(
         symbols.coil,
@@ -820,6 +823,10 @@ def _layout_plc_motor(
         if line_contactor:
             cont, cursor = _place_aligned(session, symbols.contactor(rating_kw), "contactor", "L1", anchor, cursor)
             parts.append(cont)
+            col1_right = max(p.x + _size(_device(session, p.library_id))[0] for p in parts)
+            drive_dev = _device(session, str(spec["library_id"]))
+            anchor = col1_right + 22.0 + _pin_x(drive_dev, str(spec["line"][0]))
+            cursor = max(y, 34.0)
         drive, cursor = _place_aligned(session, str(spec["library_id"]), "drive", str(spec["line"][0]), anchor, cursor)
         parts.append(drive)
         motor, _c = _place_aligned(session, symbols.motor, "motor", symbols.pins.motor_align, anchor, cursor)
@@ -832,11 +839,26 @@ def _layout_plc_motor(
         motor, _c = _place_aligned(session, symbols.motor, "motor", symbols.pins.motor_align, anchor, cursor)
         parts.append(motor)
     if control != "none":
-        parts.extend(_plc_control(session, symbols, extra, starter=starter))
+        parts.extend(
+            _plc_control(
+                session,
+                symbols,
+                extra,
+                starter=starter,
+                has_line_contactor=line_contactor,
+            )
+        )
     return parts
 
 
-def _plc_control(session: Any, symbols: Any, extra: dict[str, Any], *, starter: str) -> list[_Part]:
+def _plc_control(
+    session: Any,
+    symbols: Any,
+    extra: dict[str, Any],
+    *,
+    starter: str,
+    has_line_contactor: bool = False,
+) -> list[_Part]:
     pins = symbols.pins
     supplies = _supply_parts(symbols, extra)
     dol = starter != "vfd"
@@ -908,7 +930,28 @@ def _plc_control(session: Any, symbols: Any, extra: dict[str, Any], *, starter: 
             }
         )
     else:
-        hand = [estop, stop]
+        if has_line_contactor:
+            coil_volts = _control_coil_voltage(supplies, extra)
+            line_coil = _ctrl(
+                symbols.coil,
+                "starter_coil",
+                "A1",
+                family="contactor",
+                suffix="",
+                skip_layout=True,
+                properties={"coil": coil_volts},
+            )
+            parts.append(line_coil)
+            extra["_rungs"].append(
+                {
+                    "contacts": [estop],
+                    "output": line_coil,
+                    "out_net": "ESTOP",
+                }
+            )
+            hand = [stop]
+        else:
+            hand = [estop, stop]
         if hoa is not None:
             hand.append(hoa)
         hand.append(start)
@@ -1689,6 +1732,52 @@ def finish_power_routes(session: Any, sheet_id: str, parts: list[_Part], kind: s
             approach = dx + 5.0
             _lay(wire, [(sx, shelf), (approach, shelf), (approach, dy)], (sx, sy))
 
+    if kind in {"vfd", "plc_motor"} and _by_role(parts, "contactor") and _by_role(parts, "drive"):
+        cont = _one(parts, "contactor")
+        drive = _one(parts, "drive")
+        sheet_refs = {comp.id for comp in sheet.components}
+        if cont.ref in sheet_refs and drive.ref in sheet_refs:
+            cont_box = _aabb(cont.ref)
+            drive_box = _aabb(drive.ref)
+            if drive_box[0] > cont_box[2] + 4.0:
+                legs: list[tuple[Any, float, float, float, float]] = []
+                for wire in list(sheet.wires):
+                    parsed = _ends(wire)
+                    if parsed is None:
+                        continue
+                    a_ref, a_pin, b_ref, b_pin = parsed
+                    if {a_ref, b_ref} != {cont.ref, drive.ref}:
+                        continue
+                    ax, ay = _xy(a_ref, a_pin)
+                    bx, by = _xy(b_ref, b_pin)
+                    if a_ref == cont.ref:
+                        legs.append((wire, ax, ay, bx, by))
+                    else:
+                        legs.append((wire, bx, by, ax, ay))
+                legs.sort(key=lambda item: item[1])
+                n_legs = len(legs)
+                if n_legs:
+                    from panelcad.render.titleblock import working_rect
+
+                    try:
+                        _wx, wy, _ww, _wh = working_rect(sheet)
+                    except (KeyError, AttributeError, ValueError):
+                        wy = 15.0
+                    pitch = 3.5
+                    gap_span = (n_legs - 1) * pitch
+                    avail_gap = drive_box[0] - cont_box[2] - 8.0
+                    step_x = pitch if avail_gap >= gap_span else max(2.5, avail_gap / max(1, n_legs - 1))
+                    ch_left = cont_box[2] + max(4.0, (drive_box[0] - cont_box[2] - (n_legs - 1) * step_x) / 2.0)
+                    top_avail = drive_box[1] - (wy + 3.0) - 6.0
+                    step_top = pitch if top_avail >= gap_span else max(2.5, top_avail / max(1, n_legs - 1))
+                    top_low = max(wy + 3.0 + (n_legs - 1) * step_top, drive_box[1] - 7.5)
+                    for idx, (wire, sx, sy, dx, dy) in enumerate(legs):
+                        rank = (n_legs - 1) - idx
+                        bot_y = max(sy, cont_box[3]) + 4.0 + rank * pitch
+                        ch_x = ch_left + rank * step_x
+                        top_y = top_low - idx * step_top
+                        _lay(wire, [(sx, bot_y), (ch_x, bot_y), (ch_x, top_y), (dx, top_y)], (sx, sy))
+
     if kind == "vfd" and _by_role(parts, "drive"):
         # The run lead shares the drive's right-hand stub with the common.
         # A NEMA estop is short enough that the autorouter drops the run under
@@ -1710,7 +1799,7 @@ def finish_power_routes(session: Any, sheet_id: str, parts: list[_Part], kind: s
                 return (x - 6.0, y)
             return None
 
-        power_pins = {"L1", "L2", "L3", "U", "V", "W", "T1", "T2", "T3", "L", "N"}
+        power_pins = {"L1", "L2", "L3", "U", "V", "W", "T1", "T2", "T3", "L", "N", "AC1", "AC2"}
         runs: list[tuple[Any, float, float, float, float, float, float]] = []
         for wire in list(sheet.wires):
             parsed = _ends(wire)

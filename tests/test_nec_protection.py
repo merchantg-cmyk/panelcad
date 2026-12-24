@@ -81,65 +81,107 @@ def test_small_conductor_240_4_d_limits() -> None:
 
 
 def test_60c_default_and_75c_marked_terminations() -> None:
-    # 8 AWG copper: 40 A at 60 C (default), 50 A at 75 C.
+    # 8 AWG copper: 40 A at 60 C (default for <= 100 A), 50 A at 75 C.
     assert _protection_rows(_branch_session("40A", "8 AWG")) == []
     default_50 = _protection_rows(_branch_session("50A", "8 AWG"))
     assert len(default_50) == 1
     assert "40 A" in default_50[0]["message"]
 
-    # Project marked 75 C permits 50 A on 8 AWG.
-    proj_75 = _branch_session("50A", "8 AWG", project_props={"termination_c": 75})
-    assert _protection_rows(proj_75) == []
+    # Wire insulation text ("THWN 75C") is NOT an equipment termination rating:
+    # unmarked breaker <= 100 A still uses the 60 C column and flags.
+    wire_75 = _branch_session("50A", "8 AWG", wire_type="THWN 75C")
+    wire_75_rows = _protection_rows(wire_75)
+    assert len(wire_75_rows) == 1
+    assert "40 A" in wire_75_rows[0]["message"]
 
-    # OCPD marked 75 C permits 50 A on 8 AWG, still flags 60 A.
+    # Plain THHN without explicit 75 C equipment termination mark also stays at 60 C.
+    plain_thhn = _branch_session("50A", "8 AWG", wire_type="THHN")
+    assert len(_protection_rows(plain_thhn)) == 1
+
+    # OCPD explicitly marked 75 C permits 50 A on 8 AWG, still flags 60 A.
     dev_75_ok = _branch_session("50A", "8 AWG", breaker_props={"termination_c": 75})
     assert _protection_rows(dev_75_ok) == []
+    dev_75_rating = _branch_session("50A", "8 AWG", breaker_props={"temp_rating": "75C"})
+    assert _protection_rows(dev_75_rating) == []
+    dev_dual_rating = _branch_session("50A", "8 AWG", breaker_props={"temp_rating": "60/75°C"})
+    assert _protection_rows(dev_dual_rating) == []
     dev_75_bad = _protection_rows(
         _branch_session("60A", "8 AWG", breaker_props={"termination_c": 75})
     )
     assert len(dev_75_bad) == 1
     assert "50 A" in dev_75_bad[0]["message"]
 
-    # Wire explicitly marked 75 C permits 50 A on 8 AWG.
-    wire_75 = _branch_session("50A", "8 AWG", wire_type="THWN 75C")
-    assert _protection_rows(wire_75) == []
+    # Project-level equipment termination marking permits 50 A on 8 AWG,
+    # unless the OCPD itself is marked 60 C. Conductor-named project keys do not.
+    proj_75 = _branch_session("50A", "8 AWG", project_props={"termination_c": 75})
+    assert _protection_rows(proj_75) == []
+    proj_wire_only = _branch_session("50A", "8 AWG", project_props={"wire_temp_c": 75})
+    assert len(_protection_rows(proj_wire_only)) == 1
+    dev_60_override = _branch_session(
+        "50A",
+        "8 AWG",
+        project_props={"termination_c": 75},
+        breaker_props={"termination_c": 60},
+    )
+    assert len(_protection_rows(dev_60_override)) == 1
 
-    # Plain THHN without explicit 75 C termination mark stays conservatively at 60 C.
-    plain_thhn = _branch_session("50A", "8 AWG", wire_type="THHN")
-    assert len(_protection_rows(plain_thhn)) == 1
-
-    # 240.4(D) still caps 14 AWG at 15 A even when marked 75 C.
-    marked_14 = _branch_session("20A", "14 AWG", project_props={"termination_c": 75})
+    # 240.4(D) still caps 14/12/10 AWG regardless of 75 C marking or > 100 A rating.
+    marked_14 = _branch_session("20A", "14 AWG", breaker_props={"termination_c": 75})
     rows_14 = _protection_rows(marked_14)
     assert len(rows_14) == 1
     assert "15 A" in rows_14[0]["message"]
+    over100_10 = _branch_session("110A", "10 AWG")
+    rows_10 = _protection_rows(over100_10)
+    assert len(rows_10) == 1
+    assert "30 A" in rows_10[0]["message"]
 
 
 def test_large_conductors_and_mm2_covered() -> None:
-    # 3 AWG: 85 A @ 60 C, 100 A @ 75 C.
+    from panelcad.core.checks import _protection_temp_c
+
+    # <= 100 A on 3 AWG (85 A @ 60 C, 100 A @ 75 C): unmarked uses 60 C.
     assert _protection_rows(_branch_session("85A", "3 AWG")) == []
     assert len(_protection_rows(_branch_session("100A", "3 AWG"))) == 1
-    assert _protection_rows(_branch_session("100A", "3 AWG", project_props={"termination_c": 75})) == []
+    assert _protection_rows(_branch_session("100A", "3 AWG", breaker_props={"termination_c": 75})) == []
 
-    # 2 AWG: 95 A @ 60 C, 115 A @ 75 C.
+    # <= 100 A on 2 AWG (95 A @ 60 C, 115 A @ 75 C): unmarked uses 60 C.
+    # > 100 A on 2 AWG uses 75 C per NEC 110.14(C)(1)(b).
     assert _protection_rows(_branch_session("95A", "2 AWG")) == []
     assert len(_protection_rows(_branch_session("100A", "2 AWG"))) == 1
+    assert _protection_rows(_branch_session("110A", "2 AWG")) == []
+    assert len(_protection_rows(_branch_session("125A", "2 AWG"))) == 1
 
-    # 1 AWG: 110 A @ 60 C, 130 A @ 75 C.
-    assert _protection_rows(_branch_session("110A", "1 AWG")) == []
-    assert len(_protection_rows(_branch_session("125A", "1 AWG"))) == 1
-    assert _protection_rows(_branch_session("125A", "1 AWG", project_props={"termination_c": 75})) == []
+    # Circuit rated > 100 A on 1 AWG (110 A @ 60 C, 130 A @ 75 C) uses 75 C unless marked 60 C.
+    assert _protection_rows(_branch_session("125A", "1 AWG")) == []
+    bad_1 = _protection_rows(_branch_session("150A", "1 AWG"))
+    assert len(bad_1) == 1
+    assert "130 A" in bad_1[0]["message"]
+    marked_60_1 = _protection_rows(_branch_session("125A", "1 AWG", breaker_props={"termination_c": 60}))
+    assert len(marked_60_1) == 1
+    assert "110 A" in marked_60_1[0]["message"]
 
-    # 1/0 AWG: 125 A @ 60 C, 150 A @ 75 C.
-    assert _protection_rows(_branch_session("125A", "1/0 AWG")) == []
-    assert len(_protection_rows(_branch_session("150A", "1/0 AWG"))) == 1
-    assert _protection_rows(_branch_session("150A", "1/0 AWG", project_props={"termination_c": 75})) == []
+    # Conductors larger than 1 AWG (1/0 and up) use 75 C per NEC 110.14(C)(1)(b) unless marked 60 C.
+    s_1_0 = _branch_session("90A", "1/0 AWG")
+    cb_1_0 = s_1_0.sheet().component("CB1")
+    dev_1_0 = s_1_0.catalog.get(cb_1_0.library_id)
+    assert _protection_temp_c(s_1_0.project, cb_1_0, dev_1_0, 90.0, larger_than_1_awg=True) == 75
+    assert _protection_rows(_branch_session("150A", "1/0 AWG")) == []
+    bad_1_0 = _protection_rows(_branch_session("175A", "1/0 AWG"))
+    assert len(bad_1_0) == 1
+    assert "150 A" in bad_1_0[0]["message"]
+    marked_60_1_0 = _protection_rows(
+        _branch_session("150A", "1/0 AWG", breaker_props={"termination_c": 60})
+    )
+    assert len(marked_60_1_0) == 1
+    assert "125 A" in marked_60_1_0[0]["message"]
 
-    # 4/0 AWG and 250 kcmil covered via Table 310.16.
-    assert _protection_rows(_branch_session("195A", "4/0 AWG")) == []
-    assert len(_protection_rows(_branch_session("200A", "4/0 AWG"))) == 1
-    assert _protection_rows(_branch_session("215A", "250 kcmil")) == []
-    assert len(_protection_rows(_branch_session("225A", "250 kcmil"))) == 1
+    # 4/0 AWG (230 A @ 75 C, 195 A @ 60 C) and 250 kcmil (255 A @ 75 C, 215 A @ 60 C).
+    assert _protection_rows(_branch_session("225A", "4/0 AWG")) == []
+    assert len(_protection_rows(_branch_session("250A", "4/0 AWG"))) == 1
+    assert len(_protection_rows(_branch_session("200A", "4/0 AWG", breaker_props={"termination_c": 60}))) == 1
+    assert _protection_rows(_branch_session("250A", "250 kcmil")) == []
+    assert len(_protection_rows(_branch_session("300A", "250 kcmil"))) == 1
+    assert len(_protection_rows(_branch_session("225A", "250 kcmil", breaker_props={"termination_c": 60}))) == 1
 
     # Existing mm2 gauges keep working.
     assert _protection_rows(_branch_session("16A", "1.5 mm2")) == []

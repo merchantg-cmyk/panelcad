@@ -84,25 +84,79 @@ def test_generated_generic_vfd_with_line_contactor_opens_contactor_coil() -> Non
         assert s.sheet().components == []
 
 
-def test_generated_generic_vfd_without_line_contactor_is_flagged() -> None:
-    s = Session.create("Generic VFD No Contactor")
+def test_generated_generic_vfd_without_line_contactor_is_safe() -> None:
+    s = Session.create("Generic VFD Auto Line Contactor")
     result = s.insert_circuit(
         kind="vfd",
         drive="generic_1k5",
         line_contactor=False,
         control="local",
     )
-    drive_id = next(c["id"] for c in result["components"] if c["role"] == "drive")
-    assert not any(c["role"] == "contactor" for c in result["components"])
-    rows = _vfd_estop_rows(s)
-    assert len(rows) == 1
-    assert rows[0]["ref"] == drive_id
-    assert rows[0]["severity"] in {"warning", "error"}
+    assert result.get("control_sheet")
+    power_sheet = s.sheet(result["sheet"])
+    ctrl_sheet = s.sheet(result["control_sheet"])
 
-    # Power-only VFD (no local control / no E-stop) is not flagged.
+    drive_id = next(c["id"] for c in result["components"] if c["role"] == "drive")
+    contactor_id = next(c["id"] for c in result["components"] if c["role"] == "contactor")
+    estop_id = next(c["id"] for c in result["components"] if c["role"] == "estop")
+
+    # Non-STO drive adds an upstream line contactor whose coil is opened by E-stop.
+    assert any(c.id == estop_id for c in ctrl_sheet.components)
+    assert any(c.id == contactor_id for c in ctrl_sheet.components)
+    assert not any(c.id == estop_id for c in power_sheet.components)
+    power_wires = [(w.frm, w.to) for w in power_sheet.wires]
+    assert any(f"{drive_id}.COM" in pair for pair in power_wires)
+    assert any(f"{drive_id}.DI1" in pair for pair in power_wires)
+    assert not any(end.startswith(f"{estop_id}.") for pair in power_wires for end in pair)
+    assert _vfd_estop_rows(s) == []
+    assert _by_check(s, "unwired_coil") == []
+    assert _by_check(s, "coil_voltage_mismatch") == []
+
+    # Single undo removes the whole generated circuit cleanly.
+    assert s.undo()
+    assert s.sheet().components == []
+
+    # Power-only VFD (no local control / no E-stop) does not add a line contactor and is not flagged.
     power_only = Session.create("VFD Power Only")
-    power_only.insert_circuit(kind="vfd", drive="generic_1k5", control="none")
+    po_res = power_only.insert_circuit(kind="vfd", drive="generic_1k5", control="none")
+    assert not any(c["role"] == "contactor" for c in po_res["components"])
     assert _vfd_estop_rows(power_only) == []
+
+
+def test_all_generated_vfd_local_control_circuits_are_safe() -> None:
+    cases = [
+        ("NEMA/ANSI", dict(kind="vfd", drive="generic_1k5", line_contactor=False, control="local")),
+        ("NEMA/ANSI", dict(kind="vfd", drive="generic_1k5", line_contactor=True, control="local")),
+        ("IEC", dict(kind="vfd", drive="generic_1k5", line_contactor=False, control="local")),
+        ("IEC", dict(kind="vfd", drive="generic_1k5", line_contactor=True, control="local")),
+        ("NEMA/ANSI", dict(kind="vfd", drive="gs20_0p5", line_contactor=False, control="local")),
+        ("IEC", dict(kind="vfd", drive="gs20_0p5", line_contactor=False, control="local")),
+        ("NEMA/ANSI", dict(kind="vfd", drive="es1_0p75", line_contactor=False, control="local")),
+        ("IEC", dict(kind="vfd", drive="es1_0p75", line_contactor=False, control="local")),
+        (
+            "NEMA/ANSI",
+            dict(
+                kind="vfd",
+                drive="generic_1k5",
+                manufacturer="Yaskawa",
+                fla=4.8,
+                voltage=480,
+                line_contactor=False,
+                control="local",
+            ),
+        ),
+        (
+            "NEMA/ANSI",
+            dict(kind="plc_motor", starter="vfd", drive="generic_1k5", control="local"),
+        ),
+    ]
+    for standard, kwargs in cases:
+        s = Session.create(f"Safe VFD {standard} {kwargs}")
+        s.set_title_block(standard=standard)
+        s.insert_circuit(**kwargs)
+        assert _vfd_estop_rows(s) == [], (standard, kwargs)
+        assert _by_check(s, "unwired_coil") == [], (standard, kwargs)
+        assert _by_check(s, "dangling_wire") == [], (standard, kwargs)
 
 
 def test_generated_ga500_uses_h1_h2_and_is_not_flagged() -> None:
@@ -279,17 +333,21 @@ def test_hand_built_sto_and_input_contactor_estop_not_flagged() -> None:
 
 
 def test_shared_estop_between_dol_and_vfd_line_contactor() -> None:
-    s = Session.create("Shared Estop DOL+VFD")
-    s.insert_circuit(kind="dol", control="local")
-    res = s.insert_circuit(
-        kind="vfd",
-        drive="generic_1k5",
-        line_contactor=True,
-        control="local",
-        shared_estop=True,
-        shared_supply=True,
-    )
-    assert res.get("shared_estop")
-    assert _vfd_estop_rows(s) == []
-    assert _by_check(s, "unwired_coil") == []
+    for line_contactor in (False, True):
+        for standard in ("NEMA/ANSI", "IEC"):
+            s = Session.create(f"Shared Estop DOL+VFD {standard} lc={line_contactor}")
+            s.set_title_block(standard=standard)
+            s.insert_circuit(kind="dol", control="local")
+            res = s.insert_circuit(
+                kind="vfd",
+                drive="generic_1k5",
+                line_contactor=line_contactor,
+                control="local",
+                shared_estop=True,
+                shared_supply=True,
+            )
+            assert res.get("shared_estop")
+            assert any(c["role"] == "contactor" for c in res["components"])
+            assert _vfd_estop_rows(s) == []
+            assert _by_check(s, "unwired_coil") == []
 

@@ -880,6 +880,8 @@ def build_motor_circuit(
     shared_supply: bool = True,
     shared_estop: bool = True,
     standard: str | None = None,
+    _preferred_manufacturer: str | None = None,
+    _secondary_manufacturer: str | None = None,
 ) -> dict[str, Any]:
     """Place and wire one motor circuit. Caller owns the undo checkpoint.
 
@@ -949,6 +951,29 @@ def build_motor_circuit(
         standard=symbols.standard,
         phases=phases,
     )
+    if (
+        control_s == "local"
+        and spec is not None
+        and not line
+        and kind_s in {"vfd", "plc_motor"}
+    ):
+        drive_dev = _device(session, str(spec["library_id"]))
+        if sto_pins_for_device(drive_dev) is None:
+            defer_ga500 = False
+            if kind_s == "vfd" and _preferred_manufacturer:
+                from panelcad.library.preferred import will_assign_ga500
+
+                defer_ga500 = will_assign_ga500(
+                    session,
+                    _preferred_manufacturer,
+                    drive_library_id=str(spec["library_id"]),
+                    standard=symbols.standard,
+                    voltage=volt_v,
+                    fla=motor_props.get("FLA"),
+                    secondary_manufacturer=_secondary_manufacturer,
+                )
+            if not defer_ga500:
+                line = True
     from panelcad.core.motor_apply import layout_kw_for, prepare_sizing
 
     ol_factor = 0.58 if kind_s == "star_delta" and place_s != "line" else 1.0
@@ -1021,13 +1046,17 @@ def build_motor_circuit(
             from panelcad.core.circuit_iec import iec_rail_pair, prepare_iec_sheet
 
             hot, ret = iec_rail_pair(extra)
-            control_sheet = _control_target_sheet(session, style="iec", hot=hot, ret=ret)
+            control_sheet = _control_target_sheet(
+                session, style="iec", hot=hot, ret=ret, exclude=sheet
+            )
             prepare_iec_sheet(session, control_sheet, extra)
         else:
             from panelcad.core.circuit_ladder import prepare_ladder_sheet, rail_pair
 
             hot, ret = rail_pair(extra)
-            control_sheet = _control_target_sheet(session, style="ladder", hot=hot, ret=ret)
+            control_sheet = _control_target_sheet(
+                session, style="ladder", hot=hot, ret=ret, exclude=sheet
+            )
             prepare_ladder_sheet(session, control_sheet, extra)
         _clear_existing(session, control_sheet, control_parts)
     if io_parts:
@@ -1510,7 +1539,9 @@ def _add_motor_sheet(session: Any, preferred: str | None) -> str:
     return sheet.id
 
 
-def _control_target_sheet(session: Any, *, style: str, hot: str, ret: str) -> str:
+def _control_target_sheet(
+    session: Any, *, style: str, hot: str, ret: str, exclude: str | None = None
+) -> str:
     """Reuse a Motor control sheet only when its style and rails already match.
 
     A NEMA ladder must not rewrite an IEC column sheet. The wires on L+ would
@@ -1518,6 +1549,8 @@ def _control_target_sheet(session: Any, *, style: str, hot: str, ret: str) -> st
     """
 
     for sheet in session.project.sheets:
+        if sheet.id == exclude:
+            continue
         if sheet.kind != "schematic" or "control" not in (sheet.title or "").lower():
             continue
         current_style = str(getattr(sheet, "drawing_style", "") or "")
@@ -2086,6 +2119,13 @@ def _layout(
     if kind == "dol":
         add_below(symbols.overload, "overload", pins.ol_align)
     elif spec is not None:
+        if want_contactor:
+            # A breaker + line contactor + VFD + motor exceeds one full-scale column.
+            # Place drive + motor in a second column with a clean bus channel between them.
+            col1_right = max(_rect(session, p)[2] for p in parts)
+            drive_dev = _device(session, str(spec["library_id"]))
+            anchor = col1_right + 22.0 + _pin_x(drive_dev, str(spec["line"][0]))
+            cursor_y = max(y, 34.0)
         add_below(str(spec["library_id"]), "drive", str(spec["line"][0]))
     add_below(symbols.motor, "motor", pins.motor_align)
 
@@ -2099,7 +2139,7 @@ def _layout(
             drive = next(part for part in power if part.role == "drive")
             drive_dev = _device(session, drive.library_id)
             sto = sto_pins_for_device(drive_dev)
-            if sto is not None:
+            if sto is not None and not line_contactor:
                 parts.extend(_vfd_controls(session, drive, spec, symbols, sto=sto))
             elif line_contactor:
                 from panelcad.core.circuit_extra import vfd_line_contactor_control_parts
@@ -2274,7 +2314,8 @@ def _repark_vfd_operators(session: Any, sheet_id: str) -> None:
 def _rect(session: Any, part: _Part) -> tuple[float, float, float, float]:
     device = _device(session, part.library_id)
     width, height = _size(device)
-    return component_aabb(part.x, part.y, width, height)
+    scale = float(part.scale or 1.0)
+    return component_aabb(part.x, part.y, width * scale, height * scale)
 
 
 def _ink_rect(session: Any, part: _Part) -> tuple[float, float, float, float]:
@@ -2286,6 +2327,7 @@ def _ink_rect(session: Any, part: _Part) -> tuple[float, float, float, float]:
         library_id=part.library_id,
         x=part.x,
         y=part.y,
+        scale=float(part.scale or 1.0),
         properties=dict(part.properties),
     )
     return schematic_ink_rect(device, part.x, part.y, part.ref, component=ghost)
@@ -2296,10 +2338,13 @@ def _hits(a: tuple[float, float, float, float], b: tuple[float, float, float, fl
 
 
 def _comp_body(session: Any, comp: Any) -> tuple[float, float, float, float]:
+    width, height = _size(_device(session, comp.library_id))
+    scale = comp.visual_scale()
     return component_aabb(
         comp.x,
         comp.y,
-        *_size(_device(session, comp.library_id)),
+        width * scale,
+        height * scale,
         comp.rotation,
         comp.mirror,
     )
@@ -2449,7 +2494,10 @@ def _clear_existing(session: Any, sheet_id: str, parts: list[_Part]) -> None:
     for comp in sheet.components:
         device = _device(session, comp.library_id)
         width, height = _size(device)
-        existing.append(component_aabb(comp.x, comp.y, width, height, comp.rotation, comp.mirror))
+        scale = comp.visual_scale()
+        existing.append(
+            component_aabb(comp.x, comp.y, width * scale, height * scale, comp.rotation, comp.mirror)
+        )
     if not existing:
         return
     for _ in range(24):
