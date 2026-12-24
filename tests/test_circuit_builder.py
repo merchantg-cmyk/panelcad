@@ -93,6 +93,8 @@ def _drive_pins(result: dict) -> set[str]:
     pins: set[str] = set()
     for wire in result["wires"]:
         for end in (wire["from"], wire["to"]):
+            if "." not in end:
+                continue
             ref, pin = end.split(".", 1)
             if ref == drive:
                 pins.add(pin)
@@ -339,14 +341,25 @@ def test_local_control_stays_off_motor_power_pins():
     for drive, spec in VFD_DRIVES.items():
         session = _iec(f"local {drive}")
         result = session.insert_circuit(kind="vfd", drive=drive, control="local")
-        assert not any("psu" in c["library_id"] for c in result["components"])
+        # Drive run string stays dry-contact on the power sheet (no PSU there);
+        # non-STO drives add an upstream line contactor whose E-stop coil rung lives on control_sheet.
+        assert not any(
+            "psu" in c["library_id"]
+            for c in result["components"]
+            if c["sheet"] == result["sheet"]
+        )
+        assert any(c["role"] == "contactor" for c in result["components"])
+        vfd_ctrl = result["control_sheet"]
+        assert vfd_ctrl
         pins = _drive_pins(result)
         assert spec["common"] in pins
         assert spec["run"] in pins
         if spec["phases"] == 1:
             assert pins.isdisjoint({"L1", "L2", "L3"})
         _assert_no_overlap(session, result["sheet"])
+        _assert_no_overlap(session, vfd_ctrl)
         _assert_drawn_segments_match_pins(session, result["sheet"], mix_numbers=False, bodies=True)
+        _assert_drawn_segments_match_pins(session, vfd_ctrl, mix_numbers=True, bodies=True)
 
 
 def test_one_undo_removes_the_circuit_only():

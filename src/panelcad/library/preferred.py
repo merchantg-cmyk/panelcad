@@ -26,6 +26,61 @@ _SECONDARY_OFF = frozenset({"", "none", "off"})
 _DEFAULT_SECONDARY = "AutomationDirect"
 
 
+def will_assign_ga500(
+    session: Any,
+    manufacturer: str | None,
+    *,
+    drive_library_id: str,
+    standard: str,
+    voltage: float | None = None,
+    fla: float | None = None,
+    secondary_manufacturer: str | None = None,
+) -> bool:
+    """True when ``apply_preferred_parts`` will select a GA500 drive (which has STO)."""
+
+    if not manufacturer:
+        return False
+    name = normalize_manufacturer(manufacturer)
+    if not name:
+        return False
+    pool = session.parts.search(manufacturer=name)
+    if not pool:
+        return False
+    try:
+        secondary = _resolve_secondary(session, name, secondary_manufacturer)
+    except ValueError:
+        return False
+    pool2 = session.parts.search(manufacturer=secondary) if secondary else []
+    volt = _float_or_none(voltage)
+    if volt is None:
+        volt = 400.0 if standard == "IEC" else 480.0
+    fla_v = _float_or_none(fla)
+    part = _choose(
+        pool,
+        category="drive.vfd",
+        mode="drive",
+        role="drive",
+        library_id=drive_library_id,
+        fla=fla_v,
+        ol_amps=fla_v,
+        voltage=volt,
+        control_voltage=None,
+    )
+    if part is None and pool2:
+        part = _choose(
+            pool2,
+            category="drive.vfd",
+            mode="drive",
+            role="drive",
+            library_id=drive_library_id,
+            fla=fla_v,
+            ol_amps=fla_v,
+            voltage=volt,
+            control_voltage=None,
+        )
+    return part is not None and "GA500" in str(part.description or "")
+
+
 def apply_preferred_parts(
     session: Any,
     result: dict[str, Any],

@@ -199,6 +199,42 @@ def dol_control_parts(symbols: Any, extra: dict[str, Any]) -> list[_Part]:
     return [*supplies, estop, stop, start, olc, coil, seal]
 
 
+def _control_coil_voltage(supplies: list[_Part], extra: dict[str, Any]) -> str:
+    supply_role = supplies[0].role if supplies else "psu"
+    ctrl_v = extra.get("control_voltage")
+    if ctrl_v is not None and float(ctrl_v) >= 100:
+        return f"{float(ctrl_v):g}VAC"
+    if supply_role == "transformer":
+        return "120VAC"
+    return "24VDC"
+
+
+def vfd_line_contactor_control_parts(symbols: Any, extra: dict[str, Any]) -> list[_Part]:
+    """E-stop rung opening a VFD's upstream input (line) contactor coil."""
+
+    pins = symbols.pins
+    supplies = _supply_parts(symbols, extra)
+    coil_volts = _control_coil_voltage(supplies, extra)
+    estop = _ctrl(symbols.estop, "estop", pins.estop_in)
+    coil = _ctrl(
+        symbols.coil,
+        "coil",
+        "A1",
+        family="contactor",
+        suffix="",
+        skip_layout=True,
+        properties={"coil": coil_volts},
+    )
+    extra["_rungs"] = [
+        {
+            "contacts": [estop],
+            "output": coil,
+            "out_net": "ESTOP",
+        }
+    ]
+    return [*supplies, estop, coil]
+
+
 def _supply_spec(symbols: Any, extra: dict[str, Any]) -> tuple[str, str, str, str]:
     ctrl = extra.get("control_voltage")
     if ctrl is not None and float(ctrl) >= 100:
@@ -781,12 +817,31 @@ def _layout_plc_motor(
     extra: dict[str, Any],
 ) -> list[_Part]:
     starter = extra.get("starter") or "dol"
-    parts, anchor, cursor = _branch(session, symbols, branch, rating_kw, x, y)
+    start_x = max(x, 84.0) if (starter == "vfd" and line_contactor and control != "none") else x
+    parts, anchor, cursor = _branch(session, symbols, branch, rating_kw, start_x, y)
     if starter == "vfd":
         assert spec is not None
         if line_contactor:
-            cont, cursor = _place_aligned(session, symbols.contactor(rating_kw), "contactor", "L1", anchor, cursor)
+            cont_props = {"unused_poles_ok": True} if phases == 1 else {}
+            cont, cursor = _place_aligned(
+                session,
+                symbols.contactor(rating_kw),
+                "contactor",
+                "L1",
+                anchor,
+                cursor,
+                properties=cont_props,
+            )
             parts.append(cont)
+            # Breaker + line contactor + VFD + motor exceeds one full-scale column.
+            # Place drive + motor in a second column with a bus channel between them
+            # (matching kind="vfd"), keeping the drive at full scale near the top.
+            from panelcad.core.circuit_builder import _rect
+
+            col1_right = max(_rect(session, p)[2] for p in parts)
+            drive_dev = _device(session, str(spec["library_id"]))
+            anchor = col1_right + 22.0 + _pin_x(drive_dev, str(spec["line"][0]))
+            cursor = max(y, 34.0)
         drive, cursor = _place_aligned(session, str(spec["library_id"]), "drive", str(spec["line"][0]), anchor, cursor)
         parts.append(drive)
         motor, _c = _place_aligned(session, symbols.motor, "motor", symbols.pins.motor_align, anchor, cursor)
@@ -799,11 +854,26 @@ def _layout_plc_motor(
         motor, _c = _place_aligned(session, symbols.motor, "motor", symbols.pins.motor_align, anchor, cursor)
         parts.append(motor)
     if control != "none":
-        parts.extend(_plc_control(session, symbols, extra, starter=starter))
+        parts.extend(
+            _plc_control(
+                session,
+                symbols,
+                extra,
+                starter=starter,
+                has_line_contactor=line_contactor,
+            )
+        )
     return parts
 
 
-def _plc_control(session: Any, symbols: Any, extra: dict[str, Any], *, starter: str) -> list[_Part]:
+def _plc_control(
+    session: Any,
+    symbols: Any,
+    extra: dict[str, Any],
+    *,
+    starter: str,
+    has_line_contactor: bool = False,
+) -> list[_Part]:
     pins = symbols.pins
     supplies = _supply_parts(symbols, extra)
     dol = starter != "vfd"
@@ -875,29 +945,78 @@ def _plc_control(session: Any, symbols: Any, extra: dict[str, Any], *, starter: 
             }
         )
     else:
-        hand = [estop, stop]
+        if has_line_contactor:
+            coil_volts = _control_coil_voltage(supplies, extra)
+            line_coil = _ctrl(
+                symbols.coil,
+                "starter_coil",
+                "A1",
+                family="contactor",
+                suffix="",
+                skip_layout=True,
+                properties={"coil": coil_volts},
+            )
+            reset_pb = _ctrl(
+                symbols.pb_no,
+                "estop_reset",
+                pins.start_in,
+                properties={"tag": "RESET"},
+            )
+            line_seal = _ctrl(
+                symbols.aux_no,
+                "run_seal",
+                pins.aux_no_in,
+                family="contactor",
+                suffix="-13",
+                skip_layout=True,
+            )
+            parts.extend([reset_pb, line_coil, line_seal])
+            # NFPA 79: E-stop drops the line contactor AND the sealed control bus so
+            # resetting the E-stop never re-energizes the drive or RUN automatically.
+            extra["_rungs"].append(
+                {
+                    "contacts": [estop, reset_pb],
+                    "output": line_coil,
+                    "seal": line_seal,
+                    "seal_under": reset_pb,
+                    "out_net": "ESTOP",
+                    "compact": True,
+                }
+            )
+            hand = [estop, reset_pb, stop]
+            hand_tap: _Part | None = reset_pb
+        else:
+            hand = [estop, stop]
+            hand_tap = None
         if hoa is not None:
             hand.append(hoa)
         hand.append(start)
         extra["_rungs"].append(
             {
                 "contacts": hand,
+                "tap": hand_tap,
                 "out_net": "HAND",
                 "sink_role": "drive",
             }
         )
-        auto_contacts = [cr_no]
-        auto_tap = None
-        auto_pin = None
         if hoa is not None:
             auto_contacts = [hoa, cr_no]
-            auto_tap = hoa
-            auto_pin = pins.selector_auto
+            auto_tap: _Part | None = hoa
+            auto_pin: str | None = pins.selector_auto
+        elif has_line_contactor:
+            auto_contacts = [estop, reset_pb, cr_no]
+            auto_tap = reset_pb
+            auto_pin = None
+        else:
+            auto_contacts = [estop, cr_no]
+            auto_tap = estop
+            auto_pin = None
         extra["_rungs"].append(
             {
                 "contacts": auto_contacts,
                 "tap": auto_tap,
                 "tap_out": auto_pin,
+                "join": start,
                 "out_net": "AUTO",
                 "sink_role": "drive",
             }
@@ -1656,6 +1775,112 @@ def finish_power_routes(session: Any, sheet_id: str, parts: list[_Part], kind: s
             approach = dx + 5.0
             _lay(wire, [(sx, shelf), (approach, shelf), (approach, dy)], (sx, sy))
 
+    if kind in {"vfd", "plc_motor"} and _by_role(parts, "contactor") and _by_role(parts, "drive"):
+        cont = _one(parts, "contactor")
+        drive = _one(parts, "drive")
+        sheet_refs = {comp.id for comp in sheet.components}
+        if cont.ref in sheet_refs and drive.ref in sheet_refs:
+            cont_box = _aabb(cont.ref)
+            drive_box = _aabb(drive.ref)
+            if drive_box[0] > cont_box[2] + 4.0:
+                legs: list[tuple[Any, float, float, float, float]] = []
+                for wire in list(sheet.wires):
+                    parsed = _ends(wire)
+                    if parsed is None:
+                        continue
+                    a_ref, a_pin, b_ref, b_pin = parsed
+                    if {a_ref, b_ref} != {cont.ref, drive.ref}:
+                        continue
+                    ax, ay = _xy(a_ref, a_pin)
+                    bx, by = _xy(b_ref, b_pin)
+                    if a_ref == cont.ref:
+                        legs.append((wire, ax, ay, bx, by))
+                    else:
+                        legs.append((wire, bx, by, ax, ay))
+                legs.sort(key=lambda item: item[1])
+                n_legs = len(legs)
+                if n_legs:
+                    from panelcad.render.titleblock import working_rect
+
+                    try:
+                        _wx, wy, _ww, wh = working_rect(sheet)
+                    except (KeyError, AttributeError, ValueError):
+                        wy, wh = 15.0, 236.0
+                    pitch = 3.5
+                    gap_span = (n_legs - 1) * pitch
+                    avail_gap = drive_box[0] - cont_box[2] - 8.0
+                    step_x = pitch if avail_gap >= gap_span else max(2.5, avail_gap / max(1, n_legs - 1))
+                    ch_left = cont_box[2] + max(4.0, (drive_box[0] - cont_box[2] - (n_legs - 1) * step_x) / 2.0)
+                    top_avail = drive_box[1] - (wy + 3.0) - 6.0
+                    step_top = pitch if top_avail >= gap_span else max(2.5, top_avail / max(1, n_legs - 1))
+                    top_low = max(wy + 3.0 + (n_legs - 1) * step_top, drive_box[1] - 7.5)
+                    max_bot_y = cont_box[3]
+                    for idx, (wire, sx, sy, dx, dy) in enumerate(legs):
+                        rank = (n_legs - 1) - idx
+                        bot_y = max(sy, cont_box[3]) + 4.0 + rank * pitch
+                        max_bot_y = max(max_bot_y, bot_y)
+                        ch_x = ch_left + rank * step_x
+                        top_y = top_low - idx * step_top
+                        _lay(wire, [(sx, bot_y), (ch_x, bot_y), (ch_x, top_y), (dx, top_y)], (sx, sy))
+                    # Route off-page control feeds from the left rail to the drive's
+                    # right-hand control pins cleanly below the two-column power stack
+                    # so they stay inside the working border and never cross power stubs.
+                    from panelcad.core.geometry import Point
+                    from panelcad.core.route import path_hits_obstacles
+                    from panelcad.render.wiring import sheet_obstacles
+
+                    op_wires: list[tuple[Any, str, float, float, float, float]] = []
+                    for wire in list(sheet.wires):
+                        parsed = _ends(wire)
+                        if parsed is None:
+                            continue
+                        a_ref, a_pin, b_ref, b_pin = parsed
+                        if drive.ref not in {a_ref, b_ref}:
+                            continue
+                        o_ref, o_pin, d_pin = (
+                            (b_ref, b_pin, a_pin) if a_ref == drive.ref else (a_ref, a_pin, b_pin)
+                        )
+                        if o_ref not in sheet_refs:
+                            continue
+                        ocomp = sheet.component(o_ref)
+                        if "offpage" not in (ocomp.library_id or "").lower():
+                            continue
+                        ox, oy = _xy(o_ref, o_pin)
+                        dx, dy = _xy(drive.ref, d_pin)
+                        if ox < cont_box[0] and dx >= drive_box[2] - 1.0:
+                            op_wires.append((wire, o_ref, ox, oy, dx, dy))
+                    if op_wires:
+                        y_hi = wy + wh - 6.0
+                        motor_bot = (
+                            _aabb(_one(parts, "motor").ref)[3]
+                            if _by_role(parts, "motor") and _one(parts, "motor").ref in sheet_refs
+                            else drive_box[3]
+                        )
+                        under_base = min(y_hi, max(max_bot_y + 22.0, motor_bot + 16.0))
+                        op_wires.sort(key=lambda item: item[3])
+                        for w_idx, (wire, o_ref, ox, oy, dx, dy) in enumerate(op_wires):
+                            drop_x = min(ox + 15.0, cont_box[0] - 8.0) - w_idx * 3.0
+                            rise_x = drive_box[2] + 6.0 + w_idx * 3.0
+                            under_y = min(y_hi, under_base + w_idx * 3.5)
+                            if drop_x <= ox + 1.0:
+                                continue
+                            obstacles = sheet_obstacles(sheet, catalog, skip={o_ref, drive.ref})
+                            cand = [
+                                Point(x=ox, y=oy),
+                                Point(x=drop_x, y=oy),
+                                Point(x=drop_x, y=under_y),
+                                Point(x=rise_x, y=under_y),
+                                Point(x=rise_x, y=dy),
+                                Point(x=dx, y=dy),
+                            ]
+                            if path_hits_obstacles(cand, obstacles, skip_ends=True):
+                                continue
+                            _lay(
+                                wire,
+                                [(drop_x, oy), (drop_x, under_y), (rise_x, under_y), (rise_x, dy)],
+                                (ox, oy),
+                            )
+
     if kind == "vfd" and _by_role(parts, "drive"):
         # The run lead shares the drive's right-hand stub with the common.
         # A NEMA estop is short enough that the autorouter drops the run under
@@ -1677,7 +1902,7 @@ def finish_power_routes(session: Any, sheet_id: str, parts: list[_Part], kind: s
                 return (x - 6.0, y)
             return None
 
-        power_pins = {"L1", "L2", "L3", "U", "V", "W", "T1", "T2", "T3", "L", "N"}
+        power_pins = {"L1", "L2", "L3", "U", "V", "W", "T1", "T2", "T3", "L", "N", "AC1", "AC2"}
         runs: list[tuple[Any, float, float, float, float, float, float]] = []
         for wire in list(sheet.wires):
             parsed = _ends(wire)
@@ -1699,10 +1924,11 @@ def finish_power_routes(session: Any, sheet_id: str, parts: list[_Part], kind: s
             if d_stub is None or o_stub is None:
                 continue
             runs.append((wire, d_stub[0], dy, o_stub[0], oy, ox, oy))
+        sheet_refs = {comp.id for comp in sheet.components}
         tops = [
             _aabb(part.ref)[1]
             for part in parts
-            if part.role in {"estop", "stop", "start", "selector"}
+            if part.role in {"estop", "stop", "start", "selector"} and part.ref in sheet_refs
         ]
         if runs and tops:
             obstacles = sheet_obstacles(sheet, catalog, skip=set())

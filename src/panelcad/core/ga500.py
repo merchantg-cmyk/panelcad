@@ -48,13 +48,39 @@ _HOLDER_POLES = 3
 _DRAW_GAP_MM = 4.0
 
 
+def _result_comp(sheet: Any, result: dict[str, Any], role: str) -> Any:
+    """Component created by the current insertion for *role* on *sheet*."""
+
+    rows = result.get("components") or []
+    for row in rows:
+        if str(row.get("role") or "") != role:
+            continue
+        row_sheet = str(row.get("sheet") or "")
+        if row_sheet and row_sheet != sheet.id:
+            continue
+        cid = str(row.get("id") or "")
+        if cid:
+            try:
+                return sheet.component(cid)
+            except KeyError:
+                continue
+    return None if rows else _by_role(sheet, role)
+
+
 def apply_ga500_if_assigned(session: Any, result: dict[str, Any]) -> None:
     """Replace a generic VFD run string when the assigned drive is a GA500."""
 
     if str(result.get("kind") or "") != "vfd":
         return
-    sheet = session.sheet(result["sheet"])
-    drive = _by_role(sheet, "drive")
+    drive_row = next(
+        (row for row in (result.get("components") or []) if str(row.get("role") or "") == "drive"),
+        None,
+    )
+    sheet_id = str((drive_row or {}).get("sheet") or result.get("sheet") or "")
+    if not sheet_id:
+        return
+    sheet = session.sheet(sheet_id)
+    drive = _result_comp(sheet, result, "drive")
     if drive is None:
         return
     description = str(drive.properties.get("description") or "")
@@ -116,39 +142,50 @@ def _apply(session: Any, sheet: Any, drive: Any, result: dict[str, Any]) -> None
     description = str(drive.properties.get("description") or "")
     hd, nd = _ratings(description)
     new_lib = "nema.drives.ga500" if str(drive.library_id).startswith("nema.") else "iec.drives.ga500"
-    _drop_control_wires(sheet, drive.id)
+    breaker = _result_comp(sheet, result, "breaker")
+    disconnect = _result_comp(sheet, result, "disconnect")
+    contactor = _result_comp(sheet, result, "contactor")
+    motor = _result_comp(sheet, result, "motor")
+    estop = _result_comp(sheet, result, "estop")
+    stop = _result_comp(sheet, result, "stop")
+    start = _result_comp(sheet, result, "start")
+
+    op_ids = {c.id for c in (estop, stop, start) if c is not None}
+    _drop_control_wires(sheet, drive.id, op_ids)
     _retarget(session, drive.id, new_lib)
     drive = sheet.component(drive.id)
     rating = _rating_text(catalog, hd, nd)
     drive.properties["rating_lines"] = rating
     drive.properties["ga500_3wire"] = "yes"
-    _use_listed_fuse(session, sheet, result)
-    _set_motor_nameplate(sheet, catalog)
+    breaker = _use_listed_fuse(session, sheet, result, breaker)
+    _set_motor_nameplate(motor, catalog)
 
-    estop = _by_role(sheet, "estop")
-    stop = _by_role(sheet, "stop")
-    start = _by_role(sheet, "start")
-    if estop is not None and stop is not None and start is not None:
-        estop_lib = _estop_library(estop.library_id)
-        _retarget(session, estop.id, estop_lib)
-        estop = sheet.component(estop.id)
-        estop.properties["tag"] = "SAFE"
+    column = [comp for comp in (breaker, disconnect, contactor, drive, motor) if comp is not None]
+    col_ids = {comp.id for comp in column}
+
+    if stop is not None and start is not None:
+        if estop is not None:
+            estop_lib = _estop_library(estop.library_id)
+            _retarget(session, estop.id, estop_lib)
+            estop = sheet.component(estop.id)
+            estop.properties["tag"] = "SAFE"
         fwd = _place_fwd(session, sheet, start.library_id)
-        _align_power_column(session, sheet)
-        _straighten_power(session, sheet)
+        _align_power_column(session, sheet, column)
+        _straighten_power(session, sheet, col_ids)
         _place_control(session, sheet, drive, estop, stop, start, fwd)
         _wire_control(session, sheet, drive, estop, stop, start, fwd)
         _place_on_door(session, fwd, result)
         _assign_selector(session, fwd)
-        _mark_estop_unselected(session, estop)
+        if estop is not None:
+            _mark_estop_unselected(session, estop)
         result.setdefault("components", []).append(
             {"id": fwd.id, "library_id": fwd.library_id, "role": "fwd_rev", "sheet": sheet.id}
         )
     else:
-        _align_power_column(session, sheet)
-        _straighten_power(session, sheet)
+        _align_power_column(session, sheet, column)
+        _straighten_power(session, sheet, col_ids)
 
-    note = _note_text(catalog, hd, nd)
+    note = _note_text(catalog, hd, nd, has_sto_estop=estop is not None)
     _place_note(session, sheet, note)
     _refit_panel(session, drive.id)
     for row in result.get("components") or []:
@@ -156,11 +193,8 @@ def _apply(session: Any, sheet: Any, drive: Any, result: dict[str, Any]) -> None
             row["library_id"] = drive.library_id
         if estop is not None and row.get("id") == estop.id:
             row["library_id"] = estop.library_id
-    breaker = _by_role(sheet, "breaker")
-    if breaker is not None:
-        for row in result.get("components") or []:
-            if row.get("id") == breaker.id:
-                row["library_id"] = breaker.library_id
+        if breaker is not None and row.get("id") == breaker.id:
+            row["library_id"] = breaker.library_id
     blurb = f"GA500 3-wire S1/S2/S5 ({_PROG} p.291). See notes."
     if blurb not in (sheet.description or ""):
         sheet.description = blurb
@@ -182,7 +216,7 @@ def _rating_text(catalog: str, hd: str, nd: str) -> str:
     return f"HD {hd}\nND {nd}"
 
 
-def _note_text(catalog: str, hd: str, nd: str) -> str:
+def _note_text(catalog: str, hd: str, nd: str, *, has_sto_estop: bool = True) -> str:
     if hd and nd:
         rating = (
             f"{catalog}: HD {hd}. ND {nd}. "
@@ -191,6 +225,23 @@ def _note_text(catalog: str, hd: str, nd: str) -> str:
     else:
         label = catalog or "Drive"
         rating = f"{label}: HD/ND rating unrated — verify catalog."
+    if has_sto_estop:
+        sto_note = (
+            "ES1 is the safety switch on H1 and H2. "
+            "The manual does not call this terminal an E-stop.\n"
+            f"{_INST} Figure 8.1 pp.42-43, notes *16 and *19 p.45, Figure 18.2 p.233. "
+            "Sourcing only. Remove H1-HC and H2-HC.\n"
+        )
+        estop_note = (
+            "ES1: 2 NC twist-release, 22 mm. Part not selected. "
+            "GCX1131 and GCX1136 are 1 NC (cents22mmmush.pdf).\n"
+        )
+    else:
+        sto_note = (
+            "Upstream line contactor handles E-stop on Motor control. "
+            "Keep factory H1-HC and H2-HC jumpers installed.\n"
+        )
+        estop_note = ""
     return (
         f"GA500 3-wire sequence. {_PROG} p.287 Table 2.45 and p.291 Figure 2.56.\n"
         "S1 Run (NO). Turn ON to run. S2 Stop (NC). Turn OFF to stop. "
@@ -201,10 +252,7 @@ def _note_text(catalog: str, hd: str, nd: str) -> str:
         "Switch common is SN (0 V). Sinking, internal supply: jumper SC-SP. "
         "Do not also close SC-SN. Do not close SP-SN.\n"
         f"{_INST} note *9 p.44 and Table 8.4 p.66.\n"
-        "ES1 is the safety switch on H1 and H2. "
-        "The manual does not call this terminal an E-stop.\n"
-        f"{_INST} Figure 8.1 pp.42-43, notes *16 and *19 p.45, Figure 18.2 p.233. "
-        "Sourcing only. Remove H1-HC and H2-HC.\n"
+        f"{sto_note}"
         f"{rating}\n"
         f"Branch device is {_FUSE_CATALOG} (Eaton/Bussmann), {_INST} Table 15.4 p.218. "
         f"Three fuses on {_HOLDER_CATALOG} ({_HOLDER_SOURCE}, panel mount, not DIN; outlines touch). "
@@ -216,8 +264,7 @@ def _note_text(catalog: str, hd: str, nd: str) -> str:
         f"Clearances: {_INST} Figure 7.5 p.36. B = 30 mm each side. "
         "C = 100 mm above/below. Front A = 50 mm top/bottom.\n"
         f"4005A outline, {_INST} Table 7.9 p.31: 108 x 128 x 154 mm, same as 4005ABA.\n"
-        "ES1: 2 NC twist-release, 22 mm. Part not selected. "
-        "GCX1131 and GCX1136 are 1 NC (cents22mmmush.pdf).\n"
+        f"{estop_note}"
         "SEL1: GCX3300, 22 mm, 2-position, maintained, 1 NO."
     )
 
@@ -228,9 +275,12 @@ def _estop_library(library_id: str) -> str:
     return library_id
 
 
-def _drop_control_wires(sheet: Any, drive_id: str) -> None:
-    roles = {"estop", "stop", "start", "fwd_rev"}
-    ops = {c.id for c in sheet.components if str(c.properties.get("role") or "") in roles}
+def _drop_control_wires(sheet: Any, drive_id: str, op_ids: set[str] | None = None) -> None:
+    if op_ids is None:
+        roles = {"estop", "stop", "start", "fwd_rev"}
+        ops = {c.id for c in sheet.components if str(c.properties.get("role") or "") in roles}
+    else:
+        ops = set(op_ids)
     kept = []
     for wire in sheet.wires:
         drop = False
@@ -259,8 +309,21 @@ def _fwd_library(start_library: str) -> str:
 
 
 def _place_fwd(session: Any, sheet: Any, start_library: str) -> Any:
+    from panelcad.core.refs import next_tag, resolve_ref_prefix, sheet_drawing_standard
+
+    lib_id = _fwd_library(start_library)
+    device = session.catalog.get(lib_id)
+    prefix = resolve_ref_prefix(
+        device,
+        standard=sheet_drawing_standard(session.project, sheet),
+        maps=getattr(session.catalog, "ref_prefix_maps", None),
+        overrides=getattr(session.project, "ref_prefixes", None),
+    )
+    used = {item.id for page in session.project.sheets for item in page.components}
+    ref = next_tag(prefix, used)
     return session.place(
-        _fwd_library(start_library),
+        lib_id,
+        ref=ref,
         x=20.0,
         y=20.0,
         sheet_id=sheet.id,
@@ -273,11 +336,12 @@ def _place_fwd(session: Any, sheet: Any, start_library: str) -> Any:
     )
 
 
-def _align_power_column(session: Any, sheet: Any) -> None:
+def _align_power_column(session: Any, sheet: Any, column: list[Any] | None = None) -> None:
     from panelcad.render.titleblock import working_rect
 
-    order = ("breaker", "disconnect", "contactor", "drive", "motor")
-    column = [comp for role in order if (comp := _by_role(sheet, role)) is not None]
+    if column is None:
+        order = ("breaker", "disconnect", "contactor", "drive", "motor")
+        column = [comp for role in order if (comp := _by_role(sheet, role)) is not None]
     if len(column) < 2:
         return
     _wx, wy, _ww, wh = working_rect(sheet)
@@ -359,15 +423,22 @@ def _phase_ids(session: Any, comp: Any) -> tuple[str, str, str]:
     return ("U1", "V1", "W1")
 
 
-def _straighten_power(session: Any, sheet: Any) -> None:
+def _straighten_power(session: Any, sheet: Any, column_ids: set[str] | None = None) -> None:
     from panelcad.render.wiring import wire_ends
 
     for wire in sheet.wires:
+        if column_ids is not None:
+            a_ref = str(wire.frm).split(".", 1)[0]
+            b_ref = str(wire.to).split(".", 1)[0]
+            if a_ref not in column_ids or b_ref not in column_ids:
+                continue
         ax, ay, _aside, bx, by, _bside = wire_ends(sheet, session.catalog, wire)
         if abs(ax - bx) <= 0.4 and abs(ay - by) > 1.0:
             wire.points = [Point(x=ax, y=(ay + by) / 2.0)]
         elif abs(ay - by) <= 0.4 and abs(ax - bx) > 1.0:
             wire.points = [Point(x=(ax + bx) / 2.0, y=ay)]
+        else:
+            wire.points = []
 
 
 def _place_control(session: Any, sheet: Any, drive: Any, estop: Any, stop: Any, start: Any, fwd: Any) -> None:
@@ -385,13 +456,14 @@ def _place_control(session: Any, sheet: Any, drive: Any, estop: Any, stop: Any, 
     start.x = base
     stop.x = base + 38.0
     fwd.x = base + 86.0
-    estop.scale = 1.0
-    # Channel 1 contact sits on H1. Channel 2 is 12 mm below, matching H2 at the column scale.
-    top_pin = _left_id(session, estop, 0)
-    estop.y = h1[1] - _local_y(session, estop, top_pin)
-    estop.x = base + 150.0
-    h2 = _pin_xy(session, drive, "H2")
-    _shift_lower_contact(session, estop, h2[1])
+    if estop is not None:
+        estop.scale = 1.0
+        # Channel 1 contact sits on H1. Channel 2 is 12 mm below, matching H2 at the column scale.
+        top_pin = _left_id(session, estop, 0)
+        estop.y = h1[1] - _local_y(session, estop, top_pin)
+        estop.x = base + 150.0
+        h2 = _pin_xy(session, drive, "H2")
+        _shift_lower_contact(session, estop, h2[1])
 
 
 def _shift_lower_contact(session: Any, estop: Any, world_y: float) -> None:
@@ -421,10 +493,6 @@ def _wire_control(session: Any, sheet: Any, drive: Any, estop: Any, stop: Any, s
     stop_r = _pin_xy(session, stop, _right_id(session, stop))
     fwd_l = _pin_xy(session, fwd, _left_id(session, fwd))
     fwd_r = _pin_xy(session, fwd, _right_id(session, fwd))
-    es_l1 = _pin_xy(session, estop, _left_id(session, estop, 0))
-    es_r1 = _pin_xy(session, estop, _right_id(session, estop, 0))
-    es_l2 = _pin_xy(session, estop, _left_id(session, estop, 1))
-    es_r2 = _pin_xy(session, estop, _right_id(session, estop, 1))
     from panelcad.render.titleblock import working_rect
 
     wx, _wy, ww, _wh = working_rect(sheet)
@@ -480,31 +548,39 @@ def _wire_control(session: Any, sheet: Any, drive: Any, estop: Any, stop: Any, s
         "SN",
         [(rail_x, fwd_r[1]), (rail_x, stop_r[1])],
     )
-    _link(session, sheet, drive, "H1", estop, _left_id(session, estop, 0), "SD1", [])
-    _link(session, sheet, drive, "H2", estop, _left_id(session, estop, 1), "SD2", [])
-    bus_x = es_r1[0] + 12.0
-    low_y = max(hc[1] + 6.0, estop.y + _height(session, estop) + 6.0)
-    drop_x = estop.x - 6.0
-    _link(
-        session,
-        sheet,
-        drive,
-        "HC",
-        estop,
-        _right_id(session, estop, 0),
-        "HC",
-        [(drop_x, hc[1]), (drop_x, low_y), (bus_x, low_y), (bus_x, es_r1[1])],
-    )
-    _link(
-        session,
-        sheet,
-        estop,
-        _right_id(session, estop, 1),
-        estop,
-        _right_id(session, estop, 0),
-        "HC",
-        [(bus_x, es_r2[1]), (bus_x, es_r1[1])],
-    )
+    if estop is not None:
+        es_r1 = _pin_xy(session, estop, _right_id(session, estop, 0))
+        es_r2 = _pin_xy(session, estop, _right_id(session, estop, 1))
+        _link(session, sheet, drive, "H1", estop, _left_id(session, estop, 0), "SD1", [])
+        _link(session, sheet, drive, "H2", estop, _left_id(session, estop, 1), "SD2", [])
+        bus_x = es_r1[0] + 12.0
+        low_y = max(hc[1] + 6.0, estop.y + _height(session, estop) + 6.0)
+        drop_x = estop.x - 6.0
+        _link(
+            session,
+            sheet,
+            drive,
+            "HC",
+            estop,
+            _right_id(session, estop, 0),
+            "HC",
+            [(drop_x, hc[1]), (drop_x, low_y), (bus_x, low_y), (bus_x, es_r1[1])],
+        )
+        _link(
+            session,
+            sheet,
+            estop,
+            _right_id(session, estop, 1),
+            estop,
+            _right_id(session, estop, 0),
+            "HC",
+            [(bus_x, es_r2[1]), (bus_x, es_r1[1])],
+        )
+    else:
+        # Upstream line contactor handles E-stop: keep factory H1-HC / H2-HC jumpers installed.
+        jmp_x = h1[0] + 8.0
+        _link(session, sheet, drive, "H1", drive, "H2", "HC-JMP", [(jmp_x, h1[1]), (jmp_x, h2[1])])
+        _link(session, sheet, drive, "H2", drive, "HC", "HC-JMP", [(jmp_x, h2[1]), (jmp_x, hc[1])])
     sc = _pin_xy(session, drive, "SC")
     sp = _pin_xy(session, drive, "SP")
     stub = sc[0] - 6.0
@@ -533,9 +609,11 @@ def _place_note(session: Any, sheet: Any, text: str) -> None:
     # the real 0.62 em advance, so a 160 mm box there covers ES1. The open
     # column is to the right of the HC drop (x=298): 8 mm clear, inside the frame.
     width = 96.0
+    used = {comp.id for page in session.project.sheets for comp in page.components}
+    ref = "NOTES" if "NOTES" not in used else session.next_ref("iec.notes.block", sheet.id)
     session.place(
         "iec.notes.block",
-        ref="NOTES",
+        ref=ref,
         x=wx + ww - width - 3.0,
         y=wy + 2.0,
         sheet_id=sheet.id,
@@ -667,12 +745,15 @@ def _rename_from_category(session: Any, old: str) -> str:
     return new
 
 
-def _use_listed_fuse(session: Any, sheet: Any, result: dict[str, Any]) -> None:
+def _use_listed_fuse(
+    session: Any, sheet: Any, result: dict[str, Any], breaker: Any | None = None
+) -> Any | None:
     """Table 15.4 names FWH-70B. The tag follows the fuse category, not the old breaker prefix."""
 
-    breaker = _by_role(sheet, "breaker")
     if breaker is None:
-        return
+        breaker = _result_comp(sheet, result, "breaker")
+    if breaker is None:
+        return None
     old = breaker.id
     prefix = "nema" if str(breaker.library_id).startswith("nema.") else "iec"
     library_id = f"{prefix}.protection.fuse_3p"
@@ -738,15 +819,16 @@ def _use_listed_fuse(session: Any, sheet: Any, result: dict[str, Any]) -> None:
         if str(row.get("id") or "") == old:
             row["id"] = new
             row["library_id"] = library_id
+    try:
+        return sheet.component(new)
+    except KeyError:
+        return None
 
 
-def _set_motor_nameplate(sheet: Any, catalog: str) -> None:
+def _set_motor_nameplate(motor: Any | None, catalog: str) -> None:
     """The 1.5 kW / 4.8 A sample does not match a 3 hp motor. Leave other nameplates alone."""
 
-    if "4005" not in catalog:
-        return
-    motor = _by_role(sheet, "motor")
-    if motor is None:
+    if "4005" not in catalog or motor is None:
         return
     kw = _as_float(motor.properties.get("kW"))
     fla = _as_float(motor.properties.get("FLA", motor.properties.get("fla")))
