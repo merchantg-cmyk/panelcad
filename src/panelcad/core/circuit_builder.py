@@ -14,6 +14,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
+from panelcad.core.circuit import sto_pins_for_device
 from panelcad.core.coerce import strict_optional_float as _optional_float
 from panelcad.core.ink import schematic_ink_rect
 from panelcad.core.refs import resolve_drawing_standard, resolve_ref_prefix
@@ -2096,24 +2097,46 @@ def _layout(
             parts.extend(dol_control_parts(symbols, extra if extra is not None else {}))
         elif spec is not None:
             drive = next(part for part in power if part.role == "drive")
-            parts.extend(_vfd_controls(session, drive, spec, symbols))
+            drive_dev = _device(session, drive.library_id)
+            sto = sto_pins_for_device(drive_dev)
+            if sto is not None:
+                parts.extend(_vfd_controls(session, drive, spec, symbols, sto=sto))
+            elif line_contactor:
+                from panelcad.core.circuit_extra import vfd_line_contactor_control_parts
+
+                parts.extend(_vfd_controls(session, drive, spec, symbols, include_estop=False))
+                parts.extend(
+                    vfd_line_contactor_control_parts(symbols, extra if extra is not None else {})
+                )
+            else:
+                parts.extend(_vfd_controls(session, drive, spec, symbols))
     return parts
 
 
 def _vfd_controls(
-    session: Any, drive: _Part, spec: dict[str, Any], symbols: SymbolSet
+    session: Any,
+    drive: _Part,
+    spec: dict[str, Any],
+    symbols: SymbolSet,
+    *,
+    include_estop: bool = True,
+    sto: tuple[tuple[str, str], str | None] | None = None,
 ) -> list[_Part]:
-    """Dry contact to the right of the drive: common, e-stop, stop, start, run."""
+    """Dry contact to the right of the drive: run string, plus STO E-stop when present."""
 
     device = _device(session, drive.library_id)
     width, _height = _size(device)
     common_y = drive.y + _pin_y(device, str(spec["common"]))
     pins = symbols.pins
-    operators = [
-        (symbols.estop, "estop", pins.estop_in),
-        (symbols.pb_nc, "stop", pins.stop_in),
-        (symbols.pb_no, "start", pins.start_in),
-    ]
+    operators: list[tuple[str, str, str]] = []
+    if include_estop and sto is None:
+        operators.append((symbols.estop, "estop", pins.estop_in))
+    operators.extend(
+        [
+            (symbols.pb_nc, "stop", pins.stop_in),
+            (symbols.pb_no, "start", pins.start_in),
+        ]
+    )
     cursor_x = drive.x + width + CLEAR
     row: list[_Part] = []
     for library_id, role, pin_id in operators:
@@ -2123,6 +2146,33 @@ def _vfd_controls(
             _Part(library_id, role, cursor_x, common_y - _pin_y(symbol, pin_id), align_pin=pin_id)
         )
         cursor_x += sym_w + GAP
+    if include_estop and sto is not None:
+        sto_ch, sto_com = sto
+        estop_lib = symbols.estop
+        estop_pin = pins.estop_in
+        if sto_com is not None:
+            cand = (
+                "nema.operators.estop_2nc"
+                if symbols.standard == "NEMA/ANSI"
+                else "iec.operators.estop"
+            )
+            if cand in session.catalog.devices:
+                estop_lib = cand
+                estop_dev = _device(session, estop_lib)
+                estop_pin = next(
+                    (p.id for p in estop_dev.pins if p.side == "left"), estop_dev.pins[0].id
+                )
+        estop_sym = _device(session, estop_lib)
+        sto_y = drive.y + _pin_y(device, sto_ch[0])
+        row.append(
+            _Part(
+                estop_lib,
+                "estop",
+                cursor_x,
+                sto_y - _pin_y(estop_sym, estop_pin),
+                align_pin=estop_pin,
+            )
+        )
     return row
 
 
@@ -2145,14 +2195,33 @@ def _repark_vfd_operators(session: Any, sheet_id: str) -> None:
         return
     ops.sort(key=lambda comp: order[str(comp.properties.get("role"))])
     drive = next((comp for comp in power if comp.properties.get("role") == "drive"), None)
-    target_y = None
+    sto_estop = None
     if drive is not None:
-        estop = ops[0]
+        drive_dev = session.catalog.get(drive.library_id)
+        sto = sto_pins_for_device(drive_dev)
+        if sto is not None:
+            sto_pins = set(sto[0])
+            for comp in ops:
+                if str(comp.properties.get("role") or "") != "estop":
+                    continue
+                for wire in sheet.wires:
+                    ends = (wire.frm, wire.to)
+                    drive_end = next((end for end in ends if end.startswith(drive.id + ".")), "")
+                    es_end = next((end for end in ends if end.startswith(comp.id + ".")), "")
+                    if drive_end and es_end and drive_end.split(".", 1)[1] in sto_pins:
+                        sto_estop = (comp, drive_end.split(".", 1)[1])
+                        break
+                if sto_estop is not None:
+                    break
+    row_ops = [c for c in ops if sto_estop is None or c is not sto_estop[0]]
+    target_y = None
+    if drive is not None and row_ops:
+        first_op = row_ops[0]
         for wire in sheet.wires:
             ends = (wire.frm, wire.to)
             drive_end = next((end for end in ends if end.startswith(drive.id + ".")), "")
-            estop_end = next((end for end in ends if end.startswith(estop.id + ".")), "")
-            if not drive_end or not estop_end:
+            op_end = next((end for end in ends if end.startswith(first_op.id + ".")), "")
+            if not drive_end or not op_end:
                 continue
             pin_id = drive_end.split(".", 1)[1]
             device = session.catalog.get(drive.library_id)
@@ -2163,7 +2232,7 @@ def _repark_vfd_operators(session: Any, sheet_id: str) -> None:
     cursor = max(_comp_body(session, comp)[2] for comp in power) + CLEAR
     placed: list[tuple[Any, float, float]] = []
     below = False
-    for comp in ops:
+    for comp in row_ops:
         device = session.catalog.get(comp.library_id)
         pin = next((item for item in device.pins if item.side == "left"), device.pins[0])
         width, _height = _size(device)
@@ -2176,11 +2245,11 @@ def _repark_vfd_operators(session: Any, sheet_id: str) -> None:
             break
         placed.append((comp, cursor, new_y))
         cursor += width + GAP
-    if below or len(placed) != len(ops):
+    if below or len(placed) != len(row_ops):
         floor = max(_comp_body(session, comp)[3] for comp in power) + CLEAR
         cursor = wx + WORKING_PAD
         placed = []
-        for comp in ops:
+        for comp in row_ops:
             device = session.catalog.get(comp.library_id)
             width, _height = _size(device)
             width *= comp.visual_scale()
@@ -2189,6 +2258,16 @@ def _repark_vfd_operators(session: Any, sheet_id: str) -> None:
     for comp, new_x, new_y in placed:
         comp.x = new_x
         comp.y = new_y
+    if sto_estop is not None and drive is not None:
+        es_comp, sto_pin_id = sto_estop
+        es_dev = session.catalog.get(es_comp.library_id)
+        es_pin = next((item for item in es_dev.pins if item.side == "left"), es_dev.pins[0])
+        es_w, _es_h = _size(es_dev)
+        es_w *= es_comp.visual_scale()
+        sto_y = pin_world(drive, session.catalog.get(drive.library_id).pin(sto_pin_id))[1]
+        es_x = min(cursor + GAP, max_x - WORKING_PAD - es_w)
+        es_comp.x = max(es_x, max(_comp_body(session, comp)[2] for comp in power) + CLEAR)
+        es_comp.y = sto_y - float(es_pin.y) * es_comp.visual_scale()
     _unstack_placed(session, sheet_id)
 
 
@@ -2681,9 +2760,23 @@ def _wire(
     else:
         assert spec is not None
         _wire_vfd(parts, spec, phases, branch, pins, connect, end)
-        estop = (extra or {}).get("estop_part")
-        if _by_role(parts, "estop") or estop is not None:
-            _wire_vfd_control(parts, spec, pins, connect, end, estop=estop, session=session)
+        bag = extra or {}
+        if bag.get("_rungs") and control_sheet:
+            from panelcad.core.circuit_extra import _wire_control_rungs
+
+            _wire_control_rungs(session, parts, symbols, connect, end, control_sheet, bag)
+        estop = bag.get("estop_part")
+        if _by_role(parts, "stop") or _by_role(parts, "estop") or estop is not None:
+            _wire_vfd_control(
+                parts,
+                spec,
+                pins,
+                connect,
+                end,
+                estop=estop,
+                session=session,
+                line_contactor_estop=bool(bag.get("_rungs") and control_sheet),
+            )
     return wires
 
 
@@ -2818,17 +2911,60 @@ def _wire_vfd_control(
     *,
     estop: _Part | None = None,
     session: Any = None,
+    line_contactor_estop: bool = False,
 ) -> None:
     drive = _one(parts, "drive")
-    estop_found = _by_role(parts, "estop")
-    estop_part = estop_found[0] if estop_found else estop
-    if estop_part is None:
-        raise ValueError("circuit is missing estop")
     stop = _one(parts, "stop")
     start = _one(parts, "start")
     common = str(spec["common"])
     run = str(spec["run"])
     drive_common = end(drive, common)
+    drive_run = end(drive, run)
+
+    if line_contactor_estop:
+        # E-stop opens the upstream input contactor coil on the control sheet.
+        connect(drive_common, end(stop, pins.stop_in), common)
+        connect(end(stop, pins.stop_out), end(start, pins.start_in), "STOP")
+        connect(end(start, pins.start_out), drive_run, "RUN")
+        return
+
+    estop_found = _by_role(parts, "estop")
+    estop_part = estop_found[0] if estop_found else estop
+    if estop_part is None:
+        raise ValueError("circuit is missing estop")
+
+    drive_dev = _device(session, drive.library_id) if session is not None else None
+    sto = sto_pins_for_device(drive_dev)
+    if sto is not None:
+        # Drive exposes certified STO / Safe Disable terminals: wire E-stop to STO
+        # (following the ga500.py pattern) and keep the run input string separate.
+        connect(drive_common, end(stop, pins.stop_in), common)
+        connect(end(stop, pins.stop_out), end(start, pins.start_in), "STOP")
+        connect(end(start, pins.start_out), drive_run, "RUN")
+        sto_ch, sto_com = sto
+        estop_dev = _device(session, estop_part.library_id) if session is not None else None
+        left_pins = (
+            sorted((p for p in estop_dev.pins if p.side == "left"), key=lambda p: p.y)
+            if estop_dev is not None
+            else []
+        )
+        right_pins = (
+            sorted((p for p in estop_dev.pins if p.side == "right"), key=lambda p: p.y)
+            if estop_dev is not None
+            else []
+        )
+        if sto_com is not None and len(left_pins) >= 2 and len(right_pins) >= 2:
+            l1, l2 = left_pins[0].id, left_pins[1].id
+            r1, r2 = right_pins[0].id, right_pins[1].id
+            connect(end(drive, sto_ch[0]), end(estop_part, l1), "SD1")
+            connect(end(drive, sto_ch[1]), end(estop_part, l2), "SD2")
+            connect(end(drive, sto_com), end(estop_part, r1), sto_com)
+            connect(end(estop_part, r2), end(estop_part, r1), sto_com)
+        else:
+            connect(end(drive, sto_ch[0]), end(estop_part, pins.estop_in), "STO1")
+            connect(end(estop_part, pins.estop_out), end(drive, sto_ch[1]), "STO2")
+        return
+
     estop_in = end(estop_part, pins.estop_in)
     if session is None or not _pins_joined(session, drive_common, estop_in):
         connect(drive_common, estop_in, common)
@@ -2837,4 +2973,4 @@ def _wire_vfd_control(
     if session is None or not _pins_joined(session, estop_out, stop_in):
         connect(estop_out, stop_in, "ES")
     connect(end(stop, pins.stop_out), end(start, pins.start_in), "STOP")
-    connect(end(start, pins.start_out), end(drive, run), "RUN")
+    connect(end(start, pins.start_out), drive_run, "RUN")

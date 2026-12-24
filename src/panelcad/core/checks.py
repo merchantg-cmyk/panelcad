@@ -12,13 +12,14 @@ import re
 from dataclasses import dataclass, field
 from typing import Any, Iterable, Literal
 
-from panelcad.core.circuit import is_coil_control_pin, is_motor_library
+from panelcad.core.circuit import is_coil_control_pin, is_motor_library, sto_pins_for_device
 from panelcad.core.electrical import (
     LAYOUT_KINDS,
     SCHEMATIC_KINDS,
     _SKIP_CATEGORIES,
     _TERM_RE,
     audit_schematic_panel,
+    family_key,
     is_coil_only_device,
     is_power_pole_device,
     symbol_role,
@@ -98,6 +99,7 @@ CHECK_IDS: tuple[str, ...] = (
     "catalog_pilot_voltage",
     "catalog_secondary_voltage",
     "protection_over_downstream",
+    "vfd_estop_not_safety_rated",
     "overload_outside_fla",
     "coil_voltage_mismatch",
     "outside_enclosure",
@@ -200,6 +202,40 @@ _MM2_AMPACITY = {
     16.0: 76.0,
     25.0: 101.0,
 }
+
+# NEC 240.4(D) small-conductor copper overcurrent protection limits.
+_NEC_240_4_D_LIMITS: dict[str, float] = {
+    "18": 7.0,
+    "16": 10.0,
+    "14": 15.0,
+    "12": 20.0,
+    "10": 30.0,
+}
+_KCMIL_RE = re.compile(r"^(?:#\s*)?(\d{3,4})\s*(?:kcmil|mcm)\s*$", re.I)
+_AUGHT_RE = re.compile(r"^(?:#\s*|AWG\s*)?([1-4]/0|0{1,4})\s*(?:AWG|GA|GAUGE)?\s*$", re.I)
+_NEC_AWG_RE = re.compile(r"^(?:#\s*|AWG\s*)?(\d{1,2})\s*(?:AWG|GA|GAUGE)?\s*$", re.I)
+_TEMP_RATING_KEYS: tuple[str, ...] = (
+    "termination_c",
+    "temp_c",
+    "wire_temp_c",
+    "temp_rating",
+    "conductor_temp_c",
+)
+_PROP_TEMP_FULL_RE = re.compile(r"^(60|75)\s*(?:°\s*|deg\s*)?C?$", re.I)
+_EXPLICIT_TEMP_C_RE = re.compile(r"\b(60|75)\s*(?:°\s*|deg\s*)?C\b", re.I)
+_POWER_POLE_PAIRS: tuple[tuple[str, str], ...] = (
+    ("1", "2"),
+    ("3", "4"),
+    ("5", "6"),
+    ("L1", "T1"),
+    ("L2", "T2"),
+    ("L3", "T3"),
+)
+_NEMA_OL_POLE_PAIRS: tuple[tuple[str, str], ...] = (
+    ("T1", "2"),
+    ("T2", "4"),
+    ("T3", "6"),
+)
 
 
 @dataclass
@@ -669,6 +705,11 @@ def run_checks(
     findings.extend(_catalog_match_findings(project, catalog, shared_parts))
     findings.extend(
         _protection_over_downstream(
+            project, catalog, comp_by_id=comp_by_id, adj_by_sheet=adj_by_sheet
+        )
+    )
+    findings.extend(
+        _vfd_estop_not_safety_rated(
             project, catalog, comp_by_id=comp_by_id, adj_by_sheet=adj_by_sheet
         )
     )
@@ -2268,6 +2309,197 @@ def _adjacency_for_sheet(
     return graph
 
 
+def _extract_temp_c(value: Any) -> int | None:
+    if value is None or value == "" or isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        num = int(value)
+        return num if num in {60, 75} and float(value) == float(num) else None
+    text = str(value).strip()
+    if not text:
+        return None
+    match = _PROP_TEMP_FULL_RE.fullmatch(text) or _EXPLICIT_TEMP_C_RE.search(text)
+    if match:
+        return int(match.group(1))
+    return None
+
+
+def _protection_temp_c(
+    project: Project, comp: Component, device: Device | None, wire: Wire
+) -> int:
+    """Termination/conductor temperature column for NEC 110.14(C)(1)(a).
+
+    Defaults conservatively to 60 C unless explicitly marked 75 C on the
+    protecting device, project, or wire insulation/type text.
+    """
+
+    props = _merged_props(device, comp)
+    comp_temp: int | None = None
+    for key in _TEMP_RATING_KEYS:
+        comp_temp = _extract_temp_c(props.get(key))
+        if comp_temp is not None:
+            break
+    proj_props = getattr(project, "properties", None) or {}
+    proj_temp: int | None = None
+    for key in _TEMP_RATING_KEYS:
+        proj_temp = _extract_temp_c(proj_props.get(key))
+        if proj_temp is not None:
+            break
+    wire_match = _EXPLICIT_TEMP_C_RE.search(str(wire.wire_type or ""))
+    wire_temp = int(wire_match.group(1)) if wire_match else None
+
+    if comp_temp is not None:
+        base = comp_temp
+    elif proj_temp is not None:
+        base = proj_temp
+    elif wire_temp is not None:
+        base = wire_temp
+    else:
+        base = 60
+    if wire_temp == 60 and base == 75:
+        return 60
+    return base
+
+
+def _protection_wire_limit(gauge: str, *, temp_c: int = 60) -> float | None:
+    """Allowed OCPD ampacity for ``gauge`` under NEC Table 310.16 and 240.4(D).
+
+    Keeps mm2 handling for IEC drawings. Returns None when a non-empty gauge
+    cannot be parsed or is outside the encoded ampacity tables.
+    """
+
+    from panelcad.core.motor_sizing import ampacity_of
+
+    text = str(gauge or "").strip()
+    if not text:
+        return None
+    compact = text.replace("²", "2").replace("^2", "2")
+    mm = _MM2_RE.match(compact.replace(" ", ""))
+    if mm:
+        size = float(mm.group(1))
+        if size in _MM2_AMPACITY:
+            return _MM2_AMPACITY[size]
+        if 0.5 <= size <= 25.0:
+            nearest = min(_MM2_AMPACITY, key=lambda item: abs(item - size))
+            return _MM2_AMPACITY[nearest]
+        return None
+    if "." in text and _NUM_RE.fullmatch(text):
+        size = float(text)
+        return _MM2_AMPACITY.get(size)
+
+    kcmil = _KCMIL_RE.match(text)
+    if kcmil:
+        return ampacity_of(f"{kcmil.group(1)} kcmil", table="nec_310_16", temp_c=temp_c)
+
+    aught = _AUGHT_RE.match(text)
+    if aught:
+        raw_aught = aught.group(1)
+        aught_map = {"0": "1/0", "00": "2/0", "000": "3/0", "0000": "4/0"}
+        norm = aught_map.get(raw_aught, raw_aught)
+        return ampacity_of(f"{norm} AWG", table="nec_310_16", temp_c=temp_c)
+
+    awg = _NEC_AWG_RE.match(text)
+    if awg:
+        key = str(int(awg.group(1)))
+        if key in {"18", "16"}:
+            return _NEC_240_4_D_LIMITS[key]
+        amp = ampacity_of(f"{key} AWG", table="nec_310_16", temp_c=temp_c)
+        if amp is None:
+            return None
+        limit_240 = _NEC_240_4_D_LIMITS.get(key)
+        if limit_240 is not None:
+            return min(amp, limit_240)
+        return amp
+    return None
+
+
+def _is_disconnect(device: Device | None) -> bool:
+    if device is None or _is_protection(device):
+        return False
+    cat = (device.category or "").lower()
+    lid = device.library_id.lower()
+    return cat.startswith("protection.disconnect") or "disconnect" in lid
+
+
+def _power_pole_partner(device: Device | None, pin_id: str) -> str | None:
+    """Matching opposite pole pin for pass-through power devices.
+
+    Passes through terminal blocks, disconnects, power contactors, and overload
+    relays on the same pole only. Never crosses between poles and always stops
+    at protective devices (breakers, fuses, MPCBs).
+    """
+
+    if device is None or _is_protection(device):
+        return None
+    cat = (device.category or "").lower()
+    pin_ids = {p.id for p in device.pins}
+    if pin_id not in pin_ids:
+        return None
+
+    if symbol_role(device) == "terminal" or cat in {"connection.terminal", "connection.node"}:
+        if len(device.pins) == 2:
+            a, b = device.pins[0].id, device.pins[1].id
+            if pin_id == a:
+                return b
+            if pin_id == b:
+                return a
+            return None
+        for a, b in (("A", "B"), *_POWER_POLE_PAIRS):
+            if a in pin_ids and b in pin_ids:
+                if pin_id == a:
+                    return b
+                if pin_id == b:
+                    return a
+        return None
+
+    is_overload = _is_overload(device)
+    is_contactor = is_power_pole_device(device) or (
+        cat.startswith("switching.contactor")
+        and not is_coil_only_device(device)
+        and symbol_role(device) != "contact"
+    )
+    if not (_is_disconnect(device) or is_contactor or is_overload):
+        return None
+
+    pairs: list[tuple[str, str]] = list(_POWER_POLE_PAIRS)
+    if (
+        is_overload
+        and "T1" in pin_ids
+        and "2" in pin_ids
+        and "L1" not in pin_ids
+        and "1" not in pin_ids
+    ):
+        pairs.extend(_NEMA_OL_POLE_PAIRS)
+    for a, b in pairs:
+        if a in pin_ids and b in pin_ids:
+            if pin_id == a:
+                return b
+            if pin_id == b:
+                return a
+    return None
+
+
+def _is_motor_component(device: Device | None, comp: Component | None) -> bool:
+    if comp is None:
+        return False
+    if is_motor_library(comp.library_id):
+        return True
+    if str((comp.properties or {}).get("role") or "").strip().lower() == "motor":
+        return True
+    if device is not None and (device.category or "").lower().startswith("load.motor"):
+        return True
+    return False
+
+
+def _motor_has_nec_sizing(comp: Component | None) -> bool:
+    if comp is None:
+        return False
+    props = comp.properties or {}
+    if str(props.get("sizing_code") or "").strip().upper() == "NEC":
+        return True
+    return props.get("ocpd_max_a") not in (None, "") or props.get("conductor_min_a") not in (None, "")
+
+
 def _protection_over_downstream(
     project: Project,
     catalog: Catalog,
@@ -2275,6 +2507,8 @@ def _protection_over_downstream(
     comp_by_id: dict[int, dict[str, Component]] | None = None,
     adj_by_sheet: dict[int, dict[str, list[tuple[str, Wire]]]] | None = None,
 ) -> list[Finding]:
+    from collections import deque
+
     findings: list[Finding] = []
     for sheet in project.sheets:
         if sheet.kind in LAYOUT_KINDS or sheet.kind == "terminal":
@@ -2288,36 +2522,33 @@ def _protection_over_downstream(
             rating = _device_amps(device, comp)
             if rating is None:
                 continue
-            sized = str(comp.properties.get("sized_by") or "") == "nec-430"
-            start = [f"{comp.id}.{pid}" for pid in _load_pins(device)]
-            seen: set[str] = {f"{comp.id}.{p.id}" for p in device.pins}
-            queue = list(start)
-            wires_seen: set[str] = set()
+            ocpd_exempt = (
+                str(comp.properties.get("sized_by") or "").strip().lower() == "nec-430"
+                or comp.properties.get("ocpd_max_a") not in (None, "")
+            )
+            start_pins = [f"{comp.id}.{pid}" for pid in _load_pins(device)]
+            ocpd_pins = {f"{comp.id}.{p.id}" for p in device.pins}
+            visited_states: set[tuple[str, bool]] = {
+                (pin, flag) for pin in ocpd_pins for flag in (False, True)
+            }
+            queue: deque[tuple[str, bool]] = deque((pin, False) for pin in start_pins)
+            preds: dict[tuple[str, bool], list[tuple[tuple[str, bool], str | None]]] = {}
+            reached_wires: list[Wire] = []
+            reached_wire_ids: set[str] = set()
+            downstream_devices: list[tuple[str, Component, Device | None]] = []
+            downstream_refs_seen: set[str] = set()
+            motor_goal_states: list[tuple[str, bool]] = []
+
             while queue:
-                token = queue.pop()
+                token, via_ol = queue.popleft()
                 for nxt, wire in graph.get(token, []):
-                    if wire.id not in wires_seen:
-                        wires_seen.add(wire.id)
-                        cap = gauge_ampacity(wire.gauge)
-                        if cap is not None and rating > cap + 0.05 and not sized:
-                            x, y = _wire_xy(sheet, catalog, wire, comp_map=cmap)
-                            findings.append(
-                                Finding(
-                                    "protection_over_downstream",
-                                    "warning",
-                                    f"{comp.id} is rated {rating:g}A above {wire.id} ({wire.gauge or 'wire'} {cap:g}A)",
-                                    sheet=sheet.id,
-                                    ref=comp.id,
-                                    target=wire.id,
-                                    x=x,
-                                    y=y,
-                                )
-                            )
-                    if nxt in seen:
+                    if nxt in ocpd_pins:
                         continue
-                    seen.add(nxt)
+                    if wire.id not in reached_wire_ids:
+                        reached_wire_ids.add(wire.id)
+                        reached_wires.append(wire)
                     try:
-                        nref, _npin = parse_pin_ref(nxt)
+                        nref, npin = parse_pin_ref(nxt)
                     except ValueError:
                         continue
                     if nref == comp.id:
@@ -2333,29 +2564,548 @@ def _protection_over_downstream(
                             other = _device(catalog, other_comp)
                         except KeyError:
                             other_comp = None
-                    other_amps = _device_amps(other, other_comp) if other_comp is not None else None
-                    if (
-                        other_amps is not None
-                        and rating > other_amps + 0.05
-                        and not _is_switched_path(other)
-                        and not sized
+                    if other_comp is not None and nref not in downstream_refs_seen:
+                        downstream_refs_seen.add(nref)
+                        downstream_devices.append((nref, other_comp, other))
+
+                    nxt_state = (nxt, via_ol)
+                    preds.setdefault(nxt_state, []).append(((token, via_ol), wire.id))
+                    if _is_motor_component(other, other_comp) and (
+                        via_ol or _is_mpcb(device) or _motor_has_nec_sizing(other_comp)
                     ):
-                        findings.append(
-                            Finding(
-                                "protection_over_downstream",
-                                "warning",
-                                f"{comp.id} is rated {rating:g}A above downstream {nref} ({other_amps:g}A)",
-                                sheet=sheet.id,
-                                ref=comp.id,
-                                target=nref,
-                                x=comp.x,
-                                y=comp.y,
-                            )
+                        motor_goal_states.append(nxt_state)
+                    if nxt_state not in visited_states:
+                        visited_states.add(nxt_state)
+                        queue.append(nxt_state)
+
+                    partner = _power_pole_partner(other, npin)
+                    if partner is not None:
+                        opp_token = f"{nref}.{partner}"
+                        opp_via_ol = via_ol or _is_overload(other)
+                        opp_state = (opp_token, opp_via_ol)
+                        preds.setdefault(opp_state, []).append((nxt_state, None))
+                        if opp_state not in visited_states:
+                            visited_states.add(opp_state)
+                            queue.append(opp_state)
+
+            motor_branch_wires: set[str] = set()
+            motor_branch_refs: set[str] = set()
+            if not ocpd_exempt and motor_goal_states:
+                back_queue: deque[tuple[str, bool]] = deque(motor_goal_states)
+                back_seen: set[tuple[str, bool]] = set(motor_goal_states)
+                while back_queue:
+                    state = back_queue.popleft()
+                    try:
+                        sref, _spin = parse_pin_ref(state[0])
+                        motor_branch_refs.add(sref)
+                    except ValueError:
+                        pass
+                    for prev_state, wire_id in preds.get(state, []):
+                        if wire_id is not None:
+                            motor_branch_wires.add(wire_id)
+                        if prev_state not in back_seen:
+                            back_seen.add(prev_state)
+                            back_queue.append(prev_state)
+
+            for wire in reached_wires:
+                if ocpd_exempt or wire.id in motor_branch_wires:
+                    continue
+                gauge_text = str(wire.gauge or "").strip()
+                if not gauge_text:
+                    continue
+                temp_c = _protection_temp_c(project, comp, device, wire)
+                cap = _protection_wire_limit(gauge_text, temp_c=temp_c)
+                if cap is None:
+                    x, y = _wire_xy(sheet, catalog, wire, comp_map=cmap)
+                    findings.append(
+                        Finding(
+                            "protection_over_downstream",
+                            "info",
+                            f"{comp.id} ({rating:g} A): wire {wire.id} ({gauge_text}) not evaluated (unknown wire size)",
+                            sheet=sheet.id,
+                            ref=comp.id,
+                            target=wire.id,
+                            x=x,
+                            y=y,
                         )
-                    if other is None or _is_switched_path(other) or _is_overload(other):
-                        queue.append(nxt)
-                    elif not _is_protection(other):
-                        queue.append(nxt)
+                    )
+                elif rating > cap + 0.05:
+                    x, y = _wire_xy(sheet, catalog, wire, comp_map=cmap)
+                    findings.append(
+                        Finding(
+                            "protection_over_downstream",
+                            "warning",
+                            f"{comp.id} ({rating:g} A) exceeds the {cap:g} A limit for {wire.id} ({gauge_text})",
+                            sheet=sheet.id,
+                            ref=comp.id,
+                            target=wire.id,
+                            x=x,
+                            y=y,
+                        )
+                    )
+
+            for nref, other_comp, other in downstream_devices:
+                if ocpd_exempt or nref in motor_branch_refs:
+                    continue
+                other_amps = _device_amps(other, other_comp)
+                if (
+                    other_amps is not None
+                    and rating > other_amps + 0.05
+                    and not _is_switched_path(other)
+                ):
+                    findings.append(
+                        Finding(
+                            "protection_over_downstream",
+                            "warning",
+                            f"{comp.id} is rated {rating:g}A above downstream {nref} ({other_amps:g}A)",
+                            sheet=sheet.id,
+                            ref=comp.id,
+                            target=nref,
+                            x=comp.x,
+                            y=comp.y,
+                        )
+                    )
+    return findings
+
+
+def _is_vfd_drive(device: Device | None, comp: Component) -> bool:
+    if device is None:
+        return False
+    cat = (device.category or "").lower()
+    lid = (comp.library_id or device.library_id or "").lower()
+    if "softstarter" in cat or "softstarter" in lid:
+        return False
+    return cat.startswith("drive.") or ".drives." in lid or "vfd" in lid
+
+
+def _is_estop_component(device: Device | None, comp: Component) -> bool:
+    cat = (device.category or "").lower() if device is not None else ""
+    lid = (comp.library_id or "").lower()
+    role = str((comp.properties or {}).get("role") or "").strip().lower()
+    tags = {str(t).lower() for t in (device.tags or ())} if device is not None else set()
+    return (
+        cat == "operator.estop"
+        or "estop" in lid
+        or "e_stop" in lid
+        or role == "estop"
+        or "estop" in tags
+    )
+
+
+def _is_safety_relay_device(device: Device | None, comp: Component) -> bool:
+    if device is None:
+        return False
+    cat = (device.category or "").lower()
+    lid = (comp.library_id or device.library_id or "").lower()
+    tags = {str(t).lower() for t in (device.tags or ())}
+    return cat.startswith("switching.safety") or (
+        ("relay" in cat or ".relays." in lid) and ("safety" in lid or "safety" in tags)
+    )
+
+
+def _is_supply_device(device: Device | None) -> bool:
+    if device is None:
+        return False
+    cat = (device.category or "").lower()
+    return cat.startswith(("power.supply", "power.transformer"))
+
+
+def _drive_line_pins(device: Device) -> set[str]:
+    line_names = {
+        "L1",
+        "L2",
+        "L3",
+        "R",
+        "S",
+        "T",
+        "R/L1",
+        "S/L2",
+        "T/L3",
+        "L1/R",
+        "L2/S",
+        "L3/T",
+        "L",
+        "N",
+        "AC1",
+        "AC2",
+    }
+    found: set[str] = set()
+    for pin in device.pins:
+        up = pin.id.upper()
+        if up in line_names or (
+            pin.side == "top" and pin.electrical == "power" and up not in {"PE", "GND", "E"}
+        ):
+            found.add(pin.id)
+    return found
+
+
+def _drive_run_input_pins(device: Device) -> set[str]:
+    line = _drive_line_pins(device)
+    motor_names = {"U", "V", "W", "T1", "T2", "T3", "U/T1", "V/T2", "W/T3"}
+    sto = sto_pins_for_device(device)
+    sto_all: set[str] = set()
+    if sto is not None:
+        sto_all.update(sto[0])
+        if sto[1]:
+            sto_all.add(sto[1])
+    output_names = {"RA", "RB", "RC", "NO", "NC", "HLFB", "PE", "GND", "E", "SC", "SP"}
+    found: set[str] = set()
+    for pin in device.pins:
+        up = pin.id.upper()
+        if pin.id in line or pin.id in sto_all:
+            continue
+        if up in motor_names or (pin.side == "bottom" and pin.electrical == "power"):
+            continue
+        if up in output_names or pin.electrical == "output":
+            continue
+        if pin.electrical == "input" or pin.side in {"left", "right"}:
+            found.add(pin.id)
+    return found
+
+
+def _control_pass_through_pins(device: Device | None, pin_id: str) -> list[str]:
+    """Opposite pin(s) a control-circuit series trace may cross through."""
+
+    if device is None or _is_supply_device(device):
+        return []
+    cat = (device.category or "").lower()
+    pin_ids = {p.id for p in device.pins}
+    if pin_id not in pin_ids:
+        return []
+    if symbol_role(device) == "terminal" or cat in {"connection.terminal", "connection.node"}:
+        if len(device.pins) == 2:
+            a, b = device.pins[0].id, device.pins[1].id
+            return [b] if pin_id == a else [a]
+        return []
+    if cat.startswith("operator.selector"):
+        left = [p.id for p in device.pins if p.side == "left"]
+        right = [p.id for p in device.pins if p.side == "right"]
+        if len(left) == 1 and right:
+            if pin_id == left[0]:
+                return right
+            if pin_id in right:
+                return left
+    if (
+        cat.startswith("operator.")
+        and not cat.startswith(("operator.light", "operator.horn"))
+    ) or symbol_role(device) == "contact":
+        if len(device.pins) == 2:
+            a, b = device.pins[0].id, device.pins[1].id
+            return [b] if pin_id == a else [a]
+        for a, b in (
+            ("11", "12"),
+            ("21", "22"),
+            ("13", "14"),
+            ("23", "24"),
+            ("1", "2"),
+            ("3", "4"),
+            ("95", "96"),
+            ("97", "98"),
+        ):
+            if a in pin_ids and b in pin_ids:
+                if pin_id == a:
+                    return [b]
+                if pin_id == b:
+                    return [a]
+    return []
+
+
+def _vfd_estop_not_safety_rated(
+    project: Project,
+    catalog: Catalog,
+    *,
+    comp_by_id: dict[int, dict[str, Component]] | None = None,
+    adj_by_sheet: dict[int, dict[str, list[tuple[str, Wire]]]] | None = None,
+) -> list[Finding]:
+    """Flag a VFD whose E-stop only breaks the drive run/enable digital input.
+
+    Safe patterns that are NOT flagged:
+    - E-stop (or an E-stop-controlled safety relay) opens certified STO / Safe
+      Disable terminals on the drive (e.g. H1/H2 on GA500, STO1/STO2).
+    - E-stop (or an E-stop-controlled safety relay) opens the coil circuit of
+      an upstream input (line) contactor feeding the drive power terminals.
+    """
+
+    from collections import deque
+
+    schem_sheets = [s for s in project.sheets if s.kind in SCHEMATIC_KINDS]
+    if not schem_sheets:
+        return []
+
+    sheet_comps: dict[str, dict[str, Component]] = {}
+    sheet_devs: dict[str, dict[str, Device | None]] = {}
+    drives: list[tuple[Sheet, Component, Device]] = []
+    for sheet in schem_sheets:
+        cmap = (
+            comp_by_id.get(id(sheet))
+            if comp_by_id is not None
+            else {c.id: c for c in sheet.components}
+        )
+        if cmap is None:
+            cmap = {c.id: c for c in sheet.components}
+        sheet_comps[sheet.id] = cmap
+        dmap: dict[str, Device | None] = {}
+        for comp in sheet.components:
+            dev = _device(catalog, comp)
+            dmap[comp.id] = dev
+            if _is_vfd_drive(dev, comp) and dev is not None:
+                drives.append((sheet, comp, dev))
+        sheet_devs[sheet.id] = dmap
+
+    if not drives:
+        return []
+
+    # Build a cross-sheet pin graph (excluding bare rail endpoints so control
+    # traces stop cleanly at power rails).
+    PinNode = tuple[str, str, str]
+    pin_graph: dict[PinNode, list[PinNode]] = {}
+    offpages: list[tuple[Sheet, Component]] = []
+    by_link: dict[str, list[tuple[Sheet, Component]]] = {}
+    for sheet in schem_sheets:
+        hot, ret = rail_names(sheet, project)
+        for wire in sheet.wires:
+            if is_rail_ref(wire.frm, hot, ret) or is_rail_ref(wire.to, hot, ret):
+                continue
+            try:
+                a_ref, a_pin = parse_pin_ref(wire.frm)
+                b_ref, b_pin = parse_pin_ref(wire.to)
+            except ValueError:
+                continue
+            na: PinNode = (sheet.id, a_ref, a_pin)
+            nb: PinNode = (sheet.id, b_ref, b_pin)
+            pin_graph.setdefault(na, []).append(nb)
+            pin_graph.setdefault(nb, []).append(na)
+        for comp in sheet.components:
+            dev = sheet_devs[sheet.id].get(comp.id)
+            cat = (dev.category or "").lower() if dev is not None else ""
+            if "offpage" in cat or "offpage" in (comp.library_id or "").lower():
+                offpages.append((sheet, comp))
+                link = str((comp.properties or {}).get("link") or "").strip()
+                if link:
+                    by_link.setdefault(link, []).append((sheet, comp))
+
+    def _first_pin(sid: str, comp: Component) -> str:
+        dev = sheet_devs.get(sid, {}).get(comp.id)
+        if dev is not None and dev.pins:
+            return dev.pins[0].id
+        return "A"
+
+    for members in by_link.values():
+        if len(members) < 2:
+            continue
+        for i, (sa, ca) in enumerate(members):
+            pa = _first_pin(sa.id, ca)
+            for sb, cb in members[i + 1 :]:
+                pb = _first_pin(sb.id, cb)
+                pin_graph.setdefault((sa.id, ca.id, pa), []).append((sb.id, cb.id, pb))
+                pin_graph.setdefault((sb.id, cb.id, pb), []).append((sa.id, ca.id, pa))
+    for sa, ca in offpages:
+        props = ca.properties or {}
+        dest_sid = str(props.get("dest_sheet") or "").strip()
+        dest_ref = str(props.get("dest_ref") or "").strip()
+        if not dest_sid or not dest_ref or dest_sid not in sheet_comps:
+            continue
+        cb = sheet_comps[dest_sid].get(dest_ref)
+        if cb is None:
+            continue
+        pa = _first_pin(sa.id, ca)
+        pb = _first_pin(dest_sid, cb)
+        pin_graph.setdefault((sa.id, ca.id, pa), []).append((dest_sid, cb.id, pb))
+        pin_graph.setdefault((dest_sid, cb.id, pb), []).append((sa.id, ca.id, pa))
+
+    def _trace_estop(
+        start_nodes: list[PinNode],
+        *,
+        blocked_comp: tuple[str, str] | None = None,
+        safety_relays: set[str] | None = None,
+    ) -> str | None:
+        """Return an E-stop (or safety relay) id reachable via series control wiring."""
+
+        visited: set[PinNode] = set(start_nodes)
+        q: deque[PinNode] = deque(start_nodes)
+        safety_out_pins = {"13", "14", "23", "24", "33", "34", "43", "44"}
+        while q:
+            node = q.popleft()
+            sid, cid, pid = node
+            for nxt in pin_graph.get(node, []):
+                nsid, ncid, npid = nxt
+                if blocked_comp is not None and (nsid, ncid) == blocked_comp:
+                    continue
+                comp = sheet_comps.get(nsid, {}).get(ncid)
+                dev = sheet_devs.get(nsid, {}).get(ncid)
+                if comp is not None and _is_estop_component(dev, comp):
+                    return comp.id
+                if safety_relays and comp is not None and dev is not None:
+                    fkey = family_key(comp, dev) or comp.id
+                    if fkey in safety_relays and (
+                        npid in safety_out_pins or symbol_role(dev) == "contact"
+                    ):
+                        return fkey
+                if _is_supply_device(dev):
+                    continue
+                if nxt not in visited:
+                    visited.add(nxt)
+                    # Follow tees on contacts/terminals/offpages, not through loads/coils.
+                    cat = (dev.category or "").lower() if dev is not None else ""
+                    if (
+                        dev is None
+                        or "offpage" in cat
+                        or "offpage" in (comp.library_id if comp is not None else "").lower()
+                        or symbol_role(dev) in {"terminal", "contact"}
+                        or cat in {"connection.terminal", "connection.node"}
+                        or (
+                            cat.startswith("operator.")
+                            and not cat.startswith(("operator.light", "operator.horn"))
+                        )
+                    ):
+                        q.append(nxt)
+                for opp in _control_pass_through_pins(dev, npid):
+                    opp_node: PinNode = (nsid, ncid, opp)
+                    if opp_node not in visited:
+                        visited.add(opp_node)
+                        q.append(opp_node)
+        return None
+
+    # Find safety relays whose safety inputs / coils are controlled by an E-stop.
+    estop_safety_relays: set[str] = set()
+    safety_in_pins = {"S11", "S12", "S21", "S22", "Y1", "Y2", "A1", "A2", "CH1", "CH2"}
+    for sheet in schem_sheets:
+        for comp in sheet.components:
+            dev = sheet_devs[sheet.id].get(comp.id)
+            if not _is_safety_relay_device(dev, comp) or dev is None:
+                continue
+            starts = [
+                (sheet.id, comp.id, p.id)
+                for p in dev.pins
+                if p.id.upper() in safety_in_pins
+            ]
+            if starts and _trace_estop(starts, blocked_comp=(sheet.id, comp.id)) is not None:
+                estop_safety_relays.add(family_key(comp, dev) or comp.id)
+
+    # Map contactor family tag -> coil pin nodes across all schematic/io sheets.
+    contactor_coils: dict[str, list[tuple[str, str, list[PinNode]]]] = {}
+    for sheet in schem_sheets:
+        for comp in sheet.components:
+            dev = sheet_devs[sheet.id].get(comp.id)
+            if dev is None:
+                continue
+            pin_ids = {p.id for p in dev.pins}
+            if "A1" not in pin_ids or "A2" not in pin_ids:
+                continue
+            if not (
+                is_coil_only_device(dev)
+                or is_power_pole_device(dev)
+                or is_coil_control_pin(comp.library_id, "A1")
+            ):
+                continue
+            tag = family_key(comp, dev) or comp.id
+            contactor_coils.setdefault(tag, []).append(
+                (
+                    sheet.id,
+                    comp.id,
+                    [(sheet.id, comp.id, "A1"), (sheet.id, comp.id, "A2")],
+                )
+            )
+
+    findings: list[Finding] = []
+    for sheet, drive_comp, drive_dev in drives:
+        # 1) Check certified STO / Safe Disable terminals.
+        sto = sto_pins_for_device(drive_dev)
+        has_sto_estop = False
+        if sto is not None:
+            sto_ch, _sto_com = sto
+            has_sto_estop = all(
+                _trace_estop(
+                    [(sheet.id, drive_comp.id, ch)],
+                    blocked_comp=(sheet.id, drive_comp.id),
+                    safety_relays=estop_safety_relays,
+                )
+                is not None
+                for ch in sto_ch
+            )
+        if has_sto_estop:
+            continue
+
+        # 2) Check upstream input (line) contactor whose coil is opened by E-stop.
+        graph = _adjacency_for_sheet(sheet, adj_by_sheet)
+        cmap = sheet_comps[sheet.id]
+        line_pins = _drive_line_pins(drive_dev)
+        upstream_contactors: set[str] = set()
+        if line_pins:
+            start_tokens = [f"{drive_comp.id}.{pid}" for pid in line_pins]
+            seen_pwr: set[str] = {f"{drive_comp.id}.{p.id}" for p in drive_dev.pins}
+            q_pwr: deque[str] = deque(start_tokens)
+            while q_pwr:
+                tok = q_pwr.popleft()
+                for nxt, _wire in graph.get(tok, []):
+                    if nxt in seen_pwr:
+                        continue
+                    seen_pwr.add(nxt)
+                    try:
+                        nref, npin = parse_pin_ref(nxt)
+                    except ValueError:
+                        continue
+                    other_comp = cmap.get(nref)
+                    other_dev = sheet_devs[sheet.id].get(nref)
+                    if other_comp is None or other_dev is None:
+                        continue
+                    if is_power_pole_device(other_dev) or (
+                        (other_dev.category or "").lower().startswith("switching.contactor")
+                        and not is_coil_only_device(other_dev)
+                        and symbol_role(other_dev) != "contact"
+                    ):
+                        upstream_contactors.add(family_key(other_comp, other_dev) or other_comp.id)
+                    q_pwr.append(nxt)
+                    partner = _power_pole_partner(other_dev, npin)
+                    if partner is not None:
+                        opp = f"{nref}.{partner}"
+                        if opp not in seen_pwr:
+                            seen_pwr.add(opp)
+                            q_pwr.append(opp)
+
+        has_line_contactor_estop = False
+        for ctag in upstream_contactors:
+            for csid, cid, coil_nodes in contactor_coils.get(ctag, []):
+                if (
+                    _trace_estop(
+                        coil_nodes,
+                        blocked_comp=(csid, cid),
+                        safety_relays=estop_safety_relays,
+                    )
+                    is not None
+                ):
+                    has_line_contactor_estop = True
+                    break
+            if has_line_contactor_estop:
+                break
+        if has_line_contactor_estop:
+            continue
+
+        # 3) Flag if an E-stop only breaks the drive's run/enable digital input.
+        run_pins = _drive_run_input_pins(drive_dev)
+        if not run_pins:
+            continue
+        run_starts = [(sheet.id, drive_comp.id, pid) for pid in sorted(run_pins)]
+        estop_id = _trace_estop(
+            run_starts,
+            blocked_comp=(sheet.id, drive_comp.id),
+        )
+        if estop_id is not None:
+            findings.append(
+                Finding(
+                    "vfd_estop_not_safety_rated",
+                    "warning",
+                    (
+                        f"{drive_comp.id} E-stop ({estop_id}) only breaks the drive run/enable input; "
+                        "wire E-stop to certified STO terminals or an upstream line contactor coil"
+                    ),
+                    sheet=sheet.id,
+                    ref=drive_comp.id,
+                    target=estop_id,
+                    x=drive_comp.x,
+                    y=drive_comp.y,
+                )
+            )
     return findings
 
 

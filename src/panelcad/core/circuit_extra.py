@@ -199,6 +199,39 @@ def dol_control_parts(symbols: Any, extra: dict[str, Any]) -> list[_Part]:
     return [*supplies, estop, stop, start, olc, coil, seal]
 
 
+def vfd_line_contactor_control_parts(symbols: Any, extra: dict[str, Any]) -> list[_Part]:
+    """Safety-rated E-stop rung opening a VFD's upstream input (line) contactor coil."""
+
+    pins = symbols.pins
+    supplies = _supply_parts(symbols, extra)
+    supply_role = supplies[0].role if supplies else "psu"
+    ctrl_v = extra.get("control_voltage")
+    if ctrl_v is not None and float(ctrl_v) >= 100:
+        coil_volts = f"{float(ctrl_v):g}VAC"
+    elif supply_role == "transformer":
+        coil_volts = "120VAC"
+    else:
+        coil_volts = "24VDC"
+    estop = _ctrl(symbols.estop, "estop", pins.estop_in)
+    coil = _ctrl(
+        symbols.coil,
+        "coil",
+        "A1",
+        family="contactor",
+        suffix="",
+        skip_layout=True,
+        properties={"coil": coil_volts},
+    )
+    extra["_rungs"] = [
+        {
+            "contacts": [estop],
+            "output": coil,
+            "out_net": "ESTOP",
+        }
+    ]
+    return [*supplies, estop, coil]
+
+
 def _supply_spec(symbols: Any, extra: dict[str, Any]) -> tuple[str, str, str, str]:
     ctrl = extra.get("control_voltage")
     if ctrl is not None and float(ctrl) >= 100:
@@ -1699,10 +1732,11 @@ def finish_power_routes(session: Any, sheet_id: str, parts: list[_Part], kind: s
             if d_stub is None or o_stub is None:
                 continue
             runs.append((wire, d_stub[0], dy, o_stub[0], oy, ox, oy))
+        sheet_refs = {comp.id for comp in sheet.components}
         tops = [
             _aabb(part.ref)[1]
             for part in parts
-            if part.role in {"estop", "stop", "start", "selector"}
+            if part.role in {"estop", "stop", "start", "selector"} and part.ref in sheet_refs
         ]
         if runs and tops:
             obstacles = sheet_obstacles(sheet, catalog, skip=set())

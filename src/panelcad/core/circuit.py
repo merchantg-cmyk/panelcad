@@ -105,3 +105,69 @@ def ladder_motor_on_rails(
             "Motor is power, not a ladder rung. Do not feed it from the control fuse."
         )
     return None
+
+
+_STO_PAIRS: tuple[tuple[str, str], ...] = (
+    ("H1", "H2"),
+    ("STO1", "STO2"),
+    ("STO_1", "STO_2"),
+    ("STO-1", "STO-2"),
+    ("STOA", "STOB"),
+    ("STO_A", "STO_B"),
+    ("STO-A", "STO-B"),
+    ("S1_STO", "S2_STO"),
+    ("SAFE1", "SAFE2"),
+    ("SD1", "SD2"),
+    ("STO+", "STO-"),
+)
+_STO_COMMON_CANDIDATES: tuple[str, ...] = (
+    "HC",
+    "HCOM",
+    "STO_COM",
+    "STOCOM",
+    "STOC",
+    "SCOM",
+    "STO_24V",
+    "24V",
+)
+
+
+def sto_pins_for_device(device: object | None) -> tuple[tuple[str, str], str | None] | None:
+    """Return ``((ch1, ch2), common_pin_or_None)`` if *device* exposes STO / Safe Disable pins."""
+
+    if device is None:
+        return None
+    pins = list(getattr(device, "pins", None) or ())
+    if not pins:
+        return None
+    upper_map: dict[str, str] = {}
+    for pin in pins:
+        pid = str(getattr(pin, "id", "") or "")
+        if pid:
+            upper_map[pid.upper()] = pid
+    for a, b in _STO_PAIRS:
+        if a in upper_map and b in upper_map:
+            if (a, b) == ("STO+", "STO-"):
+                return ((upper_map[a], upper_map[b]), None)
+            common = None
+            for cand in _STO_COMMON_CANDIDATES:
+                if cand in upper_map and cand not in {a, b}:
+                    common = upper_map[cand]
+                    break
+            return ((upper_map[a], upper_map[b]), common)
+    sto_like: list[str] = []
+    sto_com: str | None = None
+    for pin in pins:
+        pid = str(getattr(pin, "id", "") or "")
+        label = str(getattr(pin, "label", "") or "")
+        up = f"{pid} {label}".upper()
+        if "STO" not in up and "SAFE" not in up:
+            continue
+        if any(tok in up for tok in ("COM", "GND", "0V")):
+            if sto_com is None:
+                sto_com = pid
+            continue
+        sto_like.append(pid)
+    if len(sto_like) >= 2:
+        return ((sto_like[0], sto_like[1]), sto_com)
+    return None
