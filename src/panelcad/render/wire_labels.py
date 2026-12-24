@@ -247,7 +247,7 @@ class SheetKnockoutContext:
         ladder = self._ladder
         from panelcad.core.geometry import rotate_point
         from panelcad.core.ink import symbol_ink_box, text_box
-        from panelcad.core.ladder import rail_landing_points
+        from panelcad.core.ladder import rail_geometry, rail_landing_points
         from panelcad.core.layout import is_generated_io_sheet, is_io_sheet
         from panelcad.core.net_rails import plan_net_rails
         from panelcad.core.notes_geometry import notes_rect
@@ -265,6 +265,7 @@ class SheetKnockoutContext:
         from panelcad.render.junctions import junction_points, sheet_wire_nets
         from panelcad.render.painter import is_control_coil
         from panelcad.render.sheet_labels import pin_caption_boxes
+        from panelcad.render.titleblock import RAIL_LABEL_MM, RAIL_STROKE, working_rect
 
         hand_io = self._hand_io or (is_io_sheet(sheet) and not is_generated_io_sheet(sheet))
         generated_io = is_generated_io_sheet(sheet)
@@ -471,19 +472,62 @@ class SheetKnockoutContext:
                     for jx, jy in trunk.landings:
                         if trunk.y_top + 0.45 < jy < trunk.y_bot - 0.45:
                             dots.append((jx, jy))
+        rg = rail_geometry(sheet, project)
+        if rg is not None:
+            half_rail = RAIL_STROKE * 0.5
+            if rg.kind == "ladder":
+                self._always_segments.append(
+                    (Point(x=rg.left, y=rg.top), Point(x=rg.left, y=rg.bottom))
+                )
+                self._always_segments.append(
+                    (Point(x=rg.right, y=rg.top), Point(x=rg.right, y=rg.bottom))
+                )
+                self._symbol_boxes.append(
+                    (rg.left - half_rail, rg.top, rg.left + half_rail, rg.bottom)
+                )
+                self._symbol_boxes.append(
+                    (rg.right - half_rail, rg.top, rg.right + half_rail, rg.bottom)
+                )
+                for rx, rlabel in ((rg.left, rg.hot), (rg.right, rg.ret)):
+                    tbox = text_box(rx, rg.top - 1.6, rlabel, RAIL_LABEL_MM, "middle")
+                    if tbox is not None:
+                        self._caption_boxes.append(tbox)
+            elif rg.kind == "iec":
+                self._always_segments.append(
+                    (Point(x=rg.left, y=rg.top), Point(x=rg.right, y=rg.top))
+                )
+                self._always_segments.append(
+                    (Point(x=rg.left, y=rg.bottom), Point(x=rg.right, y=rg.bottom))
+                )
+                self._symbol_boxes.append(
+                    (rg.left, rg.top - half_rail, rg.right, rg.top + half_rail)
+                )
+                self._symbol_boxes.append(
+                    (rg.left, rg.bottom - half_rail, rg.right, rg.bottom + half_rail)
+                )
+                for ry, rlabel in ((rg.top - 1.2, rg.hot), (rg.bottom + 3.4, rg.ret)):
+                    tbox = text_box(rg.left + 1.2, ry, rlabel, RAIL_LABEL_MM, "start")
+                    if tbox is not None:
+                        self._caption_boxes.append(tbox)
+        wx, wy, ww, wh = working_rect(sheet)
+        tl, tr = Point(x=wx, y=wy), Point(x=wx + ww, y=wy)
+        bl, br = Point(x=wx, y=wy + wh), Point(x=wx + ww, y=wy + wh)
+        self._always_segments.extend(((tl, tr), (tr, br), (br, bl), (bl, tl)))
         for jx, jy in dots:
             self._junction_boxes.append(_dot_box(jx, jy, 0.9))
 
-        # Phase ink overlays (line-side runs and pole runs) belonging to other pins.
+        # Phase ink overlays (line-side runs, callouts, and pole runs) belonging to other pins.
         if project is not None:
-            from panelcad.render.phase_ink import line_side_runs, pole_runs
+            from panelcad.render.phase_ink import line_side_callouts, line_side_runs, pole_runs
 
             try:
+                side_runs = list(line_side_runs(project, sheet, catalog))
                 runs = [
-                    *line_side_runs(project, sheet, catalog),
+                    *side_runs,
                     *pole_runs(project, sheet, catalog),
                 ]
             except (KeyError, ValueError, IndexError):
+                side_runs = []
                 runs = []
             for run in runs:
                 npts = [Point(x=float(px), y=float(py)) for px, py in run.points]
@@ -494,6 +538,19 @@ class SheetKnockoutContext:
                         self._pin_lead_segments.append((run.ref, a, b))
                     else:
                         self._always_segments.append((a, b))
+            try:
+                callouts = list(line_side_callouts(project, sheet, catalog, runs=side_runs))
+            except (KeyError, ValueError, IndexError):
+                callouts = []
+            for callout in callouts:
+                if callout.cap is not None and len(callout.cap) >= 2:
+                    cpts = [Point(x=float(px), y=float(py)) for px, py in callout.cap]
+                    for a, b in zip(cpts, cpts[1:]):
+                        if hypot(b.x - a.x, b.y - a.y) >= 0.15:
+                            self._always_segments.append((a, b))
+                cbox = text_box(callout.x, callout.y, callout.text, callout.size, callout.align)
+                if cbox is not None:
+                    self._caption_boxes.append(cbox)
 
         # Pin captions, device tags, and sibling wire marks.
         self._caption_boxes.extend(box for _name, box in pin_caption_boxes(sheet, catalog))

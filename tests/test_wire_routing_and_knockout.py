@@ -869,3 +869,71 @@ def test_wire_spec_knockout_does_not_erase_wire_number_descenders() -> None:
     assert dark_with_spec >= int(dark_without_spec * 0.8), (
         f"spec knockout erased wire-number descenders: with_spec={dark_with_spec}, without_spec={dark_without_spec}"
     )
+
+
+def test_wire_label_knockout_does_not_erase_ladder_or_iec_rails() -> None:
+    """Wire-label knockouts must never erase painted ladder (L1/L2) or IEC (L+/L-) power rails."""
+    import re
+
+    from panelcad.core.ladder import rail_geometry
+    from panelcad.render.wire_labels import SheetKnockoutContext
+
+    _app()
+    # 1. Ladder sheet: vertical wire 3 mm beside L1 squeezed by a controller body on the right.
+    s = Session.create("LadderRailGuard")
+    s.set_title_block(standard="NEMA/ANSI")
+    sh = s.sheet()
+    sh.drawing_style = "ladder"
+    rg = rail_geometry(sh, s.project)
+    assert rg is not None and rg.kind == "ladder"
+    s.place("nema.terminals.feed_through", ref="X1A", x=rg.left + 3.0, y=60.0, snap=False)
+    s.place("nema.terminals.feed_through", ref="X1B", x=rg.left + 3.0, y=140.0, snap=False)
+    s.place("nema.plc.motion_controller", ref="PLC1", x=rg.left + 10.0, y=75.0, snap=False)
+    w = s.wire("X1A.A", "X1B.A", number="CTRL-101")
+    clear_resolved_labels()
+
+    routes = route_sheet_wires(sh, s.catalog, project=s.project)
+    pts = routes[w.id]
+    mid_x = pts[0].x
+    mid_y = (pts[0].y + pts[-1].y) * 0.5
+    ctx = SheetKnockoutContext(sh, s.catalog, routes, project=s.project, ladder=True)
+    assert ctx.knockout_box(w, (mid_x, mid_y, "middle"), "CTRL-101", pts) is None
+
+    svg = sheet_to_svg(sh, s.catalog, project=s.project)
+    ko_rects = re.findall(
+        r'<rect x="([^"]+)" y="([^"]+)" width="([^"]+)" height="([^"]+)" fill="#f7f4ea" stroke="none" />',
+        svg,
+    )
+    for rx, _ry, rw, _rh in ko_rects:
+        assert not (float(rx) - 0.7 <= rg.left <= float(rx) + float(rw) + 0.7), ko_rects
+
+    # Print/PDF bitmap render: L1 rail must stay dark ink all along the label band.
+    scale = 10.0
+    w_mm, h_mm = sh.page.dimensions()
+    img = QImage(int(round(w_mm * scale)), int(round(h_mm * scale)), QImage.Format.Format_ARGB32)
+    img.fill(QColor("#ffffff"))
+    painter = QPainter(img)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    painter.scale(scale, scale)
+    paint_sheet(painter, s.project, sh, s.catalog, sheet_index=0, sheet_count=1)
+    painter.end()
+    for y_mm in (104.0, 108.0, 109.0, 110.0):
+        c = img.pixelColor(int(round(rg.left * scale)), int(round(y_mm * scale)))
+        assert c.red() < 80 and c.green() < 80 and c.blue() < 80, (
+            f"L1 rail erased at y={y_mm}: rgb=({c.red()},{c.green()},{c.blue()})"
+        )
+
+    # 2. IEC column sheet: knockout must not cross horizontal top L+ rail.
+    s_iec = Session.create("IecRailGuard")
+    s_iec.set_title_block(standard="IEC")
+    sh_iec = s_iec.sheet()
+    sh_iec.drawing_style = "iec"
+    rg_iec = rail_geometry(sh_iec, s_iec.project)
+    assert rg_iec is not None and rg_iec.kind == "iec"
+    s_iec.place("iec.terminals.feed_through", ref="X1", x=100.0, y=rg_iec.top + 14.0, snap=False)
+    w_iec = s_iec.wire(rg_iec.hot, "X1.A", number="CTRL-201")
+    routes_iec = route_sheet_wires(sh_iec, s_iec.catalog, project=s_iec.project)
+    pts_iec = routes_iec[w_iec.id]
+    ctx_iec = SheetKnockoutContext(sh_iec, s_iec.catalog, routes_iec, project=s_iec.project, ladder=True)
+    # Candidate centered 1 mm below top rail would cross rg_iec.top.
+    assert ctx_iec.knockout_box(w_iec, (pts_iec[0].x, rg_iec.top + 1.0, "middle"), "CTRL-201", pts_iec) is None
