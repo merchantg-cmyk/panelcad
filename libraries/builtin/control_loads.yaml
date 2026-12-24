@@ -16,13 +16,96 @@ devices:
         - { id: M, x: 0, y: 24, side: left, electrical: power }
       draw:
         - circle: [22, 18, 12]
-        - line: [14, 18, 30, 18]
-        - line: [22, 10, 22, 26]
+        - { circle: [22, 18, 1.6], fill: true }
+        - arc: [20.814, 12.671, 4.24, -65.09, 138.85]
+        - arc: [23.186, 12.671, 4.24, -114.91, -138.85]
+        - arc: [17.978, 21.692, 4.24, 54.91, 138.85]
+        - arc: [16.792, 19.637, 4.24, 5.09, -138.85]
+        - arc: [27.208, 19.637, 4.24, 174.91, 138.85]
+        - arc: [26.022, 21.692, 4.24, 125.09, -138.85]
         - line: [0, 12, 11.608, 12]
         - line: [0, 24, 11.608, 24]
         - text: [22, 34, "FAN", 2.4]
     panel: { w: 80, h: 80, d: 25, din: false, in_panel: true, mount: door, dims: generic }
     props: { supply: 24VDC }
+
+  - id: loads.heater_1ph
+    name: 1-phase heater
+    category: load.heater
+    ref_prefix: E
+    tags: [heater, resistor, heating, 1ph, load]
+    schematic:
+      width: 34
+      height: 18
+      pins:
+        - { id: "1", x: 0, y: 9, side: left, electrical: power }
+        - { id: "2", x: 34, y: 9, side: right, electrical: power }
+      draw:
+        - rect: [7, 4, 20, 10]
+        - line: [12, 4, 12, 14]
+        - line: [17, 4, 17, 14]
+        - line: [22, 4, 22, 14]
+        - line: [0, 9, 7, 9]
+        - line: [27, 9, 34, 9]
+    panel: { w: 0, h: 0, d: 0, din: false, in_panel: false, mount: field, dims: generic }
+    props: { phases: 1, type: resistive, location: field }
+
+  - id: loads.heater_3ph
+    name: 3-phase heater
+    category: load.heater
+    ref_prefix: E
+    tags: [heater, resistor, heating, 3ph, load]
+    schematic:
+      width: 36
+      height: 48
+      pins:
+        - { id: L1, x: 8, y: 0, side: top, electrical: power }
+        - { id: L2, x: 18, y: 0, side: top, electrical: power }
+        - { id: L3, x: 28, y: 0, side: top, electrical: power }
+      draw:
+        - rect: [2, 8, 32, 34]
+        - line: [8, 0, 8, 13]
+        - line: [18, 0, 18, 13]
+        - line: [28, 0, 28, 13]
+        - rect: [5.5, 13, 5, 20]
+        - line: [5.5, 18, 10.5, 18]
+        - line: [5.5, 23, 10.5, 23]
+        - line: [5.5, 28, 10.5, 28]
+        - rect: [15.5, 13, 5, 20]
+        - line: [15.5, 18, 20.5, 18]
+        - line: [15.5, 23, 20.5, 23]
+        - line: [15.5, 28, 20.5, 28]
+        - rect: [25.5, 13, 5, 20]
+        - line: [25.5, 18, 30.5, 18]
+        - line: [25.5, 23, 30.5, 23]
+        - line: [25.5, 28, 30.5, 28]
+        - line: [8, 33, 8, 38]
+        - line: [18, 33, 18, 38]
+        - line: [28, 33, 28, 38]
+        - line: [8, 38, 28, 38]
+    panel: { w: 0, h: 0, d: 0, din: false, in_panel: false, mount: field, dims: generic }
+    props: { phases: 3, type: resistive, connection: wye, location: field }
+
+  - id: loads.brake_coil
+    name: Brake coil
+    category: load.brake
+    ref_prefix: Y
+    tags: [brake, coil, motor, electromagnetic]
+    schematic:
+      width: 28
+      height: 26
+      pins:
+        - { id: A1, x: 0, y: 14, side: left, electrical: input }
+        - { id: A2, x: 28, y: 14, side: right, electrical: input }
+      draw:
+        - rect: [6, 8, 16, 12]
+        - text: [14, 15.0, "BRK", 2.1]
+        - line: [0, 14, 6, 14]
+        - line: [22, 14, 28, 14]
+        - arc: [14, 2.5, 4.0, 220, 100]
+        - line: [14, 6.5, 14, 8]
+    panel: { w: 0, h: 0, d: 0, din: false, in_panel: false, mount: field, dims: generic }
+    props: { type: brake, location: field }
 
   - id: sensors.prox_24v
     name: Proximity sensor 24VDC
@@ -36,10 +119,61 @@ devices:
         - { id: Lplus, x: 0, y: 8, side: left, electrical: power }
         - { id: M, x: 0, y: 18, side: left, electrical: power }
       draw:
-        - rect: [8, 4, 20, 18]
-        - circle: [18, 13, 4]
-        - line: [0, 8, 8, 8]
-        - line: [0, 18, 8, 18]
-        - text: [18, 26, "PX", 2.4]
+        - polyline: [[18, 3], [28, 13], [18, 23], [8, 13], [18, 3]]
+        - line: [13.5, 10, 13.5, 16]
+        - line: [22.5, 10, 22.5, 16]
+        - rect: [16, 11, 4, 4]
+        - line: [0, 8, 13, 8]
+        - line: [0, 18, 13, 18]
+        - text: [18, 26.8, "PX", 2.0]
     panel: { w: 0, h: 0, d: 0, din: false, in_panel: false, mount: field, dims: generic }
     props: { supply: 24VDC }
+
+  - id: sensors.prox_2wire
+    name: 2-wire proximity sensor
+    category: sensor.proximity
+    ref_prefix: B
+    tags: [sensor, prox, "2-wire"]
+    schematic:
+      width: 32
+      height: 26
+      pins:
+        - { id: "1", x: 0, y: 13, side: left, electrical: power }
+        - { id: "2", x: 32, y: 13, side: right, electrical: output }
+      draw:
+        - polyline: [[16, 3], [26, 13], [16, 23], [6, 13], [16, 3]]
+        - line: [11.5, 10, 11.5, 16]
+        - line: [20.5, 10, 20.5, 16]
+        - rect: [14, 11, 4, 4]
+        - line: [0, 13, 6, 13]
+        - line: [26, 13, 32, 13]
+    panel: { w: 0, h: 0, d: 0, din: false, in_panel: false, mount: field, dims: generic }
+    props: { wires: 2, location: field }
+
+  - id: sensors.photoelectric
+    name: Photoelectric sensor
+    category: sensor.proximity
+    ref_prefix: B
+    tags: [sensor, photoelectric, photoeye, optical]
+    schematic:
+      width: 36
+      height: 30
+      pins:
+        - { id: BN, x: 8, y: 0, side: top, electrical: power }
+        - { id: BU, x: 8, y: 30, side: bottom, electrical: power }
+        - { id: BK, x: 36, y: 15, side: right, electrical: output }
+      draw:
+        - polyline: [[19, 4], [30, 15], [19, 26], [8, 15], [19, 4]]
+        - line: [8, 0, 8, 7]
+        - line: [8, 7, 16, 7]
+        - line: [8, 30, 8, 23]
+        - line: [8, 23, 16, 23]
+        - line: [30, 15, 36, 15]
+        - line: [12.5, 13, 18.2, 13]
+        - polyline: [[16.5, 11.8], [18.2, 13], [16.5, 14.2]]
+        - line: [12.5, 17, 18.2, 17]
+        - polyline: [[16.5, 15.8], [18.2, 17], [16.5, 18.2]]
+        - line: [21.5, 11, 21.5, 19]
+        - arc: [21.5, 15, 2.6, -90, 180]
+    panel: { w: 0, h: 0, d: 0, din: false, in_panel: false, mount: field, dims: generic }
+    props: { wires: 3, sensing: optical, location: field }

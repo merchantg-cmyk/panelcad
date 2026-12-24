@@ -68,12 +68,15 @@ devices:
         - { id: BU, x: 8, y: 28, side: bottom, electrical: power }
         - { id: BK, x: 36, y: 14, side: right, electrical: output }
       draw:
-        - rect: [6, 6, 22, 16]
-        - circle: [17, 14, 4]
+        - polyline: [[18, 3], [29, 14], [18, 25], [7, 14], [18, 3]]
+        - line: [13.5, 10.5, 13.5, 17.5]
+        - line: [22.5, 10.5, 22.5, 17.5]
+        - rect: [16, 12, 4, 4]
         - line: [8, 0, 8, 6]
-        - line: [8, 22, 8, 28]
-        - line: [28, 14, 36, 14]
-        - text: [17, 16, "3W", 2.2]
+        - line: [8, 6, 15, 6]
+        - line: [8, 28, 8, 22]
+        - line: [8, 22, 15, 22]
+        - line: [29, 14, 36, 14]
     panel: { w: 0, h: 0, d: 0, din: false, in_panel: false, mount: field, dims: generic }
     props: { wires: 3, location: field }
 

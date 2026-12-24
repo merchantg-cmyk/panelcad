@@ -162,6 +162,8 @@ def is_control_coil(device: Device, library_id: str = "") -> bool:
     token = f"{getattr(device, 'id', '')} {library_id}".lower()
     if "aux" in token:
         return False
+    if len(getattr(device, "pins", ())) > 2:
+        return False
     if "relays.cr" in token:
         return True
     return "switching" in cat and "coil" in token
@@ -192,6 +194,17 @@ def draw_control_coil(
     painter.set_layer("DEVICES")
     painter.set_stroke("#111111", 0.5)
     painter.set_fill("#f7f4ea")
+    if device.standard == "IEC":
+        half_w = min(w * 0.286, 8.0 * s)
+        half_h = min(device.schematic_height * s * 0.215, 6.0 * s)
+        painter.rect(cx - half_w, cy - half_h, half_w * 2.0, half_h * 2.0)
+        painter.set_layer("TEXT")
+        painter.set_fill("#111111")
+        painter.text(cx, cy + 1.1 * s, component.id, COIL_TAG_MM, align="middle")
+        painter.set_fill(None)
+        painter.line(component.x, cy, cx - half_w, cy)
+        painter.line(cx + half_w, cy, component.x + w, cy)
+        return True
     if coil_style == "square":
         painter.rect(cx - half, cy - half, half * 2.0, half * 2.0)
     else:
@@ -294,14 +307,26 @@ def _draw_vertical_coil(painter: Painter, device: Device, component: Component) 
     painter.set_layer("DEVICES")
     painter.set_stroke("#111111", 0.5)
     painter.set_fill("#f7f4ea")
-    painter.circle(cx, cy, r)
-    painter.set_fill(None)
-    if y1 <= y2:
-        painter.line(x1, y1, cx, cy - r)
-        painter.line(cx, cy + r, x2, y2)
+    if device.standard == "IEC" and "timer" not in (device.category or "").lower():
+        half_w = r
+        half_h = max(r * 0.68, 4.0 * s)
+        painter.rect(cx - half_w, cy - half_h, half_w * 2.0, half_h * 2.0)
+        painter.set_fill(None)
+        if y1 <= y2:
+            painter.line(x1, y1, cx, cy - half_h)
+            painter.line(cx, cy + half_h, x2, y2)
+        else:
+            painter.line(x1, y1, cx, cy + half_h)
+            painter.line(cx, cy - half_h, x2, y2)
     else:
-        painter.line(x1, y1, cx, cy + r)
-        painter.line(cx, cy - r, x2, y2)
+        painter.circle(cx, cy, r)
+        painter.set_fill(None)
+        if y1 <= y2:
+            painter.line(x1, y1, cx, cy - r)
+            painter.line(cx, cy + r, x2, y2)
+        else:
+            painter.line(x1, y1, cx, cy + r)
+            painter.line(cx, cy - r, x2, y2)
     painter.set_layer("TEXT")
     painter.set_fill("#111111")
     painter.text(cx, cy + 1.0 * s, component.id, 3.0, align="middle")

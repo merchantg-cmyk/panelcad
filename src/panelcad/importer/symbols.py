@@ -717,6 +717,8 @@ def _prefer(devices: list[Any]) -> Any:
         return (
             "1ph" in lib
             or "aux" in lib
+            or ".contact_" in lib
+            or "_no_nc" in lib
             or "duct" in lib
             or lib.endswith("coil")
             or ".coil" in lib

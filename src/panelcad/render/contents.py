@@ -131,7 +131,9 @@ def draw_sheet_body(
             if not cap or pin_already_drawn(device, pin, cap, shadowed=shadowed):
                 continue
             override = cap != pin.id
-            show_id = iec_numbers and cap == pin.id
+            show_id = (
+                iec_numbers or (device.category or "").lower() == "switching.safety"
+            ) and cap == pin.id
             if column and selector and cap in {"H", "A"}:
                 continue
             if ladder and not override:
