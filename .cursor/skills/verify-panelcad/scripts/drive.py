@@ -509,10 +509,12 @@ def feature_panel_wiring(app, win) -> None:
         return
     shot(dlg, "walkthrough-dialog-initial")
 
+    from panelcad.core.panel_wiring import route_panel_wires
+    expected_wires = len(route_panel_wires(win.session))
     table = dlg.findChild(QTableWidget, "wire-by-wire-table")
-    check("wire-by-wire-table populated with 12 routed wires",
-          table is not None and table.rowCount() == 12,
-          f"rows={table.rowCount() if table is not None else 0}")
+    check(f"wire-by-wire-table populated with {expected_wires} routed wires",
+          table is not None and expected_wires > 0 and table.rowCount() == expected_wires,
+          f"rows={table.rowCount() if table is not None else 0}, expected={expected_wires}")
 
     # 4. Select Show All Bundles mode and slice across left duct wires to create a Zip-Tie waypoint
     mode_combo = dlg.findChild(QComboBox, "wiring-mode-combo")
@@ -559,7 +561,7 @@ def feature_panel_wiring(app, win) -> None:
     step_lbl = dlg.findChild(QLabel, "wiring-step-label")
     next_btn = dlg.findChild(QPushButton, "wiring-next-btn")
     inst_chk = dlg.findChild(QCheckBox, "wiring-installed-check")
-    check("walkthrough step 1 shown", step_lbl is not None and "Wire 1 of 12" in step_lbl.text(),
+    check("walkthrough step 1 shown", step_lbl is not None and f"Wire 1 of {expected_wires}" in step_lbl.text(),
           step_lbl.text() if step_lbl else "")
     shot(win, "walkthrough-step-1")
 
@@ -574,19 +576,19 @@ def feature_panel_wiring(app, win) -> None:
         QTest.mouseClick(next_btn, Qt.MouseButton.LeftButton)
         app.processEvents()
         QTest.qWait(60)
-        check("Next Wire button advances to Wire 2 of 12",
-              step_lbl is not None and "Wire 2 of 12" in step_lbl.text(),
+        check(f"Next Wire button advances to Wire 2 of {expected_wires}",
+              step_lbl is not None and f"Wire 2 of {expected_wires}" in step_lbl.text(),
               step_lbl.text() if step_lbl else "")
     shot(win, "walkthrough-step-2")
 
-    # Click row 3 (4th wire) in the table to jump directly to Wire 4 of 12
+    # Click row 3 (4th wire) in the table to jump directly to Wire 4 of expected_wires
     if table is not None:
         item_rect = table.visualItemRect(table.item(3, 1))
         QTest.mouseClick(table.viewport(), Qt.MouseButton.LeftButton, pos=item_rect.center())
         app.processEvents()
         QTest.qWait(60)
-        check("clicking table row 4 jumps walkthrough to Wire 4 of 12",
-              step_lbl is not None and "Wire 4 of 12" in step_lbl.text(),
+        check(f"clicking table row 4 jumps walkthrough to Wire 4 of {expected_wires}",
+              step_lbl is not None and f"Wire 4 of {expected_wires}" in step_lbl.text(),
               step_lbl.text() if step_lbl else "")
     shot(dlg, "walkthrough-dialog-step-4")
 

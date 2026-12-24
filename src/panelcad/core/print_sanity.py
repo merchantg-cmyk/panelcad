@@ -1411,7 +1411,7 @@ def note_placement_findings(
     from panelcad.core.layout import is_notes_device
     from panelcad.core.route import component_aabb
     from panelcad.core.zones import zone_grid
-    from panelcad.render.painter import notes_rect
+    from panelcad.core.notes_geometry import notes_rect
     from panelcad.render.wiring import route_sheet_wires
 
     findings: list[Finding] = []

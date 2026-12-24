@@ -460,11 +460,17 @@ def _avoid(
     from panelcad.core.ink import symbol_ink_box
 
     ink_of: dict[str, tuple[float, float, float, float]] = {}
+    solid_body_of: dict[str, tuple[float, float, float, float]] = {}
     for comp in sheet.components:
         device = catalog.devices.get(comp.library_id)
         if device is None:
             continue
         ink_of[comp.id] = symbol_ink_box(comp, device)
+        solid = _symbol_solid_box(comp, device)
+        if solid is not None:
+            solid_body_of[comp.id] = solid
+        elif comp.id in end_body_of:
+            solid_body_of[comp.id] = end_body_of[comp.id]
     for _ in range(6):
         changed = False
         for cid, layout in list(tags.items()):
@@ -549,6 +555,7 @@ def _avoid(
             if found is not None:
                 xrefs[index] = (ann, found[0], found[1], found[2])
                 changed = True
+        phase_groups = _parallel_vertical_groups(routes, marks)
         for wid, at in list(marks.items()):
             pts = routes.get(wid) or []
             own = mark_boxes(wid, at)
@@ -564,34 +571,86 @@ def _avoid(
             )
             trigger.extend(box for other, boxes in crossing.items() if other not in mine for box in boxes)
             trigger.extend(link_ink)
-            # A number may graze its own terminals. Sitting on the symbol body
-            # is still a collision. Keep the body as an obstacle on every pass
-            # so a mark that just left the outline does not snap back onto it.
-            on_end_body = _overlap_area(own[0], ignore) > 0.2
-            if not far and not _hits(own, _without(trigger, ignore)) and not on_end_body:
-                continue
-            stub = False
-            if pts:
-                span_x = max(p.x for p in pts) - min(p.x for p in pts)
-                span_y = max(p.y for p in pts) - min(p.y for p in pts)
-                stub = span_x < 8.0 and span_y < 8.0
-            # Far column seats are only for millimetre-scale jumpers. A long
-            # rung that grazes a body stays within ON_WIRE of the conductor.
-            beside = stub and (on_end_body or far)
-            found = _search_on_wire(
-                wid,
-                at,
-                pts,
-                by_id,
-                specs,
-                ladder,
-                others,
-                bounds,
-                [],
-                route_limit=42.0 if beside else ON_WIRE,
-                beside_stub=beside,
-                end_bodies=ignore,
-            )
+            pinfo = phase_groups.get(wid)
+            if pinfo is not None:
+                x_own, x_left, x_right, sib_wids = pinfo
+                solid_ignore = _end_bodies(by_id.get(wid), solid_body_of)
+                on_end_body = _overlap_area(own[0], solid_ignore) > 0.2
+                corridor: tuple[float | None, float | None] | None = (x_left, x_right)
+                out_of_corridor = not _corridor_ok(own[0], corridor)
+                sib_marks: list[tuple[float, float, float]] = []
+                for swid in sib_wids:
+                    sat = marks.get(swid)
+                    if sat is None:
+                        continue
+                    sboxes = mark_boxes(swid, sat)
+                    if not sboxes:
+                        continue
+                    sb = sboxes[0]
+                    sib_marks.append((phase_groups[swid][0], (sb[0] + sb[2]) * 0.5, (sb[1] + sb[3]) * 0.5))
+                order_swapped = not _phase_order_ok(own[0], x_own, sib_marks)
+                if (
+                    not far
+                    and not _hits(own, _without(trigger, ignore))
+                    and not on_end_body
+                    and not out_of_corridor
+                    and not order_swapped
+                ):
+                    continue
+                search_others = [*_without(others, ignore), *solid_ignore]
+                stub = False
+                if pts:
+                    span_x = max(p.x for p in pts) - min(p.x for p in pts)
+                    span_y = max(p.y for p in pts) - min(p.y for p in pts)
+                    stub = span_x < 8.0 and span_y < 8.0
+                is_middle = x_left is not None and x_right is not None
+                beside = (not is_middle) and stub and (on_end_body or far)
+                found = _search_on_wire(
+                    wid,
+                    at,
+                    pts,
+                    by_id,
+                    specs,
+                    ladder,
+                    search_others,
+                    bounds,
+                    [],
+                    route_limit=42.0 if beside else ON_WIRE,
+                    beside_stub=beside,
+                    end_bodies=solid_ignore,
+                    corridor=corridor,
+                    x_own=x_own,
+                    sibling_marks=sib_marks,
+                )
+            else:
+                # A number may graze its own terminals. Sitting on the symbol body
+                # is still a collision. Keep the body as an obstacle on every pass
+                # so a mark that just left the outline does not snap back onto it.
+                on_end_body = _overlap_area(own[0], ignore) > 0.2
+                if not far and not _hits(own, _without(trigger, ignore)) and not on_end_body:
+                    continue
+                stub = False
+                if pts:
+                    span_x = max(p.x for p in pts) - min(p.x for p in pts)
+                    span_y = max(p.y for p in pts) - min(p.y for p in pts)
+                    stub = span_x < 8.0 and span_y < 8.0
+                # Far column seats are only for millimetre-scale jumpers. A long
+                # rung that grazes a body stays within ON_WIRE of the conductor.
+                beside = stub and (on_end_body or far)
+                found = _search_on_wire(
+                    wid,
+                    at,
+                    pts,
+                    by_id,
+                    specs,
+                    ladder,
+                    others,
+                    bounds,
+                    [],
+                    route_limit=42.0 if beside else ON_WIRE,
+                    beside_stub=beside,
+                    end_bodies=ignore,
+                )
             if found is not None and found != at:
                 marks[wid] = found
                 changed = True
@@ -881,6 +940,188 @@ def _beside_body(boxes_at, body, size, others, bounds, rivals, covered=None):
     return None
 
 
+def _symbol_solid_box(comp, device) -> tuple[float, float, float, float] | None:
+    """World bounding box of symbol primitives excluding pin lead stems."""
+
+    from panelcad.core.geometry import rotate_point
+
+    prims = getattr(device, "primitives", None) or ()
+    if not prims:
+        return None
+    pins = [(float(p.x), float(p.y)) for p in (getattr(device, "pins", None) or ())]
+    scale = float(comp.visual_scale() or 1.0)
+    rotation = int(comp.rotation or 0)
+    mirror = bool(comp.mirror)
+
+    def _world(lx: float, ly: float) -> tuple[float, float]:
+        rx, ry = rotate_point(lx * scale, ly * scale, rotation)
+        if mirror:
+            rx = -rx
+        return (comp.x + rx, comp.y + ry)
+
+    xs: list[float] = []
+    ys: list[float] = []
+
+    def _add(lx: float, ly: float) -> None:
+        wx, wy = _world(lx, ly)
+        xs.append(wx)
+        ys.append(wy)
+
+    for prim in prims:
+        kind = getattr(prim, "type", "")
+        if kind == "rect":
+            x0, y0 = float(prim.x), float(prim.y)
+            x1, y1 = x0 + float(prim.w), y0 + float(prim.h)
+            for cx, cy in ((x0, y0), (x1, y0), (x1, y1), (x0, y1)):
+                _add(cx, cy)
+        elif kind == "circle":
+            cx, cy, r = float(prim.x), float(prim.y), abs(float(prim.r))
+            for lx, ly in ((cx - r, cy - r), (cx + r, cy + r)):
+                _add(lx, ly)
+        elif kind == "arc":
+            cx, cy, r = float(prim.x), float(prim.y), abs(float(prim.r))
+            for lx, ly in ((cx - r, cy - r), (cx + r, cy + r)):
+                _add(lx, ly)
+        elif kind == "line":
+            x1, y1 = float(prim.x), float(prim.y)
+            x2, y2 = float(prim.x2), float(prim.y2)
+            if any(
+                hypot(x1 - px, y1 - py) <= 0.9 or hypot(x2 - px, y2 - py) <= 0.9
+                for px, py in pins
+            ):
+                continue
+            _add(x1, y1)
+            _add(x2, y2)
+        elif kind == "polyline":
+            for lx, ly in getattr(prim, "points", None) or ():
+                _add(float(lx), float(ly))
+        elif kind == "text":
+            _add(float(prim.x), float(prim.y))
+    if not xs:
+        return None
+    return (min(xs), min(ys), max(xs), max(ys))
+
+
+def _parallel_vertical_groups(
+    routes: dict[str, list[Point]],
+    marks: dict[str, tuple[float, float, str]],
+) -> dict[str, tuple[float, float | None, float | None, tuple[str, ...]]]:
+    """Group parallel vertical phase wires and compute each wire's x-corridor.
+
+    Returns ``wid -> (x_mid, x_left_limit, x_right_limit, sibling_wids)``.
+    """
+
+    items: list[tuple[str, float, float, float, float, float]] = []
+    for wid in marks:
+        pts = routes.get(wid) or []
+        if len(pts) < 2:
+            continue
+        xs = [float(p.x) for p in pts]
+        ys = [float(p.y) for p in pts]
+        x_min, x_max = min(xs), max(xs)
+        y_lo, y_hi = min(ys), max(ys)
+        dx = x_max - x_min
+        dy = y_hi - y_lo
+        if (dx <= 0.25 and dy >= 0.8) or (dx <= 3.0 and dy >= 1.5):
+            items.append((wid, (x_min + x_max) * 0.5, x_min, x_max, y_lo, y_hi))
+    if len(items) < 2:
+        return {}
+    items.sort(key=lambda it: it[1])
+    n = len(items)
+    parent = list(range(n))
+
+    def _find(idx: int) -> int:
+        while parent[idx] != idx:
+            parent[idx] = parent[parent[idx]]
+            idx = parent[idx]
+        return idx
+
+    for i in range(n):
+        _wi, xm_a, _mn_a, _mx_a, lo_a, hi_a = items[i]
+        for j in range(i + 1, n):
+            _wj, xm_b, _mn_b, _mx_b, lo_b, hi_b = items[j]
+            gap = xm_b - xm_a
+            if gap > 25.0:
+                break
+            if gap < 3.0:
+                continue
+            if min(hi_a, hi_b) - max(lo_a, lo_b) < 0.8:
+                continue
+            ra, rb = _find(i), _find(j)
+            if ra != rb:
+                parent[rb] = ra
+
+    clusters: dict[int, list[tuple[str, float, float, float, float, float]]] = {}
+    for idx, entry in enumerate(items):
+        clusters.setdefault(_find(idx), []).append(entry)
+
+    out: dict[str, tuple[float, float | None, float | None, tuple[str, ...]]] = {}
+    for members in clusters.values():
+        if len(members) < 2:
+            continue
+        members.sort(key=lambda it: it[1])
+        wids = [m[0] for m in members]
+        for idx, (wid, x_mid, _x_min, _x_max, _lo, _hi) in enumerate(members):
+            x_left = max(m[3] for m in members[:idx]) if idx > 0 else None
+            x_right = min(m[2] for m in members[idx + 1 :]) if idx + 1 < len(members) else None
+            siblings = tuple(w for w in wids if w != wid)
+            out[wid] = (x_mid, x_left, x_right, siblings)
+    return out
+
+
+def _corridor_ok(
+    box: tuple[float, float, float, float],
+    corridor: tuple[float | None, float | None] | None,
+) -> bool:
+    if corridor is None:
+        return True
+    x_left, x_right = corridor
+    if x_left is not None and box[0] < x_left + 0.4:
+        return False
+    if x_right is not None and box[2] > x_right - 0.4:
+        return False
+    return True
+
+
+def _phase_order_ok(
+    box: tuple[float, float, float, float],
+    x_own: float | None,
+    sibling_marks: list[tuple[float, float, float]] | None,
+) -> bool:
+    if x_own is None or not sibling_marks:
+        return True
+    cx = (box[0] + box[2]) * 0.5
+    cy = (box[1] + box[3]) * 0.5
+    for sx, scx, scy in sibling_marks:
+        if abs(cy - scy) > 4.5:
+            continue
+        if sx < x_own and cx <= scx + 0.5:
+            return False
+        if sx > x_own and cx >= scx - 0.5:
+            return False
+    return True
+
+
+def _tight_phase_seats(pts: list[Point]) -> list[tuple[float, float, str]]:
+    """Close-in left/right seats for tight parallel vertical phase bundles."""
+
+    anchors: list[tuple[float, float]] = []
+    for a, b in zip(pts, pts[1:]):
+        if abs(a.x - b.x) <= 0.5 and abs(a.y - b.y) >= 0.8:
+            for t in (0.5, 0.35, 0.65, 0.25, 0.75):
+                anchors.append((a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t))
+    if not anchors and len(pts) >= 2:
+        mx = (pts[0].x + pts[-1].x) * 0.5
+        my = (pts[0].y + pts[-1].y) * 0.5
+        anchors.append((mx, my))
+    seats: list[tuple[float, float, str]] = []
+    for mx, my in anchors:
+        for d in (1.0, 1.3, 1.6, 2.0, 2.8):
+            seats.append((mx + d, my, "start"))
+            seats.append((mx - d, my, "end"))
+    return seats
+
+
 def _search_on_wire(
     wid,
     at,
@@ -894,6 +1135,9 @@ def _search_on_wire(
     route_limit: float = ON_WIRE,
     beside_stub: bool = False,
     end_bodies=None,
+    corridor: tuple[float | None, float | None] | None = None,
+    x_own: float | None = None,
+    sibling_marks: list[tuple[float, float, float]] | None = None,
 ):
     """A seat on this wire. A blocked seat still beats a number left off the run."""
 
@@ -906,17 +1150,29 @@ def _search_on_wire(
     spec = specs.get(wid, "")
     obstacles = _without(others, ignore or [])
     seats = list(_seats(pts) or _short_seats(pts))
+    if corridor is not None:
+        seats.extend(_tight_phase_seats(pts))
     seats.append((at[0], at[1], at[2]))
     if beside_stub:
         # A 1 mm stub between two fat symbols has no on-wire seat that
         # clears the bodies. Park the number beside the column.
-        seats.extend(_body_clear_seats(pts))
+        extra = _body_clear_seats(pts)
+        if corridor is not None:
+            extra = [
+                seat
+                for seat in extra
+                if _corridor_ok(mark_box(seat[0], seat[1], text, align=seat[2], spec=spec), corridor)
+            ]
+        seats.extend(extra)
     best_clear = None
     best_rank = 10**9
     best_overlap = None
     best_area = 10**9
     best_overlap_rank = 10**9
     for sx, sy, align in seats:
+        box = mark_box(sx, sy, text, align=align, spec=spec)
+        in_corridor = _corridor_ok(box, corridor)
+        in_order = _phase_order_ok(box, x_own, sibling_marks)
         on_route = (
             _clamped_route_distance(sx, sy, pts) <= route_limit
             if beside_stub
@@ -925,12 +1181,17 @@ def _search_on_wire(
         # Keep a millimetre-scale jumper's current seat even when it sits
         # beside the bodies. A long rung's current seat still has to lie
         # on the conductor; otherwise a far mark stays parked off the wire.
-        is_current = beside_stub and abs(sx - at[0]) < 0.05 and abs(sy - at[1]) < 0.05
+        is_current = (
+            beside_stub
+            and abs(sx - at[0]) < 0.05
+            and abs(sy - at[1]) < 0.05
+            and in_corridor
+            and in_order
+        )
         if not is_current and not on_route:
             continue
-        box = mark_box(sx, sy, text, align=align, spec=spec)
         rank = abs(sx - at[0]) + abs(sy - at[1]) + (0.0 if _inside(box, bounds) else 30.0)
-        if _inside(box, bounds) and not _hits([box], obstacles):
+        if _inside(box, bounds) and not _hits([box], obstacles) and in_corridor and in_order:
             if rank < best_rank:
                 best_clear = (sx, sy, align)
                 best_rank = rank
@@ -946,7 +1207,13 @@ def _search_on_wire(
         end_area = _overlap_area(box, end_list) if end_list else 0.0
         total_area = _overlap_area(box, obstacles)
         foreign_area = max(0.0, total_area - end_area)
-        area = wire_hits * 100.0 + foreign_area * 10.0 + end_area
+        area = (
+            wire_hits * 100.0
+            + foreign_area * 10.0
+            + end_area
+            + (0.0 if in_corridor else 500.0)
+            + (0.0 if in_order else 1000.0)
+        )
         if area < best_area - 0.01 or (abs(area - best_area) <= 0.01 and rank < best_overlap_rank):
             best_overlap = (sx, sy, align)
             best_area = area

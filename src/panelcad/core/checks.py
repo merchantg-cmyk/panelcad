@@ -1633,7 +1633,7 @@ def _cross_sheet_wire_number_findings(project: Project, catalog: Catalog) -> lis
     independently. Unnumbered ends and matching numbers are not flagged.
     """
 
-    from panelcad.render.terminal_strip import _family_strips
+    from panelcad.core.terminal_strip import family_strips as _family_strips
 
     # Map strip name -> terminal strip sheet ids showing that strip.
     strip_sheets: dict[str, list[str]] = {}
