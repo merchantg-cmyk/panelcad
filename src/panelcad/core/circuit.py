@@ -107,67 +107,62 @@ def ladder_motor_on_rails(
     return None
 
 
-_STO_PAIRS: tuple[tuple[str, str], ...] = (
-    ("H1", "H2"),
-    ("STO1", "STO2"),
-    ("STO_1", "STO_2"),
-    ("STO-1", "STO-2"),
-    ("STOA", "STOB"),
-    ("STO_A", "STO_B"),
-    ("STO-A", "STO-B"),
-    ("S1_STO", "S2_STO"),
-    ("SAFE1", "SAFE2"),
-    ("SD1", "SD2"),
-    ("STO+", "STO-"),
-)
-_STO_COMMON_CANDIDATES: tuple[str, ...] = (
-    "HC",
-    "HCOM",
-    "STO_COM",
-    "STOCOM",
-    "STOC",
-    "SCOM",
-    "STO_24V",
-    "24V",
-)
-
-
-def sto_pins_for_device(device: object | None) -> tuple[tuple[str, str], str | None] | None:
-    """Return ``((ch1, ch2), common_pin_or_None)`` if *device* exposes STO / Safe Disable pins."""
+def _is_drive_device(device: object | None) -> bool:
+    """True only for VFD / drive devices (never control transformers or soft starters)."""
 
     if device is None:
+        return False
+    cat = str(getattr(device, "category", "") or "").lower()
+    lid = str(getattr(device, "library_id", "") or "").lower()
+    if "softstarter" in cat or "softstarter" in lid:
+        return False
+    return cat.startswith("drive.") or ".drives." in lid or "vfd" in lid
+
+
+def sto_metadata_for_device(device: object | None) -> dict[str, object] | None:
+    """Return explicit per-drive STO pin metadata ``{channels, source, common}`` or None.
+
+    Only applies to drive devices that publish explicit STO metadata on
+    ``device.properties["sto"]``. Never guesses STO pins from substrings or
+    pin-name heuristics.
+    """
+
+    if not _is_drive_device(device):
+        return None
+    props = getattr(device, "properties", None)
+    if not isinstance(props, dict):
+        return None
+    raw = props.get("sto")
+    if not isinstance(raw, dict):
         return None
     pins = list(getattr(device, "pins", None) or ())
     if not pins:
         return None
-    upper_map: dict[str, str] = {}
-    for pin in pins:
-        pid = str(getattr(pin, "id", "") or "")
-        if pid:
-            upper_map[pid.upper()] = pid
-    for a, b in _STO_PAIRS:
-        if a in upper_map and b in upper_map:
-            if (a, b) == ("STO+", "STO-"):
-                return ((upper_map[a], upper_map[b]), None)
-            common = None
-            for cand in _STO_COMMON_CANDIDATES:
-                if cand in upper_map and cand not in {a, b}:
-                    common = upper_map[cand]
-                    break
-            return ((upper_map[a], upper_map[b]), common)
-    sto_like: list[str] = []
-    sto_com: str | None = None
-    for pin in pins:
-        pid = str(getattr(pin, "id", "") or "")
-        label = str(getattr(pin, "label", "") or "")
-        up = f"{pid} {label}".upper()
-        if "STO" not in up and "SAFE" not in up:
-            continue
-        if any(tok in up for tok in ("COM", "GND", "0V")):
-            if sto_com is None:
-                sto_com = pid
-            continue
-        sto_like.append(pid)
-    if len(sto_like) >= 2:
-        return ((sto_like[0], sto_like[1]), sto_com)
-    return None
+    pin_ids = {str(getattr(pin, "id", "") or "") for pin in pins if getattr(pin, "id", None)}
+    channels = raw.get("channels")
+    if not isinstance(channels, (list, tuple)) or len(channels) != 2:
+        return None
+    ch1, ch2 = str(channels[0] or "").strip(), str(channels[1] or "").strip()
+    if not ch1 or not ch2 or ch1 == ch2 or ch1 not in pin_ids or ch2 not in pin_ids:
+        return None
+    source = str(raw.get("source") or "").strip()
+    common = str(raw.get("common") or "").strip()
+    if not source or not common:
+        return None
+    if source not in pin_ids or common not in pin_ids:
+        return None
+    if source in {ch1, ch2} or common in {ch1, ch2}:
+        return None
+    return {"channels": (ch1, ch2), "source": source, "common": common}
+
+
+def sto_pins_for_device(device: object | None) -> tuple[tuple[str, str], str] | None:
+    """Return ``((ch1, ch2), source_pin)`` when *device* is a drive with explicit STO metadata."""
+
+    meta = sto_metadata_for_device(device)
+    if meta is None:
+        return None
+    channels = meta["channels"]
+    source = str(meta["source"])
+    assert isinstance(channels, tuple)
+    return ((str(channels[0]), str(channels[1])), source)

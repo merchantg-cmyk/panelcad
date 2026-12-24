@@ -210,7 +210,7 @@ def _control_coil_voltage(supplies: list[_Part], extra: dict[str, Any]) -> str:
 
 
 def vfd_line_contactor_control_parts(symbols: Any, extra: dict[str, Any]) -> list[_Part]:
-    """Safety-rated E-stop rung opening a VFD's upstream input (line) contactor coil."""
+    """E-stop rung opening a VFD's upstream input (line) contactor coil."""
 
     pins = symbols.pins
     supplies = _supply_parts(symbols, extra)
@@ -821,16 +821,25 @@ def _layout_plc_motor(
     if starter == "vfd":
         assert spec is not None
         if line_contactor:
-            cont, cursor = _place_aligned(session, symbols.contactor(rating_kw), "contactor", "L1", anchor, cursor)
+            cont_props = {"unused_poles_ok": True} if phases == 1 else {}
+            cont, cursor = _place_aligned(
+                session,
+                symbols.contactor(rating_kw),
+                "contactor",
+                "L1",
+                anchor,
+                cursor,
+                properties=cont_props,
+            )
             parts.append(cont)
-            col1_right = max(p.x + _size(_device(session, p.library_id))[0] for p in parts)
-            drive_dev = _device(session, str(spec["library_id"]))
-            anchor = col1_right + 22.0 + _pin_x(drive_dev, str(spec["line"][0]))
-            cursor = max(y, 34.0)
         drive, cursor = _place_aligned(session, str(spec["library_id"]), "drive", str(spec["line"][0]), anchor, cursor)
         parts.append(drive)
         motor, _c = _place_aligned(session, symbols.motor, "motor", symbols.pins.motor_align, anchor, cursor)
         parts.append(motor)
+        if line_contactor:
+            from panelcad.core.circuit_builder import _fit_power_column_scale
+
+            _fit_power_column_scale(session, parts, anchor, y)
     else:
         cont, cursor = _place_aligned(session, symbols.contactor(rating_kw), "contactor", "L1", anchor, cursor)
         parts.append(cont)
@@ -941,39 +950,66 @@ def _plc_control(
                 skip_layout=True,
                 properties={"coil": coil_volts},
             )
-            parts.append(line_coil)
+            reset_pb = _ctrl(
+                symbols.pb_no,
+                "estop_reset",
+                pins.start_in,
+                properties={"tag": "RESET"},
+            )
+            line_seal = _ctrl(
+                symbols.aux_no,
+                "run_seal",
+                pins.aux_no_in,
+                family="contactor",
+                suffix="-13",
+                skip_layout=True,
+            )
+            parts.extend([reset_pb, line_coil, line_seal])
+            # NFPA 79: E-stop drops the line contactor AND the sealed control bus so
+            # resetting the E-stop never re-energizes the drive or RUN automatically.
             extra["_rungs"].append(
                 {
-                    "contacts": [estop],
+                    "contacts": [estop, reset_pb],
                     "output": line_coil,
+                    "seal": line_seal,
+                    "seal_under": reset_pb,
                     "out_net": "ESTOP",
                 }
             )
-            hand = [stop]
+            hand = [estop, reset_pb, stop]
+            hand_tap: _Part | None = reset_pb
         else:
             hand = [estop, stop]
+            hand_tap = None
         if hoa is not None:
             hand.append(hoa)
         hand.append(start)
         extra["_rungs"].append(
             {
                 "contacts": hand,
+                "tap": hand_tap,
                 "out_net": "HAND",
                 "sink_role": "drive",
             }
         )
-        auto_contacts = [cr_no]
-        auto_tap = None
-        auto_pin = None
         if hoa is not None:
             auto_contacts = [hoa, cr_no]
-            auto_tap = hoa
-            auto_pin = pins.selector_auto
+            auto_tap: _Part | None = hoa
+            auto_pin: str | None = pins.selector_auto
+        elif has_line_contactor:
+            auto_contacts = [estop, reset_pb, cr_no]
+            auto_tap = reset_pb
+            auto_pin = None
+        else:
+            auto_contacts = [estop, cr_no]
+            auto_tap = estop
+            auto_pin = None
         extra["_rungs"].append(
             {
                 "contacts": auto_contacts,
                 "tap": auto_tap,
                 "tap_out": auto_pin,
+                "join": start,
                 "out_net": "AUTO",
                 "sink_role": "drive",
             }

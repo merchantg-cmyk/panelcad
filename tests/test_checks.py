@@ -142,7 +142,7 @@ def test_protection_over_downstream_device_and_wire():
     s.place("iec.breakers.mcb_1p_16a", ref="Q2", x=20, y=90)
     s.wire("Q1.2", "Q2.1", net="L1")
     rows = _by_check(s, "protection_over_downstream")
-    assert any(row["ref"] == "Q1" and row["target"] == "Q2" for row in rows)
+    assert rows == []
     t = Session.create("Gauge")
     t.place("iec.breakers.mcb_3p_32a", ref="Q1", x=20, y=20)
     t.place("iec.loads.motor_3ph", ref="M1", x=20, y=90)

@@ -277,7 +277,14 @@ def layout_rungs(
                     cursor = other.x + ow + CONTACT_GAP
         rung_bottom = pin_y
         non_seal_bottom = pin_y
-        origins = _contact_origins(session, fresh, cursor, right, output, placed, span_lo is None)
+        # Keep tapped contacts compact on the left when a later rung hangs fresh contacts off them.
+        tapped_later = any(
+            later.get("tap") in fresh and later.get("join") is None
+            for later in rungs[idx + 1 :]
+        )
+        origins = _contact_origins(
+            session, fresh, cursor, right, output, placed, span_lo is None and not tapped_later
+        )
         for index, part in enumerate(fresh):
             device = _device(session, part.library_id)
             width, height = _size(device)
@@ -470,7 +477,18 @@ def wire_rung(
         return f"{out_net}:{hop}"
 
     if not series:
-        connect(feed or hot, dest, hop_net() if feed else hot, sheet_id=sheet, to_sheet=dest_sheet)
+        src_sheet = sheet
+        if tap is not None and getattr(tap, "reuse", False):
+            if not any(c.id == tap.ref for c in session.sheet(sheet).components):
+                src_sheet = next(
+                    (
+                        s.id
+                        for s in session.project.sheets
+                        if s.kind == "schematic" and any(c.id == tap.ref for c in s.components)
+                    ),
+                    sheet,
+                )
+        connect(feed or hot, dest, hop_net() if feed else hot, sheet_id=src_sheet, to_sheet=dest_sheet)
         if join is None:
             _return_to_rail(session, connect, end, output, out_ret, ret, sheet)
         return

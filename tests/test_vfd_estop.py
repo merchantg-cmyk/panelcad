@@ -351,3 +351,465 @@ def test_shared_estop_between_dol_and_vfd_line_contactor() -> None:
             assert _vfd_estop_rows(s) == []
             assert _by_check(s, "unwired_coil") == []
 
+
+def test_sto_metadata_rejects_substrings_sto_plus_minus_and_transformers(monkeypatch) -> None:
+    from panelcad.core import circuit_builder
+    from panelcad.core.circuit import sto_pins_for_device
+    from panelcad.library.catalog import default_catalog
+
+    cat = default_catalog()
+    # GA500 drives expose explicit STO metadata (H1, H2, HC).
+    assert sto_pins_for_device(cat.get("nema.drives.ga500")) == (("H1", "H2"), "HC")
+    assert sto_pins_for_device(cat.get("iec.drives.ga500")) == (("H1", "H2"), "HC")
+
+    # Control transformers with H1/H2 must NEVER be treated as STO devices.
+    assert sto_pins_for_device(cat.get("nema.power.control_transformer")) is None
+    assert sto_pins_for_device(cat.get("iec.power.control_transformer")) is None
+    xfmr = Device(
+        library_id="synth.xfmr_h1_h2",
+        id="xfmr",
+        name="Control Transformer",
+        category="power.transformer",
+        ref_prefix="T",
+        pins=[
+            PinDef(id="H1", x=0, y=10, side="left", electrical="power"),
+            PinDef(id="H2", x=0, y=30, side="left", electrical="power"),
+            PinDef(id="X1", x=40, y=10, side="right", electrical="power"),
+            PinDef(id="X2", x=40, y=30, side="right", electrical="power"),
+        ],
+        properties={"sto": {"channels": ["H1", "H2"], "source": "X1", "common": "X2"}},
+    )
+    assert sto_pins_for_device(xfmr) is None
+
+    # STOP, E-STOP, and STO_FB must NOT be matched as STO pins.
+    bad_substrings = Device(
+        library_id="synth.vfd_stop_fb",
+        id="vfd_stop_fb",
+        name="VFD with STOP and STO_FB",
+        category="drive.vfd",
+        ref_prefix="VFD",
+        pins=[
+            PinDef(id="L1", x=10, y=0, side="top", electrical="power"),
+            PinDef(id="L2", x=20, y=0, side="top", electrical="power"),
+            PinDef(id="L3", x=30, y=0, side="top", electrical="power"),
+            PinDef(id="U", x=10, y=60, side="bottom", electrical="power"),
+            PinDef(id="V", x=20, y=60, side="bottom", electrical="power"),
+            PinDef(id="W", x=30, y=60, side="bottom", electrical="power"),
+            PinDef(id="DI1", x=50, y=10, side="right", electrical="input"),
+            PinDef(id="COM", x=50, y=20, side="right", electrical="input"),
+            PinDef(id="STOP", x=50, y=30, side="right", electrical="input", label="STOP"),
+            PinDef(id="E-STOP", x=50, y=40, side="right", electrical="input", label="E-STOP"),
+            PinDef(id="STO_FB", x=50, y=50, side="right", electrical="output", label="STO_FB"),
+        ],
+    )
+    assert sto_pins_for_device(bad_substrings) is None
+
+    # STO+/STO- without explicit metadata must NOT be matched as two-channel STO.
+    sto_plus_minus = Device(
+        library_id="synth.vfd_sto_pm",
+        id="vfd_sto_pm",
+        name="VFD with STO+/STO-",
+        category="drive.vfd",
+        ref_prefix="VFD",
+        pins=[
+            PinDef(id="L1", x=10, y=0, side="top", electrical="power"),
+            PinDef(id="L2", x=20, y=0, side="top", electrical="power"),
+            PinDef(id="L3", x=30, y=0, side="top", electrical="power"),
+            PinDef(id="U", x=10, y=60, side="bottom", electrical="power"),
+            PinDef(id="V", x=20, y=60, side="bottom", electrical="power"),
+            PinDef(id="W", x=30, y=60, side="bottom", electrical="power"),
+            PinDef(id="DI1", x=50, y=10, side="right", electrical="input"),
+            PinDef(id="COM", x=50, y=20, side="right", electrical="input"),
+            PinDef(id="STO+", x=50, y=30, side="right", electrical="input"),
+            PinDef(id="STO-", x=50, y=40, side="right", electrical="input"),
+        ],
+    )
+    assert sto_pins_for_device(sto_plus_minus) is None
+
+    # Inserting a drive with STOP/E-STOP/STO_FB and no explicit STO metadata falls back
+    # to an upstream line contactor instead of wiring STO1->E-stop->STO2.
+    s = Session.create("Fallback To Line Contactor")
+    s.catalog.devices["synth.vfd_stop_fb"] = bad_substrings
+    patched = dict(circuit_builder.DRIVES)
+    patched["stop_fb"] = {
+        "library_id": "synth.vfd_stop_fb",
+        "phases": 3,
+        "line": ("L1", "L2", "L3"),
+        "motor": ("U", "V", "W"),
+        "run": "DI1",
+        "common": "COM",
+        "kw": 1.5,
+        "hp": None,
+    }
+    monkeypatch.setattr(circuit_builder, "DRIVES", patched)
+    res = s.insert_circuit(kind="vfd", drive="stop_fb", control="local")
+    assert any(c["role"] == "contactor" for c in res["components"])
+    assert res.get("control_sheet")
+    assert _vfd_estop_rows(s) == []
+
+
+def test_vfd_estop_parallel_dol_parallel_24v_branch_master_contactor_and_message() -> None:
+    # (1) Parallel DOL contactor on the same breaker must NOT clear the VFD warning.
+    par_dol = Session.create("Parallel DOL On Same Breaker")
+    par_dol.place("nema.breakers.mcb_3p_32a", ref="CB1", x=40, y=20)
+    par_dol.place("nema.contactors.ac3_9a", ref="M_DOL", x=120, y=100)
+    par_dol.place("nema.protection.overload", ref="OL1", x=120, y=180)
+    par_dol.place("nema.loads.motor_3ph", ref="MTR_DOL", x=120, y=240)
+    par_dol.place("nema.drives.vfd_1k5", ref="VFD1", x=40, y=150)
+    par_dol.place("nema.power.psu_24v_5a", ref="PS1", x=240, y=20)
+    par_dol.place("nema.operators.estop", ref="ES1", x=240, y=90)
+    par_dol.place("nema.operators.estop", ref="ES2", x=240, y=160)
+    for bpin, cpin, vpin in (("2", "L1", "L1"), ("4", "L2", "L2"), ("6", "L3", "L3")):
+        par_dol.wire(f"CB1.{bpin}", f"M_DOL.{cpin}", net=f"L_{bpin}")
+        par_dol.wire(f"CB1.{bpin}", f"VFD1.{vpin}", net=f"L_{bpin}")
+    par_dol.wire("M_DOL.T1", "OL1.T1", net="T1")
+    par_dol.wire("OL1.2", "MTR_DOL.T1", net="U1")
+    par_dol.wire("PS1.plus", "ES1.1", net="24V")
+    par_dol.wire("ES1.2", "M_DOL.A1", net="ES_DOL")
+    par_dol.wire("M_DOL.A2", "PS1.minus", net="0V")
+    par_dol.wire("VFD1.COM", "ES2.1", net="COM")
+    par_dol.wire("ES2.2", "VFD1.DI1", net="RUN")
+    rows_dol = _vfd_estop_rows(par_dol)
+    assert len(rows_dol) == 1
+    assert rows_dol[0]["ref"] == "VFD1"
+    # (3) Message text must not claim a single contactor is "safety-rated".
+    msg_low = rows_dol[0]["message"].lower()
+    assert "safety-rated" not in msg_low
+    assert "safety rated" not in msg_low
+
+    # (2) E-stop on a parallel 24 V branch to a PLC input must NOT clear the VFD warning.
+    par_plc = Session.create("Parallel 24V Branch To PLC")
+    par_plc.place("nema.breakers.mcb_3p_32a", ref="CB1", x=40, y=20)
+    par_plc.place("nema.contactors.ac3_9a", ref="M1", x=40, y=100)
+    par_plc.place("nema.drives.vfd_1k5", ref="VFD1", x=40, y=190)
+    par_plc.place("nema.power.psu_24v_5a", ref="PS1", x=180, y=20)
+    par_plc.place("nema.terminals.feed_through", ref="TB24-1", x=180, y=80)
+    par_plc.place("nema.operators.estop", ref="ES1", x=180, y=140)
+    par_plc.place("nema.plc.compact_16dio", ref="PLC1", x=260, y=140)
+    par_plc.place("nema.operators.estop", ref="ES2", x=180, y=210)
+    for bpin, cpin, tpin in (("2", "L1", "T1"), ("4", "L2", "T2"), ("6", "L3", "T3")):
+        par_plc.wire(f"CB1.{bpin}", f"M1.{cpin}", net=f"L_{bpin}")
+        par_plc.wire(f"M1.{tpin}", f"VFD1.{cpin}", net=f"T_{bpin}")
+    par_plc.wire("PS1.plus", "TB24-1.A", net="24V")
+    par_plc.wire("TB24-1.B", "M1.A1", net="24V_COIL")
+    par_plc.wire("M1.A2", "PS1.minus", net="0V")
+    # Parallel branch from the same 24 V terminal through ES1 to PLC input only.
+    par_plc.wire("TB24-1.B", "ES1.1", net="24V_ES")
+    par_plc.wire("ES1.2", "PLC1.I0_0", net="ES_PLC")
+    par_plc.wire("VFD1.COM", "ES2.1", net="COM")
+    par_plc.wire("ES2.2", "VFD1.DI1", net="RUN")
+    rows_plc = _vfd_estop_rows(par_plc)
+    assert len(rows_plc) == 1
+    assert rows_plc[0]["ref"] == "VFD1"
+
+    # Partial-pole upstream contactor (only 1 of 3 used VFD poles passes through M1) still flags.
+    partial = Session.create("Partial Pole Contactor")
+    partial.place("nema.breakers.mcb_3p_32a", ref="CB1", x=40, y=20)
+    partial.place("nema.contactors.ac3_9a", ref="M1", x=40, y=100)
+    partial.place("nema.drives.vfd_1k5", ref="VFD1", x=40, y=190)
+    partial.place("nema.power.psu_24v_5a", ref="PS1", x=180, y=20)
+    partial.place("nema.operators.estop", ref="ES1", x=180, y=100)
+    partial.wire("CB1.2", "M1.L1", net="L1")
+    partial.wire("M1.T1", "VFD1.L1", net="T1")
+    partial.wire("CB1.4", "VFD1.L2", net="L2")
+    partial.wire("CB1.6", "VFD1.L3", net="L3")
+    partial.wire("PS1.plus", "ES1.1", net="24V")
+    partial.wire("ES1.2", "M1.A1", net="ES")
+    partial.wire("M1.A2", "PS1.minus", net="0V")
+    partial.wire("VFD1.COM", "ES1.1", net="COM")
+    partial.wire("ES1.2", "VFD1.DI1", net="RUN")
+    assert len(_vfd_estop_rows(partial)) == 1
+
+    # Master contactor ahead of the branch breaker feeding all used poles IS recognized (not flagged).
+    master = Session.create("Master Contactor Ahead Of Breaker")
+    master.place("nema.contactors.ac3_32a", ref="M_MCR", x=40, y=20)
+    master.place("nema.breakers.mcb_3p_32a", ref="CB1", x=40, y=110)
+    master.place("nema.drives.vfd_1k5", ref="VFD1", x=40, y=200)
+    master.place("nema.power.psu_24v_5a", ref="PS1", x=180, y=20)
+    master.place("nema.operators.estop", ref="ES1", x=180, y=100)
+    master.place("nema.operators.estop", ref="ES2", x=180, y=180)
+    for tpin, binp, bout, vpin in (
+        ("T1", "1", "2", "L1"),
+        ("T2", "3", "4", "L2"),
+        ("T3", "5", "6", "L3"),
+    ):
+        master.wire(f"M_MCR.{tpin}", f"CB1.{binp}", net=f"MCR_{vpin}")
+        master.wire(f"CB1.{bout}", f"VFD1.{vpin}", net=f"VFD_{vpin}")
+    master.wire("PS1.plus", "ES1.1", net="24V")
+    master.wire("ES1.2", "M_MCR.A1", net="ES_MCR")
+    master.wire("M_MCR.A2", "PS1.minus", net="0V")
+    master.wire("VFD1.COM", "ES2.1", net="COM")
+    master.wire("ES2.2", "VFD1.DI1", net="RUN")
+    assert _vfd_estop_rows(master) == []
+
+
+def _wired_pins_of(sheet, comp_id: str) -> set[str]:
+    pins: set[str] = set()
+    prefix = f"{comp_id}."
+    for wire in sheet.wires:
+        for end in (wire.frm, wire.to):
+            if end.startswith(prefix):
+                pins.add(end[len(prefix) :])
+    return pins
+
+
+def test_ga500_after_dol_with_shared_estop_and_line_contactor_true() -> None:
+    # Case 1: DOL (local) then Yaskawa GA500 (local, default shared_estop=True).
+    s = Session.create("DOL then GA500")
+    s.insert_circuit(kind="dol", control="local")
+    r_ga = s.insert_circuit(
+        kind="vfd",
+        drive="generic_1k5",
+        manufacturer="Yaskawa",
+        fla=4.8,
+        voltage=480,
+        control="local",
+        shared_estop=True,
+    )
+    drive_row = next(c for c in r_ga["components"] if c["role"] == "drive")
+    ga_sheet = s.sheet(drive_row["sheet"])
+    drive = ga_sheet.component(drive_row["id"])
+    assert drive.library_id.endswith("drives.ga500")
+    drive_pins = _wired_pins_of(ga_sheet, drive.id)
+    assert {"H1", "H2", "HC", "S1", "S2", "S5", "SN", "SC", "SP"} <= drive_pins
+    assert _vfd_estop_rows(s) == []
+    assert _by_check(s, "unwired_coil") == []
+    assert _by_check(s, "dangling_wire") == []
+    assert not [r for r in _by_check(s, "open_ended_device") if r["ref"] == drive.id]
+
+    # Case 2: GA500 with line_contactor=True must redraw the run string and wire H1/H2/HC.
+    lc = Session.create("GA500 Line Contactor")
+    r_lc = lc.insert_circuit(
+        kind="vfd",
+        drive="generic_1k5",
+        manufacturer="Yaskawa",
+        fla=4.8,
+        voltage=480,
+        line_contactor=True,
+        control="local",
+    )
+    assert any(c["role"] == "contactor" for c in r_lc["components"])
+    assert r_lc.get("control_sheet")
+    lc_drive_row = next(c for c in r_lc["components"] if c["role"] == "drive")
+    lc_sheet = lc.sheet(lc_drive_row["sheet"])
+    lc_drive = lc_sheet.component(lc_drive_row["id"])
+    assert lc_drive.library_id.endswith("drives.ga500")
+    lc_pins = _wired_pins_of(lc_sheet, lc_drive.id)
+    assert {"H1", "H2", "HC", "S1", "S2", "S5", "SN", "SC", "SP"} <= lc_pins
+    assert _vfd_estop_rows(lc) == []
+    assert _by_check(lc, "unwired_coil") == []
+    assert _by_check(lc, "dangling_wire") == []
+    assert not [r for r in _by_check(lc, "open_ended_device") if r["ref"] == lc_drive.id]
+
+    # Case 3: Design checks must NOT silently miss an unwired STO on a drive with STO metadata.
+    unwired_sto = Session.create("Unwired GA500 STO")
+    unwired_sto.place("nema.drives.ga500", ref="VFD1", x=40, y=40)
+    unwired_sto.place("nema.loads.motor_3ph", ref="MTR1", x=40, y=180)
+    unwired_sto.place("nema.operators.pb_no", ref="PB1", x=140, y=60)
+    for upin, mpin in (("U", "T1"), ("V", "T2"), ("W", "T3")):
+        unwired_sto.wire(f"VFD1.{upin}", f"MTR1.{mpin}", net=upin)
+    unwired_sto.wire("VFD1.SN", "PB1.3", net="SN")
+    unwired_sto.wire("PB1.4", "VFD1.S1", net="RUN")
+    sto_open = [
+        r
+        for r in _by_check(unwired_sto, "open_ended_device")
+        if r["ref"] == "VFD1" and "H1" in r["message"]
+    ]
+    assert sto_open
+
+
+def test_plc_motor_vfd_auto_does_not_restart_on_estop_reset() -> None:
+    from collections import deque
+
+    from panelcad.core.ladder import rail_names
+
+    for standard in ("NEMA/ANSI", "IEC"):
+        s = Session.create(f"PLC VFD Auto Estop Reset {standard}")
+        s.set_title_block(standard=standard)
+        res = s.insert_circuit(
+            kind="plc_motor",
+            starter="vfd",
+            drive="generic_1k5",
+            control="local",
+        )
+        ctrl = s.sheet(res["control_sheet"])
+        hot, _ret = rail_names(ctrl, s.project)
+        hot_tok = hot.strip().upper()
+
+        # Build control-sheet adjacency of wires + contact pass-throughs controlled by state.
+        def _energized(*, estop_closed: bool, reset_pressed: bool, seal_closed: bool, auto_cr_closed: bool) -> set[str]:
+            adj: dict[str, list[str]] = {}
+            for w in ctrl.wires:
+                a = w.frm.strip().upper() if "." not in w.frm else w.frm
+                b = w.to.strip().upper() if "." not in w.to else w.to
+                adj.setdefault(a, []).append(b)
+                adj.setdefault(b, []).append(a)
+            for comp in ctrl.components:
+                role = str(comp.properties.get("role") or "")
+                dev = s.catalog.get(comp.library_id)
+                pins = [p.id for p in dev.pins]
+                if role == "estop":
+                    if estop_closed and len(pins) >= 2:
+                        adj.setdefault(f"{comp.id}.{pins[0]}", []).append(f"{comp.id}.{pins[1]}")
+                        adj.setdefault(f"{comp.id}.{pins[1]}", []).append(f"{comp.id}.{pins[0]}")
+                elif role == "stop":
+                    if len(pins) >= 2:
+                        adj.setdefault(f"{comp.id}.{pins[0]}", []).append(f"{comp.id}.{pins[1]}")
+                        adj.setdefault(f"{comp.id}.{pins[1]}", []).append(f"{comp.id}.{pins[0]}")
+                elif role == "estop_reset":
+                    if reset_pressed and len(pins) >= 2:
+                        adj.setdefault(f"{comp.id}.{pins[0]}", []).append(f"{comp.id}.{pins[1]}")
+                        adj.setdefault(f"{comp.id}.{pins[1]}", []).append(f"{comp.id}.{pins[0]}")
+                elif role == "run_seal":
+                    if seal_closed and len(pins) >= 2:
+                        adj.setdefault(f"{comp.id}.{pins[0]}", []).append(f"{comp.id}.{pins[1]}")
+                        adj.setdefault(f"{comp.id}.{pins[1]}", []).append(f"{comp.id}.{pins[0]}")
+                elif role == "hoa":
+                    # Auto position: COM connects to selector_auto (last right pin).
+                    left = [p.id for p in dev.pins if p.side == "left"]
+                    right = sorted((p for p in dev.pins if p.side == "right"), key=lambda p: p.y)
+                    if left and right:
+                        com_p = left[0]
+                        auto_p = right[-1].id
+                        adj.setdefault(f"{comp.id}.{com_p}", []).append(f"{comp.id}.{auto_p}")
+                        adj.setdefault(f"{comp.id}.{auto_p}", []).append(f"{comp.id}.{com_p}")
+                elif role == "cr_no":
+                    if auto_cr_closed and len(pins) >= 2:
+                        adj.setdefault(f"{comp.id}.{pins[0]}", []).append(f"{comp.id}.{pins[1]}")
+                        adj.setdefault(f"{comp.id}.{pins[1]}", []).append(f"{comp.id}.{pins[0]}")
+            seen = {hot_tok}
+            q = deque([hot_tok])
+            while q:
+                cur = q.popleft()
+                for nxt in adj.get(cur, ()):
+                    if nxt not in seen:
+                        seen.add(nxt)
+                        q.append(nxt)
+            return seen
+
+        coil = next(c for c in ctrl.components if c.properties.get("role") == "starter_coil")
+        run_ops = [
+            c
+            for c in ctrl.components
+            if "offpage" in c.library_id.lower() and c.properties.get("dest_pin") == "DI1"
+        ]
+        assert run_ops, f"expected off-page RUN output to VFD DI1 on {standard}"
+
+        # After E-stop reset (E-stop re-closed, seal open, reset NOT pressed, Auto CR STILL closed):
+        # NEITHER line contactor coil NOR VFD RUN may re-energize!
+        after_reset = _energized(estop_closed=True, reset_pressed=False, seal_closed=False, auto_cr_closed=True)
+        assert f"{coil.id}.A1" not in after_reset, standard
+        for op in run_ops:
+            assert f"{op.id}.A" not in after_reset, (standard, op.id)
+
+        # While E-stop is open, even with reset pressed and Auto CR closed, neither energizes.
+        during_estop = _energized(estop_closed=False, reset_pressed=True, seal_closed=False, auto_cr_closed=True)
+        assert f"{coil.id}.A1" not in during_estop, standard
+        for op in run_ops:
+            assert f"{op.id}.A" not in during_estop, (standard, op.id)
+
+        # After deliberate Reset + latched seal-in with E-stop closed and Auto CR closed, BOTH energize.
+        running = _energized(estop_closed=True, reset_pressed=False, seal_closed=True, auto_cr_closed=True)
+        assert f"{coil.id}.A1" in running, standard
+        assert any(f"{op.id}.A" in running for op in run_ops), standard
+
+        assert _vfd_estop_rows(s) == []
+        assert _by_check(s, "unwired_coil") == []
+        assert _by_check(s, "dangling_wire") == []
+
+
+def test_plc_motor_vfd_and_generic_vfd_have_zero_wire_through_symbol() -> None:
+    from panelcad.convert.flags import _wire_through_symbol
+
+    for standard in ("NEMA/ANSI", "IEC"):
+        s = Session.create(f"PLC VFD Routing {standard}")
+        s.set_title_block(standard=standard)
+        s.insert_circuit(kind="plc_motor", starter="vfd", drive="generic_1k5", control="local")
+        for sheet in s.project.sheets:
+            if sheet.kind in {"schematic", "io"}:
+                assert _wire_through_symbol(s, sheet) == [], (standard, sheet.id)
+
+        v = Session.create(f"Plain VFD Routing {standard}")
+        v.set_title_block(standard=standard)
+        v.insert_circuit(kind="vfd", drive="generic_1k5", control="local")
+        for sheet in v.project.sheets:
+            if sheet.kind in {"schematic", "io"}:
+                assert _wire_through_symbol(v, sheet) == [], (standard, sheet.id)
+
+
+def test_single_phase_vfd_line_contactor_has_no_unused_l3_t3_finding() -> None:
+    for standard in ("NEMA/ANSI", "IEC"):
+        for drive in ("gs20_0p5", "es1_0p75"):
+            s = Session.create(f"1Ph VFD {drive} {standard}")
+            s.set_title_block(standard=standard)
+            res = s.insert_circuit(kind="vfd", drive=drive, control="local")
+            cont_id = next(c["id"] for c in res["components"] if c["role"] == "contactor")
+            l3_t3 = [
+                r
+                for r in _by_check(s, "open_ended_device")
+                if r["ref"] == cont_id and ("L3" in r["message"] or "T3" in r["message"])
+            ]
+            assert l3_t3 == [], (standard, drive, l3_t3)
+            assert _vfd_estop_rows(s) == []
+
+
+def test_iec_generic_vfd_after_ga500_does_not_crash() -> None:
+    s = Session.create("IEC GA500 then Generic VFD")
+    s.set_title_block(standard="IEC")
+    r1 = s.insert_circuit(kind="vfd", drive="generic_1k5", control="local", manufacturer="Yaskawa")
+    r2 = s.insert_circuit(kind="vfd", drive="generic_1k5", control="local")
+    assert r2.get("control_sheet")
+    ctrl = s.sheet(r2["control_sheet"])
+    assert any(c.properties.get("role") == "estop" for c in ctrl.components)
+    d1_row = next(c for c in r1["components"] if c["role"] == "drive")
+    assert s.sheet(d1_row["sheet"]).component(d1_row["id"]).library_id.endswith("drives.ga500")
+    assert _vfd_estop_rows(s) == []
+    assert _by_check(s, "unwired_coil") == []
+    assert _by_check(s, "dangling_wire") == []
+
+
+def test_ga500_after_generic_vfd_swaps_second_drive_and_isolates_controls() -> None:
+    from panelcad.convert.flags import _wire_through_symbol
+
+    for standard in ("IEC", "NEMA/ANSI"):
+        s = Session.create(f"Generic VFD then GA500 {standard}")
+        s.set_title_block(standard=standard)
+        r1 = s.insert_circuit(kind="vfd", drive="generic_1k5", control="local")
+        r2 = s.insert_circuit(kind="vfd", drive="generic_1k5", control="local", manufacturer="Yaskawa")
+
+        d1_row = next(c for c in r1["components"] if c["role"] == "drive")
+        d2_row = next(c for c in r2["components"] if c["role"] == "drive")
+        assert d1_row["id"] != d2_row["id"]
+        sh1 = s.sheet(d1_row["sheet"])
+        sh2 = s.sheet(d2_row["sheet"])
+        d1 = sh1.component(d1_row["id"])
+        d2 = sh2.component(d2_row["id"])
+
+        # First drive remains generic vfd_1k5 with its run string intact.
+        assert d1.library_id.endswith("drives.vfd_1k5"), (standard, d1.library_id)
+        d1_pins = _wired_pins_of(sh1, d1.id)
+        assert {"COM", "DI1"} <= d1_pins
+
+        # Second drive is swapped to GA500 with H1/H2/HC and 3-wire run string wired.
+        assert d2.library_id.endswith("drives.ga500"), (standard, d2.library_id)
+        d2_pins = _wired_pins_of(sh2, d2.id)
+        assert {"H1", "H2", "HC", "S1", "S2", "S5", "SN", "SC", "SP"} <= d2_pins
+
+        # Second drive's STO E-stop is dedicated on its sheet, NOT the first circuit's
+        # motor-control 24 V coil-loop E-stop.
+        assert not r2.get("shared_estop"), (standard, r2.get("shared_estop"))
+        ctrl_estop = next(c for c in s.sheet(r1["control_sheet"]).components if c.properties.get("role") == "estop")
+        assert not any(
+            ctrl_estop.id in {w.frm.split(".", 1)[0], w.to.split(".", 1)[0]}
+            and d2.id in {w.frm.split(".", 1)[0], w.to.split(".", 1)[0]}
+            for w in sh2.wires
+        )
+
+        assert _vfd_estop_rows(s) == [], standard
+        assert _by_check(s, "unwired_coil") == [], standard
+        assert _by_check(s, "dangling_wire") == [], standard
+        assert not [r for r in _by_check(s, "open_ended_device") if r["ref"] in {d1.id, d2.id}], standard
+        for sheet in s.project.sheets:
+            if sheet.kind in {"schematic", "io"}:
+                assert _wire_through_symbol(s, sheet) == [], (standard, sheet.id)
+
