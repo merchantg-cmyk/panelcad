@@ -203,9 +203,6 @@ _CANDIDATE_PAIRS = (
     ("R_L1", "R_T1"),
     ("R_L2", "R_T2"),
     ("R_L3", "R_T3"),
-    ("T1", "2"),
-    ("T2", "4"),
-    ("T3", "6"),
     ("L1", "U"),
     ("L2", "V"),
     ("L3", "W"),
@@ -247,14 +244,17 @@ _POWER_PAIRS = {
         ("R_L1", "R_T1"),
         ("R_L2", "R_T2"),
         ("R_L3", "R_T3"),
-        ("T1", "2"),
-        ("T2", "4"),
-        ("T3", "6"),
         ("L1", "U"),
         ("L2", "V"),
         ("L3", "W"),
     )
 }
+_NEMA_OL_PAIRS = (
+    ("T1", "2"),
+    ("T2", "4"),
+    ("T3", "6"),
+)
+_NEMA_OL_POWER_PAIRS = {frozenset(pair) for pair in _NEMA_OL_PAIRS}
 _OL_AUX = {frozenset(("95", "96")), frozenset(("97", "98"))}
 _SUPPLY_OUT = {"plus", "l+", "lplus", "v+", "dc+"}
 _LOAD_MATES = {
@@ -868,11 +868,27 @@ def _edges(graph: Graph) -> list[Edge]:
     return found
 
 
+def _is_nema_overload(device: Device, pin_ids_upper: Iterable[str]) -> bool:
+    if symbol_role(device) == "contact":
+        return False
+    cat = (device.category or "").lower()
+    lid = (device.library_id or "").lower()
+    if not (cat.startswith("protection.overload") or "overload" in lid):
+        return False
+    pins = set(pin_ids_upper)
+    return "T1" in pins and "2" in pins and "L1" not in pins and "1" not in pins
+
+
 def _pairs(device: Device) -> list[tuple[str, str]]:
     pins = {pin.id.upper(): pin.id for pin in device.pins}
+    candidates = (
+        (*_CANDIDATE_PAIRS, *_NEMA_OL_PAIRS)
+        if _is_nema_overload(device, pins)
+        else _CANDIDATE_PAIRS
+    )
     found: list[tuple[str, str]] = []
     used: set[frozenset[str]] = set()
-    for left, right in _CANDIDATE_PAIRS:
+    for left, right in candidates:
         if left in pins and right in pins:
             pair = frozenset((pins[left], pins[right]))
             if pair in used:
@@ -901,6 +917,10 @@ def _domain(device: Device, pin_a: str, pin_b: str) -> str:
     if role in {"breaker", "disconnect"} or cat.startswith("protection.breaker") or cat.startswith("protection.mpcb"):
         return "power"
     if cat.startswith("protection.overload") and pair not in _OL_AUX:
+        return "power"
+    if pair in _NEMA_OL_POWER_PAIRS and _is_nema_overload(
+        device, (pin.id.upper() for pin in device.pins)
+    ):
         return "power"
     if pair in _POWER_PAIRS and (cat.startswith("switching.") or role in {"parent", "coil"}):
         return "power"

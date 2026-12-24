@@ -985,3 +985,417 @@ def test_standard_map_and_safety_relay_nonblocking_cleanups():
     assert "category" not in (iec_sr.properties or {})
     assert "standard" not in (iec_sr.properties or {})
 
+
+def _protection_rows(session) -> list[dict[str, str]]:
+    return [row for row in session.design_checks() if row["check"] == "protection_over_downstream"]
+
+
+def test_nec_protection_reversing_pair_motor_branch_exempt():
+    """Fix A (i): breaker -> reversing_pair -> overload -> motor is recognized under NEC 240.4(G)."""
+
+    from panelcad import Session
+
+    motor_rev = Session.create("MotorBranchReversing")
+    motor_rev.place(
+        "nema.breakers.mcb_3p_32a",
+        ref="CB1",
+        x=20,
+        y=20,
+        properties={"In": "25A", "sized_by": "nec-430", "ocpd_max_a": 30},
+    )
+    motor_rev.place("nema.contactors.reversing_pair", ref="M1", x=20, y=90)
+    motor_rev.place("nema.protection.overload", ref="OL1", x=20, y=180)
+    motor_rev.place("nema.loads.motor_3ph", ref="MTR1", x=20, y=250)
+    motor_wires = [
+        motor_rev.wire("CB1.2", "M1.F_L1", net="L1"),
+        motor_rev.wire("M1.F_T1", "OL1.T1", net="F_T1"),
+        motor_rev.wire("OL1.2", "MTR1.T1", net="U1"),
+        motor_rev.wire("CB1.6", "M1.R_L1", net="L3"),
+        motor_rev.wire("M1.R_T1", "OL1.T3", net="R_T1"),
+        motor_rev.wire("OL1.6", "MTR1.T3", net="W1"),
+    ]
+    for wire in motor_wires:
+        wire.gauge = "14 AWG"
+    assert _protection_rows(motor_rev) == []
+
+    # Undersized tap past the reversing_pair is caught while motor-branch wires remain exempt.
+    motor_rev.place("nema.terminals.feed_through", ref="TB_TAP", x=160, y=140)
+    w_tap = motor_rev.wire("M1.F_T1", "TB_TAP.A", net="TAP_REV")
+    w_tap.gauge = "18 AWG"
+    tap_rows = _protection_rows(motor_rev)
+    assert len(tap_rows) == 1, tap_rows
+    assert tap_rows[0]["ref"] == "CB1"
+    assert tap_rows[0]["target"] == w_tap.id
+
+
+def test_nec_protection_undersized_wire_past_reversing_pair():
+    """Fix A (i): an undersized wire past reversing_pair poles (forward and reverse) is caught."""
+
+    from panelcad import Session
+
+    for line_pin, load_pin in (("F_L1", "F_T1"), ("R_L2", "R_T2")):
+        rev_branch = Session.create(f"NonMotorReversing-{line_pin}")
+        rev_branch.place("nema.breakers.mcb_3p_32a", ref="CB1", x=20, y=20, properties={"In": "20A"})
+        rev_branch.place("nema.contactors.reversing_pair", ref="M1", x=20, y=90)
+        rev_branch.place("nema.terminals.feed_through", ref="TB1-1", x=20, y=180)
+        w_in = rev_branch.wire("CB1.2", f"M1.{line_pin}", net="LINE")
+        w_out = rev_branch.wire(f"M1.{load_pin}", "TB1-1.A", net="LOAD")
+        w_in.gauge = "12 AWG"
+        w_out.gauge = "14 AWG"
+        rows = _protection_rows(rev_branch)
+        assert len(rows) == 1, (line_pin, load_pin, rows)
+        assert rows[0]["ref"] == "CB1"
+        assert rows[0]["target"] == w_out.id
+
+
+def test_nec_protection_contactor_4p_t4_undersized_wire():
+    """Fix A (ii): an undersized wire on contactor_4p T4 is caught for both NEMA and IEC."""
+
+    from panelcad import Session
+
+    for prefix in ("nema", "iec"):
+        c4p = Session.create(f"Contactor4P-{prefix}")
+        c4p.place(f"{prefix}.breakers.mcb_3p_32a", ref="CB1", x=20, y=20, properties={"In": "20A"})
+        c4p.place(f"{prefix}.contactors.contactor_4p", ref="K1", x=20, y=90)
+        c4p.place("nema.terminals.feed_through", ref="TB4-1", x=20, y=180)
+        w_in = c4p.wire("CB1.2", "K1.L4", net="L4")
+        w_out = c4p.wire("K1.T4", "TB4-1.A", net="T4")
+        w_in.gauge = "12 AWG"
+        w_out.gauge = "14 AWG"
+        rows = _protection_rows(c4p)
+        assert len(rows) == 1, (prefix, rows)
+        assert rows[0]["ref"] == "CB1"
+        assert rows[0]["target"] == w_out.id
+
+
+def test_nema_overload_pairs_scoped_in_print_sanity():
+    """Fix B (print_sanity): T2-4 not bridged on contactor_2p_1no; nema.protection.overload traces T1-2/T2-4/T3-6."""
+
+    from panelcad.core.models import Project, Sheet, Wire
+    from panelcad.core.print_sanity import _build_context, _pass_through_pairs, _pin_node, print_sanity_findings
+
+    cat = default_catalog()
+    dev_2p = cat.get("nema.contactors.contactor_2p_1no")
+    dev_ol = cat.get("nema.protection.overload")
+
+    comp_2p = Component(id="M1", library_id="nema.contactors.contactor_2p_1no", x=60.0, y=40.0)
+    pairs_2p = {frozenset(pair) for pair in _pass_through_pairs(dev_2p, comp_2p)}
+    assert frozenset(("T2", "4")) not in pairs_2p
+    assert {frozenset(("L1", "T1")), frozenset(("L2", "T2")), frozenset(("3", "4"))} <= pairs_2p
+
+    comp_ol = Component(id="OL1", library_id="nema.protection.overload", x=60.0, y=40.0)
+    pairs_ol = {frozenset(pair) for pair in _pass_through_pairs(dev_ol, comp_ol)}
+    assert {frozenset(("T1", "2")), frozenset(("T2", "4")), frozenset(("T3", "6"))} <= pairs_ol
+
+    # End-to-end: L1 -> M1.L2 (power pole) and M1.4 -> L2 (aux) must NOT falsely report rail_to_rail_short.
+    s_2p_ctrl = Sheet(
+        id="ctrl",
+        name="Control",
+        kind="schematic",
+        standard="NEMA/ANSI",
+        drawing_style="ladder",
+        components=[
+            Component(id="M1", library_id="nema.contactors.contactor_2p_1no", x=80.0, y=60.0),
+            Component(id="PL1", library_id="nema.operators.pilot_light", x=180.0, y=60.0),
+            Component(id="PL2", library_id="nema.operators.pilot_light", x=180.0, y=120.0),
+        ],
+        wires=[
+            Wire(id="w1", frm="L1", to="M1.L2", number="101"),
+            Wire(id="w2", frm="M1.T2", to="PL1.X1", number="102"),
+            Wire(id="w3", frm="PL1.X2", to="L2", number="103"),
+            Wire(id="w4", frm="L1", to="PL2.X1", number="101"),
+            Wire(id="w5", frm="PL2.X2", to="M1.3", number="104"),
+            Wire(id="w6", frm="M1.4", to="L2", number="105"),
+        ],
+    )
+    proj_2p_ctrl = Project(name="NoFalseShort2P", sheets=[s_2p_ctrl])
+    ctx_2p = _build_context(s_2p_ctrl, proj_2p_ctrl, cat, {c.id: c for c in s_2p_ctrl.components})
+    assert ctx_2p.has_rails
+    assert _pin_node("M1", "4") not in ctx_2p.pin_adj.get(_pin_node("M1", "T2"), ())
+    shorts_2p = [
+        f
+        for f in print_sanity_findings(proj_2p_ctrl, cat)
+        if f.code == "rail_to_rail_short"
+    ]
+    assert shorts_2p == [], shorts_2p
+
+    # End-to-end: nema.protection.overload still traces T1-2, T2-4, and T3-6 in graph and pole checks.
+    s_ol_full = Sheet(
+        id="ol_pwr",
+        name="OL Power",
+        kind="schematic",
+        standard="NEMA/ANSI",
+        components=[
+            Component(id="OL1", library_id="nema.protection.overload", x=80.0, y=60.0),
+            Component(id="MTR1", library_id="nema.loads.motor_3ph", x=80.0, y=160.0),
+        ],
+        wires=[
+            Wire(id="w1", frm="L1", to="OL1.T1", number="101"),
+            Wire(id="w2", frm="L2", to="OL1.T2", number="102"),
+            Wire(id="w3", frm="L3", to="OL1.T3", number="103"),
+            Wire(id="w4", frm="OL1.2", to="MTR1.T1", number="104"),
+            Wire(id="w5", frm="OL1.4", to="MTR1.T2", number="105"),
+            Wire(id="w6", frm="OL1.6", to="MTR1.T3", number="106"),
+        ],
+    )
+    proj_ol_full = Project(name="OLFull", sheets=[s_ol_full])
+    ctx_ol = _build_context(s_ol_full, proj_ol_full, cat, {c.id: c for c in s_ol_full.components})
+    for line_pin, load_pin in (("T1", "2"), ("T2", "4"), ("T3", "6")):
+        assert _pin_node("OL1", load_pin) in ctx_ol.pin_adj.get(_pin_node("OL1", line_pin), ()), (
+            line_pin,
+            load_pin,
+        )
+
+    for omit_wire_id, expected_pin in (("w4", "2"), ("w5", "4"), ("w6", "6")):
+        s_ol_open = Sheet(
+            id="ol_open",
+            name="OL Open",
+            kind="schematic",
+            standard="NEMA/ANSI",
+            components=list(s_ol_full.components),
+            wires=[w for w in s_ol_full.wires if w.id != omit_wire_id],
+        )
+        open_hits = [
+            f
+            for f in print_sanity_findings(Project(name="OLOpen", sheets=[s_ol_open]), cat)
+            if f.code == "open_ended_device" and f.ref == "OL1" and f.target == expected_pin
+        ]
+        assert open_hits, (omit_wire_id, expected_pin)
+
+
+def test_nema_overload_pairs_scoped_in_troubleshoot():
+    """Fix B (troubleshoot): T2-4 not bridged on contactor_2p_1no; nema.protection.overload traces T1-2/T2-4/T3-6."""
+
+    from panelcad.core.models import Project, Sheet, Wire
+    from panelcad.core.troubleshoot import build_graph
+
+    cat = default_catalog()
+    s_2p = Sheet(
+        id="pwr2p",
+        name="Power 2P",
+        kind="schematic",
+        standard="NEMA/ANSI",
+        components=[
+            Component(id="CB1", library_id="nema.breakers.mcb_3p_32a", x=40.0, y=20.0),
+            Component(id="M1", library_id="nema.contactors.contactor_2p_1no", x=40.0, y=100.0),
+            Component(id="TB1", library_id="nema.terminals.feed_through", x=40.0, y=180.0),
+            Component(id="TB2", library_id="nema.terminals.feed_through", x=90.0, y=180.0),
+            Component(id="TB3", library_id="nema.terminals.feed_through", x=150.0, y=100.0),
+            Component(id="TB4", library_id="nema.terminals.feed_through", x=150.0, y=180.0),
+        ],
+        wires=[
+            Wire(id="w1", frm="CB1.2", to="M1.L1", number="L1"),
+            Wire(id="w2", frm="CB1.4", to="M1.L2", number="L2"),
+            Wire(id="w3", frm="M1.T1", to="TB1.A", number="T1"),
+            Wire(id="w4", frm="M1.T2", to="TB2.A", number="T2"),
+            Wire(id="w5", frm="TB3.A", to="M1.3", number="AUX3"),
+            Wire(id="w6", frm="M1.4", to="TB4.A", number="AUX4"),
+        ],
+    )
+    g_2p = build_graph(Project(name="Contactor2P", sheets=[s_2p]), cat)
+    m1_edges = [e for e in g_2p.edges if e.ref == "M1"]
+    assert not any({e.pin_a, e.pin_b} == {"T2", "4"} for e in m1_edges), m1_edges
+    assert any({e.pin_a, e.pin_b} == {"L1", "T1"} and e.domain == "power" for e in m1_edges), m1_edges
+    assert any({e.pin_a, e.pin_b} == {"L2", "T2"} and e.domain == "power" for e in m1_edges), m1_edges
+    assert any({e.pin_a, e.pin_b} == {"3", "4"} and e.domain == "control" for e in m1_edges), m1_edges
+
+    s_ol = Sheet(
+        id="pwrol",
+        name="Power OL",
+        kind="schematic",
+        standard="NEMA/ANSI",
+        components=[
+            Component(id="CB1", library_id="nema.breakers.mcb_3p_32a", x=40.0, y=20.0),
+            Component(id="OL1", library_id="nema.protection.overload", x=40.0, y=100.0),
+            Component(id="MTR1", library_id="nema.loads.motor_3ph", x=40.0, y=190.0),
+        ],
+        wires=[
+            Wire(id="w1", frm="CB1.2", to="OL1.T1", number="L1"),
+            Wire(id="w2", frm="CB1.4", to="OL1.T2", number="L2"),
+            Wire(id="w3", frm="CB1.6", to="OL1.T3", number="L3"),
+            Wire(id="w4", frm="OL1.2", to="MTR1.T1", number="T1"),
+            Wire(id="w5", frm="OL1.4", to="MTR1.T2", number="T2"),
+            Wire(id="w6", frm="OL1.6", to="MTR1.T3", number="T3"),
+        ],
+    )
+    g_ol = build_graph(Project(name="NemaOLTrace", sheets=[s_ol]), cat)
+    ol_power = {frozenset((e.pin_a, e.pin_b)) for e in g_ol.edges if e.ref == "OL1" and e.domain == "power"}
+    assert ol_power == {frozenset(("T1", "2")), frozenset(("T2", "4")), frozenset(("T3", "6"))}, ol_power
+
+
+def test_nema_overload_pairs_scoped_in_phase_color():
+    """Fix B (phase_color): T2-4 not bridged on contactor_2p_1no; nema.protection.overload traces T1-2/T2-4/T3-6."""
+
+    from panelcad.core.models import Project, Sheet, Wire
+    from panelcad.core.phase_color import pin_phase_map, wire_phase_pens
+
+    cat = default_catalog()
+    s_2p = Sheet(
+        id="pwr2p",
+        name="Power 2P",
+        kind="schematic",
+        standard="NEMA/ANSI",
+        components=[
+            Component(id="CB1", library_id="nema.breakers.mcb_3p_32a", x=40.0, y=20.0),
+            Component(id="M1", library_id="nema.contactors.contactor_2p_1no", x=40.0, y=100.0),
+            Component(id="TB1", library_id="nema.terminals.feed_through", x=40.0, y=180.0),
+            Component(id="TB2", library_id="nema.terminals.feed_through", x=90.0, y=180.0),
+            Component(id="TB3", library_id="nema.terminals.feed_through", x=150.0, y=100.0),
+            Component(id="TB4", library_id="nema.terminals.feed_through", x=150.0, y=180.0),
+        ],
+        wires=[
+            Wire(id="w1", frm="CB1.2", to="M1.L1", number="L1"),
+            Wire(id="w2", frm="CB1.4", to="M1.L2", number="L2"),
+            Wire(id="w3", frm="M1.T1", to="TB1.A", number="T1"),
+            Wire(id="w4", frm="M1.T2", to="TB2.A", number="T2"),
+            Wire(id="w5", frm="TB3.A", to="M1.3", number="AUX3"),
+            Wire(id="w6", frm="M1.4", to="TB4.A", number="AUX4"),
+        ],
+    )
+    proj_2p = Project(name="Contactor2PPhase", sheets=[s_2p])
+    pins_2p = pin_phase_map(s_2p, cat)
+    pens_2p = wire_phase_pens(proj_2p, s_2p, cat)
+    assert pins_2p.get("M1.T1") == "L1"
+    assert pins_2p.get("M1.T2") == "L2"
+    assert "M1.4" not in pins_2p, pins_2p
+    assert "M1.3" not in pins_2p, pins_2p
+    assert "w6" not in pens_2p, pens_2p
+    assert "w5" not in pens_2p, pens_2p
+
+    s_ol = Sheet(
+        id="pwrol",
+        name="Power OL",
+        kind="schematic",
+        standard="NEMA/ANSI",
+        components=[
+            Component(id="CB1", library_id="nema.breakers.mcb_3p_32a", x=40.0, y=20.0),
+            Component(id="OL1", library_id="nema.protection.overload", x=40.0, y=100.0),
+            Component(id="MTR1", library_id="nema.loads.motor_3ph", x=40.0, y=190.0),
+        ],
+        wires=[
+            Wire(id="w1", frm="CB1.2", to="OL1.T1", number="L1"),
+            Wire(id="w2", frm="CB1.4", to="OL1.T2", number="L2"),
+            Wire(id="w3", frm="CB1.6", to="OL1.T3", number="L3"),
+            Wire(id="w4", frm="OL1.2", to="MTR1.T1", number="T1"),
+            Wire(id="w5", frm="OL1.4", to="MTR1.T2", number="T2"),
+            Wire(id="w6", frm="OL1.6", to="MTR1.T3", number="T3"),
+        ],
+    )
+    proj_ol = Project(name="NemaOLPhase", sheets=[s_ol])
+    pins_ol = pin_phase_map(s_ol, cat)
+    pens_ol = wire_phase_pens(proj_ol, s_ol, cat)
+    assert pins_ol.get("OL1.2") == "L1"
+    assert pins_ol.get("OL1.4") == "L2"
+    assert pins_ol.get("OL1.6") == "L3"
+    assert pens_ol["w4"].phase == "L1"
+    assert pens_ol["w5"].phase == "L2"
+    assert pens_ol["w6"].phase == "L3"
+
+
+def test_phase_color_winding_pairs_restricted_to_motors_only():
+    """Fix C: neutral on contactor_4p L4/T4 never inherits L1; motor winding pairs still propagate on motors."""
+
+    from panelcad.core.models import Project, Sheet, Wire
+    from panelcad.core.phase_color import pin_phase_map, wire_phase_pens
+
+    cat = default_catalog()
+
+    # Contactor 4P (both IEC and NEMA): neutral on L4/T4 must stay neutral, not inherit L1 via T1-T4.
+    for prefix, std, term_lib in (
+        ("iec", "IEC", "iec.terminals.x_2p5"),
+        ("nema", "NEMA/ANSI", "nema.terminals.feed_through"),
+    ):
+        sheet = Sheet(
+            id=f"pwr4p_{prefix}",
+            name="Power 4P",
+            kind="schematic",
+            standard=std,
+            components=[
+                Component(id="Q1", library_id=f"{prefix}.breakers.mcb_3p_32a", x=40.0, y=20.0),
+                Component(id="K1", library_id=f"{prefix}.contactors.contactor_4p", x=40.0, y=100.0),
+                Component(id="X_L1", library_id=term_lib, x=40.0, y=190.0),
+                Component(id="X_N_IN", library_id=term_lib, x=150.0, y=20.0),
+                Component(id="X_N_OUT", library_id=term_lib, x=150.0, y=190.0),
+            ],
+            wires=[
+                Wire(id="w_l1", frm="Q1.2", to="K1.L1", number="L1"),
+                Wire(id="w_l2", frm="Q1.4", to="K1.L2", number="L2"),
+                Wire(id="w_l3", frm="Q1.6", to="K1.L3", number="L3"),
+                Wire(id="w_t1", frm="K1.T1", to="X_L1.A", number="T1"),
+                Wire(id="w_n_in", frm="X_N_IN.B", to="K1.L4", net="N", number="N1"),
+                Wire(id="w_n_out", frm="K1.T4", to="X_N_OUT.A", net="N", number="N2"),
+            ],
+        )
+        proj = Project(name=f"Contactor4PNeutral-{prefix}", sheets=[sheet])
+        pins = pin_phase_map(sheet, cat)
+        pens = wire_phase_pens(proj, sheet, cat)
+        assert pins.get("K1.L1") == "L1", (prefix, pins)
+        assert pins.get("K1.T1") == "L1", (prefix, pins)
+        assert "K1.L4" not in pins, (prefix, pins)
+        assert "K1.T4" not in pins, (prefix, pins)
+        assert pens["w_n_in"].phase == "N", (prefix, pens["w_n_in"])
+        assert pens["w_n_out"].phase == "N", (prefix, pens["w_n_out"])
+
+    # Motor winding pairs still propagate on both NEMA (T1-T4/T2-T5/T3-T6) and IEC (U1-U2/V1-V2/W1-W2) 6-lead motors.
+    s_nema_m6 = Sheet(
+        id="nema_m6",
+        name="NEMA 6-Lead",
+        kind="schematic",
+        standard="NEMA/ANSI",
+        components=[
+            Component(id="CB1", library_id="nema.breakers.mcb_3p_32a", x=40.0, y=20.0),
+            Component(id="MTR1", library_id="nema.loads.motor_3ph_6lead", x=40.0, y=110.0),
+            Component(id="TB4", library_id="nema.terminals.feed_through", x=140.0, y=110.0),
+            Component(id="TB5", library_id="nema.terminals.feed_through", x=140.0, y=140.0),
+            Component(id="TB6", library_id="nema.terminals.feed_through", x=140.0, y=170.0),
+        ],
+        wires=[
+            Wire(id="w1", frm="CB1.2", to="MTR1.T1"),
+            Wire(id="w2", frm="CB1.4", to="MTR1.T2"),
+            Wire(id="w3", frm="CB1.6", to="MTR1.T3"),
+            Wire(id="w4", frm="MTR1.T4", to="TB4.A"),
+            Wire(id="w5", frm="MTR1.T5", to="TB5.A"),
+            Wire(id="w6", frm="MTR1.T6", to="TB6.A"),
+        ],
+    )
+    proj_nema_m6 = Project(name="NemaM6", sheets=[s_nema_m6])
+    pins_nema_m6 = pin_phase_map(s_nema_m6, cat)
+    pens_nema_m6 = wire_phase_pens(proj_nema_m6, s_nema_m6, cat)
+    assert pins_nema_m6.get("MTR1.T4") == "L1"
+    assert pins_nema_m6.get("MTR1.T5") == "L2"
+    assert pins_nema_m6.get("MTR1.T6") == "L3"
+    assert pens_nema_m6["w4"].phase == "L1"
+    assert pens_nema_m6["w5"].phase == "L2"
+    assert pens_nema_m6["w6"].phase == "L3"
+
+    s_iec_m6 = Sheet(
+        id="iec_m6",
+        name="IEC 6-Lead",
+        kind="schematic",
+        standard="IEC",
+        components=[
+            Component(id="Q1", library_id="iec.breakers.mcb_3p_32a", x=40.0, y=20.0),
+            Component(id="M1", library_id="iec.loads.motor_3ph_6lead", x=40.0, y=110.0),
+            Component(id="X1", library_id="iec.terminals.x_2p5", x=140.0, y=110.0),
+            Component(id="X2", library_id="iec.terminals.x_2p5", x=140.0, y=140.0),
+            Component(id="X3", library_id="iec.terminals.x_2p5", x=140.0, y=170.0),
+        ],
+        wires=[
+            Wire(id="w1", frm="Q1.2", to="M1.U1"),
+            Wire(id="w2", frm="Q1.4", to="M1.V1"),
+            Wire(id="w3", frm="Q1.6", to="M1.W1"),
+            Wire(id="w4", frm="M1.U2", to="X1.A"),
+            Wire(id="w5", frm="M1.V2", to="X2.A"),
+            Wire(id="w6", frm="M1.W2", to="X3.A"),
+        ],
+    )
+    proj_iec_m6 = Project(name="IecM6", sheets=[s_iec_m6])
+    pins_iec_m6 = pin_phase_map(s_iec_m6, cat)
+    pens_iec_m6 = wire_phase_pens(proj_iec_m6, s_iec_m6, cat)
+    assert pins_iec_m6.get("M1.U2") == "L1"
+    assert pins_iec_m6.get("M1.V2") == "L2"
+    assert pins_iec_m6.get("M1.W2") == "L3"
+    assert pens_iec_m6["w4"].phase == "L1"
+    assert pens_iec_m6["w5"].phase == "L2"
+    assert pens_iec_m6["w6"].phase == "L3"
+

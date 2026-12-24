@@ -227,7 +227,21 @@ _OCPD_TEMP_KEYS = ("termination_c", "temp_rating", "terminal_temp_c", "temp_c")
 _PROJECT_TEMP_KEYS = ("termination_c", "terminal_temp_c")
 _PROP_TEMP_FULL_RE = re.compile(r"^(60|75)\s*(?:°\s*|deg\s*)?C?$", re.I)
 _EXPLICIT_TEMP_C_RE = re.compile(r"\b(60|75)\s*(?:°\s*|deg\s*)?C\b", re.I)
-_POWER_POLE_PAIRS = (("1", "2"), ("3", "4"), ("5", "6"), ("L1", "T1"), ("L2", "T2"), ("L3", "T3"))
+_POWER_POLE_PAIRS = (
+    ("1", "2"),
+    ("3", "4"),
+    ("5", "6"),
+    ("L1", "T1"),
+    ("L2", "T2"),
+    ("L3", "T3"),
+    ("L4", "T4"),
+    ("F_L1", "F_T1"),
+    ("F_L2", "F_T2"),
+    ("F_L3", "F_T3"),
+    ("R_L1", "R_T1"),
+    ("R_L2", "R_T2"),
+    ("R_L3", "R_T3"),
+)
 _NEMA_OL_POLE_PAIRS = (("T1", "2"), ("T2", "4"), ("T3", "6"))
 _CONTROL_CONTACT_PAIRS = (
     ("11", "12"), ("21", "22"), ("13", "14"), ("23", "24"),

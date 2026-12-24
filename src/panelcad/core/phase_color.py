@@ -19,6 +19,8 @@ from __future__ import annotations
 from collections import deque
 from dataclasses import dataclass
 
+from panelcad.core.circuit import is_motor_library
+from panelcad.core.electrical import symbol_role
 from panelcad.core.models import PhaseColors, PhasePalette, Project, Sheet
 from panelcad.library.catalog import Catalog
 
@@ -55,6 +57,12 @@ _NAMES = {
 }
 
 _SEED = {"L1": "L1", "L2": "L2", "L3": "L3", "1": "L1", "3": "L2", "5": "L3"}
+_NEMA_OL_POLES: tuple[tuple[str, str], ...] = (
+    ("T1", "2"),
+    ("T2", "4"),
+    ("T3", "6"),
+)
+_NEMA_OL_POLE_SET = frozenset(_NEMA_OL_POLES)
 _POLES = (
     ("L1", "T1"),
     ("L2", "T2"),
@@ -69,9 +77,8 @@ _POLES = (
     ("1", "2"),
     ("3", "4"),
     ("5", "6"),
-    ("T1", "2"),
-    ("T2", "4"),
-    ("T3", "6"),
+    # Scoped to NEMA overloads in _trace_phase_maps via _NEMA_OL_POLE_SET.
+    *_NEMA_OL_POLES,
     ("L1", "U"),
     ("L2", "V"),
     ("L3", "W"),
@@ -408,6 +415,32 @@ def _special_phase(wire: object) -> str | None:
     return None
 
 
+def _is_nema_overload(device: object, pin_ids: set[str]) -> bool:
+    if symbol_role(device) == "contact":
+        return False
+    cat = str(getattr(device, "category", "") or "").lower()
+    lid = str(getattr(device, "library_id", "") or "").lower()
+    is_ol = cat.startswith("protection.overload") or "overload" in lid
+    return (
+        is_ol
+        and "T1" in pin_ids
+        and "2" in pin_ids
+        and "L1" not in pin_ids
+        and "1" not in pin_ids
+    )
+
+
+def _is_motor_device(device: object, comp: object) -> bool:
+    cat = str(getattr(device, "category", "") or "").lower()
+    if cat.startswith("load.motor"):
+        return True
+    lid = str(getattr(comp, "library_id", "") or getattr(device, "library_id", "") or "")
+    if is_motor_library(lid):
+        return True
+    props = getattr(comp, "properties", None) or {}
+    return str(props.get("role") or "").strip().lower() == "motor"
+
+
 def _trace_phase_maps(sheet: Sheet, catalog: Catalog) -> tuple[dict[str, str], dict[str, str]]:
     adj: dict[str, list[tuple[str, str]]] = {}
     devices: dict[str, object] = {}
@@ -433,8 +466,7 @@ def _trace_phase_maps(sheet: Sheet, catalog: Catalog) -> tuple[dict[str, str], d
         device = devices.get(comp.id)
         if device is None or comp.id in starred:
             continue
-        cat = str(getattr(device, "category", "") or "")
-        if cat.startswith("load.motor"):
+        if _is_motor_device(device, comp):
             continue
         overrides = getattr(comp, "pin_overrides", None) or {}
         ids = {pin.id for pin in device.pins} | set(overrides.keys())
@@ -443,7 +475,10 @@ def _trace_phase_maps(sheet: Sheet, catalog: Catalog) -> tuple[dict[str, str], d
                 if abs(float(pin.x) - float(ov_pt.x)) < 0.2 and abs(float(pin.y) - float(ov_pt.y)) < 0.2:
                     poles.setdefault(f"{comp.id}.{pin.id}", []).append(f"{comp.id}.{ov_id}")
                     poles.setdefault(f"{comp.id}.{ov_id}", []).append(f"{comp.id}.{pin.id}")
+        is_nema_ol = _is_nema_overload(device, ids)
         for src, dst in _POLES:
+            if (src, dst) in _NEMA_OL_POLE_SET and not is_nema_ol:
+                continue
             if src in ids and dst in ids:
                 poles.setdefault(f"{comp.id}.{src}", []).append(f"{comp.id}.{dst}")
                 poles.setdefault(f"{comp.id}.{dst}", []).append(f"{comp.id}.{src}")
@@ -520,7 +555,7 @@ def _trace_phase_maps(sheet: Sheet, catalog: Catalog) -> tuple[dict[str, str], d
 
     for comp in sheet.components:
         device = devices.get(comp.id)
-        if device is None:
+        if device is None or not _is_motor_device(device, comp):
             continue
         ids = {pin.id for pin in device.pins}
         for src, dst in _WINDINGS:
