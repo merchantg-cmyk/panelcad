@@ -291,3 +291,73 @@ def test_dxf_panel_routes_inner_detail_to_devices_detail_layer(tmp_path: Path):
     assert len(outer_boxes) == len(sheet.components)
     assert len(detail_entities) >= len(sheet.components) * 5
 
+
+def test_dxf_layout_notes_and_warns_on_omitted_unconfirmed_parts(tmp_path: Path):
+    """True-scale layout DXF omits unconfirmed parts, notes their tags in DXF, and warns callers."""
+
+    import json
+    from typer.testing import CliRunner
+
+    from panelcad.cli.main import app
+
+    dol_yaml = Path(__file__).resolve().parents[1] / "examples" / "dol_starter.pcad.yaml"
+    assert dol_yaml.is_file()
+    session = Session.open(dol_yaml)
+    dest = tmp_path / "enclosure.dxf"
+    report = session.export_dxf_report(dest, sheet_id="enclosure")
+
+    expected_omitted = ["Q1", "K1", "F1", "G1", "A1", "K2"]
+    assert report["omitted"] == expected_omitted
+    assert len(report["warnings"]) == 1
+    warn = report["warnings"][0]
+    for tag in expected_omitted:
+        assert tag in warn
+    assert "unconfirmed" in warn.lower()
+    assert session.last_dxf_warnings() == report["warnings"]
+
+    doc = _open(dest)
+    texts = _texts(doc)
+    joined = "\n".join(texts)
+    assert "6 unconfirmed omitted" in joined
+    assert "OMITTED UNCONFIRMED PARTS (6):" in joined
+    for tag in expected_omitted:
+        assert tag in joined
+    # Only the 2 confirmed catalog parts (A2, U1) get true-scale DEVICES boxes.
+    outer_boxes = _lw_boxes(doc, "DEVICES")
+    assert len(outer_boxes) == 2
+
+    # CLI JSON output includes the warning naming omitted parts.
+    cli_json_dest = tmp_path / "cli_enclosure.dxf"
+    res_json = CliRunner().invoke(
+        app,
+        ["print", str(dol_yaml), "--dxf", str(cli_json_dest), "--sheet", "enclosure", "--json"],
+    )
+    assert res_json.exit_code == 0, res_json.output
+    payload = json.loads(res_json.output)
+    assert payload["ok"] is True
+    assert payload.get("warnings")
+    for tag in expected_omitted:
+        assert tag in payload["warnings"][0]
+
+    # CLI human output emits a WARNING line naming omitted parts.
+    cli_txt_dest = tmp_path / "cli_enclosure_txt.dxf"
+    res_txt = CliRunner().invoke(
+        app,
+        ["print", str(dol_yaml), "--dxf", str(cli_txt_dest), "--sheet", "enclosure"],
+    )
+    assert res_txt.exit_code == 0, res_txt.output
+    assert "WARNING:" in res_txt.output
+    for tag in expected_omitted:
+        assert tag in res_txt.output
+
+    # JSONL agent export_dxf also returns the warnings.
+    agent = Agent()
+    assert agent.handle({"id": 1, "op": "open", "path": str(dol_yaml)})["ok"]
+    reply = agent.handle(
+        {"id": 2, "op": "export_dxf", "path": str(tmp_path / "agent_enc.dxf"), "sheet": "enclosure"}
+    )
+    assert reply["ok"] is True
+    assert reply["result"].get("warnings")
+    for tag in expected_omitted:
+        assert tag in reply["result"]["warnings"][0]
+

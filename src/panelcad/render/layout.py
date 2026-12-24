@@ -143,11 +143,39 @@ def _draw_mounting_hole(painter: Painter, cx: float, cy: float, r: float) -> Non
     painter.line(cx, cy - tick, cx, cy + tick)
 
 
+def omitted_unconfirmed_layout_refs(sheet: Sheet, catalog: Catalog) -> list[str]:
+    """Component tags omitted on a true-scale layout because their sizes are unconfirmed."""
+
+    from panelcad.core.layout import is_layout_sheet
+    from panelcad.library.panel import (
+        is_info_needed_placeholder,
+        is_layout_ready,
+        occupies_panel_layout,
+    )
+
+    if not (is_layout_sheet(sheet) and sheet.enclosure is not None):
+        return []
+    omitted: list[str] = []
+    for comp in sheet.components:
+        device = catalog.get(comp.library_id)
+        if is_info_needed_placeholder(comp, device):
+            continue
+        w, h = display_footprint_size(device, comp)
+        if w <= 0 or h <= 0:
+            w, h = footprint_size(device, comp)
+        if w <= 0 or h <= 0:
+            continue
+        if occupies_panel_layout(device, comp) and not is_layout_ready(device, comp):
+            omitted.append(comp.id)
+    return omitted
+
+
 def draw_enclosure(
     painter: Painter,
     enc: Enclosure,
     *,
     page_bounds: tuple[float, float, float, float] | None = None,
+    omitted_refs: list[str] | None = None,
 ) -> None:
     dw, dh, scale = enclosure_drawn_size(enc)
     on_screen = _on_screen(painter)
@@ -219,6 +247,8 @@ def draw_enclosure(
     painter.set_fill(None)
     painter.set_layer("TEXT")
     label = enclosure_header_label(enc, scale, true_scale=painter.layout_is_true_scale())
+    if omitted_refs and painter.layout_is_true_scale():
+        label = f"{label} ({len(omitted_refs)} unconfirmed omitted)"
     strip = NAME_STRIP_MM * scale
     extras = {"color": label_color} if label_color and hasattr(painter, "qp") else {}
     txt_size = min(2.8, max(1.85, strip * 0.36))
@@ -1397,7 +1427,13 @@ def draw_panel_sheet(
 
     mm_scale = 1.0
     if sheet.enclosure is not None:
-        draw_enclosure(painter, sheet.enclosure, page_bounds=working_rect(sheet))
+        omitted = omitted_unconfirmed_layout_refs(sheet, catalog) if painter.layout_is_true_scale() else []
+        draw_enclosure(
+            painter,
+            sheet.enclosure,
+            page_bounds=working_rect(sheet),
+            omitted_refs=omitted,
+        )
         if sheet.enclosure.draw_scale and sheet.enclosure.draw_scale > 0:
             mm_scale = float(sheet.enclosure.draw_scale)
     labels = plan_terminal_labels(sheet, catalog)

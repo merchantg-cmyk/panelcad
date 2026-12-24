@@ -370,3 +370,31 @@ def test_zero_mm_envelope_stays_refused_and_needs_info_is_unpriced(tmp_path: Pat
     assert "needs size" in review
     assert "0.00" not in review
     dialog.reject()
+
+
+def test_refresh_capture_feedback_clears_stale_safe_banner_on_error(tmp_path: Path) -> None:
+    """An error during site-exit check must replace any stale 'safe to leave' banner."""
+
+    session, _job, _meta = _photo_session(tmp_path, "BannerError")
+    dialog = ReconstructWizard(session)
+    try:
+        dialog.site_exit_banner.setText("SAFE TO LEAVE SITE — all detected devices legible")
+        dialog.site_exit_banner.setStyleSheet("background: #064e3b; color: #ecfdf5;")
+        dialog.shot_list.clear()
+        dialog.shot_list.addItem("[OK] All detected devices have legible context - safe to leave site.")
+        dialog._capture_report = {"safe_to_leave_site": True}
+
+        result = dialog.refresh_capture_feedback(photo_id="missing_photo_id")
+        assert result == {}
+        banner = dialog.site_exit_banner.text()
+        assert "safe to leave" not in banner.lower()
+        assert "do not leave site" in banner.lower() or "failed" in banner.lower()
+        assert "#064e3b" not in dialog.site_exit_banner.styleSheet()
+        assert "#7f1d1d" in dialog.site_exit_banner.styleSheet()
+        assert dialog._capture_report == {}
+        shot_texts = [dialog.shot_list.item(i).text() for i in range(dialog.shot_list.count())]
+        assert all("[OK]" not in text for text in shot_texts)
+    finally:
+        dialog.reject()
+        dialog.deleteLater()
+        _app().processEvents()

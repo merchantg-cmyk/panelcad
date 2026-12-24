@@ -8,6 +8,7 @@ Text is native TEXT, not exploded geometry.
 
 from __future__ import annotations
 
+import logging
 import re
 from pathlib import Path
 
@@ -26,8 +27,11 @@ from panelcad.library.panel import (
     occupies_panel_layout,
 )
 from panelcad.render.contents import draw_sheet_body
+from panelcad.render.layout import omitted_unconfirmed_layout_refs
 from panelcad.render.painter import Painter
 from panelcad.render.titleblock import TITLE_H, draw_revision_table, draw_sheet_frame
+
+log = logging.getLogger("panelcad.dxf")
 
 DXF_VERSION = "R2010"
 
@@ -365,6 +369,42 @@ def _draw_layout_title_strip(
         draw_revision_table(painter, max(0.0, width_mm - table_w), y0, table_w, height, tb)
 
 
+def dxf_omitted_warning(sheet: Sheet, omitted: list[str]) -> str:
+    """Human-readable export warning listing unconfirmed layout parts omitted from DXF."""
+
+    tags = ", ".join(omitted)
+    return (
+        f"Sheet '{sheet.id}': omitted {len(omitted)} unconfirmed part(s) from true-scale DXF "
+        f"({tags}). Assign a catalog part or confirm envelope dimensions to include them."
+    )
+
+
+def _draw_layout_omitted_note(
+    painter: DxfPainter,
+    omitted: list[str],
+    y0: float,
+) -> None:
+    """List omitted unconfirmed parts on the TEXT layer below the layout title strip."""
+
+    painter.set_layer("TEXT")
+    painter.set_stroke("#cc0000", 0.35)
+    painter.set_fill(None)
+    chunk_size = 12
+    y = y0
+    for idx in range(0, len(omitted), chunk_size):
+        chunk = ", ".join(omitted[idx : idx + chunk_size])
+        prefix = f"OMITTED UNCONFIRMED PARTS ({len(omitted)}): " if idx == 0 else "OMITTED (CONT.): "
+        painter.text(4.0, y, prefix + chunk, 2.4, align="start")
+        y += 4.2
+    painter.text(
+        4.0,
+        y,
+        "Assign a catalog part or confirm envelope dimensions to include 1:1 footprints.",
+        2.0,
+        align="start",
+    )
+
+
 def sheet_to_dxf(
     dest: Path | str,
     sheet: Sheet,
@@ -373,11 +413,14 @@ def sheet_to_dxf(
     sheet_index: int = 0,
     sheet_count: int = 1,
     base_dir: Path | None = None,
+    *,
+    warnings_out: list[str] | None = None,
 ) -> Path:
     if project is None:
         project = Project(name=sheet.title or sheet.id, sheets=[sheet])
     _page_w, page_h = sheet.page.dimensions()
     layout = is_layout_sheet(sheet) and sheet.enclosure is not None
+    omitted = omitted_unconfirmed_layout_refs(sheet, catalog) if layout else []
     if layout:
         origin, unit_scale, flip_height = _layout_transform(sheet)
     else:
@@ -420,18 +463,26 @@ def sheet_to_dxf(
         painter.origin_x = 0.0
         painter.origin_y = 0.0
         painter.unit_scale = 1.0
+        title_y = float(sheet.enclosure.height_mm) + 8.0
         _draw_layout_title_strip(
             painter,
             project,
             sheet,
             float(sheet.enclosure.width_mm),
-            float(sheet.enclosure.height_mm) + 8.0,
+            title_y,
         )
+        if omitted:
+            _draw_layout_omitted_note(painter, omitted, title_y + TITLE_H + 6.0)
         painter.origin_x, painter.origin_y, painter.unit_scale = saved
 
     path = Path(dest)
     path.parent.mkdir(parents=True, exist_ok=True)
     doc.saveas(path)
+    if omitted:
+        warning = dxf_omitted_warning(sheet, omitted)
+        log.warning("%s", warning)
+        if warnings_out is not None:
+            warnings_out.append(warning)
     return path
 
 
@@ -442,6 +493,7 @@ def project_to_dxf(
     *,
     sheets: list[Sheet] | None = None,
     base_dir: Path | None = None,
+    warnings_out: list[str] | None = None,
 ) -> list[Path]:
     """Write one DXF per sheet. ``dest`` is a directory or a ``.dxf`` stem."""
     root = Path(dest)
@@ -466,6 +518,7 @@ def project_to_dxf(
                 sheet_index=index,
                 sheet_count=count,
                 base_dir=base_dir,
+                warnings_out=warnings_out,
             )
         )
     return written

@@ -399,3 +399,97 @@ def test_locked_files_are_skipped_not_fatal(tmp_path: Path, monkeypatch, caplog)
     assert (folder / "svg" / f"{ids[1]}.svg").exists()
     assert "skipped: file in use" in caplog.text
     assert (folder / "manifest.json").exists()
+
+
+def test_schematic_only_package_exports_despite_unconfirmed_layout_parts(tmp_path: Path):
+    """Schematic-only print packages (--sheets power) succeed even when layout parts are unconfirmed."""
+
+    from typer.testing import CliRunner
+
+    from panelcad import Session
+    from panelcad.cli.main import app
+
+    _qt_app()
+    dol_yaml = Path(__file__).resolve().parents[1] / "examples" / "dol_starter.pcad.yaml"
+    assert dol_yaml.is_file()
+    session = Session.open(dol_yaml)
+
+    # Schematic-only print_package succeeds cleanly.
+    pdf_path = tmp_path / "power_only.pdf"
+    res = session.print_package(pdf_path, sections=["drawings"], sheet_ids=["power"])
+    assert pdf_path.is_file() and pdf_path.stat().st_size > 500
+    assert res["pages"] == 1
+    assert [row["id"] for row in res["sheets"]] == ["power"]
+
+    # Folder package with --sheets power --sections drawings writes print.pdf with 0 warnings.
+    pack_dir = tmp_path / "power_pack"
+    report = session.export_package_report(
+        pack_dir, pdf=True, sections=["drawings"], sheet_ids=["power"]
+    )
+    assert report["warnings"] == []
+    assert report["pdf"] == pack_dir / "print.pdf"
+    assert (pack_dir / "print.pdf").is_file()
+
+    # CLI examples: --sheets power --sections drawings (both --out and --pdf) and --sheets power default.
+    cli_pack = tmp_path / "cli_pack"
+    r_out = CliRunner().invoke(
+        app,
+        ["package", str(dol_yaml), "--sheets", "power", "--sections", "drawings", "--out", str(cli_pack)],
+    )
+    assert r_out.exit_code == 0, r_out.output
+    assert "NOT FOR BUILD" not in r_out.output
+    assert (cli_pack / "print.pdf").is_file()
+
+    cli_pdf = tmp_path / "cli_power.pdf"
+    r_pdf = CliRunner().invoke(
+        app,
+        ["package", str(dol_yaml), "--sheets", "power", "--pdf", str(cli_pdf)],
+    )
+    assert r_pdf.exit_code == 0, r_pdf.output
+    assert cli_pdf.is_file()
+
+
+def test_layout_package_remains_blocked_when_layout_parts_unconfirmed(tmp_path: Path):
+    """Packages that include a layout sheet or cutouts section stay blocked until parts are confirmed."""
+
+    from typer.testing import CliRunner
+
+    from panelcad import Session
+    from panelcad.cli.main import app
+
+    _qt_app()
+    dol_yaml = Path(__file__).resolve().parents[1] / "examples" / "dol_starter.pcad.yaml"
+    session = Session.open(dol_yaml)
+
+    # Full default package (includes enclosure layout sheet) is blocked.
+    with pytest.raises(ValueError, match="NOT FOR BUILD"):
+        session.print_package(tmp_path / "full.pdf")
+
+    # Explicit layout sheet selection is blocked.
+    with pytest.raises(ValueError, match="NOT FOR BUILD"):
+        session.print_package(
+            tmp_path / "with_layout.pdf",
+            sections=["drawings"],
+            sheet_ids=["power", "enclosure"],
+        )
+
+    # Cutouts section is also gated.
+    with pytest.raises(ValueError, match="NOT FOR BUILD"):
+        session.print_package(tmp_path / "cutouts.pdf", sections=["cutouts"])
+
+    # CLI with enclosure included fails with NOT FOR BUILD.
+    r_blocked = CliRunner().invoke(
+        app,
+        [
+            "package",
+            str(dol_yaml),
+            "--sheets",
+            "power,enclosure",
+            "--sections",
+            "drawings",
+            "--pdf",
+            str(tmp_path / "blocked.pdf"),
+        ],
+    )
+    assert r_blocked.exit_code == 1
+    assert "NOT FOR BUILD" in r_blocked.output

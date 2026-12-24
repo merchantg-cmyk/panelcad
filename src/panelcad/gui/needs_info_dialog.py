@@ -383,8 +383,8 @@ class DatasheetEntryDialog(QDialog):
         note.setWordWrap(True)
         layout.addWidget(note)
         form = QFormLayout()
-        self.width = _spin()
-        self.height = _spin()
+        self.width_spin = _spin()
+        self.height_spin = _spin()
         self.depth = _spin()
         self.mount = QComboBox()
         self.mount.addItem("choose", "")
@@ -396,8 +396,8 @@ class DatasheetEntryDialog(QDialog):
         self.note = QPlainTextEdit()
         self.note.setPlaceholderText("What's missing / where I looked")
         self.note.setFixedHeight(72)
-        form.addRow("Width", self.width)
-        form.addRow("Height", self.height)
+        form.addRow("Width", self.width_spin)
+        form.addRow("Height", self.height_spin)
         form.addRow("Depth", self.depth)
         form.addRow("Mounting", self.mount)
         form.addRow("Category", self.category)
@@ -419,8 +419,8 @@ class DatasheetEntryDialog(QDialog):
         if comp is None:
             return
         draft = dict((comp.properties or {}).get("needs_info_draft") or {})
-        _set_spin(self.width, draft.get("width_mm"))
-        _set_spin(self.height, draft.get("height_mm"))
+        _set_spin(self.width_spin, draft.get("width_mm"))
+        _set_spin(self.height_spin, draft.get("height_mm"))
         _set_spin(self.depth, draft.get("depth_mm"))
         mount = str(draft.get("mount") or "")
         index = self.mount.findData(mount)
@@ -432,8 +432,8 @@ class DatasheetEntryDialog(QDialog):
 
     def _fields(self) -> dict[str, str]:
         return {
-            "width_mm": _spin_text(self.width),
-            "height_mm": _spin_text(self.height),
+            "width_mm": _spin_text(self.width_spin),
+            "height_mm": _spin_text(self.height_spin),
             "depth_mm": _spin_text(self.depth),
             "mount": str(self.mount.currentData() or ""),
             "category": self.category.text().strip(),

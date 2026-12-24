@@ -41,11 +41,11 @@ class EnvelopeDialog(QDialog):
         note.setWordWrap(True)
         layout.addWidget(note)
         form = QFormLayout()
-        self.width = QDoubleSpinBox()
-        self.height = QDoubleSpinBox()
+        self.width_spin = QDoubleSpinBox()
+        self.height_spin = QDoubleSpinBox()
         self.depth = QDoubleSpinBox()
         limit = max(1.0, max_confirmed_envelope_mm())
-        for spin in (self.width, self.height, self.depth):
+        for spin in (self.width_spin, self.height_spin, self.depth):
             spin.setRange(0.0, limit)
             spin.setDecimals(2)
             spin.setSingleStep(1.0)
@@ -57,8 +57,8 @@ class EnvelopeDialog(QDialog):
         for name in MOUNTS:
             self.mount.addItem(name, name)
         self.who = QLineEdit()
-        form.addRow("Width", self.width)
-        form.addRow("Height", self.height)
+        form.addRow("Width", self.width_spin)
+        form.addRow("Height", self.height_spin)
         form.addRow("Depth", self.depth)
         form.addRow("Mounting", self.mount)
         form.addRow("Confirmed by", self.who)
@@ -87,9 +87,9 @@ class EnvelopeDialog(QDialog):
         if is_layout_ready(device, comp):
             ready = effective_footprint(device, comp)
             if ready.width_mm > 0:
-                self.width.setValue(float(ready.width_mm))
+                self.width_spin.setValue(float(ready.width_mm))
             if ready.height_mm > 0:
-                self.height.setValue(float(ready.height_mm))
+                self.height_spin.setValue(float(ready.height_mm))
             if ready.depth_mm > 0:
                 self.depth.setValue(float(ready.depth_mm))
             idx = self.mount.findData(ready.mount)
@@ -104,8 +104,8 @@ class EnvelopeDialog(QDialog):
         from panelcad.library.panel import require_explicit_envelope
 
         width, height, depth, mount = require_explicit_envelope(
-            self.width.value(),
-            self.height.value(),
+            self.width_spin.value(),
+            self.height_spin.value(),
             self.depth.value(),
             self.mount.currentData() or "din_rail",
         )

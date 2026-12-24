@@ -835,7 +835,21 @@ class ReconstructWizard(QDialog):
             return {}
         try:
             report = capture_site_exit_readiness(self.session, photo_id=pid)
-        except Exception:
+        except Exception as exc:
+            detail = str(exc).strip().splitlines()[0] if str(exc).strip() else type(exc).__name__
+            self.site_exit_banner.setText(
+                f"DO NOT LEAVE SITE YET — site-exit readiness check failed: {detail}"
+            )
+            self.site_exit_banner.setStyleSheet(
+                "font-weight: 700; font-size: 12px; padding: 6px 10px; border-radius: 4px; background: #7f1d1d; color: #fffbeb;"
+            )
+            self.shot_list.clear()
+            item = QListWidgetItem(f"[!] Site-exit check failed: {detail}")
+            item.setForeground(QColor("#92400e"))
+            self.shot_list.addItem(item)
+            self._capture_report = {}
+            if hasattr(self, "capture_badge_layout"):
+                self._clear_capture_badges()
             return {}
 
         banner = str(report.get("site_exit_banner") or "")

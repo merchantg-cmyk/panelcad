@@ -324,3 +324,138 @@ def test_convert_dialog_import_scan_button_and_editable_from_to_table(
     assert out_yaml.is_file()
     low_conf = [d for d in res["decisions"] if d.get("reason_code") == "imported_low_confidence"]
     assert low_conf == []
+
+
+def test_import_scan_default_backend_never_uses_fake(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Scan import without an injected backend uses the real default ('auto'), never 'fake'."""
+
+    from panelcad.convert.import_convert import _resolve_import_job_backend
+    from panelcad.importer.pipeline import EmptyImport, ImportJob
+
+    assert _resolve_import_job_backend(None) == ("auto", None)
+    assert _resolve_import_job_backend("fake") == ("fake", None)
+
+    seen_backends: list[str] = []
+
+    def _spy_start(cls, sources, workspace, **kwargs):
+        seen_backends.append(str(kwargs.get("backend") or ""))
+        raise EmptyImport("no devices found in scan")
+
+    monkeypatch.setattr(ImportJob, "start", classmethod(_spy_start))
+
+    scan_path = tmp_path / "blank_scan.png"
+    Image.new("RGB", (320, 240), "white").save(scan_path)
+
+    with pytest.raises(ValueError, match="No devices were read"):
+        import_iec_print_to_from_to(scan_path)
+
+    assert seen_backends == ["auto"]
+    assert "fake" not in seen_backends
+
+
+def test_convert_dialog_real_fixture_scan_reads_devices_without_fake_backend(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Real fixture scan imported via ConvertDialog with no injected backend reads >0 devices."""
+
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+
+    from panelcad.gui.convert_dialog import ConvertDialog
+
+    fixture_png = (
+        Path(__file__).resolve().parent
+        / "fixtures"
+        / "public_prints"
+        / "images"
+        / "150dpi"
+        / "kuphaldt_acstarter_start_stop.png"
+    )
+    assert fixture_png.is_file()
+
+    app = QApplication.instance() or QApplication([])
+    sess = Session.create("Existing")
+    sess.place("iec.breakers.mcb_3p_32a", ref="Q1", x=40, y=40)
+    dlg = ConvertDialog(sess)
+    try:
+        draft = dlg.load_imported_print(fixture_png)
+        assert isinstance(draft, ImportedIECPrintDraft)
+        assert len(draft.devices) > 0
+        assert dlg._imported_draft is draft
+    finally:
+        dlg.close()
+        dlg.deleteLater()
+        app.processEvents()
+
+
+def test_empty_scan_import_shows_error_and_never_wipes_open_project(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """0-device scan import surfaces a user-facing error and refuses to wipe the open project."""
+
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox
+
+    from panelcad.gui.convert_dialog import ConvertDialog
+
+    app = QApplication.instance() or QApplication([])
+    sess = Session.create("OpenPanel", sheet_id="power", title="Power")
+    sess.place("iec.breakers.mcb_3p_32a", ref="Q1", x=40, y=40)
+    sess.place("iec.contactors.ac3_9a", ref="K1", x=40, y=90)
+    sess.place("iec.protection.overload_9a", ref="F1", x=40, y=140)
+    sess.add_sheet("control", title="Control", kind="schematic")
+    sess.place("iec.operators.estop", ref="S0", x=40, y=40)
+    sess.place("iec.operators.pb_nc", ref="S1", x=80, y=40)
+    sess.place("iec.operators.pb_no", ref="S2", x=120, y=40)
+    sess.place("iec.contactors.coil", ref="K1", x=180, y=40)
+
+    before_sheets = [(sh.id, [c.id for c in sh.components]) for sh in sess.project.sheets]
+    assert sum(len(comps) for _, comps in before_sheets) == 7
+
+    blank_scan = tmp_path / "blank_scan.png"
+    Image.new("RGB", (320, 240), "white").save(blank_scan)
+
+    warnings_shown: list[tuple[str, str]] = []
+    monkeypatch.setattr(
+        QFileDialog,
+        "getOpenFileName",
+        staticmethod(lambda *_a, **_k: (str(blank_scan), "")),
+    )
+    monkeypatch.setattr(
+        QMessageBox,
+        "warning",
+        staticmethod(lambda _p, title, text, *_a, **_k: warnings_shown.append((str(title), str(text)))),
+    )
+
+    dlg = ConvertDialog(sess)
+    try:
+        dlg.show()
+        app.processEvents()
+        # 1. GUI import flow shows a clear warning and does not arm an empty draft
+        dlg._on_import_scan()
+        app.processEvents()
+        assert warnings_shown
+        assert "0 devices" in warnings_shown[-1][1].lower() or "no devices" in warnings_shown[-1][1].lower()
+        assert dlg._imported_draft is None
+        assert dlg.import_status_label.isVisible()
+        assert dlg.import_status_label.text()
+
+        # 2. Even if an empty ImportedIECPrintDraft is set, perform() refuses without wiping project
+        dlg._imported_draft = ImportedIECPrintDraft(source_path=str(blank_scan), title="empty")
+        with pytest.raises(ValueError, match="0 devices"):
+            dlg.perform()
+
+        # 3. API convert flow also refuses and leaves the open project intact
+        with pytest.raises(ValueError, match="0 devices"):
+            sess.import_and_convert_standard(ImportedIECPrintDraft(source_path=str(blank_scan)))
+
+        after_sheets = [(sh.id, [c.id for c in sh.components]) for sh in sess.project.sheets]
+        assert after_sheets == before_sheets
+    finally:
+        dlg.close()
+        dlg.deleteLater()
+        app.processEvents()

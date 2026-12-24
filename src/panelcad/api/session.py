@@ -357,6 +357,7 @@ class Session(
         self._lock_token = ""
         self._share_summary = ""
         self._share_restore: tuple[list[Any], Any] | None = None
+        self._last_dxf_warnings: list[str] = []
 
     def subscribe(self, fn: Callable[[dict[str, Any]], None]) -> None:
         self._listeners.append(fn)
@@ -3822,6 +3823,11 @@ class Session(
         )
         return dest
 
+    def last_dxf_warnings(self) -> list[str]:
+        """Warnings emitted by the most recent DXF export on this session."""
+
+        return list(getattr(self, "_last_dxf_warnings", []) or [])
+
     @_traced_path("export_dxf")
     def export_dxf(self, path: Path | str, sheet_id: str | None = None) -> Path:
         """Write one AutoCAD DXF (R2010, mm). Default is the active sheet, like SVG."""
@@ -3831,7 +3837,8 @@ class Session(
         dest = Path(path)
         if dest.suffix.lower() != ".dxf":
             dest = dest / f"{sheet.id}.dxf" if dest.suffix == "" else dest.with_suffix(".dxf")
-        return sheet_to_dxf(
+        warns: list[str] = []
+        written = sheet_to_dxf(
             dest,
             sheet,
             self.catalog,
@@ -3839,7 +3846,23 @@ class Session(
             sheet_index=self.sheet_index(sheet.id),
             sheet_count=len(self.project.sheets),
             base_dir=self.path.parent if self.path else Path.cwd(),
+            warnings_out=warns,
         )
+        self._last_dxf_warnings = warns
+        return written
+
+    def export_dxf_report(self, path: Path | str, sheet_id: str | None = None) -> dict[str, Any]:
+        """Like export_dxf, returning the path, omitted unconfirmed tags, and warnings."""
+        from panelcad.render.layout import omitted_unconfirmed_layout_refs
+
+        sheet = self.sheet(sheet_id)
+        written = self.export_dxf(path, sheet_id=sheet.id)
+        return {
+            "path": written,
+            "sheet": sheet.id,
+            "omitted": omitted_unconfirmed_layout_refs(sheet, self.catalog),
+            "warnings": self.last_dxf_warnings(),
+        }
 
     @_traced_path("export_dxf")
     def export_dxfs(self, dest: Path | str, sheet_id: str | None = None) -> list[Path]:
@@ -3847,13 +3870,17 @@ class Session(
         from panelcad.render.dxf import project_to_dxf
 
         sheets = [self.sheet(sheet_id)] if sheet_id else list(self.project.sheets)
-        return project_to_dxf(
+        warns: list[str] = []
+        paths = project_to_dxf(
             self.project,
             self.catalog,
             dest,
             sheets=sheets,
             base_dir=self.path.parent if self.path else Path.cwd(),
+            warnings_out=warns,
         )
+        self._last_dxf_warnings = warns
+        return paths
 
     def cutout_drawings(self, options: dict[str, Any] | None = None) -> list[Any]:
         """Sheets for the door, backplate, and walls. Does not write the project."""
@@ -6005,17 +6032,30 @@ class Session(
         from panelcad.core.checks import require_layout_ready_for_build
         from panelcad.core.elementary_layout import issue_project
         from panelcad.core.signal_layout import seated_project
+        from panelcad.render.print_package import normalize_sections, normalize_sheet_ids
 
         # INFO NEEDED markers may print, stamped NOT FOR BUILD. A real generic
-        # or other unconfirmed part still blocks the package.
+        # or other unconfirmed part still blocks packages that include a panel
+        # layout sheet or cutout section; schematic-only packages export cleanly.
         issue_project(self)
         printed = seated_project(self.project, self.catalog)
         saved = self.project
         self.project = printed
         try:
-            require_layout_ready_for_build(
-                self.project, self.catalog, allow_needs_info_placeholders=True
-            )
+            enabled = normalize_sections(sections)
+            includes_layout = "cutouts" in enabled
+            if not includes_layout and "drawings" in enabled:
+                chosen = normalize_sheet_ids(self.project, sheet_ids)
+                selected = (
+                    list(self.project.sheets)
+                    if chosen is None
+                    else [sheet for sheet in self.project.sheets if sheet.id in set(chosen)]
+                )
+                includes_layout = any(is_layout_sheet(sheet) for sheet in selected)
+            if includes_layout:
+                require_layout_ready_for_build(
+                    self.project, self.catalog, allow_needs_info_placeholders=True
+                )
             from panelcad.render.print_package import write_print_package
 
             _ensure_qt_app()

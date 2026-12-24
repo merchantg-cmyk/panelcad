@@ -96,12 +96,12 @@ class LibraryEditor(QDialog):
         self.name = QLineEdit(device.name if device else "")
         self.category = QLineEdit(device.category if device else "misc")
         self.ref_prefix = QLineEdit(device.ref_prefix if device else "A")
-        self.width = QDoubleSpinBox()
-        self.width.setRange(4, 400)
-        self.width.setValue(device.schematic_width if device else 28)
-        self.height = QDoubleSpinBox()
-        self.height.setRange(4, 400)
-        self.height.setValue(device.schematic_height if device else 16)
+        self.width_spin = QDoubleSpinBox()
+        self.width_spin.setRange(4, 400)
+        self.width_spin.setValue(device.schematic_width if device else 28)
+        self.height_spin = QDoubleSpinBox()
+        self.height_spin.setRange(4, 400)
+        self.height_spin.setValue(device.schematic_height if device else 16)
         self.kind = QComboBox()
         for label, value in (
             ("Parent (coil, breaker, drive)", "parent"),
@@ -126,10 +126,10 @@ class LibraryEditor(QDialog):
         form.addRow("Ref prefix", self.ref_prefix)
         form.addRow("Editing", self.view)
         form.addRow("", self.values)
-        form.addRow("Symbol width mm", self.width)
-        form.addRow("Symbol height mm", self.height)
-        self.width.valueChanged.connect(self._size_changed)
-        self.height.valueChanged.connect(self._size_changed)
+        form.addRow("Symbol width mm", self.width_spin)
+        form.addRow("Symbol height mm", self.height_spin)
+        self.width_spin.valueChanged.connect(self._size_changed)
+        self.height_spin.valueChanged.connect(self._size_changed)
         layout.addLayout(form)
 
         self.attr_row = QHBoxLayout()
@@ -166,7 +166,7 @@ class LibraryEditor(QDialog):
         )
         self.canvas = SymbolCanvas()
         self.canvas.setMinimumSize(420, 260)
-        self.canvas.set_symbol_size(self.width.value(), self.height.value())
+        self.canvas.set_symbol_size(self.width_spin.value(), self.height_spin.value())
         if device is not None:
             self.canvas.set_draw(schematic.get("draw") or [])
         else:
@@ -327,8 +327,8 @@ class LibraryEditor(QDialog):
             "ref_prefix": self.ref_prefix.text().strip() or "A",
             "block": str(self.kind.currentData() or "parent"),
             "pins": self._pin_rows(),
-            "width": self.width.value(),
-            "height": self.height.value(),
+            "width": self.width_spin.value(),
+            "height": self.height_spin.value(),
             "draw": self._stored_draw("schematic"),
             "attributes": self._stored_attrs("schematic"),
             "footprint_draw": self._stored_draw("footprint"),
@@ -452,7 +452,7 @@ class LibraryEditor(QDialog):
         else:
             self.canvas.set_draw(self._sch_model_items)
             self.canvas.set_attributes(self._sch_attrs)
-            self.canvas.set_symbol_size(self.width.value(), self.height.value())
+            self.canvas.set_symbol_size(self.width_spin.value(), self.height_spin.value())
         self.canvas.set_pins(self._pin_rows() if nxt == "schematic" else [])
         self.canvas.update()
 
@@ -463,7 +463,7 @@ class LibraryEditor(QDialog):
         if self._view == "footprint":
             self.canvas.set_symbol_size(self.pw.value(), max(self.ph.value(), 8))
         else:
-            self.canvas.set_symbol_size(self.width.value(), self.height.value())
+            self.canvas.set_symbol_size(self.width_spin.value(), self.height_spin.value())
 
 
 SymbolBuilder = LibraryEditor

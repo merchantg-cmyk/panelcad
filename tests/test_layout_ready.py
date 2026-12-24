@@ -394,8 +394,8 @@ def test_inspector_envelope_dialog_confirms(monkeypatch):
     win = MainWindow(s)
     dialog = EnvelopeDialog(s, "Q1", win)
     try:
-        dialog.width.setValue(17.5)
-        dialog.height.setValue(89)
+        dialog.width_spin.setValue(17.5)
+        dialog.height_spin.setValue(89)
         dialog.depth.setValue(69)
         dialog.mount.setCurrentText("din_rail")
         dialog.who.setText("Alex")
@@ -732,8 +732,8 @@ def test_envelope_dialog_rejects_near_zero(monkeypatch):
     win = MainWindow(s)
     dialog = EnvelopeDialog(s, "Q1", win)
     try:
-        dialog.width.setValue(0.01)
-        dialog.height.setValue(0.01)
+        dialog.width_spin.setValue(0.01)
+        dialog.height_spin.setValue(0.01)
         dialog.depth.setValue(0.01)
         dialog.mount.setCurrentText("din_rail")
         with pytest.raises((LayoutNotReadyError, ValueError), match="at least 1|finite"):

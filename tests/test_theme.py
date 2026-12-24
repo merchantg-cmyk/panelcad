@@ -1593,3 +1593,85 @@ def test_inspector_fields_fit_the_default_dock():
     edge = spin.mapTo(scroll.viewport(), spin.rect().bottomRight())
     assert edge.x() <= scroll.viewport().width() + 1
     window.close()
+
+
+def test_dialogs_show_without_typeerror_under_theme_hooks():
+    """EnvelopeDialog, DatasheetEntryDialog, and LibraryEditor open cleanly with theme hooks active."""
+
+    from PySide6.QtWidgets import QApplication, QDoubleSpinBox
+
+    from panelcad.api.session import Session
+    from panelcad.gui import theme as gui_theme
+    from panelcad.gui.envelope_dialog import EnvelopeDialog
+    from panelcad.gui.library_editor import LibraryEditor
+    from panelcad.gui.needs_info_dialog import DatasheetEntryDialog
+
+    app = QApplication.instance() or QApplication([])
+    gui_theme.install(app)
+
+    session = Session.create("DialogShow")
+    session.place("iec.breakers.mcb_1p_16a", ref="Q1", x=20, y=20)
+    session.place("reconstruct.needs_info", ref="U1", x=40, y=20, allow_needs_info=True)
+
+    errors: list[BaseException] = []
+    prev_hook = sys.excepthook
+
+    def _capture(exc_type, exc_val, exc_tb):
+        errors.append(exc_val)
+
+    sys.excepthook = _capture
+    try:
+        dialogs = [
+            EnvelopeDialog(session, "Q1"),
+            DatasheetEntryDialog(session, "U1"),
+            LibraryEditor(session),
+        ]
+        for dlg in dialogs:
+            try:
+                assert isinstance(dlg.width_spin, QDoubleSpinBox)
+                assert isinstance(dlg.height_spin, QDoubleSpinBox)
+                dlg.show()
+                app.processEvents()
+                assert dlg.isVisible()
+                assert dlg.width() > 0
+                assert dlg.height() > 0
+                gui_theme.clamp_widget_to_screen(dlg)
+            finally:
+                dlg.close()
+                dlg.deleteLater()
+                app.processEvents()
+    finally:
+        sys.excepthook = prev_hook
+
+    assert errors == [], errors
+
+
+def test_clamp_widget_to_screen_survives_shadowed_width_height_attributes():
+    """Theme clamping and screen_fit use QWidget.width/height so shadowing attributes never crash."""
+
+    from PySide6.QtWidgets import QApplication, QDialog, QDoubleSpinBox, QVBoxLayout
+
+    from panelcad.gui import screen_fit
+    from panelcad.gui import theme as gui_theme
+
+    class _ShadowDialog(QDialog):
+        def __init__(self) -> None:
+            super().__init__()
+            layout = QVBoxLayout(self)
+            self.width = QDoubleSpinBox()
+            self.height = QDoubleSpinBox()
+            layout.addWidget(self.width)
+            layout.addWidget(self.height)
+
+    app = QApplication.instance() or QApplication([])
+    gui_theme.install(app)
+    dlg = _ShadowDialog()
+    try:
+        dlg.show()
+        app.processEvents()
+        gui_theme.clamp_widget_to_screen(dlg)
+        screen_fit.fit_dialog_to_work_area(dlg)
+    finally:
+        dlg.close()
+        dlg.deleteLater()
+        app.processEvents()

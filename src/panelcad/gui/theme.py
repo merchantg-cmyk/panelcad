@@ -563,8 +563,10 @@ def clamp_widget_to_screen(widget: QWidget) -> None:
         avail.width(),
         avail.height(),
     )
-    if width != widget.width() or height != widget.height():
-        widget.resize(max(1, width - (frame.width() - widget.width())), max(1, height - (frame.height() - widget.height())))
+    cur_w = QWidget.width(widget)
+    cur_h = QWidget.height(widget)
+    if width != cur_w or height != cur_h:
+        widget.resize(max(1, width - (frame.width() - cur_w)), max(1, height - (frame.height() - cur_h)))
         frame = widget.frameGeometry()
         left, top, width, height = clamp_rect(
             frame.x(),
@@ -610,8 +612,8 @@ def _fit_dialog_to_box(widget: QWidget, avail: QRect) -> None:
     too_big = (
         widget.minimumWidth() > max_w
         or widget.minimumHeight() > max_h
-        or widget.width() > max_w
-        or widget.height() > max_h
+        or QWidget.width(widget) > max_w
+        or QWidget.height(widget) > max_h
     )
     if too_big:
         _ensure_dialog_scroll(widget)

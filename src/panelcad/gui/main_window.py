@@ -3827,6 +3827,11 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
         except Exception as exc:
             QMessageBox.critical(self, "DXF failed", str(exc))
             return
+        dxf_warnings = self.session.last_dxf_warnings()
+        if dxf_warnings:
+            QMessageBox.warning(self, "DXF exported with warnings", "\n".join(dxf_warnings))
+            self._status(f"exported {path} ({len(dxf_warnings)} warning(s))")
+            return
         self._status(f"exported {path}")
 
     def print_sheet(self) -> None:

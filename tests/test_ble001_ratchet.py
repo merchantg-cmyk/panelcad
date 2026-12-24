@@ -43,7 +43,7 @@ BLE001_CAPS: dict[str, int] = {
     "src/panelcad/convert/ai_assist.py": 3,
     "src/panelcad/convert/engine.py": 4,
     "src/panelcad/convert/flags.py": 9,
-    "src/panelcad/convert/import_convert.py": 9,
+    "src/panelcad/convert/import_convert.py": 8,
     "src/panelcad/convert/plan.py": 5,
     "src/panelcad/convert/scorecard.py": 1,
     "src/panelcad/core/cables.py": 1,
