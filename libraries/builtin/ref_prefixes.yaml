@@ -32,6 +32,7 @@ standards:
     load.solenoid: SOL
     sensor.proximity: PX
     drive.vfd: VFD
+    drive.servo: DRV
     drive.softstarter: SS
     operator.pushbutton: PB
     operator.estop: ES

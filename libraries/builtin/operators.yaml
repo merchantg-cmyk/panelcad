@@ -547,3 +547,89 @@ devices:
         - line: [8, 38, 19, 35]
     panel: { w: 0, h: 0, d: 0, din: false, in_panel: false, mount: none, dims: generic, symbol_only: true }
     props: { contact: 2NC, head: mushroom, latch: twist-release }
+
+  - id: operators.estop_2nc_v
+    name: E-Stop 2NC (vertical contacts)
+    category: operator.estop
+    ref_prefix: SF
+    tags: [estop, emergency, nc, 2nc, vertical]
+    schematic:
+      width: 44
+      height: 48
+      pins:
+        - { id: "11", x: 18, y: 0, side: top }
+        - { id: "12", x: 18, y: 48, side: bottom }
+        - { id: "21", x: 36, y: 0, side: top }
+        - { id: "22", x: 36, y: 48, side: bottom }
+      draw:
+        - arc: [8, 24, 6, 90, 180]
+        - line: [8, 18, 8, 30]
+        - line: [8, 24, 12, 24]
+        - line: [14.5, 24, 17, 24]
+        - line: [19.5, 24, 22, 24]
+        - line: [24.5, 24, 27, 24]
+        - line: [29.5, 24, 32, 24]
+        - line: [34, 24, 36.5, 24]
+        - line: [18, 0, 18, 18]
+        - line: [15, 18, 21, 18]
+        - line: [18, 30, 18, 48]
+        - line: [15, 30, 21, 30]
+        - line: [21, 18, 15.5, 28]
+        - line: [36, 0, 36, 18]
+        - line: [33, 18, 39, 18]
+        - line: [36, 30, 36, 48]
+        - line: [33, 30, 39, 30]
+        - line: [39, 18, 33.5, 28]
+        - text: [13, 6, "11", 1.8]
+        - text: [13, 44, "12", 1.8]
+        - text: [31, 6, "21", 1.8]
+        - text: [31, 44, "22", 1.8]
+    panel: { w: 40, h: 40, d: 60, din: false, in_panel: true, mount: door, dims: generic }
+    props: { contact: 2NC, head: mushroom, latch: twist-release, orientation: vertical }
+
+  - id: operators.estop_2nc_right
+    name: E-Stop 2NC (both contacts right)
+    category: operator.estop
+    ref_prefix: SF
+    tags: [estop, emergency, nc, 2nc, right]
+    schematic:
+      width: 48
+      height: 48
+      pins:
+        - { id: "11", x: 48, y: 10, side: right }
+        - { id: "12", x: 48, y: 20, side: right }
+        - { id: "21", x: 48, y: 32, side: right }
+        - { id: "22", x: 48, y: 42, side: right }
+      draw:
+        - arc: [14, 7, 5, 0, 180]
+        - line: [9, 7, 19, 7]
+        - line: [14, 7, 14, 11]
+        - line: [14, 13, 14, 15.5]
+        - line: [14, 17.5, 14, 20]
+        - line: [14, 22, 14, 24.5]
+        - line: [14, 26.5, 14, 29]
+        - line: [14, 31, 14, 33.5]
+        - line: [14, 35.5, 14, 38]
+        - line: [14, 40, 14, 42]
+        - line: [14, 15, 19, 15]
+        - line: [14, 37, 19, 37]
+        - line: [24, 10, 24, 15]
+        - line: [21, 15, 27, 15]
+        - line: [24, 20, 24, 24]
+        - line: [21, 20, 27, 20]
+        - line: [21, 20, 26, 16.5]
+        - line: [24, 10, 48, 10]
+        - line: [24, 20, 48, 20]
+        - line: [24, 32, 24, 37]
+        - line: [21, 37, 27, 37]
+        - line: [24, 42, 24, 46]
+        - line: [21, 42, 27, 42]
+        - line: [21, 42, 26, 38.5]
+        - line: [24, 32, 48, 32]
+        - line: [24, 42, 48, 42]
+        - text: [43, 8, "11", 1.8]
+        - text: [43, 18, "12", 1.8]
+        - text: [43, 30, "21", 1.8]
+        - text: [43, 40, "22", 1.8]
+    panel: { w: 40, h: 40, d: 60, din: false, in_panel: true, mount: door, dims: generic }
+    props: { contact: 2NC, head: mushroom, latch: twist-release, orientation: right }

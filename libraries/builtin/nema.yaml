@@ -1775,3 +1775,329 @@ devices:
         - line: [42, 64, 50, 64]
     panel: { w: 0, h: 0, d: 0, din: false, in_panel: false, mount: none, dims: generic, symbol_only: true }
     props: { coil: 24VDC, channels: 2 }
+
+  - id: protection.disconnect_2p
+    name: 2P disconnect
+    category: protection.disconnect
+    ref_prefix: DISC
+    tags: [disconnect, isolator, 2p]
+    schematic:
+      width: 26
+      height: 50
+      pins:
+        - { id: L1, x: 8, y: 0, side: top, electrical: power }
+        - { id: L2, x: 18, y: 0, side: top, electrical: power }
+        - { id: T1, x: 8, y: 50, side: bottom, electrical: power }
+        - { id: T2, x: 18, y: 50, side: bottom, electrical: power }
+      draw:
+        - rect: [2, 8, 22, 34]
+        - line: [8, 0, 8, 16]
+        - line: [18, 0, 18, 16]
+        - line: [12, 16, 8, 26]
+        - line: [22, 16, 18, 26]
+        - line: [8, 26, 8, 50]
+        - line: [18, 26, 18, 50]
+        - line: [10, 21, 20, 21]
+    panel: { w: 68, h: 68, d: 35, din: false, in_panel: false, mount: door, dims: generic }
+    props: { poles: 2, location: door }
+
+  - id: contactors.contactor_2p
+    name: Contactor 2P
+    category: switching.contactor
+    ref_prefix: M
+    tags: [contactor, 2p, power]
+    schematic:
+      width: 30
+      height: 56
+      pins:
+        - { id: L1, x: 8, y: 0, side: top, electrical: power }
+        - { id: L2, x: 22, y: 0, side: top, electrical: power }
+        - { id: T1, x: 8, y: 56, side: bottom, electrical: power }
+        - { id: T2, x: 22, y: 56, side: bottom, electrical: power }
+      draw:
+        - rect: [2, 8, 26, 40]
+        - line: [8, 0, 8, 18]
+        - line: [22, 0, 22, 18]
+        - line: [4.8, 18, 11.2, 18]
+        - line: [18.8, 18, 25.2, 18]
+        - line: [4.8, 24, 11.2, 24]
+        - line: [18.8, 24, 25.2, 24]
+        - line: [8, 24, 8, 56]
+        - line: [22, 24, 22, 56]
+        - text: [15, 42, "M", 2.8]
+    panel: { w: 45, h: 78, d: 90, din: true }
+    props: { poles: 2, Ie: 25A, coil: 120VAC }
+
+  - id: operators.estop_2nc_v
+    name: Emergency stop 2NC (vertical contacts)
+    category: operator.estop
+    ref_prefix: ES
+    tags: [estop, safety, 2nc, vertical]
+    schematic:
+      width: 44
+      height: 48
+      pins:
+        - { id: "11", x: 18, y: 0, side: top }
+        - { id: "12", x: 18, y: 48, side: bottom }
+        - { id: "21", x: 36, y: 0, side: top }
+        - { id: "22", x: 36, y: 48, side: bottom }
+      draw:
+        - arc: [8, 24, 6, 90, 180]
+        - line: [8, 18, 8, 30]
+        - line: [8, 24, 12, 24]
+        - line: [14.5, 24, 17, 24]
+        - line: [19.5, 24, 22, 24]
+        - line: [24.5, 24, 27, 24]
+        - line: [29.5, 24, 32, 24]
+        - line: [34, 24, 36.5, 24]
+        - line: [18, 0, 18, 18]
+        - line: [18, 30, 18, 48]
+        - line: [13.5, 19.5, 22.5, 19.5]
+        - line: [13.5, 28.5, 22.5, 28.5]
+        - line: [13.5, 29.5, 22.5, 18.5]
+        - circle: [18, 18, 1.1]
+        - circle: [18, 30, 1.1]
+        - line: [36, 0, 36, 18]
+        - line: [36, 30, 36, 48]
+        - line: [31.5, 19.5, 40.5, 19.5]
+        - line: [31.5, 28.5, 40.5, 28.5]
+        - line: [31.5, 29.5, 40.5, 18.5]
+        - circle: [36, 18, 1.1]
+        - circle: [36, 30, 1.1]
+        - text: [13, 6, "11", 1.8]
+        - text: [13, 44, "12", 1.8]
+        - text: [31, 6, "21", 1.8]
+        - text: [31, 44, "22", 1.8]
+    panel: { w: 40, h: 40, d: 60, din: false, in_panel: true, mount: door, dims: generic }
+    props: { contact: 2NC, color: red, mounting: 22mm, twist_release: true, orientation: vertical }
+
+  - id: operators.estop_2nc_right
+    name: Emergency stop 2NC (both contacts right)
+    category: operator.estop
+    ref_prefix: ES
+    tags: [estop, safety, 2nc, right]
+    schematic:
+      width: 48
+      height: 48
+      pins:
+        - { id: "11", x: 48, y: 10, side: right }
+        - { id: "12", x: 48, y: 20, side: right }
+        - { id: "21", x: 48, y: 32, side: right }
+        - { id: "22", x: 48, y: 42, side: right }
+      draw:
+        - arc: [14, 7, 5, 0, 180]
+        - line: [9, 7, 19, 7]
+        - line: [14, 7, 14, 11]
+        - line: [14, 13, 14, 15.5]
+        - line: [14, 17.5, 14, 20]
+        - line: [14, 22, 14, 24.5]
+        - line: [14, 26.5, 14, 29]
+        - line: [14, 31, 14, 33.5]
+        - line: [14, 35.5, 14, 38]
+        - line: [14, 40, 14, 42]
+        - line: [14, 15, 19, 15]
+        - line: [14, 37, 19, 37]
+        - line: [24, 10, 24, 13]
+        - line: [24, 17, 24, 20]
+        - line: [20, 13, 28, 13]
+        - line: [20, 17, 28, 17]
+        - line: [20.5, 18, 27.5, 12]
+        - line: [24, 10, 48, 10]
+        - line: [24, 20, 48, 20]
+        - line: [24, 32, 24, 35]
+        - line: [24, 39, 24, 42]
+        - line: [20, 35, 28, 35]
+        - line: [20, 39, 28, 39]
+        - line: [20.5, 40, 27.5, 34]
+        - line: [24, 32, 48, 32]
+        - line: [24, 42, 48, 42]
+        - text: [43, 8, "11", 1.8]
+        - text: [43, 18, "12", 1.8]
+        - text: [43, 30, "21", 1.8]
+        - text: [43, 40, "22", 1.8]
+    panel: { w: 40, h: 40, d: 60, din: false, in_panel: true, mount: door, dims: generic }
+    props: { contact: 2NC, color: red, mounting: 22mm, twist_release: true, orientation: right }
+
+  - id: plc.motion_controller
+    name: Motion controller (3-axis step/dir)
+    category: control.plc
+    ref_prefix: PLC
+    tags: [plc, controller, motion, step-dir]
+    schematic:
+      width: 96
+      height: 136
+      pins:
+        - { id: 24V, x: 0, y: 12, side: left, electrical: power }
+        - { id: 0V, x: 0, y: 22, side: left, electrical: power }
+        - { id: DI0, x: 0, y: 38, side: left, electrical: input }
+        - { id: DI1, x: 0, y: 48, side: left, electrical: input }
+        - { id: DI2, x: 0, y: 58, side: left, electrical: input }
+        - { id: DI3, x: 0, y: 68, side: left, electrical: input }
+        - { id: DO0, x: 0, y: 84, side: left, electrical: output }
+        - { id: DO1, x: 0, y: 94, side: left, electrical: output }
+        - { id: M1_STEP, x: 96, y: 12, side: right, electrical: output }
+        - { id: M1_DIR, x: 96, y: 20, side: right, electrical: output }
+        - { id: M1_EN, x: 96, y: 28, side: right, electrical: output }
+        - { id: M1_HLFB, x: 96, y: 36, side: right, electrical: input }
+        - { id: M2_STEP, x: 96, y: 56, side: right, electrical: output }
+        - { id: M2_DIR, x: 96, y: 64, side: right, electrical: output }
+        - { id: M2_EN, x: 96, y: 72, side: right, electrical: output }
+        - { id: M2_HLFB, x: 96, y: 80, side: right, electrical: input }
+        - { id: M3_STEP, x: 96, y: 100, side: right, electrical: output }
+        - { id: M3_DIR, x: 96, y: 108, side: right, electrical: output }
+        - { id: M3_EN, x: 96, y: 116, side: right, electrical: output }
+        - { id: M3_HLFB, x: 96, y: 124, side: right, electrical: input }
+      draw:
+        - rect: [8, 3, 80, 130]
+        - text: [45, 65, "MOTION", 3.0]
+        - text: [45, 71, "CONTROLLER", 2.1]
+        - line: [0, 12, 8, 12]
+        - line: [0, 22, 8, 22]
+        - line: [0, 38, 8, 38]
+        - line: [0, 48, 8, 48]
+        - line: [0, 58, 8, 58]
+        - line: [0, 68, 8, 68]
+        - line: [0, 84, 8, 84]
+        - line: [0, 94, 8, 94]
+        - text: [15, 12.8, "+24V", 2.0]
+        - text: [13, 22.8, "0V", 2.0]
+        - text: [13.5, 38.8, "DI0", 2.0]
+        - text: [13.5, 48.8, "DI1", 2.0]
+        - text: [13.5, 58.8, "DI2", 2.0]
+        - text: [13.5, 68.8, "DI3", 2.0]
+        - text: [14, 84.8, "DO0", 2.0]
+        - text: [14, 94.8, "DO1", 2.0]
+        - line: [88, 12, 96, 12]
+        - line: [88, 20, 96, 20]
+        - line: [88, 28, 96, 28]
+        - line: [88, 36, 96, 36]
+        - line: [88, 56, 96, 56]
+        - line: [88, 64, 96, 64]
+        - line: [88, 72, 96, 72]
+        - line: [88, 80, 96, 80]
+        - line: [88, 100, 96, 100]
+        - line: [88, 108, 96, 108]
+        - line: [88, 116, 96, 116]
+        - line: [88, 124, 96, 124]
+        - text: [78, 12.8, "M1 STEP", 1.9]
+        - text: [79, 20.8, "M1 DIR", 1.9]
+        - text: [79.5, 28.8, "M1 EN", 1.9]
+        - text: [78, 36.8, "M1 HLFB", 1.9]
+        - text: [78, 56.8, "M2 STEP", 1.9]
+        - text: [79, 64.8, "M2 DIR", 1.9]
+        - text: [79.5, 72.8, "M2 EN", 1.9]
+        - text: [78, 80.8, "M2 HLFB", 1.9]
+        - text: [78, 100.8, "M3 STEP", 1.9]
+        - text: [79, 108.8, "M3 DIR", 1.9]
+        - text: [79.5, 116.8, "M3 EN", 1.9]
+        - text: [78, 124.8, "M3 HLFB", 1.9]
+    panel: { w: 120, h: 90, d: 35, din: false, in_panel: true, mount: backplate, dims: generic }
+    props: { axes: 3, DI: 4, DO: 2, supply: 24VDC, type: motion_controller }
+
+  - id: drives.servo_drive
+    name: Integrated servo drive (step/dir)
+    category: drive.servo
+    ref_prefix: DRV
+    tags: [servo, drive, step-dir]
+    schematic:
+      width: 68
+      height: 48
+      pins:
+        - { id: STEP, x: 0, y: 12, side: left, electrical: input }
+        - { id: DIR, x: 0, y: 20, side: left, electrical: input }
+        - { id: EN, x: 0, y: 28, side: left, electrical: input }
+        - { id: HLFB, x: 0, y: 36, side: left, electrical: output }
+        - { id: L1, x: 68, y: 14, side: right, electrical: power }
+        - { id: L2, x: 68, y: 24, side: right, electrical: power }
+        - { id: PE, x: 68, y: 34, side: right, electrical: power }
+      draw:
+        - rect: [6, 2, 56, 44]
+        - text: [34, 8, "SERVO", 2.3]
+        - circle: [38, 26, 7]
+        - text: [38, 27.6, "M", 3.2]
+        - line: [0, 12, 6, 12]
+        - line: [0, 20, 6, 20]
+        - line: [0, 28, 6, 28]
+        - line: [0, 36, 6, 36]
+        - line: [62, 14, 68, 14]
+        - line: [62, 24, 68, 24]
+        - line: [62, 34, 68, 34]
+        - text: [13, 12.8, "STEP", 1.8]
+        - text: [12, 20.8, "DIR", 1.8]
+        - text: [11.5, 28.8, "EN", 1.8]
+        - text: [13, 36.8, "HLFB", 1.8]
+        - text: [57, 14.8, "L1", 1.8]
+        - text: [57, 24.8, "L2", 1.8]
+        - text: [57, 34.8, "PE", 1.8]
+    panel: { w: 0, h: 0, d: 0, din: false, in_panel: false, mount: field, dims: generic }
+    props: { supply: 120-240VAC, control: step-dir, location: field }
+
+  - id: plc.io_block_8dio
+    name: Generic I/O block 8DI / 8DO
+    category: control.plc
+    ref_prefix: PLC
+    tags: [plc, io, digital, 8di, 8do]
+    schematic:
+      width: 80
+      height: 96
+      pins:
+        - { id: 24V, x: 0, y: 10, side: left, electrical: power }
+        - { id: 0V, x: 0, y: 18, side: left, electrical: power }
+        - { id: DI0, x: 0, y: 30, side: left, electrical: input }
+        - { id: DI1, x: 0, y: 38, side: left, electrical: input }
+        - { id: DI2, x: 0, y: 46, side: left, electrical: input }
+        - { id: DI3, x: 0, y: 54, side: left, electrical: input }
+        - { id: DI4, x: 0, y: 62, side: left, electrical: input }
+        - { id: DI5, x: 0, y: 70, side: left, electrical: input }
+        - { id: DI6, x: 0, y: 78, side: left, electrical: input }
+        - { id: DI7, x: 0, y: 86, side: left, electrical: input }
+        - { id: DO0, x: 80, y: 30, side: right, electrical: output }
+        - { id: DO1, x: 80, y: 38, side: right, electrical: output }
+        - { id: DO2, x: 80, y: 46, side: right, electrical: output }
+        - { id: DO3, x: 80, y: 54, side: right, electrical: output }
+        - { id: DO4, x: 80, y: 62, side: right, electrical: output }
+        - { id: DO5, x: 80, y: 70, side: right, electrical: output }
+        - { id: DO6, x: 80, y: 78, side: right, electrical: output }
+        - { id: DO7, x: 80, y: 86, side: right, electrical: output }
+      draw:
+        - rect: [8, 4, 64, 88]
+        - text: [40, 14, "I/O BLOCK", 2.6]
+        - text: [40, 20, "8DI / 8DO", 1.9]
+        - line: [0, 10, 8, 10]
+        - line: [0, 18, 8, 18]
+        - line: [0, 30, 8, 30]
+        - line: [0, 38, 8, 38]
+        - line: [0, 46, 8, 46]
+        - line: [0, 54, 8, 54]
+        - line: [0, 62, 8, 62]
+        - line: [0, 70, 8, 70]
+        - line: [0, 78, 8, 78]
+        - line: [0, 86, 8, 86]
+        - line: [72, 30, 80, 30]
+        - line: [72, 38, 80, 38]
+        - line: [72, 46, 80, 46]
+        - line: [72, 54, 80, 54]
+        - line: [72, 62, 80, 62]
+        - line: [72, 70, 80, 70]
+        - line: [72, 78, 80, 78]
+        - line: [72, 86, 80, 86]
+        - text: [15, 10.8, "+24V", 1.9]
+        - text: [13, 18.8, "0V", 1.9]
+        - text: [13.5, 30.8, "DI0", 1.9]
+        - text: [13.5, 38.8, "DI1", 1.9]
+        - text: [13.5, 46.8, "DI2", 1.9]
+        - text: [13.5, 54.8, "DI3", 1.9]
+        - text: [13.5, 62.8, "DI4", 1.9]
+        - text: [13.5, 70.8, "DI5", 1.9]
+        - text: [13.5, 78.8, "DI6", 1.9]
+        - text: [13.5, 86.8, "DI7", 1.9]
+        - text: [65.5, 30.8, "DO0", 1.9]
+        - text: [65.5, 38.8, "DO1", 1.9]
+        - text: [65.5, 46.8, "DO2", 1.9]
+        - text: [65.5, 54.8, "DO3", 1.9]
+        - text: [65.5, 62.8, "DO4", 1.9]
+        - text: [65.5, 70.8, "DO5", 1.9]
+        - text: [65.5, 78.8, "DO6", 1.9]
+        - text: [65.5, 86.8, "DO7", 1.9]
+    panel: { w: 45, h: 90, d: 70, din: true }
+    props: { DI: 8, DO: 8, supply: 24VDC, type: io_block }

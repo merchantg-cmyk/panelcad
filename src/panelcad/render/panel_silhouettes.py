@@ -61,6 +61,7 @@ _BODY_FILL: dict[str, str] = {
     "power.supply": "#edf0f3",
     "power.transformer": "#e8ecef",
     "drive.vfd": "#e6eaef",
+    "drive.servo": "#e6eaef",
     "drive.softstarter": "#e6eaef",
     "switching.softstarter": "#e6eaef",
     "connection.terminal": "#eef1f4",

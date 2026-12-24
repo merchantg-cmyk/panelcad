@@ -75,6 +75,11 @@ ENTRIES: list[dict[str, Any]] = [
         "note": "Shared power and 95/96 pins match. IEC adds the 97-98 NO pair.",
     },
     {
+        "id": "contactors.contactor_2p",
+        "nema": "nema.contactors.contactor_2p",
+        "iec": "iec.contactors.contactor_2p",
+    },
+    {
         "id": "contactors.ac3_32a",
         "nema": "nema.contactors.ac3_32a",
         "iec": "iec.contactors.ac3_32a",
@@ -102,6 +107,11 @@ ENTRIES: list[dict[str, Any]] = [
         "id": "contactors.coil",
         "nema": "nema.contactors.coil",
         "iec": "iec.contactors.coil",
+    },
+    {
+        "id": "drives.servo_drive",
+        "nema": "nema.drives.servo_drive",
+        "iec": "iec.drives.servo_drive",
     },
     {
         "id": "drives.softstarter",
@@ -155,6 +165,16 @@ ENTRIES: list[dict[str, Any]] = [
         "id": "operators.estop_2nc",
         "nema": "nema.operators.estop_2nc",
         "iec": "iec.operators.estop_2nc",
+    },
+    {
+        "id": "operators.estop_2nc_v",
+        "nema": "nema.operators.estop_2nc_v",
+        "iec": "iec.operators.estop_2nc_v",
+    },
+    {
+        "id": "operators.estop_2nc_right",
+        "nema": "nema.operators.estop_2nc_right",
+        "iec": "iec.operators.estop_2nc_right",
     },
     {
         "id": "operators.float_nc",
@@ -296,6 +316,16 @@ ENTRIES: list[dict[str, Any]] = [
         "iec": "iec.plc.compact_16dio",
     },
     {
+        "id": "plc.io_block_8dio",
+        "nema": "nema.plc.io_block_8dio",
+        "iec": "iec.plc.io_block_8dio",
+    },
+    {
+        "id": "plc.motion_controller",
+        "nema": "nema.plc.motion_controller",
+        "iec": "iec.plc.motion_controller",
+    },
+    {
         "id": "power.control_transformer",
         "nema": "nema.power.control_transformer",
         "iec": "iec.power.control_transformer",
@@ -311,6 +341,12 @@ ENTRIES: list[dict[str, Any]] = [
         "id": "power.receptacle",
         "nema": "nema.power.receptacle",
         "iec": "iec.power.receptacle",
+    },
+    {
+        "id": "protection.disconnect_2p",
+        "nema": "nema.protection.disconnect_2p",
+        "iec": "iec.protection.disconnect_2p",
+        "pins_nema_to_iec": {"L1": "1", "L2": "3", "T1": "2", "T2": "4"},
     },
     {
         "id": "protection.disconnect_3p",
@@ -742,6 +778,16 @@ ROLE_TAG_TABLE: list[dict[str, Any]] = [
         "categories": ("drive.vfd",),
         "role_tokens": ("drive", "vfd"),
         "library_tokens": ("drives.vfd", "durapulse"),
+    },
+    {
+        "role": "servo_drive",
+        "iec_prefix": "U",
+        "iec_aliases": ("U",),
+        "nema_prefix": "DRV",
+        "nema_aliases": ("DRV",),
+        "categories": ("drive.servo",),
+        "role_tokens": ("servo", "servo_drive"),
+        "library_tokens": ("drives.servo",),
     },
     {
         "role": "softstarter",
