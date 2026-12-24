@@ -475,7 +475,7 @@ def device_ref_layout(
         return None
     cat = (device.category or "").lower()
     token = f"{getattr(device, 'id', '')} {component.library_id}".lower()
-    if "aux" not in token and (
+    if "aux" not in token and len(getattr(device, "pins", ())) <= 2 and (
         ("switching" in cat and "coil" in token) or "relays.cr" in token
     ):
         return None

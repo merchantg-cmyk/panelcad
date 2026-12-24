@@ -30,6 +30,8 @@ standards:
     load.motor: MTR
     load.fan: FAN
     load.solenoid: SOL
+    load.heater: HTR
+    load.brake: BRK
     sensor.proximity: PX
     drive.vfd: VFD
     drive.servo: DRV

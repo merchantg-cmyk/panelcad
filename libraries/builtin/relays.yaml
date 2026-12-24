@@ -2,7 +2,7 @@ library: iec
 version: "0.1"
 devices:
   - id: relays.k_4co_24vdc
-    name: Relay 4 C/O 24VDC
+    name: Relay 2 C/O 24VDC
     category: switching.relay
     ref_prefix: K
     tags: [relay, ice-cube]
@@ -20,11 +20,11 @@ devices:
         - { id: "24", x: 48, y: 42, side: right }
       draw:
         - rect: [8, 6, 32, 44]
-        - circle: [16, 27, 5]
+        - rect: [11.5, 21.5, 9, 11]
         - text: [16, 29, "K", 2.4]
         - line: [0, 18, 16, 18]
-        - line: [16, 18, 16, 22]
-        - line: [16, 32, 16, 36]
+        - line: [16, 18, 16, 21.5]
+        - line: [16, 32.5, 16, 36]
         - line: [0, 36, 16, 36]
         - line: [26, 10, 48, 10]
         - line: [26, 10, 40, 16]
@@ -37,7 +37,7 @@ devices:
         - line: [34, 42, 48, 42]
         - line: [34, 40, 34, 44]
     panel: { w: 28, h: 62, d: 70, din: true }
-    props: { contacts: 4CO, coil: 24VDC, Ith: 6A }
+    props: { contacts: 2CO, coil: 24VDC, Ith: 6A }
 
   - id: relays.safety_24vdc
     name: Safety relay 24VDC
@@ -62,46 +62,48 @@ devices:
         - { id: S34, x: 50, y: 64, side: right, electrical: input }
       draw:
         - rect: [8, 8, 34, 62]
-        - circle: [16, 22, 4]
-        - text: [16, 23.6, "K", 2.2]
-        - text: [14, 44.8, "CH1", 1.6]
-        - text: [14, 60.8, "CH2", 1.6]
-        - text: [35, 60.8, "RST", 1.6]
-        - text: [4.0, 14.8, "A1", 1.5]
-        - text: [4.0, 26.8, "A2", 1.5]
-        - text: [4.0, 38.8, "S11", 1.5]
-        - text: [4.0, 46.8, "S12", 1.5]
-        - text: [4.0, 54.8, "S21", 1.5]
-        - text: [4.0, 62.8, "S22", 1.5]
-        - text: [46.0, 14.8, "13", 1.5]
-        - text: [46.0, 22.8, "14", 1.5]
-        - text: [46.0, 30.8, "23", 1.5]
-        - text: [46.0, 38.8, "24", 1.5]
-        - text: [46.0, 54.8, "S33", 1.5]
-        - text: [46.0, 62.8, "S34", 1.5]
-        - text: [25, 68, "Sfty", 2.0]
+        - rect: [12.5, 18, 7, 8]
+        - text: [16, 23.2, "K", 2.2]
         - line: [0, 16, 16, 16]
         - line: [16, 16, 16, 18]
         - line: [16, 26, 16, 28]
         - line: [0, 28, 16, 28]
-        - line: [0, 40, 8, 40]
-        - line: [0, 48, 8, 48]
-        - line: [0, 56, 8, 56]
-        - line: [0, 64, 8, 64]
-        - line: [32, 16, 50, 16]
-        - line: [32, 14, 32, 18]
-        - line: [32, 16, 38, 20]
-        - line: [30, 24, 50, 24]
-        - line: [30, 22, 30, 26]
-        - line: [32, 32, 50, 32]
-        - line: [32, 30, 32, 34]
-        - line: [32, 32, 38, 36]
-        - line: [30, 40, 50, 40]
-        - line: [30, 38, 30, 42]
-        - line: [42, 56, 50, 56]
-        - line: [42, 64, 50, 64]
+        - rect: [10, 38, 12, 12]
+        - text: [16, 44.8, "CH1", 1.7]
+        - line: [0, 40, 10, 40]
+        - line: [0, 48, 10, 48]
+        - rect: [10, 52, 12, 13]
+        - text: [16, 59.2, "CH2", 1.7]
+        - line: [0, 56, 10, 56]
+        - line: [0, 64, 10, 64]
+        - line: [21, 22, 24, 22]
+        - line: [26, 22, 29, 22]
+        - line: [31, 22, 33, 22]
+        - line: [31, 24.5, 31, 27.5]
+        - line: [31, 29.5, 31, 32.5]
+        - line: [31, 34.5, 31, 36.5]
+        - line: [36, 16, 50, 16]
+        - line: [36, 16, 36, 17.5]
+        - line: [36, 24, 50, 24]
+        - line: [36, 24, 36, 22.5]
+        - line: [36, 22.5, 32.5, 18.0]
+        - line: [36, 32, 50, 32]
+        - line: [36, 32, 36, 33.5]
+        - line: [36, 40, 50, 40]
+        - line: [36, 40, 36, 38.5]
+        - line: [36, 38.5, 32.5, 34.0]
+        - rect: [24, 52, 16, 13]
+        - text: [28.2, 59.2, "RST", 1.5]
+        - line: [37, 56, 50, 56]
+        - line: [37, 56, 37, 57.6]
+        - line: [37, 64, 50, 64]
+        - line: [37, 64, 37, 62.4]
+        - line: [37, 62.4, 35.0, 58.2]
+        - line: [33.2, 60, 35.8, 60]
+        - line: [33.2, 58.3, 33.2, 61.7]
+        - text: [25, 68.3, "Sfty", 1.8]
     panel: { w: 22.5, h: 99, d: 114, din: true }
-    props: { category: 4, coil: 24VDC, channels: 2, standard: EN ISO 13849-1 }
+    props: { coil: 24VDC, channels: 2 }
 
   - id: timers.on_delay
     name: On-delay timer
@@ -118,11 +120,14 @@ devices:
         - { id: "18", x: 36, y: 30, side: right, electrical: output }
       draw:
         - rect: [6, 6, 24, 28]
-        - circle: [18, 20, 5]
-        - text: [18, 21.6, "K", 2.2]
-        - text: [13, 31.8, "TON", 2.0]
-        - line: [0, 20, 13, 20]
-        - line: [23, 20, 36, 20]
+        - rect: [11, 15, 14, 10]
+        - line: [14.2, 15, 14.2, 25]
+        - line: [11, 15, 14.2, 25]
+        - line: [11, 25, 14.2, 15]
+        - text: [19.6, 21.0, "KT", 2.2]
+        - text: [18, 31.8, "TON", 2.0]
+        - line: [0, 20, 11, 20]
+        - line: [25, 20, 36, 20]
         - line: [22, 10, 36, 10]
         - line: [22, 8, 22, 12]
         - line: [22, 10, 27, 16]
@@ -145,11 +150,12 @@ devices:
         - { id: A2, x: 36, y: 20, side: right, electrical: input }
       draw:
         - rect: [6, 6, 24, 28]
-        - circle: [18, 20, 5]
-        - text: [18, 21.6, "KT", 2.2]
-        - text: [25, 32, "TOF", 2]
-        - line: [0, 20, 13, 20]
-        - line: [23, 20, 36, 20]
+        - rect: [10, 14, 16, 12]
+        - { rect: [10, 14, 3.2, 12], fill: true }
+        - text: [19.6, 21.0, "KT", 2.2]
+        - text: [18, 31.8, "TOF", 2.0]
+        - line: [0, 20, 10, 20]
+        - line: [26, 20, 36, 20]
     panel: { w: 0, h: 0, d: 0, din: false, in_panel: false, mount: none, dims: generic, symbol_only: true }
     props: { function: off-delay }
 
@@ -251,10 +257,12 @@ devices:
         - { id: A1, x: 0, y: 16, side: left, electrical: input }
         - { id: A2, x: 36, y: 16, side: right, electrical: input }
       draw:
-        - rect: [8, 6, 20, 20]
-        - text: [18, 18, "KA", 3]
-        - line: [0, 16, 8, 16]
-        - line: [28, 16, 36, 16]
+        - rect: [6, 9, 24, 14]
+        - line: [12, 9, 12, 23]
+        - polyline: [[7.5, 19.0], [9.0, 19.0], [9.0, 13.0], [10.5, 13.0]]
+        - text: [21, 17.2, "KA", 2.8]
+        - line: [0, 16, 6, 16]
+        - line: [30, 16, 36, 16]
     panel: { w: 0, h: 0, d: 0, din: false, in_panel: false, mount: none, dims: generic, symbol_only: true }
     props: { type: alternating }
 
@@ -275,3 +283,88 @@ devices:
         - line: [22, 14, 28, 14]
     panel: { w: 0, h: 0, d: 0, din: false, in_panel: false, mount: none, dims: generic, symbol_only: true }
     props: { type: relay }
+
+  - id: relays.contact_no
+    name: Relay contact NO
+    category: switching.relay
+    ref_prefix: K
+    tags: [relay, contact, "no"]
+    schematic:
+      width: 28
+      height: 16
+      pins:
+        - { id: "13", x: 0, y: 10, side: left }
+        - { id: "14", x: 28, y: 10, side: right }
+      draw:
+        - line: [0, 10, 8, 10]
+        - line: [20, 10, 28, 10]
+        - line: [8, 10, 18.5, 4]
+    panel: { w: 0, h: 0, d: 0, din: false, in_panel: false, mount: none, dims: generic, symbol_only: true }
+    props: { contact: "NO", type: relay_contact }
+
+  - id: relays.contact_nc
+    name: Relay contact NC
+    category: switching.relay
+    ref_prefix: K
+    tags: [relay, contact, nc]
+    schematic:
+      width: 28
+      height: 16
+      pins:
+        - { id: "11", x: 0, y: 10, side: left }
+        - { id: "12", x: 28, y: 10, side: right }
+      draw:
+        - line: [0, 10, 8, 10]
+        - line: [19, 6.5, 19, 10]
+        - line: [19, 10, 28, 10]
+        - line: [8, 10, 20, 6.5]
+    panel: { w: 0, h: 0, d: 0, din: false, in_panel: false, mount: none, dims: generic, symbol_only: true }
+    props: { contact: NC, type: relay_contact }
+
+  - id: relays.contact_co
+    name: Relay changeover contact (SPDT)
+    category: switching.relay
+    ref_prefix: K
+    tags: [relay, contact, changeover, spdt, co]
+    schematic:
+      width: 30
+      height: 24
+      pins:
+        - { id: "11", x: 0, y: 12, side: left }
+        - { id: "12", x: 30, y: 6, side: right }
+        - { id: "14", x: 30, y: 18, side: right }
+      draw:
+        - line: [0, 12, 8, 12]
+        - line: [20, 6, 30, 6]
+        - line: [20, 6, 20, 9.2]
+        - line: [20, 18, 30, 18]
+        - line: [8, 12, 21, 8.6]
+    panel: { w: 0, h: 0, d: 0, din: false, in_panel: false, mount: none, dims: generic, symbol_only: true }
+    props: { contact: CO, type: relay_contact }
+
+  - id: relays.latching
+    name: Latching relay (set / reset)
+    category: switching.relay
+    ref_prefix: K
+    tags: [relay, latching, latch, set, reset]
+    schematic:
+      width: 36
+      height: 40
+      pins:
+        - { id: A1, x: 0, y: 12, side: left, electrical: input }
+        - { id: A2, x: 36, y: 12, side: right, electrical: input }
+        - { id: B1, x: 0, y: 28, side: left, electrical: input }
+        - { id: B2, x: 36, y: 28, side: right, electrical: input }
+      draw:
+        - rect: [8, 6, 20, 12]
+        - line: [0, 12, 8, 12]
+        - line: [28, 12, 36, 12]
+        - text: [18, 13.0, "SET", 2.1]
+        - rect: [8, 22, 20, 12]
+        - line: [0, 28, 8, 28]
+        - line: [28, 28, 36, 28]
+        - text: [18, 29.0, "RST", 2.1]
+        - polyline: [[15, 18], [18, 20], [15, 22]]
+        - line: [18, 20, 21, 20]
+    panel: { w: 22.5, h: 80, d: 70, din: true }
+    props: { type: latching, coil: 24VDC }

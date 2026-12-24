@@ -260,11 +260,84 @@ devices:
         - text: [10.2, 5.2, "U1", 1.6]
         - text: [20.4, 5.2, "V1", 1.6]
         - text: [25.2, 5.2, "W1", 1.6]
-        - text: [36, 22.0, "W2", 1.6]
-        - text: [36, 25.0, "U2", 1.6]
-        - text: [36, 28.0, "V2", 1.6]
+        - text: [36.0, 21.8, "W2", 1.5]
+        - text: [41.0, 25.3, "U2", 1.4]
+        - text: [36.0, 31.3, "V2", 1.5]
     panel: { w: 0, h: 0, d: 0, din: false, in_panel: false, mount: none, dims: generic }
     props: { poles: 3, leads: 6, type: induction, location: field }
+
+  - id: loads.motor_3ph_pe
+    name: 3-phase motor with PE
+    category: load.motor
+    ref_prefix: M
+    tags: [motor, 3ph, pe, ground]
+    schematic:
+      width: 40
+      height: 46
+      pins:
+        - { id: U1, x: 8, y: 0, side: top, electrical: power }
+        - { id: V1, x: 18, y: 0, side: top, electrical: power }
+        - { id: W1, x: 28, y: 0, side: top, electrical: power }
+        - { id: PE, x: 18, y: 46, side: bottom, electrical: power }
+      draw:
+        - circle: [18, 24, 14]
+        - text: [18, 26, "M", 4]
+        - line: [8, 0, 8, 14.202]
+        - line: [18, 0, 18, 10]
+        - line: [28, 0, 28, 14.202]
+        - line: [18, 38, 18, 46]
+        - text: [23.0, 44.0, "PE", 1.8]
+    panel: { w: 0, h: 0, d: 0, din: false, in_panel: false, mount: none, dims: generic }
+    props: { poles: 3, type: induction, pe: true, location: field }
+
+  - id: loads.motor_1ph_pe
+    name: 1-phase motor with PE
+    category: load.motor
+    ref_prefix: M
+    tags: [motor, 1ph, pe, ground]
+    schematic:
+      width: 36
+      height: 42
+      pins:
+        - { id: U1, x: 8, y: 0, side: top, electrical: power }
+        - { id: U2, x: 28, y: 0, side: top, electrical: power }
+        - { id: PE, x: 18, y: 42, side: bottom, electrical: power }
+      draw:
+        - circle: [18, 20, 12]
+        - text: [18, 22, "M", 4]
+        - line: [8, 0, 8, 13.367]
+        - line: [28, 0, 28, 13.367]
+        - line: [18, 32, 18, 42]
+        - text: [23.0, 40.0, "PE", 1.8]
+    panel: { w: 0, h: 0, d: 0, din: false, in_panel: false, mount: none, dims: generic }
+    props: { poles: 1, type: induction, pe: true, location: field }
+
+  - id: loads.motor_dc
+    name: DC motor
+    category: load.motor
+    ref_prefix: M
+    tags: [motor, dc]
+    schematic:
+      width: 40
+      height: 42
+      pins:
+        - { id: A1, x: 10, y: 0, side: top, electrical: power }
+        - { id: A2, x: 30, y: 0, side: top, electrical: power }
+        - { id: PE, x: 20, y: 42, side: bottom, electrical: power }
+      draw:
+        - circle: [20, 24, 12]
+        - rect: [6.2, 21.5, 1.8, 5]
+        - rect: [32.0, 21.5, 1.8, 5]
+        - text: [20, 23.2, "M", 3.6]
+        - line: [15.5, 27.5, 24.5, 27.5]
+        - line: [15.5, 29.5, 17.5, 29.5]
+        - line: [19.0, 29.5, 21.0, 29.5]
+        - line: [22.5, 29.5, 24.5, 29.5]
+        - line: [10, 0, 10, 17.367]
+        - line: [30, 0, 30, 17.367]
+        - line: [20, 36, 20, 42]
+    panel: { w: 0, h: 0, d: 0, din: false, in_panel: false, mount: none, dims: generic }
+    props: { type: dc, pe: true, location: field }
 
   - id: drives.softstarter
     name: Soft starter
@@ -435,11 +508,34 @@ devices:
         - { id: A1, x: 0, y: 7, side: left, electrical: input }
         - { id: A2, x: 22, y: 7, side: right, electrical: input }
       draw:
-        - circle: [11, 7, 5]
-        - line: [0, 7, 6, 7]
-        - line: [16, 7, 22, 7]
+        - polyline: [[4, 2], [18, 2], [18, 12], [4, 12], [4, 2]]
+        - line: [6, 10, 16, 4]
+        - line: [0, 7, 4, 7]
+        - line: [18, 7, 22, 7]
+        - { circle: [4, 7, 0.45], fill: true }
+        - { circle: [18, 7, 0.45], fill: true }
     panel: { w: 0, h: 0, d: 0, din: false, in_panel: false, mount: field, dims: generic }
     props: { location: field }
+
+  - id: protection.disconnect_1p
+    name: 1P disconnect
+    category: protection.disconnect
+    ref_prefix: Q
+    tags: [disconnect, isolator, 1p]
+    schematic:
+      width: 20
+      height: 50
+      pins:
+        - { id: "1", x: 10, y: 0, side: top, electrical: power }
+        - { id: "2", x: 10, y: 50, side: bottom, electrical: power }
+      draw:
+        - rect: [3, 8, 14, 34]
+        - line: [10, 0, 10, 16]
+        - line: [6.5, 16, 13.5, 16]
+        - line: [10, 16, 14, 26]
+        - line: [10, 28, 10, 50]
+    panel: { w: 45, h: 68, d: 35, din: false, in_panel: false, mount: door, dims: generic }
+    props: { poles: 1, location: door }
 
   - id: protection.disconnect_2p
     name: 2P disconnect
@@ -464,7 +560,9 @@ devices:
         - line: [18, 16, 22, 26]
         - line: [8, 28, 8, 50]
         - line: [18, 28, 18, 50]
-        - line: [12, 26, 22, 26]
+        - line: [12, 26, 14.5, 26]
+        - line: [16.0, 26, 18.5, 26]
+        - line: [20.0, 26, 22.0, 26]
     panel: { w: 68, h: 68, d: 35, din: false, in_panel: false, mount: door, dims: generic }
     props: { poles: 2, location: door }
 
@@ -539,6 +637,85 @@ devices:
     panel: { w: 0, h: 0, d: 0, din: false, in_panel: false, mount: none, dims: generic }
     props: { poles: 3, location: field }
 
+  - id: protection.fused_disconnect_2p
+    name: 2P fused disconnect
+    category: protection.disconnect
+    ref_prefix: Q
+    tags: [disconnect, fused, switch, isolator, 2p, fuse]
+    schematic:
+      width: 26
+      height: 60
+      pins:
+        - { id: "1", x: 8, y: 0, side: top, electrical: power }
+        - { id: "3", x: 18, y: 0, side: top, electrical: power }
+        - { id: "2", x: 8, y: 60, side: bottom, electrical: power }
+        - { id: "4", x: 18, y: 60, side: bottom, electrical: power }
+      draw:
+        - rect: [2, 6, 22, 48]
+        - line: [8, 0, 8, 13]
+        - line: [18, 0, 18, 13]
+        - line: [5.5, 13, 10.5, 13]
+        - line: [15.5, 13, 20.5, 13]
+        - line: [8, 13, 11.5, 22]
+        - line: [18, 13, 21.5, 22]
+        - line: [11.5, 22, 14.5, 22]
+        - line: [16.5, 22, 19.5, 22]
+        - rect: [5.6, 30, 4.8, 16]
+        - line: [5.6, 33, 10.4, 33]
+        - line: [5.6, 43, 10.4, 43]
+        - line: [8, 24, 8, 60]
+        - rect: [15.6, 30, 4.8, 16]
+        - line: [15.6, 33, 20.4, 33]
+        - line: [15.6, 43, 20.4, 43]
+        - line: [18, 24, 18, 60]
+    panel: { w: 68, h: 90, d: 50, din: false, in_panel: false, mount: door, dims: generic }
+    props: { poles: 2, fused: true, location: door }
+
+  - id: protection.fused_disconnect_3p
+    name: 3P fused disconnect
+    category: protection.disconnect
+    ref_prefix: Q
+    tags: [disconnect, fused, switch, isolator, 3p, fuse]
+    schematic:
+      width: 36
+      height: 60
+      pins:
+        - { id: "1", x: 8, y: 0, side: top, electrical: power }
+        - { id: "3", x: 18, y: 0, side: top, electrical: power }
+        - { id: "5", x: 28, y: 0, side: top, electrical: power }
+        - { id: "2", x: 8, y: 60, side: bottom, electrical: power }
+        - { id: "4", x: 18, y: 60, side: bottom, electrical: power }
+        - { id: "6", x: 28, y: 60, side: bottom, electrical: power }
+      draw:
+        - rect: [2, 6, 32, 48]
+        - line: [8, 0, 8, 13]
+        - line: [18, 0, 18, 13]
+        - line: [28, 0, 28, 13]
+        - line: [5.5, 13, 10.5, 13]
+        - line: [15.5, 13, 20.5, 13]
+        - line: [25.5, 13, 30.5, 13]
+        - line: [8, 13, 11.5, 22]
+        - line: [18, 13, 21.5, 22]
+        - line: [28, 13, 31.5, 22]
+        - line: [11.5, 22, 14.5, 22]
+        - line: [16.5, 22, 19.5, 22]
+        - line: [21.5, 22, 24.5, 22]
+        - line: [26.5, 22, 29.5, 22]
+        - rect: [5.6, 30, 4.8, 16]
+        - line: [5.6, 33, 10.4, 33]
+        - line: [5.6, 43, 10.4, 43]
+        - line: [8, 24, 8, 60]
+        - rect: [15.6, 30, 4.8, 16]
+        - line: [15.6, 33, 20.4, 33]
+        - line: [15.6, 43, 20.4, 43]
+        - line: [18, 24, 18, 60]
+        - rect: [25.6, 30, 4.8, 16]
+        - line: [25.6, 33, 30.4, 33]
+        - line: [25.6, 43, 30.4, 43]
+        - line: [28, 24, 28, 60]
+    panel: { w: 90, h: 120, d: 60, din: false, in_panel: false, mount: door, dims: generic }
+    props: { poles: 3, fused: true, location: door }
+
   - id: protection.fuse_10a
     name: Fuse 10A
     category: protection.fuse
@@ -553,8 +730,10 @@ devices:
       draw:
         - line: [0, 7, 6, 7]
         - rect: [6, 2, 16, 10]
+        - line: [8.2, 2, 8.2, 12]
+        - line: [19.8, 2, 19.8, 12]
         - line: [22, 7, 28, 7]
-        - text: [14, 9, "F", 2.2]
+        - text: [14, 8.2, "10A", 2.0]
     panel: { w: 18, h: 80, d: 60, din: true }
     props: { In: 10A, size: 10x38 }
 
@@ -694,12 +873,39 @@ devices:
         - { id: "1", x: 0, y: 7, side: left, electrical: power }
         - { id: "2", x: 28, y: 7, side: right, electrical: power }
       draw:
-        - line: [0, 7, 6, 7]
-        - rect: [6, 2, 16, 10]
-        - line: [22, 7, 28, 7]
-        - text: [14, 9, "F", 2.2]
+        - rect: [6, 3.5, 16, 7]
+        - line: [9, 3.5, 9, 10.5]
+        - line: [19, 3.5, 19, 10.5]
+        - line: [0, 7, 28, 7]
     panel: { w: 18, h: 80, d: 60, din: true, in_panel: true, mount: din_rail, dims: generic }
     props: { location: panel }
+
+  - id: protection.fuse_2p
+    name: Fuse 2P
+    category: protection.fuse
+    ref_prefix: F
+    tags: [fuse, 2p, 1ph]
+    schematic:
+      width: 26
+      height: 50
+      pins:
+        - { id: "1", x: 8, y: 0, side: top, electrical: power }
+        - { id: "3", x: 18, y: 0, side: top, electrical: power }
+        - { id: "2", x: 8, y: 50, side: bottom, electrical: power }
+        - { id: "4", x: 18, y: 50, side: bottom, electrical: power }
+      draw:
+        - rect: [5.3, 14, 5.4, 22]
+        - line: [5.3, 17.5, 10.7, 17.5]
+        - line: [5.3, 32.5, 10.7, 32.5]
+        - line: [8, 0, 8, 50]
+        - rect: [15.3, 14, 5.4, 22]
+        - line: [15.3, 17.5, 20.7, 17.5]
+        - line: [15.3, 32.5, 20.7, 32.5]
+        - line: [18, 0, 18, 50]
+        - line: [10.7, 25, 12.6, 25]
+        - line: [13.5, 25, 15.3, 25]
+    panel: { w: 36, h: 80, d: 60, din: true, in_panel: true, mount: din_rail, dims: generic }
+    props: { poles: 2, location: panel }
 
   - id: protection.fuse_3p
     name: Fuse 3P
@@ -717,14 +923,69 @@ devices:
         - { id: "4", x: 18, y: 50, side: bottom, electrical: power }
         - { id: "6", x: 28, y: 50, side: bottom, electrical: power }
       draw:
-        - rect: [4, 12, 8, 16]
+        - rect: [5.3, 14, 5.4, 22]
+        - line: [5.3, 17.5, 10.7, 17.5]
+        - line: [5.3, 32.5, 10.7, 32.5]
         - line: [8, 0, 8, 50]
-        - rect: [14, 12, 8, 16]
+        - rect: [15.3, 14, 5.4, 22]
+        - line: [15.3, 17.5, 20.7, 17.5]
+        - line: [15.3, 32.5, 20.7, 32.5]
         - line: [18, 0, 18, 50]
-        - rect: [24, 12, 8, 16]
+        - rect: [25.3, 14, 5.4, 22]
+        - line: [25.3, 17.5, 30.7, 17.5]
+        - line: [25.3, 32.5, 30.7, 32.5]
         - line: [28, 0, 28, 50]
+        - line: [10.7, 25, 12.6, 25]
+        - line: [13.5, 25, 15.3, 25]
+        - line: [20.7, 25, 22.6, 25]
+        - line: [23.5, 25, 25.3, 25]
     panel: { w: 0, h: 0, d: 0, din: true, in_panel: true, mount: din_rail, dims: generic }
     props: { poles: 3, location: panel }
+
+  - id: protection.fuse_holder
+    name: Fuse holder / fused terminal
+    category: protection.fuse
+    ref_prefix: F
+    tags: [fuse, holder, terminal, fused-terminal]
+    schematic:
+      width: 32
+      height: 18
+      pins:
+        - { id: "1", x: 0, y: 9, side: left, electrical: power }
+        - { id: "2", x: 32, y: 9, side: right, electrical: power }
+      draw:
+        - rect: [3, 2, 26, 14]
+        - circle: [6, 9, 1.1]
+        - circle: [26, 9, 1.1]
+        - line: [0, 9, 4.9, 9]
+        - line: [27.1, 9, 32, 9]
+        - rect: [9, 5.5, 14, 7]
+        - line: [11.5, 5.5, 11.5, 12.5]
+        - line: [20.5, 5.5, 20.5, 12.5]
+        - line: [7.1, 9, 24.9, 9]
+    panel: { w: 8.2, h: 60, d: 55, din: true, in_panel: true, mount: din_rail, dims: generic }
+    props: { type: fused_terminal, location: panel }
+
+  - id: protection.fuse_control
+    name: Control-circuit fuse
+    category: protection.fuse
+    ref_prefix: F
+    tags: [fuse, control, control-circuit, inline]
+    schematic:
+      width: 24
+      height: 14
+      pins:
+        - { id: "1", x: 0, y: 7, side: left, electrical: power }
+        - { id: "2", x: 24, y: 7, side: right, electrical: power }
+      draw:
+        - rect: [5.5, 4, 13, 6]
+        - line: [8, 4, 8, 10]
+        - line: [16, 4, 16, 10]
+        - line: [0, 7, 24, 7]
+        - circle: [3.2, 7, 0.9]
+        - circle: [20.8, 7, 0.9]
+    panel: { w: 8.2, h: 60, d: 55, din: true, in_panel: true, mount: din_rail, dims: generic }
+    props: { type: control_fuse, size: 5x20, location: panel }
 
   - id: terminals.bus_v
     name: Vertical bus

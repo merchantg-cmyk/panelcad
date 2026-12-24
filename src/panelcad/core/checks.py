@@ -227,7 +227,21 @@ _OCPD_TEMP_KEYS = ("termination_c", "temp_rating", "terminal_temp_c", "temp_c")
 _PROJECT_TEMP_KEYS = ("termination_c", "terminal_temp_c")
 _PROP_TEMP_FULL_RE = re.compile(r"^(60|75)\s*(?:°\s*|deg\s*)?C?$", re.I)
 _EXPLICIT_TEMP_C_RE = re.compile(r"\b(60|75)\s*(?:°\s*|deg\s*)?C\b", re.I)
-_POWER_POLE_PAIRS = (("1", "2"), ("3", "4"), ("5", "6"), ("L1", "T1"), ("L2", "T2"), ("L3", "T3"))
+_POWER_POLE_PAIRS = (
+    ("1", "2"),
+    ("3", "4"),
+    ("5", "6"),
+    ("L1", "T1"),
+    ("L2", "T2"),
+    ("L3", "T3"),
+    ("L4", "T4"),
+    ("F_L1", "F_T1"),
+    ("F_L2", "F_T2"),
+    ("F_L3", "F_T3"),
+    ("R_L1", "R_T1"),
+    ("R_L2", "R_T2"),
+    ("R_L3", "R_T3"),
+)
 _NEMA_OL_POLE_PAIRS = (("T1", "2"), ("T2", "4"), ("T3", "6"))
 _CONTROL_CONTACT_PAIRS = (
     ("11", "12"), ("21", "22"), ("13", "14"), ("23", "24"),
@@ -3678,30 +3692,53 @@ def _unwired_coils(
             if device is None:
                 continue
             pins = {pin.id for pin in device.pins}
-            if "A1" not in pins or "A2" not in pins:
+            cat = (device.category or "").lower()
+            lib = (comp.library_id or "").lower()
+            if cat == "load.brake" or "brake_coil" in lib:
+                if "A1" in pins and "A2" in pins:
+                    open_pins = [pin for pin in ("A1", "A2") if f"{comp.id}.{pin}" not in landed]
+                    if open_pins:
+                        findings.append(
+                            Finding(
+                                "unwired_coil",
+                                "warning",
+                                f"{comp.id} brake coil has no connection on {', '.join(open_pins)}",
+                                sheet=sheet.id,
+                                ref=comp.id,
+                                target=",".join(open_pins),
+                                x=comp.x,
+                                y=comp.y,
+                            )
+                        )
                 continue
-            if not is_coil_control_pin(comp.library_id, "A1"):
+            coil_pairs = [
+                pair
+                for pair in (("A1", "A2"), ("F_A1", "F_A2"), ("R_A1", "R_A2"))
+                if pair[0] in pins and pair[1] in pins and is_coil_control_pin(comp.library_id, pair[0])
+            ]
+            if not coil_pairs:
                 continue
             # The power-pole symbol still has A1/A2. The coil is the one on the ladder.
             if is_power_pole_device(device) and _coil_drawn_separately(
                 project, catalog, comp, coil_only_tags=coil_only_tags
             ):
                 continue
-            open_pins = [pin for pin in ("A1", "A2") if f"{comp.id}.{pin}" not in landed]
-            if not open_pins:
-                continue
-            findings.append(
-                Finding(
-                    "unwired_coil",
-                    "warning",
-                    f"{comp.id} contactor coil has no connection on {', '.join(open_pins)}",
-                    sheet=sheet.id,
-                    ref=comp.id,
-                    target=",".join(open_pins),
-                    x=comp.x,
-                    y=comp.y,
+            for p1, p2 in coil_pairs:
+                open_pins = [pin for pin in (p1, p2) if f"{comp.id}.{pin}" not in landed]
+                if not open_pins:
+                    continue
+                findings.append(
+                    Finding(
+                        "unwired_coil",
+                        "warning",
+                        f"{comp.id} contactor coil has no connection on {', '.join(open_pins)}",
+                        sheet=sheet.id,
+                        ref=comp.id,
+                        target=",".join(open_pins),
+                        x=comp.x,
+                        y=comp.y,
+                    )
                 )
-            )
     return findings
 
 

@@ -48,6 +48,8 @@ GENERIC_BY_CATEGORY: dict[str, tuple[float, float, float, bool, MountKind]] = {
     "connection.offpage": (0.0, 0.0, 0.0, False, "none"),
     "connection.notes": (0.0, 0.0, 0.0, False, "none"),
     "load.solenoid": (0.0, 0.0, 0.0, False, "none"),
+    "load.heater": (0.0, 0.0, 0.0, False, "none"),
+    "load.brake": (0.0, 0.0, 0.0, False, "none"),
     "operator.pushbutton": (22.0, 22.0, 50.0, False, "door"),
     "operator.estop": (40.0, 40.0, 60.0, False, "door"),
     "operator.light": (22.0, 22.0, 50.0, False, "door"),
@@ -60,6 +62,8 @@ GENERIC_BY_CATEGORY: dict[str, tuple[float, float, float, bool, MountKind]] = {
 NOT_IN_PANEL_CATEGORIES = {
     "load.motor",
     "load.solenoid",
+    "load.heater",
+    "load.brake",
     "operator.limit",
     "connection.node",
     "connection.offpage",

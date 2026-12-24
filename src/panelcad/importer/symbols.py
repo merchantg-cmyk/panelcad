@@ -399,6 +399,36 @@ def _drop_ground(devices: list[Any], tag: str) -> list[Any]:
     return [device for device in devices if not is_ground_symbol(device)]
 
 
+_SPECIALIZED_SUFFIX_KEYWORDS: dict[str, tuple[str, ...]] = {
+    "loads.brake_coil": ("brake", "brk"),
+    "relays.latching": ("latch", "set", "reset"),
+    "operators.pb_mushroom_maintained": ("mushroom", "maintained", "push-pull", "push_pull", "twist"),
+    "operators.beacon": ("beacon", "strobe", "flashing"),
+    "contactors.contactor_2p_1no": ("2p_1no", "2p 1no", "1no"),
+    "relays.contact_no": ("relay_contact", "relay contact", "contact_no", "contact no"),
+    "relays.contact_nc": ("relay_contact", "relay contact", "contact_nc", "contact nc"),
+    "relays.contact_co": ("relay_contact", "relay contact", "contact_co", "contact co", "changeover", "spdt"),
+}
+
+
+def _drop_specialized(devices: list[Any], asked: str) -> list[Any]:
+    """Keep specialized variants out of generic tag/type lookups unless explicitly requested."""
+
+    text = str(asked or "").strip().lower()
+    norm = text.replace("-", "_")
+    kept = []
+    for device in devices:
+        lib = str(getattr(device, "library_id", "") or "").lower()
+        suffix = lib.split(".", 1)[1] if "." in lib else lib
+        keywords = _SPECIALIZED_SUFFIX_KEYWORDS.get(suffix)
+        if keywords is not None:
+            if text == lib or text == suffix or any(kw in text or kw in norm for kw in keywords):
+                kept.append(device)
+            continue
+        kept.append(device)
+    return kept or devices
+
+
 def _symbol_only(device: Any) -> bool:
     panel = getattr(device, "panel", None)
     if panel is None:
@@ -473,6 +503,7 @@ def generic_family_symbol(
         if "offpage" in lib or "notes" in lib:
             continue
         found.append(device)
+    found = _drop_specialized(found, type_text)
     if polarity:
         sided = [device for device in found if polarity in str(device.library_id).lower()]
         if sided:
@@ -526,6 +557,7 @@ def resolve_symbol(
         elif not hits and std:
             hits = _usable(catalog.search(query))
         hits = _drop_ground(hits, tag)
+        hits = _drop_specialized(hits, asked)
         if wanted:
             typed = [device for device in hits if shape_class(device) == wanted]
             if typed:
@@ -593,6 +625,7 @@ def resolve_symbol(
             ]
         )
     pool = _drop_ground(pool, tag)
+    pool = _drop_specialized(pool, asked)
     pool = _pushbutton_over_limit(pool, tag, asked, catalog=catalog)
     if not pool:
         return {"library_id": "", "confidence": 0.0, "guess": False, "symbol": ""}
@@ -717,6 +750,8 @@ def _prefer(devices: list[Any]) -> Any:
         return (
             "1ph" in lib
             or "aux" in lib
+            or ".relays.contact_" in lib
+            or "_no_nc" in lib
             or "duct" in lib
             or lib.endswith("coil")
             or ".coil" in lib

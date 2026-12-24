@@ -1094,7 +1094,11 @@ class ComponentItem(QGraphicsItem):
             return
         if _is_schematic_view(view):
             coil = getattr(view.session.project.title_block, "coil_style", "circle") or "circle"
-        if coil == "circle" and self.device.category.lower().startswith("load.solenoid"):
+        if (
+            coil == "circle"
+            and self.device.category.lower().startswith("load.solenoid")
+            and self.device.standard != "IEC"
+        ):
             painter.setPen(QPen(_qc("ink"), 0.45))
             painter.setBrush(Qt.BrushStyle.NoBrush)
             cx, cy = self._w * 0.5, self._h * 0.5

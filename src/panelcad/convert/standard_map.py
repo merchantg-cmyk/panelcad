@@ -80,6 +80,22 @@ ENTRIES: list[dict[str, Any]] = [
         "iec": "iec.contactors.contactor_2p",
     },
     {
+        "id": "contactors.contactor_2p_1no",
+        "nema": "nema.contactors.contactor_2p_1no",
+        "iec": "iec.contactors.contactor_2p_1no",
+        "pins_nema_to_iec": {"3": "13", "4": "14"},
+    },
+    {
+        "id": "contactors.contactor_4p",
+        "nema": "nema.contactors.contactor_4p",
+        "iec": "iec.contactors.contactor_4p",
+    },
+    {
+        "id": "contactors.reversing_pair",
+        "nema": "nema.contactors.reversing_pair",
+        "iec": "iec.contactors.reversing_pair",
+    },
+    {
         "id": "contactors.ac3_32a",
         "nema": "nema.contactors.ac3_32a",
         "iec": "iec.contactors.ac3_32a",
@@ -124,9 +140,24 @@ ENTRIES: list[dict[str, Any]] = [
         "iec": "iec.drives.vfd_1k5",
     },
     {
+        "id": "loads.brake_coil",
+        "nema": "nema.loads.brake_coil",
+        "iec": "iec.loads.brake_coil",
+    },
+    {
         "id": "loads.fan_24v",
         "nema": "nema.loads.fan_24v",
         "iec": "iec.loads.fan_24v",
+    },
+    {
+        "id": "loads.heater_1ph",
+        "nema": "nema.loads.heater_1ph",
+        "iec": "iec.loads.heater_1ph",
+    },
+    {
+        "id": "loads.heater_3ph",
+        "nema": "nema.loads.heater_3ph",
+        "iec": "iec.loads.heater_3ph",
     },
     {
         "id": "loads.motor_1ph",
@@ -134,6 +165,12 @@ ENTRIES: list[dict[str, Any]] = [
         "iec": "iec.loads.motor_1ph",
         "pins_nema_to_iec": {"T1": "U1", "T2": "U2"},
         "note": "Single-phase leads as drawn. IEC symbol uses U1/U2 (IEC 60034-8).",
+    },
+    {
+        "id": "loads.motor_1ph_pe",
+        "nema": "nema.loads.motor_1ph_pe",
+        "iec": "iec.loads.motor_1ph_pe",
+        "pins_nema_to_iec": {"T1": "U1", "T2": "U2"},
     },
     {
         "id": "loads.motor_3ph",
@@ -153,6 +190,27 @@ ENTRIES: list[dict[str, Any]] = [
             "T4": "U2",
             "T5": "V2",
         },
+    },
+    {
+        "id": "loads.motor_3ph_pe",
+        "nema": "nema.loads.motor_3ph_pe",
+        "iec": "iec.loads.motor_3ph_pe",
+        "pins_nema_to_iec": {"T1": "U1", "T2": "V1", "T3": "W1"},
+    },
+    {
+        "id": "loads.motor_dc",
+        "nema": "nema.loads.motor_dc",
+        "iec": "iec.loads.motor_dc",
+    },
+    {
+        "id": "operators.beacon",
+        "nema": "nema.operators.beacon",
+        "iec": "iec.operators.beacon",
+    },
+    {
+        "id": "operators.buzzer",
+        "nema": "nema.operators.buzzer",
+        "iec": "iec.operators.buzzer",
     },
     {
         "id": "operators.estop",
@@ -236,16 +294,41 @@ ENTRIES: list[dict[str, Any]] = [
         "pins_nema_to_iec": {"1": "11", "2": "12"},
     },
     {
+        "id": "operators.limit_nc_held",
+        "nema": "nema.operators.limit_nc_held",
+        "iec": "iec.operators.limit_nc_held",
+        "pins_nema_to_iec": {"1": "11", "2": "12"},
+    },
+    {
         "id": "operators.limit_no",
         "nema": "nema.operators.limit_no",
         "iec": "iec.operators.limit_no",
         "pins_nema_to_iec": {"3": "13", "4": "14"},
     },
     {
+        "id": "operators.limit_no_held",
+        "nema": "nema.operators.limit_no_held",
+        "iec": "iec.operators.limit_no_held",
+        "pins_nema_to_iec": {"3": "13", "4": "14"},
+    },
+    {
+        "id": "operators.limit_no_nc",
+        "nema": "nema.operators.limit_no_nc",
+        "iec": "iec.operators.limit_no_nc",
+        "pins_nema_to_iec": {"3": "13", "4": "14", "1": "21", "2": "22"},
+    },
+    {
         "id": "operators.pb_illum",
         "nema": "nema.operators.pb_illum",
         "iec": "iec.operators.pb_illum",
         "pins_nema_to_iec": {"3": "13", "4": "14"},
+    },
+    {
+        "id": "operators.pb_mushroom_maintained",
+        "nema": "nema.operators.pb_mushroom_maintained",
+        "iec": "iec.operators.pb_mushroom_maintained",
+        "pins_nema_to_iec": {"1": "11", "2": "12"},
+        "note": "Maintained mushroom pushbutton; not an emergency stop.",
     },
     {
         "id": "operators.pb_nc",
@@ -281,6 +364,12 @@ ENTRIES: list[dict[str, Any]] = [
         "nema": "nema.operators.selector_3pos",
         "iec": "iec.operators.selector_3pos",
         "pins_nema_to_iec": {"1": "11", "2": "12", "3": "14"},
+    },
+    {
+        "id": "operators.selector_key",
+        "nema": "nema.operators.selector_key",
+        "iec": "iec.operators.selector_key",
+        "pins_nema_to_iec": {"3": "13", "4": "14"},
     },
     {
         "id": "operators.selector_no",
@@ -343,6 +432,12 @@ ENTRIES: list[dict[str, Any]] = [
         "iec": "iec.power.receptacle",
     },
     {
+        "id": "protection.disconnect_1p",
+        "nema": "nema.protection.disconnect_1p",
+        "iec": "iec.protection.disconnect_1p",
+        "pins_nema_to_iec": {"L1": "1", "T1": "2"},
+    },
+    {
         "id": "protection.disconnect_2p",
         "nema": "nema.protection.disconnect_2p",
         "iec": "iec.protection.disconnect_2p",
@@ -365,6 +460,33 @@ ENTRIES: list[dict[str, Any]] = [
         "iec": "iec.protection.fuse_10a",
     },
     {
+        "id": "protection.fuse_2p",
+        "nema": "nema.protection.fuse_2p",
+        "iec": "iec.protection.fuse_2p",
+    },
+    {
+        "id": "protection.fuse_control",
+        "nema": "nema.protection.fuse_control",
+        "iec": "iec.protection.fuse_control",
+    },
+    {
+        "id": "protection.fuse_holder",
+        "nema": "nema.protection.fuse_holder",
+        "iec": "iec.protection.fuse_holder",
+    },
+    {
+        "id": "protection.fused_disconnect_2p",
+        "nema": "nema.protection.fused_disconnect_2p",
+        "iec": "iec.protection.fused_disconnect_2p",
+        "pins_nema_to_iec": {"L1": "1", "L2": "3", "T1": "2", "T2": "4"},
+    },
+    {
+        "id": "protection.fused_disconnect_3p",
+        "nema": "nema.protection.fused_disconnect_3p",
+        "iec": "iec.protection.fused_disconnect_3p",
+        "pins_nema_to_iec": {"L1": "1", "L2": "3", "L3": "5", "T1": "2", "T2": "4", "T3": "6"},
+    },
+    {
         "id": "protection.ol_contact",
         "nema": "nema.protection.ol_contact",
         "iec": "iec.protection.ol_contact",
@@ -378,9 +500,31 @@ ENTRIES: list[dict[str, Any]] = [
         "note": "Line terminals T1/T2/T3 and 1/3/5 share coordinates. 2/4/6 and 95/96 already match. Circuit Builder SymbolSet pairs these two ids.",
     },
     {
+        "id": "protection.overload_1ph",
+        "nema": "nema.protection.overload_1ph",
+        "iec": "iec.protection.overload_1ph",
+    },
+    {
         "id": "relays.alternating",
         "nema": "nema.relays.alternating",
         "iec": "iec.relays.alternating",
+    },
+    {
+        "id": "relays.contact_co",
+        "nema": "nema.relays.contact_co",
+        "iec": "iec.relays.contact_co",
+    },
+    {
+        "id": "relays.contact_nc",
+        "nema": "nema.relays.contact_nc",
+        "iec": "iec.relays.contact_nc",
+        "pins_nema_to_iec": {"1": "11", "2": "12"},
+    },
+    {
+        "id": "relays.contact_no",
+        "nema": "nema.relays.contact_no",
+        "iec": "iec.relays.contact_no",
+        "pins_nema_to_iec": {"3": "13", "4": "14"},
     },
     {
         "id": "relays.cr",
@@ -393,14 +537,29 @@ ENTRIES: list[dict[str, Any]] = [
         "iec": "iec.relays.k_4co_24vdc",
     },
     {
+        "id": "relays.latching",
+        "nema": "nema.relays.latching",
+        "iec": "iec.relays.latching",
+    },
+    {
         "id": "relays.safety_24vdc",
         "nema": "nema.relays.safety_24vdc",
         "iec": "iec.relays.safety_24vdc",
     },
     {
+        "id": "sensors.photoelectric",
+        "nema": "nema.sensors.photoelectric",
+        "iec": "iec.sensors.photoelectric",
+    },
+    {
         "id": "sensors.prox_24v",
         "nema": "nema.sensors.prox_24v",
         "iec": "iec.sensors.prox_24v",
+    },
+    {
+        "id": "sensors.prox_2wire",
+        "nema": "nema.sensors.prox_2wire",
+        "iec": "iec.sensors.prox_2wire",
     },
     {
         "id": "terminals.feed_through",
@@ -492,7 +651,7 @@ ROLE_TAG_TABLE: list[dict[str, Any]] = [
         "nema_aliases": ("CR",),
         "categories": ("switching.relay",),
         "role_tokens": ("relay", "cr", "control_relay", "interposing_relay"),
-        "library_tokens": ("relays.cr", "relays.k_4co"),
+        "library_tokens": ("relays.cr", "relays.k_4co", "relays.latching", "relays.contact_"),
     },
     {
         "role": "safety_relay",
@@ -565,7 +724,7 @@ ROLE_TAG_TABLE: list[dict[str, Any]] = [
         "nema_aliases": ("DISC", "DS"),
         "categories": ("protection.disconnect",),
         "role_tokens": ("disconnect", "disconnect_switch", "switch_disconnector", "disc", "ds", "isolator"),
-        "library_tokens": ("protection.disconnect",),
+        "library_tokens": ("protection.disconnect", "protection.fused_disconnect"),
     },
     {
         "role": "fuse",
@@ -594,7 +753,7 @@ ROLE_TAG_TABLE: list[dict[str, Any]] = [
         "nema_prefix": "PB",
         "nema_aliases": ("PB",),
         "categories": ("operator.pushbutton",),
-        "role_tokens": ("pushbutton", "pb", "start", "stop", "fwd_pb", "rev_pb", "reset"),
+        "role_tokens": ("pushbutton", "pb", "start", "stop", "fwd_pb", "rev_pb", "reset", "mushroom"),
         "library_tokens": ("operators.pb_",),
     },
     {
@@ -624,7 +783,7 @@ ROLE_TAG_TABLE: list[dict[str, Any]] = [
         "nema_prefix": "ES",
         "nema_aliases": ("ES", "ESTOP"),
         "categories": ("operator.estop",),
-        "role_tokens": ("estop", "emergency_stop", "mushroom"),
+        "role_tokens": ("estop", "emergency_stop"),
         "library_tokens": ("operators.estop",),
     },
     {
@@ -706,7 +865,7 @@ ROLE_TAG_TABLE: list[dict[str, Any]] = [
             "pilot_fwd",
             "pilot_rev",
         ),
-        "library_tokens": ("operators.pilot_light", "operators.stack_light"),
+        "library_tokens": ("operators.pilot_light", "operators.stack_light", "operators.beacon"),
     },
     {
         "role": "horn",
@@ -716,7 +875,7 @@ ROLE_TAG_TABLE: list[dict[str, Any]] = [
         "nema_aliases": ("HN", "AH"),
         "categories": ("operator.horn",),
         "role_tokens": ("horn", "buzzer", "siren", "alarm_horn", "hn"),
-        "library_tokens": ("operators.horn",),
+        "library_tokens": ("operators.horn", "operators.buzzer"),
     },
     {
         "role": "transformer",
@@ -779,6 +938,26 @@ ROLE_TAG_TABLE: list[dict[str, Any]] = [
         "library_tokens": ("solenoid",),
     },
     {
+        "role": "heater",
+        "iec_prefix": "E",
+        "iec_aliases": ("E", "EH", "R"),
+        "nema_prefix": "HTR",
+        "nema_aliases": ("HTR", "HR"),
+        "categories": ("load.heater",),
+        "role_tokens": ("heater", "htr", "heating"),
+        "library_tokens": ("loads.heater_",),
+    },
+    {
+        "role": "brake",
+        "iec_prefix": "Y",
+        "iec_aliases": ("Y", "YB"),
+        "nema_prefix": "BRK",
+        "nema_aliases": ("BRK", "MB"),
+        "categories": ("load.brake",),
+        "role_tokens": ("brake", "brk", "brake_coil"),
+        "library_tokens": ("loads.brake_",),
+    },
+    {
         "id": "vfd",
         "role": "vfd",
         "iec_prefix": "U",
@@ -837,7 +1016,7 @@ ROLE_TAG_TABLE: list[dict[str, Any]] = [
         "nema_aliases": ("PX", "PRS"),
         "categories": ("sensor.proximity",),
         "role_tokens": ("prox", "proximity", "prox_sensor", "px"),
-        "library_tokens": ("sensors.prox",),
+        "library_tokens": ("sensors.prox", "sensors.photoelectric"),
     },
     {
         "role": "ground_terminal",

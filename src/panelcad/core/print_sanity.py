@@ -72,6 +72,13 @@ _CONTACT_POLE_PAIRS: tuple[tuple[str, str], ...] = (
     ("L1", "T1"),
     ("L2", "T2"),
     ("L3", "T3"),
+    ("L4", "T4"),
+    ("F_L1", "F_T1"),
+    ("F_L2", "F_T2"),
+    ("F_L3", "F_T3"),
+    ("R_L1", "R_T1"),
+    ("R_L2", "R_T2"),
+    ("R_L3", "R_T3"),
 )
 
 _CHANGEOVER_GROUPS: tuple[tuple[str, str, str], ...] = (
@@ -124,7 +131,16 @@ _POWER_POLE_CATEGORIES = (
 )
 
 _NUMERIC_POWER_POLES: tuple[tuple[str, str], ...] = (("1", "2"), ("3", "4"), ("5", "6"))
-_LETTER_POWER_POLES: tuple[tuple[str, str], ...] = (("L1", "T1"), ("L2", "T2"), ("L3", "T3"))
+_LETTER_POWER_POLES: tuple[tuple[str, str], ...] = (("L1", "T1"), ("L2", "T2"), ("L3", "T3"), ("L4", "T4"))
+_REVERSING_POWER_POLES: tuple[tuple[str, str], ...] = (
+    ("F_L1", "F_T1"),
+    ("F_L2", "F_T2"),
+    ("F_L3", "F_T3"),
+    ("R_L1", "R_T1"),
+    ("R_L2", "R_T2"),
+    ("R_L3", "R_T3"),
+)
+_NEMA_OL_POWER_POLES: tuple[tuple[str, str], ...] = (("T1", "2"), ("T2", "4"), ("T3", "6"))
 
 _POS_SUPPLY_RE = re.compile(r"^(?:\+?24\s*V(?:DC|AC)?|\+24|24V\+|L\+)$", re.IGNORECASE)
 _RET_SUPPLY_RE = re.compile(
@@ -226,6 +242,23 @@ def _is_passive_interconnect(device: Device | None, comp: Component) -> bool:
     return symbol_role(device) == "terminal" and len(device.pins) == 2
 
 
+def _is_nema_overload(device: Device | None, pin_ids: set[str]) -> bool:
+    """True for 3-phase NEMA overload symbols that map line T1/T2/T3 to load 2/4/6."""
+
+    if device is None or symbol_role(device) == "contact":
+        return False
+    cat = (device.category or "").lower()
+    lid = (device.library_id or "").lower()
+    is_ol = cat.startswith("protection.overload") or "overload" in lid
+    return (
+        is_ol
+        and "T1" in pin_ids
+        and "2" in pin_ids
+        and "L1" not in pin_ids
+        and "1" not in pin_ids
+    )
+
+
 def _pass_through_pairs(device: Device | None, comp: Component) -> list[tuple[str, str]]:
     """Undirected internal conductance pairs for one component."""
 
@@ -244,7 +277,12 @@ def _pass_through_pairs(device: Device | None, comp: Component) -> list[tuple[st
     pin_ids = {p.id for p in device.pins}
     if len(device.pins) == 2 and pin_ids in ({"1", "3"}, {"2", "4"}):
         return [("1", "3")] if "1" in pin_ids else [("2", "4")]
-    return [(a, b) for a, b in _CONTACT_POLE_PAIRS if a in pin_ids and b in pin_ids]
+    pairs = (
+        (*_CONTACT_POLE_PAIRS, *_NEMA_OL_POWER_POLES)
+        if _is_nema_overload(device, pin_ids)
+        else _CONTACT_POLE_PAIRS
+    )
+    return [(a, b) for a, b in pairs if a in pin_ids and b in pin_ids]
 
 
 def _offpage_flags(device: Device | None, comp: Component) -> tuple[bool, bool]:
@@ -585,7 +623,9 @@ def _check_open_ended_devices(ctx: _SheetContext) -> list[Finding]:
             continue
 
         if len(dev.pins) == 2:
-            if pin_ids == {"A1", "A2"} and is_coil_control_pin(lib, "A1"):
+            if pin_ids == {"A1", "A2"} and (
+                is_coil_control_pin(lib, "A1") or cat == "load.brake" or "brake_coil" in lib
+            ):
                 continue
             if len(wired_known) == 1:
                 missing = next(p.id for p in dev.pins if p.id not in wired_known)
@@ -675,7 +715,13 @@ def _check_open_ended_devices(ctx: _SheetContext) -> list[Finding]:
         # Unused or half-wired power poles on multi-pole devices.
         if cat.startswith(_POWER_POLE_CATEGORIES):
             unused_ok = str((comp.properties or {}).get("unused_poles_ok") or "").strip().lower() in _TRUTHY_FLAG
-            for pole_set in (_NUMERIC_POWER_POLES, _LETTER_POWER_POLES):
+            pole_sets = (
+                _NUMERIC_POWER_POLES,
+                _LETTER_POWER_POLES,
+                _REVERSING_POWER_POLES,
+                *((_NEMA_OL_POWER_POLES,) if _is_nema_overload(dev, pin_ids) else ()),
+            )
+            for pole_set in pole_sets:
                 present = [(a, b) for a, b in pole_set if a in pin_ids and b in pin_ids]
                 if len(present) < 2:
                     continue

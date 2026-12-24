@@ -24,7 +24,9 @@ devices:
         - line: [22, 18, 26, 27]
         - line: [8, 29, 8, 56]
         - line: [22, 29, 22, 56]
-        - line: [12, 27, 26, 27]
+        - line: [12, 27, 15.0, 27]
+        - line: [17.5, 27, 20.5, 27]
+        - line: [23.0, 27, 26.0, 27]
         - text: [15, 42, "K", 2.6]
     panel: { w: 45, h: 78, d: 90, din: true }
     props: { poles: 2, Ie: 25A, coil: 24VDC, standard: IEC 60947-4-1 }
@@ -63,16 +65,17 @@ devices:
         - line: [20, 26, 20, 70]
         - line: [30, 26, 30, 70]
         - line: [13, 22, 33, 22]
-        - circle: [7, 35, 2.5]
+        - line: [33.4, 24, 35.6, 24]
+        - rect: [5.0, 31.5, 4.0, 7.0]
         - line: [0, 28, 7, 28]
-        - line: [7, 28, 7, 32.5]
-        - line: [7, 37.5, 7, 42]
+        - line: [7, 28, 7, 31.5]
+        - line: [7, 38.5, 7, 42]
         - line: [0, 42, 7, 42]
-        - line: [40, 20, 36.5, 20]
-        - line: [36.5, 20, 36.5, 22.5]
-        - line: [40, 28, 36.5, 28]
-        - line: [36.5, 28, 36.5, 25.5]
-        - line: [36.5, 22.5, 38.2, 25.6]
+        - line: [40, 20, 36.0, 20]
+        - line: [36.0, 20, 36.0, 22.0]
+        - line: [40, 28, 36.0, 28]
+        - line: [36.0, 28, 36.0, 26.0]
+        - line: [36.0, 22.0, 38.6, 25.5]
         - text: [26, 40, "K", 2.8]
     panel: { w: 45, h: 58, d: 57, din: true }
     props: { poles: 3, Ie: 9A, AC3: 4kW, coil: 24VDC, standard: IEC 60947-4-1 }
@@ -109,10 +112,10 @@ devices:
         - line: [22, 26, 22, 74]
         - line: [33, 26, 33, 74]
         - line: [15, 22, 37, 22]
-        - circle: [7.5, 37, 2.5]
+        - rect: [5.25, 33.0, 4.5, 8.0]
         - line: [0, 30, 7.5, 30]
-        - line: [7.5, 30, 7.5, 34.5]
-        - line: [7.5, 39.5, 7.5, 44]
+        - line: [7.5, 30, 7.5, 33.0]
+        - line: [7.5, 41.0, 7.5, 44]
         - line: [0, 44, 7.5, 44]
         - text: [28, 42, "K", 2.8]
     panel: { w: 45, h: 85, d: 90, din: true }
@@ -138,7 +141,7 @@ devices:
         - { id: "97", x: 36, y: 34, side: right, electrical: output }
         - { id: "98", x: 36, y: 42, side: right, electrical: output }
       draw:
-        - rect: [3, 8, 28.5, 34]
+        - rect: [3, 8, 28.5, 36]
         - line: [8, 0, 8, 14]
         - line: [18, 0, 18, 14]
         - line: [28, 0, 28, 14]
@@ -157,17 +160,19 @@ devices:
         - line: [8, 26, 8, 50]
         - line: [18, 26, 18, 50]
         - line: [28, 26, 28, 50]
+        - line: [30.5, 22, 32.6, 22]
+        - line: [30.5, 38, 32.6, 38]
         - line: [36, 18, 33.2, 18]
         - line: [33.2, 18, 33.2, 20.5]
         - line: [36, 26, 33.2, 26]
         - line: [33.2, 26, 33.2, 23.5]
-        - line: [33.2, 23.5, 34.8, 23.5]
-        - line: [33.2, 20.5, 35.1, 24]
+        - line: [33.2, 23.5, 35.0, 23.5]
+        - line: [33.2, 20.5, 35.2, 24.0]
         - line: [36, 34, 33.2, 34]
-        - line: [33.2, 34, 33.2, 36.5]
+        - line: [33.2, 34, 33.2, 36.2]
         - line: [36, 42, 33.2, 42]
-        - line: [33.2, 42, 33.2, 39.5]
-        - line: [33.2, 36.5, 34.6, 39.6]
+        - line: [33.2, 42, 33.2, 39.8]
+        - line: [33.2, 36.2, 35.2, 39.5]
     panel: { w: 45, h: 70, d: 80, din: true }
     props: { range: 1.6-10A, class: 10A, standard: IEC 60947-4-1 }
 
@@ -187,10 +192,9 @@ devices:
         - arc: [14, 7, 1.5, 180, 180]
         - arc: [17, 7, 1.5, 180, -180]
         - line: [0, 16, 8, 16]
-        - line: [20, 16, 28, 16]
-        - line: [8, 13, 8, 19]
-        - line: [20, 13, 20, 19]
-        - line: [8, 16, 20, 13]
+        - line: [19, 12.5, 19, 16]
+        - line: [19, 16, 28, 16]
+        - line: [8, 16, 20, 12.5]
     panel: { w: 45, h: 70, d: 80, din: true }
     props: { contact: NC }
 
@@ -206,8 +210,7 @@ devices:
         - { id: A1, x: 0, y: 14, side: left, electrical: input }
         - { id: A2, x: 28, y: 14, side: right, electrical: input }
       draw:
-        - circle: [14, 14, 8]
-        - text: [14, 16, "K", 3]
+        - rect: [6, 8, 16, 12]
         - line: [0, 14, 6, 14]
         - line: [22, 14, 28, 14]
     panel: { w: 45, h: 58, d: 57, din: true }
@@ -227,9 +230,7 @@ devices:
       draw:
         - line: [0, 10, 8, 10]
         - line: [20, 10, 28, 10]
-        - line: [8, 7, 8, 13]
-        - line: [20, 7, 20, 13]
-        - line: [8, 10, 16, 4]
+        - line: [8, 10, 18.5, 4]
     panel: { w: 9, h: 45, d: 70, din: true }
     props: { contact: "NO" }
 
@@ -246,10 +247,9 @@ devices:
         - { id: "22", x: 28, y: 10, side: right }
       draw:
         - line: [0, 10, 8, 10]
-        - line: [20, 10, 28, 10]
-        - line: [8, 7, 8, 13]
-        - line: [20, 7, 20, 13]
-        - line: [8, 10, 20, 7]
+        - line: [19, 6.5, 19, 10]
+        - line: [19, 10, 28, 10]
+        - line: [8, 10, 20, 6.5]
     panel: { w: 9, h: 45, d: 70, din: true }
     props: { contact: NC }
 
@@ -263,7 +263,231 @@ devices:
       height: 12
       pins: []
       draw:
-        - rect: [1, 2, 16, 8]
-        - text: [9, 8, "MI", 2.2]
+        - line: [0, 7, 3.0, 7]
+        - line: [4.5, 7, 6.8, 7]
+        - polyline: [[6.8, 7], [9, 3], [11.2, 7], [6.8, 7]]
+        - line: [11.2, 7, 13.5, 7]
+        - line: [15.0, 7, 18, 7]
     panel: { w: 9, h: 45, d: 50, din: true, in_panel: true, mount: din_rail, dims: generic }
     props: { accessory: mechanical_interlock }
+
+  - id: contactors.contactor_2p_1no
+    name: Contactor 2P with coil & 1NO aux
+    category: switching.contactor
+    ref_prefix: K
+    tags: [contactor, 2p, 1ph, power, aux]
+    schematic:
+      width: 44
+      height: 66
+      pins:
+        - { id: L1, x: 16, y: 0, side: top, electrical: power }
+        - { id: L2, x: 28, y: 0, side: top, electrical: power }
+        - { id: T1, x: 16, y: 66, side: bottom, electrical: power }
+        - { id: T2, x: 28, y: 66, side: bottom, electrical: power }
+        - { id: A1, x: 0, y: 26, side: left, electrical: input }
+        - { id: A2, x: 0, y: 40, side: left, electrical: input }
+        - { id: "13", x: 44, y: 20, side: right, electrical: output }
+        - { id: "14", x: 44, y: 30, side: right, electrical: output }
+      draw:
+        - rect: [2, 8, 39, 50]
+        - rect: [5.5, 29, 5, 8]
+        - line: [0, 26, 8, 26]
+        - line: [8, 26, 8, 29]
+        - line: [8, 37, 8, 40]
+        - line: [0, 40, 8, 40]
+        - line: [16, 0, 16, 17]
+        - line: [28, 0, 28, 17]
+        - line: [13, 17, 19, 17]
+        - line: [25, 17, 31, 17]
+        - line: [16, 17, 20, 25]
+        - line: [28, 17, 32, 25]
+        - line: [16, 27, 16, 66]
+        - line: [28, 27, 28, 66]
+        - line: [20, 25, 22.5, 25]
+        - line: [24.5, 25, 27.5, 25]
+        - line: [29.5, 25, 32.0, 25]
+        - line: [33.5, 25, 35.5, 25]
+        - line: [44, 20, 36.5, 20]
+        - line: [36.5, 20, 36.5, 22.5]
+        - line: [44, 30, 36.5, 30]
+        - line: [36.5, 30, 36.5, 27.5]
+        - line: [36.5, 22.5, 38.8, 26.8]
+        - text: [22, 46, "K", 2.8]
+    panel: { w: 45, h: 78, d: 90, din: true }
+    props: { poles: 2, Ie: 25A, coil: 24VDC, aux: 1NO, standard: IEC 60947-4-1 }
+
+  - id: contactors.contactor_4p
+    name: Contactor 4P
+    category: switching.contactor
+    ref_prefix: K
+    tags: [contactor, 4p, power]
+    schematic:
+      width: 54
+      height: 70
+      pins:
+        - { id: L1, x: 16, y: 0, side: top, electrical: power }
+        - { id: L2, x: 26, y: 0, side: top, electrical: power }
+        - { id: L3, x: 36, y: 0, side: top, electrical: power }
+        - { id: L4, x: 46, y: 0, side: top, electrical: power }
+        - { id: T1, x: 16, y: 70, side: bottom, electrical: power }
+        - { id: T2, x: 26, y: 70, side: bottom, electrical: power }
+        - { id: T3, x: 36, y: 70, side: bottom, electrical: power }
+        - { id: T4, x: 46, y: 70, side: bottom, electrical: power }
+        - { id: A1, x: 0, y: 28, side: left, electrical: input }
+        - { id: A2, x: 0, y: 42, side: left, electrical: input }
+      draw:
+        - rect: [2, 8, 50, 54]
+        - rect: [5.5, 31, 5, 8]
+        - line: [0, 28, 8, 28]
+        - line: [8, 28, 8, 31]
+        - line: [8, 39, 8, 42]
+        - line: [0, 42, 8, 42]
+        - line: [16, 0, 16, 16]
+        - line: [26, 0, 26, 16]
+        - line: [36, 0, 36, 16]
+        - line: [46, 0, 46, 16]
+        - line: [13, 16, 19, 16]
+        - line: [23, 16, 29, 16]
+        - line: [33, 16, 39, 16]
+        - line: [43, 16, 49, 16]
+        - line: [16, 16, 19.5, 23]
+        - line: [26, 16, 29.5, 23]
+        - line: [36, 16, 39.5, 23]
+        - line: [46, 16, 49.5, 23]
+        - line: [16, 26, 16, 70]
+        - line: [26, 26, 26, 70]
+        - line: [36, 26, 36, 70]
+        - line: [46, 26, 46, 70]
+        - line: [19.5, 23, 22.5, 23]
+        - line: [24.5, 23, 27.5, 23]
+        - line: [29.5, 23, 32.5, 23]
+        - line: [34.5, 23, 37.5, 23]
+        - line: [39.5, 23, 42.5, 23]
+        - line: [44.5, 23, 47.5, 23]
+        - text: [31, 46, "K", 2.8]
+    panel: { w: 54, h: 78, d: 90, din: true }
+    props: { poles: 4, Ie: 25A, coil: 24VDC, standard: IEC 60947-4-1 }
+
+  - id: contactors.reversing_pair
+    name: Reversing contactor pair 3P
+    category: switching.contactor
+    ref_prefix: K
+    tags: [contactor, reversing, interlock, 3p, motor]
+    schematic:
+      width: 96
+      height: 70
+      pins:
+        - { id: F_L1, x: 14, y: 0, side: top, electrical: power }
+        - { id: F_L2, x: 24, y: 0, side: top, electrical: power }
+        - { id: F_L3, x: 34, y: 0, side: top, electrical: power }
+        - { id: F_T1, x: 14, y: 70, side: bottom, electrical: power }
+        - { id: F_T2, x: 24, y: 70, side: bottom, electrical: power }
+        - { id: F_T3, x: 34, y: 70, side: bottom, electrical: power }
+        - { id: F_A1, x: 0, y: 28, side: left, electrical: input }
+        - { id: F_A2, x: 0, y: 42, side: left, electrical: input }
+        - { id: R_L1, x: 62, y: 0, side: top, electrical: power }
+        - { id: R_L2, x: 72, y: 0, side: top, electrical: power }
+        - { id: R_L3, x: 82, y: 0, side: top, electrical: power }
+        - { id: R_T1, x: 62, y: 70, side: bottom, electrical: power }
+        - { id: R_T2, x: 72, y: 70, side: bottom, electrical: power }
+        - { id: R_T3, x: 82, y: 70, side: bottom, electrical: power }
+        - { id: R_A1, x: 96, y: 28, side: right, electrical: input }
+        - { id: R_A2, x: 96, y: 42, side: right, electrical: input }
+      draw:
+        - rect: [2, 8, 38, 54]
+        - rect: [5.5, 31, 4.5, 8]
+        - line: [0, 28, 7.75, 28]
+        - line: [7.75, 28, 7.75, 31]
+        - line: [7.75, 39, 7.75, 42]
+        - line: [0, 42, 7.75, 42]
+        - line: [14, 0, 14, 16]
+        - line: [24, 0, 24, 16]
+        - line: [34, 0, 34, 16]
+        - line: [11.5, 16, 16.5, 16]
+        - line: [21.5, 16, 26.5, 16]
+        - line: [31.5, 16, 36.5, 16]
+        - line: [14, 16, 17, 22]
+        - line: [24, 16, 27, 22]
+        - line: [34, 16, 37, 22]
+        - line: [14, 26, 14, 70]
+        - line: [24, 26, 24, 70]
+        - line: [34, 26, 34, 70]
+        - line: [17, 22, 20, 22]
+        - line: [22, 22, 25, 22]
+        - line: [27, 22, 30, 22]
+        - line: [32, 22, 35, 22]
+        - text: [29, 52, "FWD", 2.0]
+        - rect: [56, 8, 38, 54]
+        - rect: [86, 31, 4.5, 8]
+        - line: [96, 28, 88.25, 28]
+        - line: [88.25, 28, 88.25, 31]
+        - line: [88.25, 39, 88.25, 42]
+        - line: [96, 42, 88.25, 42]
+        - line: [62, 0, 62, 16]
+        - line: [72, 0, 72, 16]
+        - line: [82, 0, 82, 16]
+        - line: [59.5, 16, 64.5, 16]
+        - line: [69.5, 16, 74.5, 16]
+        - line: [79.5, 16, 84.5, 16]
+        - line: [62, 16, 65, 22]
+        - line: [72, 16, 75, 22]
+        - line: [82, 16, 85, 22]
+        - line: [62, 26, 62, 70]
+        - line: [72, 26, 72, 70]
+        - line: [82, 26, 82, 70]
+        - line: [65, 22, 68, 22]
+        - line: [70, 22, 73, 22]
+        - line: [75, 22, 78, 22]
+        - line: [80, 22, 83, 22]
+        - text: [67, 52, "REV", 2.0]
+        - line: [40, 22, 43, 22]
+        - line: [44.5, 22, 45.8, 22]
+        - polyline: [[45.8, 22], [48, 18.2], [50.2, 22], [45.8, 22]]
+        - line: [50.2, 22, 51.5, 22]
+        - line: [53, 22, 56, 22]
+    panel: { w: 99, h: 58, d: 57, din: true }
+    props:
+      poles: 3
+      type: reversing
+      interlock: mechanical
+      coil: 24VDC
+      standard: IEC 60947-4-1
+      description: "Shows mechanical interlock only; draw electrical interlocking NC auxiliary contacts separately."
+
+  - id: protection.overload_1ph
+    name: Thermal overload 1-phase (2 heaters)
+    category: protection.overload
+    ref_prefix: F
+    tags: [overload, thermal, 1ph, 2p]
+    schematic:
+      width: 30
+      height: 50
+      pins:
+        - { id: "1", x: 8, y: 0, side: top, electrical: power }
+        - { id: "3", x: 18, y: 0, side: top, electrical: power }
+        - { id: "2", x: 8, y: 50, side: bottom, electrical: power }
+        - { id: "4", x: 18, y: 50, side: bottom, electrical: power }
+        - { id: "95", x: 30, y: 18, side: right, electrical: output }
+        - { id: "96", x: 30, y: 28, side: right, electrical: output }
+      draw:
+        - rect: [2, 8, 26.5, 34]
+        - line: [8, 0, 8, 14]
+        - line: [18, 0, 18, 14]
+        - arc: [8, 15.5, 1.5, 90, -180]
+        - arc: [8, 18.5, 1.5, 90, 180]
+        - arc: [8, 21.5, 1.5, 90, -180]
+        - arc: [8, 24.5, 1.5, 90, 180]
+        - arc: [18, 15.5, 1.5, 90, -180]
+        - arc: [18, 18.5, 1.5, 90, 180]
+        - arc: [18, 21.5, 1.5, 90, -180]
+        - arc: [18, 24.5, 1.5, 90, 180]
+        - line: [8, 26, 8, 50]
+        - line: [18, 26, 18, 50]
+        - line: [30, 18, 24.2, 18]
+        - line: [24.2, 18, 24.2, 20.8]
+        - line: [30, 28, 24.2, 28]
+        - line: [24.2, 28, 24.2, 25.2]
+        - line: [24.2, 25.2, 26.2, 25.2]
+        - line: [24.2, 20.8, 26.2, 25.6]
+    panel: { w: 45, h: 70, d: 80, din: true }
+    props: { poles: 2, phases: 1, class: 10A, standard: IEC 60947-4-1 }

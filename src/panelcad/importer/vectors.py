@@ -1033,6 +1033,14 @@ def _match_device(
                 )
                 if centered is not None:
                     best = (best[0], centered[1], centered[2], centered[3], centered[4])
+            best = _promote_two_deck_estop(
+                best,
+                candidates,
+                pool,
+                curve_pool,
+                standard,
+                center,
+            )
             best = _raise_to_drawn_poles(
                 best,
                 candidates,
@@ -1211,6 +1219,141 @@ def _family_ok(candidate: Any, wanted: str, standard: str) -> bool:
     if wanted:
         return shape == wanted
     return True
+
+
+def _promote_two_deck_estop(
+    best: tuple[float, Any, float, float, float],
+    candidates: list[Any],
+    pool: list[dict[str, Any]],
+    curve_pool: list[dict[str, Any]],
+    standard: str,
+    center: tuple[float, float],
+) -> tuple[float, Any, float, float, float]:
+    """Promote a 2-pin pushbutton match to a 2-deck E-stop when both decks and the stem are drawn.
+
+    Older E-stop drawings used concentric circles instead of a mushroom dome, so
+    a single-deck pushbutton can outscore the updated E-stop template on the
+    upper deck alone. When a continuous vertical actuator stem bridges down to
+    a second contact deck matching the E-stop candidate, keep the E-stop.
+    """
+
+    from panelcad.importer.symbols import shape_class
+
+    _ = curve_pool
+    score, device, ox, oy, scale = best
+    if scale < 0.9 or shape_class(device) != "pushbutton":
+        return best
+    pins = list(getattr(device, "pins", ()) or ())
+    if len(pins) != 2:
+        return best
+    ink = [
+        ((float(s["a"][0]), float(s["a"][1])), (float(s["b"][0]), float(s["b"][1])))
+        for s in pool
+        if s.get("role") != "wire" and "a" in s and "b" in s
+    ]
+    if not ink:
+        return best
+    pb_cx = float(getattr(device, "schematic_width", 0) or 0) / 2.0
+    pb_py = sum(float(p.y) for p in pins) / len(pins)
+    estops = [
+        cand
+        for cand in candidates
+        if shape_class(cand) == "estop"
+        and _standard_symbol(cand, standard)
+        and len(getattr(cand, "pins", ()) or ()) >= 4
+    ]
+    if not estops:
+        return best
+
+    def _seg_hit(seg: tuple[tuple[float, float], tuple[float, float]]) -> float | None:
+        best_gap: float | None = None
+        for stroke in ink:
+            gap = _segment_gap(seg, stroke)
+            if gap <= 2.0 and (best_gap is None or gap < best_gap):
+                best_gap = gap
+            along = max(_point_seg(seg[0], stroke[0], stroke[1]), _point_seg(seg[1], stroke[0], stroke[1]))
+            if along <= 1.2 and (best_gap is None or along < best_gap):
+                best_gap = along
+        return best_gap
+
+    best_promo: tuple[float, Any, float, float, float] | None = None
+    for cand in estops:
+        ys = sorted({round(float(p.y), 1) for p in cand.pins})
+        if len(ys) < 2 or ys[1] - ys[0] < 6.0:
+            continue
+        y1, y2 = ys[0], ys[1]
+        mid_y = (y1 + y2) / 2.0
+        estop_cx = float(getattr(cand, "schematic_width", 0) or 0) / 2.0
+        deck1: list[tuple[tuple[float, float], tuple[float, float]]] = []
+        deck2: list[tuple[tuple[float, float], tuple[float, float]]] = []
+        for p in getattr(cand, "primitives", ()) or ():
+            if getattr(p, "type", "") != "line":
+                continue
+            x0, py0, x1, py1 = float(p.x), float(p.y), float(p.x2), float(p.y2)
+            # Skip vertical center stem strokes when scoring horizontal contact decks.
+            if abs(x0 - estop_cx) <= 0.8 and abs(x1 - estop_cx) <= 0.8 and abs(py1 - py0) >= 4.0:
+                continue
+            if min(py0, py1) >= mid_y - 0.5:
+                deck2.append(((x0, py0), (x1, py1)))
+            elif min(py0, py1) >= y1 - 5.0:
+                deck1.append(((x0, py0), (x1, py1)))
+        if not deck1 or not deck2:
+            continue
+        base_eox = ox + pb_cx - estop_cx
+        base_eoy = oy + pb_py - y1
+        peak: tuple[float, float, float] | None = None
+        for dx in _steps(-2.5, 2.5, 0.5):
+            for dy in _steps(-2.5, 2.5, 0.5):
+                eox = base_eox + dx
+                eoy = base_eoy + dy
+                h1 = 0
+                h2 = 0
+                slack = 0.0
+                for a, b in deck1:
+                    gap = _seg_hit(((eox + a[0], eoy + a[1]), (eox + b[0], eoy + b[1])))
+                    if gap is not None:
+                        h1 += 1
+                        slack += gap
+                if h1 < max(2, int(len(deck1) * 0.75)):
+                    continue
+                for a, b in deck2:
+                    gap = _seg_hit(((eox + a[0], eoy + a[1]), (eox + b[0], eoy + b[1])))
+                    if gap is not None:
+                        h2 += 1
+                        slack += gap
+                if h2 < max(2, int(len(deck2) * 0.75)):
+                    continue
+                ratio = (h1 + h2) / (len(deck1) + len(deck2)) - slack * 0.004
+                if peak is None or ratio > peak[0]:
+                    peak = (ratio, eox, eoy)
+        if peak is None:
+            continue
+        ratio, eox, eoy = peak
+        # Verify the vertical actuator stem continues below deck 1 toward deck 2,
+        # which separates a 2-deck E-stop from two independent pushbuttons on adjacent rungs.
+        stem_x = eox + estop_cx
+        lo_y = eoy + y1 + 0.5
+        hi_y = eoy + y2 - 2.5
+        covered = 0.0
+        for a, b in ink:
+            if abs(a[0] - b[0]) > 0.8:
+                continue
+            if abs((a[0] + b[0]) * 0.5 - stem_x) > 1.5:
+                continue
+            sy0, sy1 = min(a[1], b[1]), max(a[1], b[1])
+            overlap = min(sy1, hi_y) - max(sy0, lo_y)
+            if overlap > 0.0:
+                covered += overlap
+        if covered < (hi_y - lo_y) * 0.45:
+            continue
+        w = float(getattr(cand, "schematic_width", 0) or 0)
+        h = float(getattr(cand, "schematic_height", 0) or 0)
+        if not _tag_near_symbol(center[0], center[1], eox, eoy, w, h):
+            continue
+        promo = (max(score, min(0.95, ratio)), cand, eox, eoy, 1.0)
+        if best_promo is None or promo[0] > best_promo[0]:
+            best_promo = promo
+    return best_promo if best_promo is not None else best
 
 
 def _raise_to_drawn_poles(
@@ -1553,9 +1696,27 @@ def _place_by_landed_pins(
         if horizontal:
             ox = origin
             oy = current_box[1] if anchor == "top" else current_box[3] - height
+            pin_coords = [(ox + float(pin.x), oy + float(pin.y)) for pin in pins]
+            covers_current = any(current_box[0] <= px <= current_box[2] for px, _py in pin_coords)
         else:
             oy = origin
             ox = current_box[0] if anchor == "left" else current_box[2] - width
+            pin_coords = [(ox + float(pin.x), oy + float(pin.y)) for pin in pins]
+            covers_current = any(current_box[1] <= py <= current_box[3] for _px, py in pin_coords)
+        if not covers_current:
+            continue
+        if claimed and any(
+            min(_dist(pt, cpin) for cpin in claimed) <= PIN_BREAK_MM
+            or (
+                not (
+                    current_box[0] - PIN_SNAP_MM <= pt[0] <= current_box[2] + PIN_SNAP_MM
+                    and current_box[1] - PIN_SNAP_MM <= pt[1] <= current_box[3] + PIN_SNAP_MM
+                )
+                and min(_dist(pt, cpin) for cpin in claimed) <= PIN_SNAP_MM
+            )
+            for pt in pin_coords
+        ):
+            continue
         if not _tag_near_symbol(cx, cy, ox, oy, width, height):
             continue
         if best is None or error < best[0]:
@@ -2209,10 +2370,24 @@ def _choose_contact(
     # The open symbol's origin is the shared body. The NC search is pulled
     # onto the plates, so it is not the place where the blade is judged.
     opened.sort(key=lambda item: item[0], reverse=True)
+    closed.sort(
+        key=lambda item: (
+            item[0] >= MATCH_MIN,
+            "ol_contact" not in str(item[1].library_id).lower(),
+            item[0],
+        ),
+        reverse=True,
+    )
     anchor = opened[0]
     ox, oy, scale = anchor[2], anchor[3], anchor[4]
+    anchor_py = float(anchor[1].pins[0].y) if getattr(anchor[1], "pins", None) else 0.0
     ink = [stroke for stroke in pool if stroke.get("role") != "wire"]
-    drawn = any(_nc_blade_drawn(item[1], ox, oy, ink) for item in closed)
+
+    def _aligned_y(dev: Any) -> float:
+        dev_py = float(dev.pins[0].y) if getattr(dev, "pins", None) else anchor_py
+        return oy + (anchor_py - dev_py)
+
+    drawn = any(_nc_blade_drawn(item[1], ox, _aligned_y(item[1]), ink) for item in closed)
     pool_choice = closed if drawn else opened
     wanted = str(terminal or "")
     chosen = pool_choice[0]
@@ -2220,7 +2395,7 @@ def _choose_contact(
         if any(str(pin.id) == wanted for pin in item[1].pins):
             chosen = item
             break
-    return (max(chosen[0], MATCH_MIN), chosen[1], ox, oy, scale)
+    return (max(chosen[0], MATCH_MIN), chosen[1], ox, _aligned_y(chosen[1]), scale)
 
 
 def _best_ink(
@@ -2311,7 +2486,15 @@ def _search_pin_landing(
         return None
     found.sort(key=lambda item: item[0], reverse=True)
     top = found[0][0]
-    tied = [item for item in found if item[0] == top]
+    # Include devices that land on the exact same terminal coordinates with the
+    # same pin-fit quality (ignoring box-corner height differences) so
+    # _break_pin_tie can distinguish a coil from a contact.
+    tied = [
+        item
+        for item in found
+        if item[0] == top
+        or (item[0][:5] == top[:5] and _same_pin_geometry([found[0], item]))
+    ]
     chosen = _break_pin_tie(tied, lines, curves, standard)
     if chosen is None:
         return None
@@ -2469,21 +2652,31 @@ def _break_pin_tie(
     if len(tied) == 1:
         return tied[0]
     if _same_pin_geometry(tied):
-        drawn = _drawn_joins(tied[0], lines)
-        voted = []
-        for item in tied:
-            blade = _blade_joins(item[3])
-            if blade is None:
-                continue
-            if blade == drawn:
-                voted.append(item)
-        if len(voted) == 1:
-            return voted[0]
-        if len(voted) > 1:
-            tied = voted
-        elif drawn is not None and any(_blade_joins(item[3]) is not None for item in tied):
-            # The drawing says open or closed and none of the symbols agree.
-            return None
+        coils = [
+            item
+            for item in tied
+            if str(getattr(item[3], "library_id", "") or "").lower().endswith(".coil")
+        ]
+        if coils and _has_drawn_coil_body(tied[0], lines, curves):
+            if len(coils) == 1:
+                return coils[0]
+            tied = coils
+        else:
+            drawn = _drawn_joins(tied[0], lines)
+            voted = []
+            for item in tied:
+                blade = _blade_joins(item[3])
+                if blade is None:
+                    continue
+                if blade == drawn:
+                    voted.append(item)
+            if len(voted) == 1:
+                return voted[0]
+            if len(voted) > 1:
+                tied = voted
+            elif drawn is not None and any(_blade_joins(item[3]) is not None for item in tied):
+                # The drawing says open or closed and none of the symbols agree.
+                return None
     scored: list[tuple[float, int, tuple[tuple[int, int, float], float, float, Any]]] = []
     for item in tied:
         _key, ox, oy, device = item
@@ -2503,6 +2696,53 @@ def _break_pin_tie(
     if _same_pin_geometry(tied):
         return None
     return scored[0][2]
+
+
+def _has_drawn_coil_body(
+    item: tuple[tuple[int, int, float], float, float, Any],
+    lines: list[dict[str, Any]],
+    curves: list[dict[str, Any]],
+) -> bool:
+    """True when a circular or rectangular coil body is drawn between the two pins."""
+
+    _key, ox, oy, device = item
+    pins = list(getattr(device, "pins", ()) or ())
+    if len(pins) != 2:
+        return False
+    p0 = (ox + float(pins[0].x), oy + float(pins[0].y))
+    p1 = (ox + float(pins[1].x), oy + float(pins[1].y))
+    span = _dist(p0, p1)
+    if span < 8.0:
+        return False
+    mx, my = (p0[0] + p1[0]) / 2.0, (p0[1] + p1[1]) / 2.0
+    # Circular coil (NEMA and older IEC drawings).
+    for cx, cy, radius in _drawn_circles(curves):
+        if _dist((cx, cy), (mx, my)) <= 3.5 and 4.0 <= radius <= span * 0.45:
+            return True
+    # Rectangular coil (IEC 60617 box centered between A1 and A2).
+    has_top = False
+    has_bottom = False
+    has_left = False
+    has_right = False
+    for stroke in lines:
+        if stroke.get("role") == "wire" or "a" not in stroke or "b" not in stroke:
+            continue
+        ax, ay = float(stroke["a"][0]), float(stroke["a"][1])
+        bx, by = float(stroke["b"][0]), float(stroke["b"][1])
+        dx, dy = abs(bx - ax), abs(by - ay)
+        if dy <= 0.8 and dx >= 6.0 and min(ax, bx) <= mx <= max(ax, bx):
+            ym = (ay + by) * 0.5
+            if my - span * 0.45 <= ym <= my - 2.5:
+                has_top = True
+            elif my + 2.5 <= ym <= my + span * 0.45:
+                has_bottom = True
+        elif dx <= 0.8 and dy >= 5.0 and min(ay, by) <= my <= max(ay, by):
+            xm = (ax + bx) * 0.5
+            if mx - span * 0.45 <= xm <= mx - 2.5:
+                has_left = True
+            elif mx + 2.5 <= xm <= mx + span * 0.45:
+                has_right = True
+    return has_top and has_bottom and has_left and has_right
 
 
 def _same_terminals(tied: list[tuple[tuple[int, int, float], float, float, Any]]) -> bool:
@@ -2561,7 +2801,13 @@ def _nc_blade_drawn(device: Any, ox: float, oy: float, lines: list[dict[str, Any
     box meets ink on both ends.
     """
 
-    segs = _symbol_segments(device, ox, oy, 1.0)
+    # Only check straight line primitives on the template so arc chords
+    # (for example thermal overload heater waves) are never mistaken for an NC blade.
+    segs = [
+        ((ox + float(p.x), oy + float(p.y)), (ox + float(p.x2), oy + float(p.y2)))
+        for p in getattr(device, "primitives", []) or []
+        if getattr(p, "type", "") == "line"
+    ]
     blades = [
         seg
         for seg in segs
@@ -4981,6 +5227,12 @@ def _score_indexes(
                 pm = (float(pts[len(pts) // 2][0]), float(pts[len(pts) // 2][1]))
                 body.append((p0, pm))
                 body.append((pm, p1))
+            else:
+                ends.append((p0, p1))
+                if len(pts) >= 5:
+                    pm = (float(pts[len(pts) // 2][0]), float(pts[len(pts) // 2][1]))
+                    ends.append((p0, pm))
+                    ends.append((pm, p1))
     if len(_SCORE_CACHE) > 6:
         _SCORE_CACHE.clear()
     cached = (_SegIndex(ends), _SegIndex(body), curves)
@@ -5216,11 +5468,16 @@ def _symbol_circles(device: Any, ox: float, oy: float, scale: float = 1.0) -> li
 
 def _circle_hit(cx: float, cy: float, radius: float, curves: list[dict[str, Any]], tol: float = 1.8) -> bool:
     near = 0
+    quads = 0
+    need_quads = 3 if radius > tol * 0.5 else 1
     for stroke in curves:
         for point in stroke.get("points") or []:
-            if abs(_dist((cx, cy), (float(point[0]), float(point[1]))) - radius) <= tol:
+            dx = float(point[0]) - cx
+            dy = float(point[1]) - cy
+            if abs((dx * dx + dy * dy) ** 0.5 - radius) <= tol:
                 near += 1
-                if near >= 4:
+                quads |= 1 << ((0 if dx >= 0 else 1) + (0 if dy >= 0 else 2))
+                if near >= 4 and quads.bit_count() >= need_quads:
                     return True
     return False
 

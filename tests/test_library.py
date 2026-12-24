@@ -287,10 +287,12 @@ def _blades(device, y: float):
     for prim in device.primitives:
         if prim.type != "line":
             continue
-        if abs(prim.x - prim.x2) < 4:
+        if abs(prim.x - prim.x2) < 4 or abs(prim.y - prim.y2) < 0.4:
             continue
         ys = (prim.y, prim.y2)
-        if min(ys) < y - 0.2 and max(ys) >= y - 1.0:
+        upward = min(ys) < y - 0.2 and max(ys) >= y - 1.0
+        downward = max(ys) > y + 0.2 and min(ys) <= y + 1.0
+        if upward or downward:
             found.append(prim)
     return found
 
@@ -473,6 +475,28 @@ def _lead_meets_circle(device) -> int:
     return hits
 
 
+def _lead_meets_coil_rect(device) -> int:
+    """Count lead endpoints that land on the edge of an embedded coil rectangle."""
+
+    rects = sorted(
+        (p for p in device.primitives if p.type == "rect" and not getattr(p, "fill", False)),
+        key=lambda p: p.w * p.h,
+    )[:1]
+    hits = 0
+    for prim in device.primitives:
+        if prim.type != "line":
+            continue
+        for x, y in ((prim.x, prim.y), (prim.x2, prim.y2)):
+            for rc in rects:
+                x0, y0, x1, y1 = rc.x, rc.y, rc.x + rc.w, rc.y + rc.h
+                on_v = (abs(x - x0) < 0.05 or abs(x - x1) < 0.05) and y0 - 0.05 <= y <= y1 + 0.05
+                on_h = (abs(y - y0) < 0.05 or abs(y - y1) < 0.05) and x0 - 0.05 <= x <= x1 + 0.05
+                if on_v or on_h:
+                    hits += 1
+                    break
+    return hits
+
+
 def _endpoint_inside_circle(device) -> bool:
     circles = [p for p in device.primitives if p.type == "circle"]
     for prim in device.primitives:
@@ -557,16 +581,20 @@ def test_power_symbols_match_print_contacts():
         xfmr = cat.get(library_id)
         assert sum(1 for p in xfmr.primitives if p.type == "arc") >= 6, library_id
         assert _lead_meets_arc(xfmr) >= 6, library_id
+    # IEC relay and timer coils are IEC 60617 rectangles; the NEMA timer coil stays a circle.
     for library_id in (
         "iec.relays.k_4co_24vdc",
         "iec.relays.safety_24vdc",
         "iec.timers.on_delay",
-        "nema.timers.on_delay",
     ):
         device = cat.get(library_id)
-        assert any(p.type == "circle" for p in device.primitives), library_id
-        assert _lead_meets_circle(device) >= 2, library_id
+        assert not any(p.type == "circle" for p in device.primitives), library_id
+        assert _lead_meets_coil_rect(device) >= 2, library_id
         assert _slanted_contacts(device), library_id
+    nema_ton = cat.get("nema.timers.on_delay")
+    assert any(p.type == "circle" for p in nema_ton.primitives), "nema.timers.on_delay"
+    assert _lead_meets_circle(nema_ton) >= 2, "nema.timers.on_delay"
+    assert _slanted_contacts(nema_ton), "nema.timers.on_delay"
     solenoid = cat.get("iec.loads.solenoid")
     assert any(p.type == "circle" for p in solenoid.primitives)
     assert not any(p.type == "rect" for p in solenoid.primitives)

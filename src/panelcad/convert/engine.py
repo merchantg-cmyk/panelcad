@@ -1637,7 +1637,7 @@ def _swap_one(
     chunk: dict[str, Any] | None = None,
 ) -> None:
     low_lib = str(comp.library_id or "").lower()
-    if "offpage" in low_lib or "junction" in low_lib or "connection.node" in low_lib:
+    if "offpage" in low_lib or "junction" in low_lib or "connection.node" in low_lib or "connection.ground" in low_lib:
         return
     new_lib = counterpart(comp.library_id, target)
     ai_mapping: dict[str, str] | None = None
@@ -1943,7 +1943,7 @@ def _is_ambiguous_family_for_ai(
     base = str(fam.get("base") or "")
     lib_id = str(leader.get("library_id") or "")
     low_lib = lib_id.lower()
-    if "offpage" in low_lib or "junction" in low_lib or "connection.node" in low_lib:
+    if "offpage" in low_lib or "junction" in low_lib or "connection.node" in low_lib or "connection.ground" in low_lib:
         return False
     role = str(leader.get("role") or "").strip()
     parsed = parse_device_tag(comp_id)
@@ -2375,7 +2375,7 @@ def _preview_unmapped(session: Any, sheet_ids: list[str], target: str) -> list[d
             continue
         for comp in sheet.components:
             low_lib = str(comp.library_id or "").lower()
-            if "offpage" in low_lib or "junction" in low_lib or "connection.node" in low_lib:
+            if "offpage" in low_lib or "junction" in low_lib or "connection.node" in low_lib or "connection.ground" in low_lib:
                 continue
             if counterpart(comp.library_id, target) is None:
                 rows.append(_unmapped_issue(session, comp, sheet.id))
