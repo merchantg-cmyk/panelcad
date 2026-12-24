@@ -649,6 +649,29 @@ def _check_open_ended_devices(ctx: _SheetContext) -> list[Finding]:
                             )
                         break
 
+        # Drives with explicit STO metadata must have STO channels and common wired.
+        from panelcad.core.circuit import sto_metadata_for_device
+
+        sto_meta = sto_metadata_for_device(dev)
+        if sto_meta is not None:
+            ch1, ch2 = sto_meta["channels"]
+            sto_pins = list(dict.fromkeys((str(ch1), str(ch2), str(sto_meta["source"]), str(sto_meta["common"]))))
+            missing_sto = [pid for pid in sto_pins if pid not in wired_known]
+            if missing_sto:
+                findings.append(
+                    Finding(
+                        "open_ended_device",
+                        "warning",
+                        f"{ctx.sheet.id}:{comp.id} STO terminal(s) {', '.join(missing_sto)} "
+                        "are unwired (wire certified STO or install factory jumper)",
+                        sheet=ctx.sheet.id,
+                        ref=comp.id,
+                        target=",".join(missing_sto),
+                        x=comp.x,
+                        y=comp.y,
+                    )
+                )
+
         # Unused or half-wired power poles on multi-pole devices.
         if cat.startswith(_POWER_POLE_CATEGORIES):
             unused_ok = str((comp.properties or {}).get("unused_poles_ok") or "").strip().lower() in _TRUTHY_FLAG
