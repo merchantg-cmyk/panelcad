@@ -47,6 +47,56 @@ def pin_caption(pin: PinDef, component: Component | None = None) -> str:
     return label or pin.id
 
 
+def _norm_pin_token(text: str) -> str:
+    cleaned = str(text or "").strip().upper()
+    if cleaned.startswith("+"):
+        cleaned = cleaned[1:]
+    for ch in (" ", "_", "-"):
+        cleaned = cleaned.replace(ch, "")
+    return cleaned
+
+
+def pin_already_drawn(
+    device,
+    pin: PinDef,
+    caption: str | None = None,
+    *,
+    shadowed: set[int] | None = None,
+) -> bool:
+    """True when the symbol's static text primitives already label ``pin``.
+
+    Handles literal matches as well as minor formatting differences such as
+    ``M1_STEP`` vs ``M1 STEP`` or ``24V`` vs ``+24V`` positioned beside the pin.
+    """
+
+    cap = str(caption or "").strip()
+    pid = str(pin.id or "").strip()
+    exact_targets = {t for t in (cap, pid) if t}
+    norm_targets = {_norm_pin_token(t) for t in exact_targets if _norm_pin_token(t)}
+    px = float(pin.x)
+    py = float(pin.y)
+    for index, prim in enumerate(getattr(device, "primitives", None) or []):
+        if shadowed and index in shadowed:
+            continue
+        if getattr(prim, "type", "") != "text":
+            continue
+        text = str(getattr(prim, "text", "") or "").strip()
+        if not text:
+            continue
+        if text in exact_targets:
+            return True
+        norm_text = _norm_pin_token(text)
+        if not norm_text or norm_text not in norm_targets:
+            continue
+        tx = float(getattr(prim, "x", 0.0))
+        ty = float(getattr(prim, "y", 0.0))
+        if (abs(ty - py) <= 4.0 and abs(tx - px) <= 26.0) or (
+            abs(tx - px) <= 4.0 and abs(ty - py) <= 18.0
+        ):
+            return True
+    return False
+
+
 def shadowed_terminal_texts(device, component: Component | None, reach: float = 8.0) -> set[int]:
     """Indexes of static symbol texts that would contradict this component's pin captions.
 

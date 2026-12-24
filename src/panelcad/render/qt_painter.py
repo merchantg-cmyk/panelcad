@@ -112,6 +112,7 @@ def draw_world_text(
     *,
     bold: bool = False,
     color: str | None = None,
+    min_size_mm: float = 0.9,
 ) -> None:
     """Draw text `size_mm` tall in the painter's world units.
 
@@ -120,7 +121,8 @@ def draw_world_text(
     """
     if not text:
         return
-    size_mm = max(0.9, float(size_mm))
+    floor = max(0.1, float(min_size_mm))
+    size_mm = max(floor, float(size_mm))
     family = _font_family()
     scale = size_mm / float(_GLYPH_PX)
     if _on_gui_thread():
@@ -151,10 +153,16 @@ def draw_world_text(
     painter.restore()
 
 
-def text_width_mm(text: str, size_mm: float, *, bold: bool = False) -> float:
+def text_width_mm(
+    text: str,
+    size_mm: float,
+    *,
+    bold: bool = False,
+    min_size_mm: float = 0.9,
+) -> float:
     """Advance of ``text`` in the same font and size as ``draw_world_text``."""
 
-    return text_advance_mm(text, size_mm, bold=bold)
+    return text_advance_mm(text, size_mm, bold=bold, min_size_mm=min_size_mm)
 
 
 def _on_gui_thread() -> bool:
@@ -167,12 +175,19 @@ def _on_gui_thread() -> bool:
     return threading.current_thread() is threading.main_thread()
 
 
-def text_advance_mm(text: str, size_mm: float, *, bold: bool = False) -> float:
+def text_advance_mm(
+    text: str,
+    size_mm: float,
+    *,
+    bold: bool = False,
+    min_size_mm: float = 0.9,
+) -> float:
     """Width of ``text`` in millimetres, using the same font the page draws."""
 
     if not text:
         return 0.0
-    size_mm = max(0.9, float(size_mm))
+    floor = max(0.1, float(min_size_mm))
+    size_mm = max(floor, float(size_mm))
     if not _on_gui_thread():
         # QFont/QFontMetricsF/QFontDatabase are not thread-safe on Windows
         # platform font engines; never construct Qt font objects off the GUI thread.
@@ -337,8 +352,20 @@ class QtPainter(Painter):
         *,
         bold: bool = False,
         color: str | None = None,
+        min_size_mm: float = 0.9,
     ) -> None:
-        draw_world_text(self.qp, x, y, text, size, align, rotate=rotate, bold=bold, color=color)
+        draw_world_text(
+            self.qp,
+            x,
+            y,
+            text,
+            size,
+            align,
+            rotate=rotate,
+            bold=bold,
+            color=color,
+            min_size_mm=min_size_mm,
+        )
 
     def image(self, path: str, x: float, y: float, w: float, h: float) -> None:
         target = QRectF(x, y, w, h)

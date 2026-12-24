@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+import re
 
 from dataclasses import dataclass
 
@@ -36,6 +37,7 @@ from panelcad.render.panel_silhouettes import (
     draw_overall_dimensions,
     resolve_part_footprint_draw,
     silhouette_label_band,
+    terminal_marker_inset_x,
 )
 from panelcad.render.titleblock import resolve_logo
 
@@ -51,6 +53,20 @@ _FILL = {
     "terminal": "#eef1f4",
     "load": "#eeeeee",
 }
+
+
+_DRAWN_SCALE_SUFFIX_RE = re.compile(r"(?:\s*\(\s*drawn\s+[^()]*\))+\s*$", re.IGNORECASE)
+
+
+def enclosure_header_label(enc: Enclosure, scale: float, *, true_scale: bool = False) -> str:
+    """Header text for an enclosure/door drawing with at most one `(drawn ...)` suffix."""
+    raw = (enc.name or "").strip()
+    base = _DRAWN_SCALE_SUFFIX_RE.sub("", raw).rstrip() if raw else ""
+    if not base:
+        base = f"{enc.width_mm:.0f} × {enc.height_mm:.0f} × {enc.depth_mm:.0f} mm"
+    if scale < 0.999 and not true_scale:
+        return f"{base}  (drawn {format_draw_ratio(scale)})"
+    return base
 
 
 def _fill_for(device: Device) -> str:
@@ -201,9 +217,7 @@ def draw_enclosure(
 
     painter.set_fill(None)
     painter.set_layer("TEXT")
-    label = enc.name or f"{enc.width_mm:.0f} × {enc.height_mm:.0f} × {enc.depth_mm:.0f} mm"
-    if scale < 0.999 and not painter.layout_is_true_scale():
-        label = f"{label}  (drawn {format_draw_ratio(scale)})"
+    label = enclosure_header_label(enc, scale, true_scale=painter.layout_is_true_scale())
     strip = NAME_STRIP_MM * scale
     extras = {"color": label_color} if label_color and hasattr(painter, "qp") else {}
     txt_size = min(2.8, max(1.85, strip * 0.36))
@@ -1016,7 +1030,7 @@ def _ink_advance(text: str, size: float) -> float:
     try:
         from panelcad.render.qt_painter import text_advance_mm
 
-        drawn = text_advance_mm(text, size)
+        drawn = text_advance_mm(text, size, min_size_mm=0.45)
     except Exception:
         drawn = estimate
     return max(estimate, drawn)
@@ -1043,14 +1057,14 @@ def _strip_label_inside(
     width: float,
     height: float,
 ) -> StripLabel:
-    """Fit a rotate=-90 tag strictly inside ``[comp.x, comp.x + width] x [comp.y, comp.y + height]``."""
+    """Fit a rotate=-90 tag strictly inside the terminal block's marker strip."""
 
     tag = str(comp.id or "").strip()
-    pad_x = min(0.15, width * 0.08)
-    avail_w = max(0.3, width - 2.0 * pad_x)
+    inset_x = terminal_marker_inset_x(width)
+    avail_w = max(0.3, width - 2.0 * inset_x - 0.14)
     # Rotated -90 text box width across the terminal block is size * 1.15.
     max_size_w = min(2.6, avail_w / 1.15)
-    size = max(0.55, max_size_w)
+    size = max(0.48, max_size_w)
 
     # Prefer the central marker band between top and bottom screw cages.
     term_h = min(height * 0.16, max(1.8, width * 1.4))
@@ -1059,26 +1073,27 @@ def _strip_label_inside(
     outer_pad_y = min(0.45, height * 0.03)
     full_h = max(0.8, height - 2.0 * outer_pad_y)
 
-    # Fit vertically inside the center marker zone first, then full height if needed.
+    # Fit vertically inside the center marker zone first, then full height down to 0.48 mm.
     min_legible = min(1.0, size)
     while size > min_legible + 1e-6 and _ink_advance(tag, size) > center_h:
         size = max(min_legible, size - 0.05)
-    while size > 0.70 + 1e-6 and _ink_advance(tag, size) > full_h:
-        size = max(0.70, size - 0.05)
+    while size > 0.48 + 1e-6 and _ink_advance(tag, size) > full_h:
+        size = max(0.48, size - 0.04)
 
-    # Guarantee horizontal containment even for ultra-narrow scaled blocks.
-    if size * 1.15 > width - 0.04:
-        size = max(0.4, (width - 0.04) / 1.15)
+    # Guarantee horizontal containment inside the marker strip interior.
+    inner_limit = max(0.25, width - 2.0 * inset_x - 0.04)
+    if size * 1.15 > inner_limit:
+        size = max(0.45, inner_limit / 1.15)
 
     shown = _clip_ink_advance(tag, full_h, size) or tag[:1]
     adv = min(full_h, max(caption_width(shown, size), _ink_advance(shown, size)))
     box_w = size * 1.15
     cx = comp.x + width / 2.0
     cy = comp.y + height / 2.0
-    # Center the rotated bounding box [x - 0.85*box_w, x + 0.15*box_w] on cx.
-    anchor_x = cx + box_w * 0.35
+    # Center the rotated bounding box [x - 0.90*size, x + 0.25*size] symmetrically on cx.
+    anchor_x = cx + size * 0.325
     anchor_y = cy + adv / 2.0
-    rect = (anchor_x - box_w * 0.85, anchor_y - adv, box_w, adv)
+    rect = (anchor_x - size * 0.90, anchor_y - adv, box_w, adv)
     return StripLabel(anchor_x, anchor_y, size, -90.0, rect, text=shown)
 
 
@@ -1114,14 +1129,25 @@ def _draw_footprint_captions(
     if strip_label is not None:
         # Rotated -90 tag fitted strictly inside the terminal block bounds.
         shown = strip_label.text or tag
-        painter.text(
-            strip_label.x,
-            strip_label.y,
-            shown,
-            strip_label.size,
-            align="start",
-            rotate=strip_label.rotate,
-        )
+        try:
+            painter.text(
+                strip_label.x,
+                strip_label.y,
+                shown,
+                strip_label.size,
+                align="start",
+                rotate=strip_label.rotate,
+                min_size_mm=0.45,
+            )
+        except TypeError:
+            painter.text(
+                strip_label.x,
+                strip_label.y,
+                shown,
+                strip_label.size,
+                align="start",
+                rotate=strip_label.rotate,
+            )
         return
 
     if cad_badge:

@@ -436,6 +436,71 @@ devices:
     panel: { w: 0, h: 0, d: 0, din: false, in_panel: false, mount: field, dims: generic }
     props: { location: field }
 
+  - id: protection.disconnect_2p
+    name: 2P disconnect
+    category: protection.disconnect
+    ref_prefix: Q
+    tags: [disconnect, isolator, 2p]
+    schematic:
+      width: 26
+      height: 50
+      pins:
+        - { id: "1", x: 8, y: 0, side: top, electrical: power }
+        - { id: "3", x: 18, y: 0, side: top, electrical: power }
+        - { id: "2", x: 8, y: 50, side: bottom, electrical: power }
+        - { id: "4", x: 18, y: 50, side: bottom, electrical: power }
+      draw:
+        - rect: [3, 8, 20, 34]
+        - line: [8, 0, 8, 16]
+        - line: [18, 0, 18, 16]
+        - line: [5, 16, 11, 16]
+        - line: [15, 16, 21, 16]
+        - line: [8, 16, 12, 26]
+        - line: [18, 16, 22, 26]
+        - line: [8, 28, 8, 50]
+        - line: [18, 28, 18, 50]
+        - line: [12, 26, 22, 26]
+    panel: { w: 68, h: 68, d: 35, din: false, in_panel: false, mount: door, dims: generic }
+    props: { poles: 2, location: door }
+
+  - id: drives.servo_drive
+    name: Integrated servo drive (step/dir)
+    category: drive.servo
+    ref_prefix: U
+    tags: [servo, drive, step-dir]
+    schematic:
+      width: 68
+      height: 48
+      pins:
+        - { id: STEP, x: 0, y: 12, side: left, electrical: input }
+        - { id: DIR, x: 0, y: 20, side: left, electrical: input }
+        - { id: EN, x: 0, y: 28, side: left, electrical: input }
+        - { id: HLFB, x: 0, y: 36, side: left, electrical: output }
+        - { id: L1, x: 68, y: 14, side: right, electrical: power }
+        - { id: L2, x: 68, y: 24, side: right, electrical: power }
+        - { id: PE, x: 68, y: 34, side: right, electrical: power }
+      draw:
+        - rect: [6, 2, 56, 44]
+        - text: [34, 8, "SERVO", 2.3]
+        - circle: [38, 26, 7]
+        - text: [38, 27.6, "M", 3.2]
+        - line: [0, 12, 6, 12]
+        - line: [0, 20, 6, 20]
+        - line: [0, 28, 6, 28]
+        - line: [0, 36, 6, 36]
+        - line: [62, 14, 68, 14]
+        - line: [62, 24, 68, 24]
+        - line: [62, 34, 68, 34]
+        - text: [13, 12.8, "STEP", 1.8]
+        - text: [12, 20.8, "DIR", 1.8]
+        - text: [11.5, 28.8, "EN", 1.8]
+        - text: [13, 36.8, "HLFB", 1.8]
+        - text: [57, 14.8, "L1", 1.8]
+        - text: [57, 24.8, "L2", 1.8]
+        - text: [57, 34.8, "PE", 1.8]
+    panel: { w: 0, h: 0, d: 0, din: false, in_panel: false, mount: field, dims: generic }
+    props: { supply: 100-240VAC, control: step-dir, location: field }
+
   - id: protection.disconnect_3p
     name: 3P disconnect
     category: protection.disconnect

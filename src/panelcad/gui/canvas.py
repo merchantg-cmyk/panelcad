@@ -666,6 +666,7 @@ class SchematicView(QGraphicsView):
                 network=network,
                 io_card=io_page and is_io_module(device) and not comp.properties.get("ladder_card"),
                 sheet_id=sheet.id,
+                sheet=sheet,
             )
             if comp.id in tags:
                 item.set_tag_layout(tags[comp.id])
@@ -1324,6 +1325,8 @@ class SchematicView(QGraphicsView):
                 finally:
                     self._applying_model_pos = False
                 item._model_xy = (model_x, model_y)
+            if getattr(item, "_is_note", False):
+                item.sync_note_geometry(comp, sheet)
         return moved
 
     def _sync_scene_from_model(self, ids: set[str]) -> None:
@@ -1343,6 +1346,8 @@ class SchematicView(QGraphicsView):
                 comp = by_id[item.component_id]
                 item.setPos(comp.x, comp.y)
                 item._model_xy = (float(comp.x), float(comp.y))
+                if getattr(item, "_is_note", False):
+                    item.sync_note_geometry(comp, sheet)
         finally:
             self._applying_model_pos = False
 
@@ -1456,6 +1461,7 @@ class SchematicView(QGraphicsView):
             network=is_network_sheet(self.session.sheet()),
             io_card=is_io_sheet(self.session.sheet()) and is_io_module(device) and not comp.properties.get("ladder_card"),
             sheet_id=self.session.sheet().id,
+            sheet=self.session.sheet(),
         )
         if self.session.sheet().kind == "schematic" and not item.layout and not item.network:
             laid = self._device_tag_layouts().get(comp.id)

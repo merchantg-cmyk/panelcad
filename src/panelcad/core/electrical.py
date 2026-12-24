@@ -720,14 +720,22 @@ def audit_schematic_panel(project: Project, catalog: Catalog) -> list[dict[str, 
                 continue
             if sheet.kind in SCHEMATIC_KINDS:
                 schematic.setdefault(comp.id, []).append((sheet, comp, device))
-            elif sheet.kind == "panel_layout":
+            elif sheet.kind in {"panel_layout", "layout"}:
                 panel.setdefault(comp.id, []).append(sheet.id)
             elif sheet.kind == "door_layout":
                 door.setdefault(comp.id, []).append(sheet.id)
     rows: list[dict[str, str]] = []
     seen: set[str] = set()
     for ref, items in schematic.items():
-        _sheet, comp, device = items[0]
+        _sheet, comp, device = next(
+            (
+                it
+                for it in items
+                if str((it[1].properties or {}).get("accessory") or "").strip().lower() != "reference"
+                and not str((it[1].properties or {}).get("reference_of") or "").strip()
+            ),
+            items[0],
+        )
         expect = _expect_layout(device, comp)
         sheets = ",".join(sheet.id for sheet, _c, _d in items)
         if expect == "panel" and ref not in panel:
@@ -755,7 +763,7 @@ def audit_schematic_panel(project: Project, catalog: Catalog) -> list[dict[str, 
         device = None
         library_id = ""
         for sheet in project.sheets:
-            if sheet.kind != "panel_layout":
+            if sheet.kind not in {"panel_layout", "layout"}:
                 continue
             try:
                 comp = sheet.component(ref)

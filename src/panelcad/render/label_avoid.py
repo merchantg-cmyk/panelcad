@@ -497,8 +497,11 @@ def _avoid(
                 and own_ink is not None
                 and not _reads_as_own(own[0], own_ink, rival_inks)
             )
-            if not own or (not _hits(own, blocked_by) and not off_own):
+            out_of_bounds = any(not _inside(box, bounds) for box in own)
+            only_oob = out_of_bounds and not _hits(own, blocked_by) and not off_own
+            if not own or (not _hits(own, blocked_by) and not off_own and not out_of_bounds):
                 continue
+            tag_ink = [*(box for boxes in crossing.values() for box in boxes), *link_ink]
             found = _search_tag(
                 cid,
                 layout,
@@ -516,9 +519,18 @@ def _avoid(
                 captions=captions,
                 wires=all_wires,
                 rivals=[box for name, box in named_bodies if name.split(":", 1)[1] != cid],
-                ink=[*(box for boxes in crossing.values() for box in boxes), *link_ink],
+                ink=tag_ink,
             )
             if found is not None and found != layout:
+                if only_oob:
+                    new_own = tag_boxes(cid, found)
+                    if (
+                        not new_own
+                        or any(not _inside(box, bounds) for box in new_own)
+                        or _hits(new_own, tag_ink)
+                        or _hits(new_own, blocked_by)
+                    ):
+                        continue
                 tags[cid] = found
                 changed = True
         for index, (ann, x, y, align) in enumerate(list(xrefs)):
@@ -578,6 +590,7 @@ def _avoid(
                 [],
                 route_limit=42.0 if beside else ON_WIRE,
                 beside_stub=beside,
+                end_bodies=ignore,
             )
             if found is not None and found != at:
                 marks[wid] = found
@@ -850,6 +863,8 @@ def _beside_body(boxes_at, body, size, others, bounds, rivals, covered=None):
         (x1 - gap, y2 - down, "end"),
         ((x1 + x2) / 2.0, y2 + gap + up, "middle"),
         (x1, y2 + gap + up, "start"),
+        (x2 + gap, (y1 + y2) * 0.5 + size * 0.35, "start"),
+        (x1 - gap, (y1 + y2) * 0.5 + size * 0.35, "end"),
     )
     blocking = others
     if covered:
@@ -878,6 +893,7 @@ def _search_on_wire(
     ignore=None,
     route_limit: float = ON_WIRE,
     beside_stub: bool = False,
+    end_bodies=None,
 ):
     """A seat on this wire. A blocked seat still beats a number left off the run."""
 
@@ -919,11 +935,18 @@ def _search_on_wire(
                 best_clear = (sx, sy, align)
                 best_rank = rank
             continue
-        # Crossing a conductor counts like a square millimetre of body. The
-        # shrunk wire boxes have no area of their own.
-        area = _overlap_area(box, obstacles) + sum(
-            1.0 for other in obstacles if (other[0] > other[2] or other[1] > other[3]) and _hits([box], [other])
+        # Crossing a foreign conductor or foreign body produces a covered-label
+        # error, whereas grazing an own end body does not. When no completely
+        # clear seat exists, strongly prefer seats free of conductors and
+        # foreign bodies over seats that trade an end-body graze for a wire hit.
+        wire_hits = sum(
+            1 for other in obstacles if (other[0] > other[2] or other[1] > other[3]) and _hits([box], [other])
         )
+        end_list = end_bodies or ()
+        end_area = _overlap_area(box, end_list) if end_list else 0.0
+        total_area = _overlap_area(box, obstacles)
+        foreign_area = max(0.0, total_area - end_area)
+        area = wire_hits * 100.0 + foreign_area * 10.0 + end_area
         if area < best_area - 0.01 or (abs(area - best_area) <= 0.01 and rank < best_overlap_rank):
             best_overlap = (sx, sy, align)
             best_area = area
@@ -1001,11 +1024,14 @@ def _body_clear_seats(pts: list[Point]) -> list[tuple[float, float, str]]:
     for ax, ay in anchors:
         for d in (8.0, 12.0, 16.0, 22.0, 28.0, 34.0, 40.0):
             if vertical or stub:
-                seats.append((ax - d, ay, "end"))
-                seats.append((ax + d, ay, "start"))
+                for dy in (0.0, -3.2, 3.2):
+                    seats.append((ax - d, ay + dy, "end"))
+                    seats.append((ax + d, ay + dy, "start"))
             if (not vertical) or stub:
-                seats.append((ax, ay - d, "middle"))
-                seats.append((ax, ay + d, "start"))
+                for align in ("middle", "end", "start"):
+                    seats.append((ax, ay - d, align))
+                for align in ("start", "middle", "end"):
+                    seats.append((ax, ay + d, align))
     return seats
 
 
@@ -1017,7 +1043,11 @@ def _offset_seats(mx: float, my: float, vertical: bool) -> list[tuple[float, flo
             seats.append((mx + d * 0.85, my, "start"))
         else:
             seats.append((mx, my - d, "middle"))
+            seats.append((mx, my - d, "end"))
+            seats.append((mx, my - d, "start"))
             seats.append((mx, my + d * 0.85, "start"))
+            seats.append((mx, my + d * 0.85, "middle"))
+            seats.append((mx, my + d * 0.85, "end"))
     seats.append((mx, my, "middle"))
     return seats
 

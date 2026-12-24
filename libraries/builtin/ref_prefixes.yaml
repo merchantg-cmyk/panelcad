@@ -24,7 +24,7 @@ standards:
     switching.contactor: M
     switching.aux: M
     switching.relay: CR
-    switching.safety: CR
+    switching.safety: SR
     switching.softstarter: SS
     timing.timer: TR
     load.motor: MTR
@@ -32,6 +32,7 @@ standards:
     load.solenoid: SOL
     sensor.proximity: PX
     drive.vfd: VFD
+    drive.servo: DRV
     drive.softstarter: SS
     operator.pushbutton: PB
     operator.estop: ES

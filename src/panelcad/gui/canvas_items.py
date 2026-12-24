@@ -408,7 +408,7 @@ class ResizeHandle(QGraphicsRectItem):
     def reposition(self) -> None:
         parent = self.parentItem()
         if isinstance(parent, ComponentItem):
-            self.setPos(parent._w, parent._h)
+            self.setPos(parent._note_dx + parent._w, parent._note_dy + parent._h)
 
     def mousePressEvent(self, event) -> None:
         event.accept()
@@ -436,6 +436,7 @@ class ComponentItem(QGraphicsItem):
         io_card: bool = False,
         *,
         sheet_id: str = "",
+        sheet: object = None,
     ) -> None:
         super().__init__()
         self.component_id = component.id
@@ -465,7 +466,10 @@ class ComponentItem(QGraphicsItem):
         # scene as authoritative only after the item moves away from here.
         self._model_xy = (float(component.x), float(component.y))
         self.setRotation(0 if layout else component.rotation)
-        self.setZValue(10)
+        self._is_note = (device.category or "").lower().startswith("connection.notes")
+        self._note_dx = 0.0
+        self._note_dy = 0.0
+        self.setZValue(-1 if self._is_note else 10)
         self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsMovable, True)
         self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsSelectable, True)
         self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemSendsGeometryChanges, True)
@@ -514,10 +518,14 @@ class ComponentItem(QGraphicsItem):
                 item.setToolTip(f"{cap}  {p.kind}  {p.medium} {p.protocol}".strip())
                 self._pin_draw.append((lx, ly, cap, p.side == "left"))
         else:
-            if (device.category or "").lower().startswith("connection.notes"):
-                from panelcad.render.painter import notes_box
+            if self._is_note:
+                from panelcad.render.painter import notes_rect
 
-                self._base_w, self._base_h = notes_box(component, 1.0)
+                nx, ny, nw, nh = notes_rect(component, sheet=sheet, scale=self._scale)
+                self._note_dx = float(nx) - float(component.x)
+                self._note_dy = float(ny) - float(component.y)
+                self._base_w = nw / self._scale if self._scale > 0 else nw
+                self._base_h = nh / self._scale if self._scale > 0 else nh
             else:
                 self._base_w = device.schematic_width
                 self._base_h = device.schematic_height
@@ -585,8 +593,35 @@ class ComponentItem(QGraphicsItem):
 
         return schematic_location_caption(project, view.session.sheet(), comp)
 
+    def sync_note_geometry(self, component: Component, sheet: object) -> None:
+        """Keep a note item's clamped offset and size matched to ``notes_rect``."""
+
+        if not self._is_note or self.layout or self.io_card or self.network:
+            return
+        from panelcad.render.painter import notes_rect
+
+        nx, ny, nw, nh = notes_rect(component, sheet=sheet, scale=self._scale)
+        ndx = float(nx) - float(component.x)
+        ndy = float(ny) - float(component.y)
+        if (
+            abs(ndx - self._note_dx) <= 1e-6
+            and abs(ndy - self._note_dy) <= 1e-6
+            and abs(nw - self._w) <= 1e-6
+            and abs(nh - self._h) <= 1e-6
+        ):
+            return
+        self.prepareGeometryChange()
+        self._note_dx = ndx
+        self._note_dy = ndy
+        self._base_w = nw / self._scale if self._scale > 0 else nw
+        self._base_h = nh / self._scale if self._scale > 0 else nh
+        self._w = nw
+        self._h = nh
+        self._handle.reposition()
+        self.update()
+
     def boundingRect(self) -> QRectF:
-        rect = QRectF(-28, -16, self._w + 56, self._h + 24)
+        rect = QRectF(self._note_dx - 28, self._note_dy - 16, self._w + 56, self._h + 24)
         if self._tag_layout is not None:
             x, y, _align, size = self._tag_layout
             # The glyphs are counter-rotated, so the item-space box is a square.
@@ -598,6 +633,9 @@ class ComponentItem(QGraphicsItem):
         """Hit-test the symbol body and tag without the 28 mm paint-margin halo."""
         path = QPainterPath()
         path.setFillRule(Qt.FillRule.WindingFill)
+        if self._is_note:
+            path.addRect(QRectF(self._note_dx - 2.0, self._note_dy - 2.0, self._w + 4.0, self._h + 4.0))
+            return path
         path.addRect(QRectF(-2.0, -14.0, self._w + 4.0, self._h + 18.0))
         if self._tag_layout is not None:
             x, y, align, size = self._tag_layout
@@ -622,6 +660,22 @@ class ComponentItem(QGraphicsItem):
 
         self.prepareGeometryChange()
         self._scale = max(0.15, min(8.0, float(scale)))
+        if self._is_note and not self.layout and not self.io_card and not self.network:
+            scene = self.scene()
+            view = scene.views()[0] if scene and scene.views() else None
+            if _is_schematic_view(view):
+                try:
+                    from panelcad.render.painter import notes_rect
+
+                    sheet = view.session.sheet()
+                    comp = sheet.component(self.component_id)
+                    nx, ny, nw, nh = notes_rect(comp, sheet=sheet, scale=self._scale)
+                    self._note_dx = float(nx) - float(comp.x)
+                    self._note_dy = float(ny) - float(comp.y)
+                    self._base_w = nw / self._scale if self._scale > 0 else nw
+                    self._base_h = nh / self._scale if self._scale > 0 else nh
+                except (KeyError, ValueError, AttributeError):
+                    pass
         self._w = self._base_w * self._scale
         self._h = self._base_h * self._scale
         for child in self.childItems():
@@ -636,8 +690,8 @@ class ComponentItem(QGraphicsItem):
             view._redraw_wires()
 
     def resize_to_local(self, local: QPointF) -> None:
-        sx = abs(local.x()) / max(self._base_w, 1.0)
-        sy = abs(local.y()) / max(self._base_h, 1.0)
+        sx = abs(local.x() - self._note_dx) / max(self._base_w, 1.0)
+        sy = abs(local.y() - self._note_dy) / max(self._base_h, 1.0)
         self.apply_scale(max(sx, sy))
 
     def commit_scale(self) -> None:
@@ -897,7 +951,7 @@ class ComponentItem(QGraphicsItem):
         if self.isSelected():
             painter.setPen(QPen(_qc("highlight"), 0.6, Qt.PenStyle.DashLine))
             painter.setBrush(Qt.BrushStyle.NoBrush)
-            painter.drawRect(QRectF(-2, -2, self._w + 4, self._h + 4))
+            painter.drawRect(QRectF(self._note_dx - 2, self._note_dy - 2, self._w + 4, self._h + 4))
         if self.layout:
             if self._needs_info:
                 painter.setPen(QPen(_qc("needs_info"), 0.7, Qt.PenStyle.DashLine))
@@ -988,24 +1042,31 @@ class ComponentItem(QGraphicsItem):
         coil = "circle"
         scene = self.scene()
         view = scene.views()[0] if scene and scene.views() else None
-        if (self.device.category or "").lower().startswith("connection.notes"):
+        if self._is_note:
             from panelcad.render.painter import _draw_notes
 
-            painter.setPen(QPen(_qc("notes_stroke"), 0.25))
-            painter.setBrush(QBrush(_qc("notes_fill")))
-            painter.drawRect(QRectF(0, 0, self._w, self._h))
-            painter.setBrush(Qt.BrushStyle.NoBrush)
             if _is_schematic_view(view):
                 try:
-                    _draw_notes(
-                        QtPainter(painter),
-                        view.session.sheet().component(self.component_id),
-                        self._scale,
-                        0.0,
-                        0.0,
-                    )
+                    sheet = view.session.sheet()
+                    comp = sheet.component(self.component_id)
+                    self.sync_note_geometry(comp, sheet)
                 except KeyError:
-                    pass
+                    comp = None
+            else:
+                comp = None
+            painter.setPen(QPen(_qc("notes_stroke"), 0.25))
+            painter.setBrush(QBrush(_qc("notes_fill")))
+            painter.drawRect(QRectF(self._note_dx, self._note_dy, self._w, self._h))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            if comp is not None:
+                _draw_notes(
+                    QtPainter(painter),
+                    comp,
+                    self._scale,
+                    self._note_dx,
+                    self._note_dy,
+                    width=self._w,
+                )
             return
         if _is_schematic_view(view):
             coil = getattr(view.session.project.title_block, "coil_style", "circle") or "circle"

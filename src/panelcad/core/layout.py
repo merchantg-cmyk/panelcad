@@ -1025,9 +1025,12 @@ def footprint_overlaps_tray(
 
 
 def sits_fully_on_a_rail(component: Component, device: Device | None, rails: list[Rail]) -> bool:
-    """True when a DIN module's body lies on one kept rail.
+    """True when a DIN module's body is seated on one kept rail.
 
-    Parts that are not DIN modules are left to the other checks.
+    Accepts either clip-aligned seating (clip line within 0.8 mm of rail
+    centerline) or centered-on-rail seating (rail centerline runs through the
+    body and body center sits within 3.0 mm of the rail centerline). Parts that
+    are not DIN modules are left to the other checks.
     """
 
     if device is None or not is_rail_module(device, component):
@@ -1035,14 +1038,19 @@ def sits_fully_on_a_rail(component: Component, device: Device | None, rails: lis
     width, height = footprint_size(device, component)
     if width <= 0 or height <= 0:
         return True
-    seat = float(component.y) + clip_offset(device, component)
+    comp_x = float(component.x)
+    comp_y = float(component.y)
+    seat = comp_y + clip_offset(device, component)
+    body_center = comp_y + height / 2.0
     for rail in rails:
-        if abs(seat - float(rail.y)) > 0.8:
+        rail_x = float(rail.x)
+        rail_y = float(rail.y)
+        rail_len = float(rail.length_mm)
+        if not (comp_x >= rail_x - 0.5 and comp_x + width <= rail_x + rail_len + 0.5):
             continue
-        if (
-            float(component.x) >= float(rail.x) - 0.5
-            and float(component.x) + width <= float(rail.x) + float(rail.length_mm) + 0.5
-        ):
+        if abs(seat - rail_y) <= 0.8:
+            return True
+        if abs(body_center - rail_y) <= 3.0 and comp_y < rail_y < comp_y + height:
             return True
     return False
 

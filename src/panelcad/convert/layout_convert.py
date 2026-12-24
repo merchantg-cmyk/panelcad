@@ -504,19 +504,19 @@ def _sheet_text_boxes(
                 texts.append(("tag", comp.id, comp.id, tag))
         if not ladder:
             continue
-        drawn = {
-            str(prim.text).strip()
-            for prim in device.primitives
-            if prim.type == "text" and prim.text
-        }
         iec_numbers = column or str(getattr(sheet, "standard", "") or "") == "IEC"
+        from panelcad.core.pins import pin_already_drawn, shadowed_terminal_texts
+
+        shadowed = shadowed_terminal_texts(device, comp)
         for pin in device.pins:
             cap = pin_caption(pin, comp)
-            override = bool(cap) and cap != pin.id
-            show_id = iec_numbers and cap == pin.id and cap not in drawn
+            if not cap or pin_already_drawn(device, pin, cap, shadowed=shadowed):
+                continue
+            override = cap != pin.id
+            show_id = iec_numbers and cap == pin.id
             if ladder_only and not override:
                 continue
-            if not cap or (cap == pin.id and not show_id):
+            if cap == pin.id and not show_id:
                 continue
             wx, wy = pin_world(comp, pin)
             side = pin_side_world(comp, pin)

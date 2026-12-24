@@ -37,6 +37,7 @@ GENERIC_BY_CATEGORY: dict[str, tuple[float, float, float, bool, MountKind]] = {
     "power.supply": (40.0, 90.0, 110.0, True, "din_rail"),
     "power.transformer": (80.0, 75.0, 75.0, True, "din_rail"),
     "drive.vfd": (80.0, 150.0, 140.0, False, "backplate"),
+    "drive.servo": (0.0, 0.0, 0.0, False, "field"),
     "drive.softstarter": (80.0, 160.0, 140.0, False, "backplate"),
     "switching.softstarter": (80.0, 160.0, 140.0, False, "backplate"),
     "connection.terminal": (5.2, 47.0, 48.0, True, "din_rail"),

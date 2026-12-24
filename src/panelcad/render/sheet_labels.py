@@ -187,7 +187,7 @@ def _expects_visible_tag(comp, device) -> bool:
 
 
 def _notes_boxes(sheet: Sheet, catalog: Catalog) -> list[tuple[float, float, float, float]]:
-    from panelcad.render.painter import notes_box
+    from panelcad.render.painter import notes_rect
 
     out: list[tuple[float, float, float, float]] = []
     for comp in sheet.components:
@@ -196,8 +196,8 @@ def _notes_boxes(sheet: Sheet, catalog: Catalog) -> list[tuple[float, float, flo
             continue
         if not (device.category or "").lower().startswith("connection.notes"):
             continue
-        width, height = notes_box(comp, comp.visual_scale())
-        out.append((comp.x, comp.y, comp.x + width, comp.y + height))
+        nx, ny, width, height = notes_rect(comp, sheet=sheet, scale=comp.visual_scale())
+        out.append((nx, ny, nx + width, ny + height))
     return out
 
 
@@ -450,6 +450,64 @@ def _place_device_tags(
         layout = layouts.get(comp.id)
         if layout is None:
             continue
+        # Rotated/mirrored symbols default to left-side "end" tags; flip inward
+        # when that default clips outside the drawing frame.
+        if int(comp.rotation or 0) % 360 != 0 or comp.mirror:
+            box = text_box(layout[0], layout[1], label, layout[3], layout[2])
+            out = (
+                box is None
+                or box[0] < bounds[0] - 0.05
+                or box[1] < bounds[1] - 0.05
+                or box[2] > bounds[2] + 0.05
+                or box[3] > bounds[3] + 0.05
+            )
+            if out and comp.id in devices:
+                body = symbol_body_box(comp, devices[comp.id])
+                size = float(layout[3])
+                mid_x = (body[0] + body[2]) * 0.5
+                mid_y = (body[1] + body[3]) * 0.5
+                candidates = (
+                    (body[2] + 1.4, mid_y + size * 0.35, "start", size),
+                    (body[0] - 1.2, mid_y + size * 0.35, "end", size),
+                    (mid_x, body[3] + 2.8, "middle", size),
+                    (mid_x, body[1] - 1.4, "middle", size),
+                )
+                chosen: tuple[float, float, str, float] | None = None
+                chosen_box: tuple[float, float, float, float] | None = None
+                fallback: tuple[float, float, str, float] | None = None
+                fallback_box: tuple[float, float, float, float] | None = None
+                for cand in candidates:
+                    cbox = text_box(cand[0], cand[1], label, cand[3], cand[2])
+                    if cbox is None:
+                        continue
+                    inside = (
+                        cbox[0] >= bounds[0] - 0.05
+                        and cbox[1] >= bounds[1] - 0.05
+                        and cbox[2] <= bounds[2] + 0.05
+                        and cbox[3] <= bounds[3] + 0.05
+                    )
+                    if not inside:
+                        continue
+                    if not blocked(cbox, comp.id, taken):
+                        chosen = cand
+                        chosen_box = cbox
+                        break
+                    if (
+                        fallback is None
+                        and not boxes_overlap(cbox, body)
+                        and not any(boxes_overlap(cbox, obstacle) for obstacle in geom)
+                    ):
+                        fallback = cand
+                        fallback_box = cbox
+                if chosen is not None:
+                    layouts[comp.id] = chosen
+                    box = chosen_box
+                elif fallback is not None:
+                    layouts[comp.id] = fallback
+                    box = fallback_box
+            if box is not None:
+                taken.append(box)
+            continue
         # Aux / tag_below parks under the body. When that seat sits on a
         # conductor (109 through M1-13), flip the tag above the symbol.
         if layout[2] != "start":
@@ -469,11 +527,6 @@ def _place_device_tags(
                         ):
                             layouts[comp.id] = above
                             box = above_box
-            if box is not None:
-                taken.append(box)
-            continue
-        if int(comp.rotation or 0) % 360 != 0 or comp.mirror:
-            box = text_box(layout[0], layout[1], label, layout[3], layout[2])
             if box is not None:
                 taken.append(box)
             continue
@@ -592,7 +645,7 @@ def pin_caption_boxes(
     """Pin captions as ``draw_sheet_body`` paints them."""
 
     from panelcad.core.ink import pin_label_anchor, stacked_power_tuck
-    from panelcad.core.pins import pin_caption
+    from panelcad.core.pins import pin_already_drawn, pin_caption, shadowed_terminal_texts
     from panelcad.render.sheet import pin_side_world, pin_world
 
     style = str(getattr(sheet, "drawing_style", "") or "")
@@ -612,20 +665,22 @@ def pin_caption_boxes(
         device = catalog.devices.get(comp.library_id)
         if device is None:
             continue
-        drawn_text = {str(prim.text).strip() for prim in device.primitives if prim.type == "text" and prim.text}
         hidden = {str(pin_id) for pin_id in (comp.properties.get("hidden_pins") or [])}
+        shadowed = shadowed_terminal_texts(device, comp)
         selector = "selector" in (device.category or "").lower()
         for pin in device.pins:
             if pin.id in hidden:
                 continue
             cap = pin_caption(pin, comp)
-            override = bool(cap) and cap != pin.id
-            show_id = iec_numbers and cap == pin.id and pin.id not in drawn_text
+            if not cap or pin_already_drawn(device, pin, cap, shadowed=shadowed):
+                continue
+            override = cap != pin.id
+            show_id = iec_numbers and cap == pin.id
             if column and selector and cap in {"H", "A"}:
                 continue
             if ladder and not override:
                 continue
-            if not cap or (cap == pin.id and not show_id):
+            if cap == pin.id and not show_id:
                 continue
             wx, wy = pin_world(comp, pin)
             side = pin_side_world(comp, pin)
