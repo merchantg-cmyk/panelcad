@@ -170,6 +170,12 @@ def wire_label_knockout_box(
     span_y = max(ys) - min(ys)
     if span_y < 0.4 or span_y < span_x * 0.55:
         return None
+    if span_x > 6.0 and span_y < span_x * 1.2:
+        return None
+    horiz_len = sum(abs(b.x - a.x) for a, b in zip(norm, norm[1:]) if abs(a.y - b.y) <= 0.4)
+    vert_len = sum(abs(b.y - a.y) for a, b in zip(norm, norm[1:]) if abs(a.x - b.x) <= 0.4)
+    if horiz_len > vert_len + 0.5:
+        return None
     hitting = [(a, b) for a, b in zip(norm, norm[1:]) if _segment_meets_box(a, b, probe)]
     if not hitting:
         return None

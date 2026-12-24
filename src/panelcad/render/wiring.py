@@ -1293,6 +1293,7 @@ def route_wire(
             if _ctx is not None
             else _any_category(sheet, catalog, ends, ("connection.offpage",))
         )
+        offpage_power_walk = False
         if (
             not around
             and (not is_power_lane or (is_iec_col and is_offpage_end))
@@ -1306,6 +1307,7 @@ def route_wire(
             )
         ):
             around = True
+            offpage_power_walk = bool(is_power_lane and is_iec_col and is_offpage_end)
         if around:
             # The wire's own symbol is not a wall above, so a far pin can jog
             # through that body on the way to the rail. Put the body back when
@@ -1333,9 +1335,19 @@ def route_wire(
             else:
                 wx, wy, ww, wh = working_rect(sheet)
                 bounds = (wx, wy + 4.0, wx + ww, wy + wh - 2.0)
-            return present_route(
+            routed = present_route(
                 route_orthogonal(ax, ay, a_side, bx, by, b_side, [*walls, *own_walls], bounds=bounds)
             )
+            if offpage_power_walk and body_walls:
+                plain_hits = sum(
+                    1 for wall in body_walls if path_hits_obstacles(plain, [wall], skip_ends=False)
+                )
+                routed_hits = sum(
+                    1 for wall in body_walls if path_hits_obstacles(routed, [wall], skip_ends=False)
+                )
+                if routed_hits >= plain_hits:
+                    return present_route(plain)
+            return routed
         return present_route(plain)
     # Every symbol is an obstacle, including the two this wire lands on.
     # Stubs out of the pin are ignored (path_hits skip_ends); the body is not.

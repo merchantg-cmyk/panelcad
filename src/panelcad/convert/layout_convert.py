@@ -1524,10 +1524,8 @@ def _clear_offpage_overlaps(session: Any, sheet: Any) -> None:
     left_limit = wx + 2.0
     right_limit = wx + ww - 2.0
 
-    other_boxes: list[tuple[float, float, float, float]] = []
+    comp_boxes: dict[str, tuple[float, float, float, float]] = {}
     for comp in sheet.components:
-        if "offpage" in str(comp.library_id or "").lower():
-            continue
         try:
             dev = session.catalog.get(comp.library_id)
         except KeyError:
@@ -1535,7 +1533,7 @@ def _clear_offpage_overlaps(session: Any, sheet: Any) -> None:
         if (dev.category or "").lower().startswith("connection.notes"):
             continue
         try:
-            other_boxes.append(component_obstacle(sheet, session.catalog, comp, pad=0.0))
+            comp_boxes[comp.id] = component_obstacle(sheet, session.catalog, comp, pad=0.0)
         except (KeyError, ValueError, TypeError):
             continue
 
@@ -1545,9 +1543,10 @@ def _clear_offpage_overlaps(session: Any, sheet: Any) -> None:
             continue
         try:
             dev = session.catalog.get(op.library_id)
-            op_box = component_obstacle(sheet, session.catalog, op, pad=0.0)
+            op_box = comp_boxes.get(op.id) or component_obstacle(sheet, session.catalog, op, pad=0.0)
         except (KeyError, ValueError, TypeError):
             continue
+        other_boxes = [box for cid, box in comp_boxes.items() if cid != op.id]
         hit_boxes = [hb for hb in other_boxes if boxes_overlap(op_box, hb, pad=0.5)]
         if not hit_boxes or not dev.pins:
             continue
@@ -1581,6 +1580,7 @@ def _clear_offpage_overlaps(session: Any, sheet: Any) -> None:
             continue
         op.x = float(op.x) + dx
         op.y = float(op.y) + dy
+        comp_boxes[op.id] = new_box
         for wire in sheet.wires:
             a_cid = str(wire.frm or "").split(".", 1)[0]
             b_cid = str(wire.to or "").split(".", 1)[0]

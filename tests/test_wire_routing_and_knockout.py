@@ -371,9 +371,15 @@ def test_short_t2_mark_near_symbol_border_never_erases_outline_or_wire() -> None
     assert wire_label_knockout_box(59.5, 182.5, "T2", "middle", pts_t2) is None
     assert wire_label_knockout_box(at_t2[0], at_t2[1], "T2", at_t2[2], pts_t2) is None
 
-    # Placement keeps T2 off both M1's bottom border (y=182) and OL1's top border (y=183).
+    # Placement keeps T2 off both M1's bottom border (y=182) and OL1's top border (y=183),
+    # outside OL1's heater coil area (y=189..201), and unambiguously closer to its own
+    # middle conductor (x in [58, 60]) than to either adjacent phase (50 or 68).
     t2_box = mark_box(at_t2[0], at_t2[1], "T2", align=at_t2[2])
     assert t2_box[3] < 181.8 or t2_box[1] > 183.2, (at_t2, t2_box)
+    assert t2_box[3] < 188.5 or t2_box[1] > 201.5, (at_t2, t2_box)
+    gap_own = max(0.0, t2_box[0] - 60.0, 58.0 - t2_box[2])
+    gap_nbr = min(t2_box[0] - 50.0, 68.0 - t2_box[2])
+    assert gap_own + 1.5 < gap_nbr, (at_t2, t2_box, gap_own, gap_nbr)
 
     # Real PDF bitmap render: M1 bottom border (y=182) and OL1 top border (y=183) stay continuous,
     # and all vertical phase leads at y=182.5 stay unbroken.
@@ -568,3 +574,240 @@ def test_long_middle_phase_labels_cv1_105_and_m1_105_across_themes_pdf_and_svg()
                 _has_ink_near(c_img, mx + dx, my - 0.8, paper_rgb, radius_px=1)
                 for dx in (-2.5, -1.0, 0.0, 1.0, 2.5)
             ), (mode, num)
+
+
+def test_cli_pdf_print_path_wide_safety_label_clears_adjacent_wire_and_block_border(
+    tmp_path: Path,
+) -> None:
+    """Real CLI/PDF print path (seated_project) seats wide safety CH2 clearly without erasing wire or border."""
+    import pymupdf
+
+    from panelcad.core.signal_layout import seated_project
+    from panelcad.render.wire_labels import SheetKnockoutContext, boxes_overlap, mark_box
+
+    _app()
+    s = Session.create("SafetyPrintPath")
+    sh = s.sheet()
+    sh.page.size = "TABLOID"
+    sh.page.orientation = "landscape"
+    s.place("iec.power.psu_24v_5a", ref="PS1", x=30.0, y=25.0, snap=False)
+    s.place("iec.operators.estop_2nc", ref="ES1", x=40.0, y=80.0, snap=False)
+    s.place("iec.operators.estop_2nc_v", ref="ES2", x=40.0, y=150.0, snap=False)
+    s.place("iec.relays.safety_24vdc", ref="CR1", x=140.0, y=70.0, snap=False)
+    s.place("iec.plc.compact_16dio", ref="PLC1", x=250.0, y=60.0, snap=False)
+    s.place("iec.connection.ground", ref="PE1", x=120.0, y=220.0, snap=False)
+
+    s.wire("PS1.plus", "ES1.11", number="SAFE_IN_CH1")
+    s.wire("ES1.12", "CR1.S12", number="SAFE_IN_CH1_RET")
+    s.wire("PS1.plus", "ES1.21", number="SAFE_IN_CH2")
+    s.wire("ES1.22", "CR1.S22", number="SAFE_IN_CH2_RET")
+    s.wire("CR1.13", "PLC1.I0_0", number="SAFETY_OUT_CH1_LONG")
+    w_ch2 = s.wire("CR1.23", "PLC1.I0_1", number="SAFETY_OUT_CH2_LONG")
+    w_ret = s.wire("PS1.minus", "CR1.A2", number="0VDC")
+    s.wire("PS1.PE", "PE1.A", number="PE")
+
+    # Exercise the real CLI export_pdf path (which runs seated_project).
+    pdf_path = tmp_path / "safety_cli.pdf"
+    s.export_pdf(pdf_path)
+    assert pdf_path.is_file() and pdf_path.stat().st_size > 1000
+
+    printed = seated_project(s.project, s.catalog)
+    psh = printed.sheets[0]
+    clear_resolved_labels()
+    resolved = resolve_labels(printed, s.catalog, psh, ladder=False, sheet_no=1)
+    at_ch2 = resolved.marks[w_ch2.id]
+    pts_ch2 = resolved.routes[w_ch2.id]
+    pts_ret = resolved.routes[w_ret.id]
+    ch2_box = mark_box(at_ch2[0], at_ch2[1], "SAFETY_OUT_CH2_LONG", align=at_ch2[2])
+
+    # Zero knockouts emitted for w_ch2 (horizontal/Z signal route and clear seat).
+    kctx = SheetKnockoutContext(
+        psh,
+        s.catalog,
+        resolved.routes,
+        project=printed,
+        ladder=False,
+        marks=resolved.marks,
+        specs=resolved.specs or {},
+        tags=resolved.tags,
+    )
+    assert kctx.knockout_box(w_ch2, at_ch2, "SAFETY_OUT_CH2_LONG", pts_ch2) is None
+
+    # CH2 label clears the PLC1 block border and any adjacent vertical return wire.
+    plc1 = psh.component("PLC1")
+    plc1_left_border_x = plc1.x + 8.0
+    assert ch2_box[2] < plc1_left_border_x - 0.5, (at_ch2, ch2_box, plc1_left_border_x)
+    for a, b in zip(pts_ret, pts_ret[1:]):
+        if abs(a.x - b.x) <= 0.4 and abs(b.y - a.y) >= 10.0:
+            seg_box = (min(a.x, b.x) - 0.3, min(a.y, b.y), max(a.x, b.x) + 0.3, max(a.y, b.y))
+            assert not boxes_overlap(ch2_box, seg_box), (at_ch2, ch2_box, (a, b))
+
+    # Rasterize the real CLI PDF with PyMuPDF and verify PLC1 left border and adjacent wire are continuous.
+    doc = pymupdf.open(str(pdf_path))
+    try:
+        pix = doc[0].get_pixmap(dpi=300)
+        px_per_mm = 300.0 / 25.4
+        pdf_img = QImage(pix.samples, pix.width, pix.height, pix.stride, QImage.Format.Format_RGB888).copy()
+    finally:
+        doc.close()
+
+    plc_y0 = plc1.y + 8.0
+    plc_y1 = plc1.y + 72.0
+    for step in range(1, 20):
+        sy = plc_y0 + (plc_y1 - plc_y0) * step / 20.0
+        assert _has_ink_near(pdf_img, plc1_left_border_x, sy, (255, 255, 255), radius_px=3, scale=px_per_mm), (
+            f"PLC1 left border erased in CLI PDF at y={sy}"
+        )
+
+    # SVG and Qt canvas on the seated sheet also emit zero knockouts and keep PLC1 border continuous.
+    svg = sheet_to_svg(psh, s.catalog, project=printed)
+    assert 'fill="#f7f4ea" stroke="none"' not in svg
+    seated_sess = Session(printed, s.catalog)
+    canvas_img = _render_canvas_bitmap(seated_sess, psh.id, mode="paper", scale=10.0)
+    for step in range(1, 15):
+        sy = plc_y0 + (plc_y1 - plc_y0) * step / 15.0
+        assert _has_ink_near(canvas_img, plc1_left_border_x, sy, (247, 244, 234), radius_px=2)
+
+
+def test_original_hoist_s2_w12_keeps_clean_default_route() -> None:
+    """Original (unconverted) hoist IEC s2 w12 keeps its clean 3-point route without 1 mm end jogs."""
+    from panelcad.render.wiring import clear_route_cache
+
+    clear_route_cache()
+    hoist = build_multipage_reversing_hoist_iec()
+    hs2 = hoist.sheet("s2")
+    routes = route_sheet_wires(hs2, hoist.catalog, hoist.project)
+    pts = [(round(float(p.x), 1), round(float(p.y), 1)) for p in routes["w12"]]
+    assert pts == [(64.0, 67.0), (64.0, 65.0), (146.0, 65.0)], pts
+
+
+def test_clear_offpage_overlaps_avoids_colliding_with_other_offpage_arrow() -> None:
+    """Nudging an off-page arrow clear of a symbol must never land it on another off-page arrow."""
+    from panelcad.convert.layout_convert import _clear_offpage_overlaps
+    from panelcad.render.wire_labels import boxes_overlap
+
+    s = Session.create("OffpageNoCollide")
+    sh = s.sheet()
+    sh.drawing_style = "iec"
+    sh.rail_hot = "L+"
+    sh.rail_return = "0V"
+
+    # Place S2 at y=90..114, OP1 overlapping S2 at y=62..94 (ideal upward nudge: y=53..85),
+    # and OP2 cleanly above OP1 at y=26..58 so OP1 and OP2 do NOT overlap initially,
+    # yet nudging OP1 into y=53..85 WOULD collide with OP2 if OP2 were excluded from other_boxes.
+    s.place("iec.operators.pb_no", ref="S2", x=70.0, y=90.0, rotation=90, snap=False)
+    op1 = s.place("iec.connection.offpage_from", ref="OP1", x=70.0, y=62.0, rotation=90, snap=False)
+    op2 = s.place("iec.connection.offpage_from", ref="OP2", x=70.0, y=26.0, rotation=90, snap=False)
+    s.wire("OP1.A", "S2.13", net="N1")
+
+    op1_box_before = component_obstacle(sh, s.catalog, op1, pad=0.0)
+    op2_box_before = component_obstacle(sh, s.catalog, op2, pad=0.0)
+    assert not boxes_overlap(op1_box_before, op2_box_before, pad=0.5), (op1_box_before, op2_box_before)
+
+    _clear_offpage_overlaps(s, sh)
+    op1_box_after = component_obstacle(sh, s.catalog, op1, pad=0.0)
+    op2_box_after = component_obstacle(sh, s.catalog, op2, pad=0.0)
+    assert not boxes_overlap(op1_box_after, op2_box_after, pad=0.0), (
+        op1_box_after,
+        op2_box_after,
+    )
+
+    # When OP2 is shifted aside horizontally, OP1 nudges cleanly clear of S2 without hitting OP2.
+    s2 = Session.create("OffpageClearAside")
+    sh2 = s2.sheet()
+    sh2.drawing_style = "iec"
+    sh2.rail_hot = "L+"
+    sh2.rail_return = "0V"
+    s2.place("iec.operators.pb_no", ref="S2", x=70.0, y=65.0, rotation=90, snap=False)
+    op1b = s2.place("iec.connection.offpage_from", ref="OP1", x=70.0, y=35.0, rotation=90, snap=False)
+    op2b = s2.place("iec.connection.offpage_from", ref="OP2", x=120.0, y=28.0, rotation=90, snap=False)
+    s2.wire("OP1.A", "S2.13", net="N1")
+    _clear_offpage_overlaps(s2, sh2)
+    s2_box = component_obstacle(sh2, s2.catalog, sh2.component("S2"), pad=0.0)
+    op1b_box = component_obstacle(sh2, s2.catalog, op1b, pad=0.0)
+    op2b_box = component_obstacle(sh2, s2.catalog, op2b, pad=0.0)
+    assert not boxes_overlap(op1b_box, s2_box, pad=0.5), (op1b_box, s2_box)
+    assert not boxes_overlap(op1b_box, op2b_box, pad=0.1), (op1b_box, op2b_box)
+
+
+def test_canvas_and_print_knockout_geometry_match_near_wire_hop() -> None:
+    """Qt canvas WireItem and print/SVG draw_sheet_body compute identical knockouts even with a crossing hop."""
+    from panelcad.gui.canvas import SchematicView
+    from panelcad.gui.canvas_items import WireItem
+    from panelcad.render.contents import draw_sheet_body
+    from panelcad.render.crossings import hop_routes
+    from panelcad.render.painter import Painter
+
+    _app()
+
+    def _collect_print_and_canvas_knockouts(
+        sess: Session, sheet_id: str
+    ) -> tuple[list[tuple[float, float, float, float]], list[tuple[float, float, float, float]]]:
+        sh = sess.sheet(sheet_id)
+        clear_resolved_labels()
+        print_knockouts: list[tuple[float, float, float, float]] = []
+
+        class _SpyPainter(Painter):
+            def set_stroke(self, color: str, width: float) -> None: ...
+            def set_fill(self, color: str | None) -> None: ...
+            def rect(self, x: float, y: float, w: float, h: float) -> None: ...
+            def line(self, x1: float, y1: float, x2: float, y2: float) -> None: ...
+            def circle(self, x: float, y: float, r: float) -> None: ...
+            def polyline(self, points: list[tuple[float, float]]) -> None: ...
+            def text(self, x: float, y: float, text: str, size: float, align: str = "middle", rotate: float = 0, *, bold: bool = False) -> None: ...
+            def knockout_rect(self, x: float, y: float, w: float, h: float) -> None:
+                print_knockouts.append((round(x, 4), round(y, 4), round(x + w, 4), round(y + h, 4)))
+
+        draw_sheet_body(_SpyPainter(), sh, sess.catalog, project=sess.project)
+
+        sess.set_active_sheet(sheet_id)
+        view = SchematicView(sess)
+        try:
+            canvas_knockouts: list[tuple[float, float, float, float]] = []
+            for item in view.scene.items():
+                if isinstance(item, WireItem):
+                    rect = item._label_knockout_rect()
+                    if rect is not None:
+                        canvas_knockouts.append(
+                            (
+                                round(rect.left(), 4),
+                                round(rect.top(), 4),
+                                round(rect.right(), 4),
+                                round(rect.bottom(), 4),
+                            )
+                        )
+        finally:
+            view.release_scenes()
+            view.close()
+        return sorted(print_knockouts), sorted(canvas_knockouts)
+
+    # 1. Long middle-phase labels (CV1-105, M1_105) have exact knockout parity between print/SVG and canvas.
+    dol_sess = _build_long_mid_phase_session()
+    p_dol, c_dol = _collect_print_and_canvas_knockouts(dol_sess, "power")
+    assert len(p_dol) == 2
+    assert c_dol == p_dol, (c_dol, p_dol)
+
+    # 2. Synthetic 3-phase run with a real horizontal crossing hop right across the vertical column.
+    s = Session.create("HopParity")
+    sh = s.sheet()
+    sh.drawing_style = "freeform"
+    s.place("iec.contactors.ac3_9a", ref="K1", x=40.0, y=40.0, snap=False)
+    s.place("iec.loads.motor_3ph", ref="MTR1", x=42.0, y=150.0, snap=False)
+    s.wire("K1.T1", "MTR1.U1", number="MTR1_104")
+    s.wire("K1.T2", "MTR1.V1", number="MTR1_105")
+    s.wire("K1.T3", "MTR1.W1", number="MTR1_106")
+    s.place("iec.terminals.feed_through", ref="X1", x=20.0, y=120.0, snap=False)
+    s.place("iec.terminals.feed_through", ref="X2", x=100.0, y=120.0, snap=False)
+    w_hop = s.wire("X1.B", "X2.A", number="AUX_HOP")
+    w_hop.points = [Point(x=35.0, y=130.0), Point(x=95.0, y=130.0)]
+    clear_resolved_labels()
+
+    routes_hop = route_sheet_wires(sh, s.catalog, project=s.project)
+    hopped = hop_routes(routes_hop)
+    assert any(
+        len(hopped.get(wid) or []) > len(pts)
+        for wid, pts in routes_hop.items()
+    ), "expected at least one crossing hop on sheet"
+
+    p_hop, c_hop = _collect_print_and_canvas_knockouts(s, sh.id)
+    assert c_hop == p_hop, (c_hop, p_hop)

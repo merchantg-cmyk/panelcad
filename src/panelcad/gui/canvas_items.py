@@ -1353,11 +1353,11 @@ class WireItem(QGraphicsPathItem):
             if kb is None:
                 return None
             return QRectF(kb[0], kb[1], kb[2] - kb[0], kb[3] - kb[1])
-        from panelcad.render.wire_labels import wire_label_knockout_box
+        from panelcad.render.wire_labels import MARK_SIZE, wire_label_knockout_box
 
         x, y = self._label_pos()
         kb = wire_label_knockout_box(
-            x, y, self._label, self._label_align, self._wire_points(), size=2.4
+            x, y, self._label, self._label_align, self._wire_points(), size=MARK_SIZE
         )
         if kb is None:
             return None

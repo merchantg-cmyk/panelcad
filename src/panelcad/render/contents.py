@@ -232,6 +232,10 @@ def draw_sheet_body(
             )
             painter.set_fill(None)
     if generated_io:
+        io_strokes = {
+            wid: [[(p.x, p.y) for p in seg] for seg in segs]
+            for wid, segs in (paths or {}).items()
+        }
         knockout_ctx = SheetKnockoutContext(
             sheet,
             catalog,
@@ -241,6 +245,7 @@ def draw_sheet_body(
             marks=marks,
             specs=specs,
             tags=tag_at,
+            extra_strokes=io_strokes,
         )
         for wire in sheet.wires:
             subs = (paths or {}).get(wire.id) or []
@@ -256,7 +261,7 @@ def draw_sheet_body(
                     pen.width if pen is not None else default_width,
                 )
                 _stroke_wire(painter, drawn, inferred=getattr(wire, "inferred", False))
-            host = subs[0] if subs else []
+            host = routes.get(wire.id) or (subs[0] if subs else [])
             draw_wire_caption(
                 painter,
                 wire,

@@ -586,6 +586,9 @@ def _avoid(
                 on_end_body = _overlap_area(own[0], solid_ignore) > 0.2
                 corridor: tuple[float | None, float | None] | None = (x_left, x_right)
                 out_of_corridor = not _corridor_ok(own[0], corridor)
+                own_x_span = (min(float(p.x) for p in pts), max(float(p.x) for p in pts))
+                gap_own_cur, gap_nbr_cur = _phase_edge_gaps(own[0], own_x_span, corridor)
+                ambiguous_phase = gap_nbr_cur < gap_own_cur - 0.25
                 sib_marks: list[tuple[float, float, float]] = []
                 for swid in sib_wids:
                     sat = marks.get(swid)
@@ -603,6 +606,7 @@ def _avoid(
                     and not on_end_body
                     and not out_of_corridor
                     and not order_swapped
+                    and not ambiguous_phase
                 ):
                     continue
                 search_others = [*_without(others, ignore), *solid_ignore]
@@ -628,6 +632,7 @@ def _avoid(
                     end_bodies=solid_ignore,
                     corridor=corridor,
                     x_own=x_own,
+                    own_x_span=own_x_span,
                     sibling_marks=sib_marks,
                     symbol_strokes=_get_ink_strokes(),
                 )
@@ -1132,10 +1137,33 @@ def _tight_phase_seats(pts: list[Point]) -> list[tuple[float, float, str]]:
     return seats
 
 
+def _phase_edge_gaps(
+    box: tuple[float, float, float, float],
+    own_x_span: tuple[float, float] | None,
+    corridor: tuple[float | None, float | None] | None,
+) -> tuple[float, float]:
+    """Return (gap_to_own_conductor, gap_to_nearest_neighbor_conductor)."""
+    if own_x_span is None or corridor is None:
+        return (0.0, 1.0e9)
+    own_lo, own_hi = own_x_span
+    gap_own = max(0.0, box[0] - own_hi, own_lo - box[2])
+    x_left, x_right = corridor
+    gap_nbr = 1.0e9
+    if x_left is not None:
+        gap_nbr = min(gap_nbr, box[0] - x_left)
+    if x_right is not None:
+        gap_nbr = min(gap_nbr, x_right - box[2])
+    return (gap_own, gap_nbr)
+
+
 def _symbol_ink_strokes(
     sheet: Sheet, catalog: Catalog
-) -> tuple[list[tuple[Point, Point]], list[tuple[float, float, float, float]]]:
-    """Drawn symbol outline edges, strokes, and internal texts (excluding hollow rect interiors)."""
+) -> tuple[
+    list[tuple[Point, Point]],
+    list[tuple[Point, Point]],
+    list[tuple[float, float, float, float]],
+]:
+    """Drawn symbol outline edges, non-vertical feature strokes, and internal texts."""
 
     from panelcad.core.geometry import rotate_point
     from panelcad.core.ink import symbol_ink_box
@@ -1143,6 +1171,7 @@ def _symbol_ink_strokes(
     from panelcad.render.painter import is_control_coil
 
     segs: list[tuple[Point, Point]] = []
+    feature_segs: list[tuple[Point, Point]] = []
     texts: list[tuple[float, float, float, float]] = []
     cards = _hand_io_cards(sheet, catalog)
 
@@ -1151,7 +1180,9 @@ def _symbol_ink_strokes(
         p10 = Point(x=x1, y=y0)
         p11 = Point(x=x1, y=y1)
         p01 = Point(x=x0, y=y1)
-        segs.extend(((p00, p10), (p10, p11), (p11, p01), (p01, p00)))
+        edges = ((p00, p10), (p10, p11), (p11, p01), (p01, p00))
+        segs.extend(edges)
+        feature_segs.extend(edges)
 
     for comp in sheet.components:
         device = catalog.devices.get(comp.library_id)
@@ -1189,21 +1220,27 @@ def _symbol_ink_strokes(
                 c1 = _xf(prim.x + prim.w, prim.y)
                 c2 = _xf(prim.x + prim.w, prim.y + prim.h)
                 c3 = _xf(prim.x, prim.y + prim.h)
-                segs.extend(((c0, c1), (c1, c2), (c2, c3), (c3, c0)))
+                edges = ((c0, c1), (c1, c2), (c2, c3), (c3, c0))
+                segs.extend(edges)
+                feature_segs.extend(edges)
             elif ptype == "line":
                 a = _xf(prim.x, prim.y)
                 b = _xf(prim.x2, prim.y2)
                 if hypot(b.x - a.x, b.y - a.y) >= 0.15:
                     segs.append((a, b))
+                    if abs(a.x - b.x) > 0.15:
+                        feature_segs.append((a, b))
             elif ptype == "polyline" and len(prim.points) >= 2:
                 wpts = [_xf(float(lx), float(ly)) for lx, ly in prim.points]
                 for a, b in zip(wpts, wpts[1:]):
                     if hypot(b.x - a.x, b.y - a.y) >= 0.15:
                         segs.append((a, b))
+                        feature_segs.append((a, b))
             elif ptype == "circle":
                 wpts = [_xf(lx, ly) for lx, ly in arc_polyline(prim.x, prim.y, prim.r, 0.0, 360.0)]
                 for a, b in zip(wpts, wpts[1:]):
                     segs.append((a, b))
+                    feature_segs.append((a, b))
             elif ptype == "arc":
                 wpts = [
                     _xf(lx, ly)
@@ -1211,12 +1248,13 @@ def _symbol_ink_strokes(
                 ]
                 for a, b in zip(wpts, wpts[1:]):
                     segs.append((a, b))
+                    feature_segs.append((a, b))
             elif ptype == "text" and str(prim.text or "").strip():
                 pt = _xf(prim.x, prim.y)
                 tbox = text_box(pt.x, pt.y, str(prim.text), float(prim.size or 2.2) * s, "middle")
                 if tbox is not None:
                     texts.append(tbox)
-    return segs, texts
+    return segs, feature_segs, texts
 
 
 def _box_hits_own_route(
@@ -1233,15 +1271,22 @@ def _box_hits_own_route(
 
 def _count_stroke_hits(
     box: tuple[float, float, float, float],
-    symbol_strokes: tuple[list[tuple[Point, Point]], list[tuple[float, float, float, float]]] | None,
+    symbol_strokes: tuple[
+        list[tuple[Point, Point]],
+        list[tuple[Point, Point]],
+        list[tuple[float, float, float, float]],
+    ]
+    | None,
     *,
     pad: float = 0.35,
+    features_only: bool = False,
 ) -> int:
     if symbol_strokes is None:
         return 0
     from panelcad.render.wire_labels import _segment_meets_box
 
-    segs, texts = symbol_strokes
+    all_segs, feature_segs, texts = symbol_strokes
+    segs = feature_segs if features_only else all_segs
     probe = (box[0] - pad, box[1] - pad, box[2] + pad, box[3] + pad)
     hits = sum(1 for a, b in segs if _segment_meets_box(a, b, probe))
     hits += sum(1 for tbox in texts if boxes_overlap(box, tbox, pad=pad))
@@ -1263,8 +1308,14 @@ def _search_on_wire(
     end_bodies=None,
     corridor: tuple[float | None, float | None] | None = None,
     x_own: float | None = None,
+    own_x_span: tuple[float, float] | None = None,
     sibling_marks: list[tuple[float, float, float]] | None = None,
-    symbol_strokes: tuple[list[tuple[Point, Point]], list[tuple[float, float, float, float]]] | None = None,
+    symbol_strokes: tuple[
+        list[tuple[Point, Point]],
+        list[tuple[Point, Point]],
+        list[tuple[float, float, float, float]],
+    ]
+    | None = None,
 ):
     """A seat on this wire. A blocked seat still beats a number left off the run."""
 
@@ -1293,6 +1344,8 @@ def _search_on_wire(
         seats.extend(extra)
     best_clear = None
     best_rank = 10**9
+    best_clear_near = None
+    best_clear_near_rank = 10**9
     best_clear_on_wire = None
     best_clear_on_wire_rank = 10**9
     best_overlap = None
@@ -1302,6 +1355,8 @@ def _search_on_wire(
         box = mark_box(sx, sy, text, align=align, spec=spec)
         in_corridor = _corridor_ok(box, corridor)
         in_order = _phase_order_ok(box, x_own, sibling_marks)
+        gap_own, gap_nbr = _phase_edge_gaps(box, own_x_span, corridor)
+        ambiguous_phase = corridor is not None and own_x_span is not None and (gap_nbr < gap_own + 0.5)
         on_route = (
             _clamped_route_distance(sx, sy, pts) <= route_limit
             if beside_stub
@@ -1322,17 +1377,29 @@ def _search_on_wire(
         on_own_wire = _box_hits_own_route(box, pts, pad=0.85)
         stroke_hits = _count_stroke_hits(box, symbol_strokes, pad=0.35)
         rank = abs(sx - at[0]) + abs(sy - at[1]) + (0.0 if _inside(box, bounds) else 30.0)
-        if _inside(box, bounds) and not _hits([box], obstacles) and in_corridor and in_order:
+        if (
+            _inside(box, bounds)
+            and not _hits([box], obstacles)
+            and in_corridor
+            and in_order
+            and not ambiguous_phase
+        ):
             near_stroke = _count_stroke_hits(box, symbol_strokes, pad=0.80) > 0
             if not on_own_wire and not near_stroke:
                 if rank < best_rank:
                     best_clear = (sx, sy, align)
                     best_rank = rank
-            elif on_own_wire:
+                continue
+            if not on_own_wire and stroke_hits == 0:
+                if rank < best_clear_near_rank:
+                    best_clear_near = (sx, sy, align)
+                    best_clear_near_rank = rank
+                continue
+            if on_own_wire:
                 if rank < best_clear_on_wire_rank:
                     best_clear_on_wire = (sx, sy, align)
                     best_clear_on_wire_rank = rank
-            continue
+                continue
         # Crossing a foreign conductor or foreign body produces a covered-label
         # error, whereas grazing an own end body does not. When no completely
         # clear seat exists, strongly prefer seats free of conductors, symbol
@@ -1345,13 +1412,23 @@ def _search_on_wire(
         end_area = _overlap_area(box, end_list) if end_list else 0.0
         end_body_pen = 40.0 if end_area > 0.0 else 0.0
         own_wire_pen = 20.0 if on_own_wire else 0.0
+        ambig_pen = 200.0 if ambiguous_phase else 0.0
+        own_dist_pen = gap_own * 10.0 if (corridor is not None and own_x_span is not None) else 0.0
+        feature_pen = (
+            15.0 * _count_stroke_hits(box, symbol_strokes, pad=2.5, features_only=True)
+            if end_area > 0.0
+            else 0.0
+        )
         total_area = _overlap_area(box, obstacles)
         foreign_area = max(0.0, total_area - end_area)
         area = (
-            wire_hits * 100.0
+            wire_hits * 200.0
             + stroke_hits * 80.0
+            + ambig_pen
             + end_body_pen
             + own_wire_pen
+            + own_dist_pen
+            + feature_pen
             + foreign_area * 10.0
             + end_area
             + (0.0 if in_corridor else 500.0)
@@ -1365,6 +1442,8 @@ def _search_on_wire(
         return best_clear
     if best_clear_on_wire is not None:
         return best_clear_on_wire
+    if best_clear_near is not None:
+        return best_clear_near
     return best_overlap
 
 
