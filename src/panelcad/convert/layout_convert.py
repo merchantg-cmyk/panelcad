@@ -1204,6 +1204,7 @@ def _relayout_generic_sheet(session: Any, sheet: Any, std: str) -> None:
                 pts = wire_saved.get(wire.id)
                 if isinstance(pts, list):
                     wire.points = [Point(x=float(p["x"]), y=float(p["y"])) for p in pts if isinstance(p, dict)]
+        _clear_offpage_overlaps(session, sheet)
         return
 
     if sheet.id not in pos_map:
@@ -1505,6 +1506,129 @@ def _relayout_generic_sheet(session: Any, sheet: Any, std: str) -> None:
     _route_generic_branches_and_subbuses(session, sheet, parallel_comp_ids)
 
 
+def _pin_world_side(session: Any, sheet: Any, end: str) -> str:
+    from panelcad.core.pin_geometry import pin_side_world, resolve_pin
+
+    text = str(end or "")
+    if "." not in text:
+        return ""
+    cid, pid = text.split(".", 1)
+    try:
+        comp = sheet.component(cid)
+        dev = session.catalog.get(comp.library_id)
+        pin = resolve_pin(dev, comp, pid)
+    except KeyError:
+        return ""
+    return str(pin_side_world(comp, pin) or "")
+
+
+def _corner_enters_own(
+    ax: float,
+    ay: float,
+    a_side: str,
+    bx: float,
+    by: float,
+    b_side: str,
+    corner_x: float,
+    corner_y: float,
+) -> bool:
+    if abs(corner_x - bx) <= 0.5 and abs(corner_y - ay) <= 0.5:
+        if (a_side == "right" and bx < ax - 0.5) or (a_side == "left" and bx > ax + 0.5):
+            return True
+        if (b_side == "bottom" and ay < by - 0.5) or (b_side == "top" and ay > by + 0.5):
+            return True
+        return False
+    if abs(corner_x - ax) <= 0.5 and abs(corner_y - by) <= 0.5:
+        if (a_side == "bottom" and by < ay - 0.5) or (a_side == "top" and by > ay + 0.5):
+            return True
+        if (b_side == "right" and ax < bx - 0.5) or (b_side == "left" and ax > bx + 0.5):
+            return True
+        return False
+    return False
+
+
+def _clear_offpage_overlaps(session: Any, sheet: Any) -> None:
+    """Nudge restored offpage arrows clear of overlapping symbol bodies."""
+
+    from panelcad.core.ladder import iec_rail_ys, is_iec_column_sheet
+    from panelcad.core.pin_geometry import pin_side_world
+    from panelcad.render.titleblock import title_block_rect, working_rect
+    from panelcad.render.wire_labels import boxes_overlap
+    from panelcad.render.wiring import component_obstacle
+
+    wx, wy, ww, wh = working_rect(sheet)
+    tx, ty, tw, th = title_block_rect(sheet)
+    title_rect = (tx, ty, tx + tw, ty + th)
+    iec_col = is_iec_column_sheet(sheet)
+    top_limit = (iec_rail_ys(sheet)[0] + 2.0) if iec_col else (wy + 2.0)
+    bot_limit = (iec_rail_ys(sheet)[1] - 2.0) if iec_col else (wy + wh - 2.0)
+    left_limit = wx + 2.0
+    right_limit = wx + ww - 2.0
+
+    other_boxes: list[tuple[float, float, float, float]] = []
+    for comp in sheet.components:
+        if "offpage" in str(comp.library_id or "").lower():
+            continue
+        try:
+            dev = session.catalog.get(comp.library_id)
+        except KeyError:
+            continue
+        if (dev.category or "").lower().startswith("connection.notes"):
+            continue
+        try:
+            other_boxes.append(component_obstacle(sheet, session.catalog, comp, pad=0.0))
+        except (KeyError, ValueError, TypeError):
+            continue
+
+    gap = 5.0
+    for op in sheet.components:
+        if "offpage" not in str(op.library_id or "").lower():
+            continue
+        try:
+            dev = session.catalog.get(op.library_id)
+            op_box = component_obstacle(sheet, session.catalog, op, pad=0.0)
+        except (KeyError, ValueError, TypeError):
+            continue
+        hit_boxes = [hb for hb in other_boxes if boxes_overlap(op_box, hb, pad=0.5)]
+        if not hit_boxes or not dev.pins:
+            continue
+        side = str(pin_side_world(op, dev.pins[0]) or "")
+        dx = 0.0
+        dy = 0.0
+        if side == "bottom":
+            dy = min(hb[1] for hb in hit_boxes) - gap - op_box[3]
+            if op_box[1] + dy < top_limit:
+                dy = top_limit - op_box[1]
+        elif side == "top":
+            dy = max(hb[3] for hb in hit_boxes) + gap - op_box[1]
+            if op_box[3] + dy > bot_limit:
+                dy = bot_limit - op_box[3]
+        elif side == "right":
+            dx = min(hb[0] for hb in hit_boxes) - gap - op_box[2]
+            if op_box[0] + dx < left_limit:
+                dx = left_limit - op_box[0]
+        elif side == "left":
+            dx = max(hb[2] for hb in hit_boxes) + gap - op_box[0]
+            if op_box[2] + dx > right_limit:
+                dx = right_limit - op_box[2]
+        else:
+            continue
+        if abs(dx) < 0.05 and abs(dy) < 0.05:
+            continue
+        new_box = (op_box[0] + dx, op_box[1] + dy, op_box[2] + dx, op_box[3] + dy)
+        if boxes_overlap(new_box, title_rect, pad=0.1):
+            continue
+        if any(boxes_overlap(new_box, ob, pad=0.1) for ob in other_boxes):
+            continue
+        op.x = float(op.x) + dx
+        op.y = float(op.y) + dy
+        for wire in sheet.wires:
+            a_cid = str(wire.frm or "").split(".", 1)[0]
+            b_cid = str(wire.to or "").split(".", 1)[0]
+            if op.id in {a_cid, b_cid}:
+                wire.points = []
+
+
 def _route_generic_branches_and_subbuses(
     session: Any,
     sheet: Any,
@@ -1530,15 +1654,26 @@ def _route_generic_branches_and_subbuses(
             continue
         cid_a = a_ref.split(".", 1)[0]
         cid_b = b_ref.split(".", 1)[0]
+        pref: tuple[float, float] | None = None
+        alt: tuple[float, float] | None = None
         if cid_a in parallel_comp_ids and cid_b not in parallel_comp_ids:
-            wire.points = [Point(x=bx, y=ay)]
+            pref, alt = (bx, ay), (ax, by)
         elif cid_b in parallel_comp_ids and cid_a not in parallel_comp_ids:
-            wire.points = [Point(x=ax, y=by)]
+            pref, alt = (ax, by), (bx, ay)
         elif abs(ay - by) > 20.0:
             if ay < by:
-                wire.points = [Point(x=ax, y=by)]
+                pref, alt = (ax, by), (bx, ay)
             else:
-                wire.points = [Point(x=bx, y=ay)]
+                pref, alt = (bx, ay), (ax, by)
+        if pref is not None and alt is not None:
+            a_side = _pin_world_side(session, sheet, a_ref)
+            b_side = _pin_world_side(session, sheet, b_ref)
+            if _corner_enters_own(ax, ay, a_side, bx, by, b_side, pref[0], pref[1]) and not _corner_enters_own(
+                ax, ay, a_side, bx, by, b_side, alt[0], alt[1]
+            ):
+                wire.points = [Point(x=alt[0], y=alt[1])]
+            else:
+                wire.points = [Point(x=pref[0], y=pref[1])]
 
 
 def consolidate_control_sheets(session: Any, ctrl_sids: list[str]) -> dict[str, Any]:
