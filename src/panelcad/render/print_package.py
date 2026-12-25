@@ -1394,6 +1394,101 @@ def _header(qp: QtPainter, title: str, project: Project, page: PackagePage, page
     return y + TITLE_H + 4.0
 
 
+def _wrap_cover_measured(raw: str, max_width_mm: float, size_mm: float) -> list[str]:
+    """Word-wrap ``raw`` using actual font advance so no line exceeds ``max_width_mm``."""
+
+    from panelcad.render.qt_painter import text_advance_mm
+
+    budget = max(20.0, float(max_width_mm))
+
+    def width_of(token: str) -> float:
+        return text_advance_mm(token, size_mm, bold=False)
+
+    def split_token(word: str) -> list[str]:
+        parts: list[str] = []
+        while word and width_of(word) > budget:
+            lo, hi, best = 1, len(word), 1
+            while lo <= hi:
+                mid = (lo + hi) // 2
+                if width_of(word[:mid]) <= budget:
+                    best = mid
+                    lo = mid + 1
+                else:
+                    hi = mid - 1
+            parts.append(word[:best])
+            word = word[best:]
+        if word:
+            parts.append(word)
+        return parts or [""]
+
+    lines: list[str] = []
+    current = ""
+    for word in raw.split():
+        for piece in split_token(word):
+            trial = f"{current} {piece}".strip() if current else piece
+            if width_of(trial) <= budget:
+                current = trial
+                continue
+            if current:
+                lines.append(current)
+            current = piece
+    if current:
+        lines.append(current)
+    return lines or [""]
+
+
+def _fit_package_cover_title(title: str, max_width_mm: float) -> tuple[list[str], float]:
+    """Fit the print-package cover title inside ``max_width_mm``.
+
+    Short titles stay on a single line at 8.0 mm (identical to the legacy layout).
+    Longer titles shrink and/or wrap cleanly so nothing clips past the page frame.
+    """
+
+    from panelcad.render.qt_painter import text_advance_mm
+
+    budget = max(40.0, float(max_width_mm))
+    literal = str(title or "Untitled")
+    if text_advance_mm(literal, 8.0, bold=False) <= budget:
+        return [literal], 8.0
+
+    raw = " ".join(literal.split()) or "Untitled"
+    for size in (8.0, 7.2, 6.4, 5.8, 5.2):
+        if text_advance_mm(raw, size, bold=False) <= budget:
+            return [raw], size
+
+    for max_lines, sizes in (
+        (2, (6.0, 5.4, 4.8, 4.4, 4.0)),
+        (3, (4.8, 4.4, 4.0, 3.6)),
+        (4, (3.8, 3.4, 3.0)),
+        (6, (3.0, 2.6)),
+    ):
+        for size in sizes:
+            lines = _wrap_cover_measured(raw, budget, size)
+            if len(lines) <= max_lines and all(
+                text_advance_mm(line, size, bold=False) <= budget for line in lines
+            ):
+                return lines, size
+
+    size = 2.6
+    lines = _wrap_cover_measured(raw, budget, size)
+    if len(lines) <= 6:
+        return lines, size
+    kept = list(lines[:6])
+    ellipsis = "..."
+    last = kept[-1].rstrip()
+    while last and text_advance_mm(f"{last.rstrip(' .,;:-')}{ellipsis}", size, bold=False) > budget:
+        if " " in last:
+            last = last.rsplit(" ", 1)[0].rstrip()
+        else:
+            last = last[:-1].rstrip()
+    trimmed = last.rstrip(" .,;:-") or last
+    kept[-1] = f"{trimmed}{ellipsis}"
+    while text_advance_mm(kept[-1], size, bold=False) > budget and len(trimmed) > 1:
+        trimmed = trimmed[:-1].rstrip()
+        kept[-1] = f"{trimmed}{ellipsis}"
+    return kept, size
+
+
 def _paint_cover(
     qp: QtPainter,
     project: Project,
@@ -1402,34 +1497,49 @@ def _paint_cover(
     page_count: int,
     base_dir: Path,
 ) -> None:
+    from panelcad.render.contents import _latest_cover_revision
+
     tb = project.title_block
-    rev = current_revision(tb)
+    rev_code, rev_date = _latest_cover_revision(project)
+    if not rev_code and not rev_date:
+        fallback_rev = current_revision(tb)
+        if fallback_rev is not None:
+            rev_code = str(fallback_rev.rev or "").strip()
+            rev_date = str(fallback_rev.date or "").strip()
     _frame(qp, page.width_mm, page.height_mm)
     x = MARGIN_X + 6.0
     y = MARGIN_Y + 10.0
+    max_title_w = max(40.0, page.width_mm - 2 * x)
     logo = resolve_logo(tb.logo, base_dir)
     if logo is not None:
         qp.image(str(logo), x, y, 42.0, 22.0)
     qp.text(x, y + 32.0, tb.company or "PanelCAD", 4.4, align="start")
     qp.text(x, y + 38.5, tb.address or "", 2.4, align="start")
     qp.text(x, y + 62.0, "PRINT PACKAGE", 3.2, align="start")
-    qp.text(x, y + 78.0, project.name or "Untitled", 8.0, align="start")
+
+    title_lines, title_size = _fit_package_cover_title(project.name or "Untitled", max_title_w)
+    title_y = y + 78.0
+    line_step = title_size * 1.35
+    for idx, line in enumerate(title_lines):
+        qp.text(x, title_y + idx * line_step, line, title_size, align="start")
+    extra_y = max(0.0, (len(title_lines) - 1) * line_step)
+
     desc = project_description(project)
-    qp.text(x, y + 90.0, desc, 3.2, align="start")
+    qp.text(x, y + 90.0 + extra_y, desc, 3.2, align="start")
 
     fields = [
         ("CUSTOMER", tb.customer),
         ("LOCATION", tb.location),
         ("DRAWING NUMBER", tb.drawing_number),
-        ("REVISION", (rev.rev if rev else "") or ""),
-        ("DATE", (rev.date if rev else "") or ""),
+        ("REVISION", rev_code),
+        ("DATE", rev_date),
         ("DRAWN", tb.drawn_by),
         ("CHECKED", tb.checked_by),
         ("APPROVED", tb.approved_by),
         ("STANDARD", tb.standard),
         ("SHEETS", str(len(project.sheets))),
     ]
-    table_y = y + 108.0
+    table_y = y + 108.0 + extra_y
     col_w = (page.width_mm - 2 * MARGIN_X - 12.0) / 2.0
     row_h = 12.0
     for i, (label, value) in enumerate(fields):

@@ -22,6 +22,7 @@ from panelcad.render.sheet_labels import (
     caption_layouts,
     pin_caption_boxes,
     sheet_symbol_bodies,
+    sheet_terminal_dots,
 )
 from panelcad.render.titleblock import title_block_rect, working_rect
 from panelcad.render.wire_labels import (
@@ -521,10 +522,16 @@ def _avoid(
     # Choose one consistent side (and uniform X offset when clear) per stacked
     # terminal column so every terminal in the column aligns on the same side
     # whenever space permits.
+    stacked_dot_obstacles = (
+        [box for _name, box in sheet_terminal_dots(sheet, catalog, ladder=False)]
+        if (not ladder and stacked_columns)
+        else []
+    )
     stacked_pref: dict[str, tuple[str, float | None]] = {}
     for col in stacked_columns:
         col_set = set(col)
         side_scores: dict[str, int] = {"right": 0, "left": 0}
+        clean_scores: dict[str, int] = {"right": 0, "left": 0}
         for side_name in ("right", "left"):
             for tid in col:
                 tlayout = tags.get(tid)
@@ -558,6 +565,8 @@ def _avoid(
                 )
                 t_others.extend(conductors)
                 t_others.extend(all_wires)
+                if stacked_dot_obstacles:
+                    t_others.extend(stacked_dot_obstacles)
                 t_size = float(tlayout[3])
                 t_comp = _comp(sheet, tid) if captions else None
 
@@ -574,7 +583,7 @@ def _avoid(
                                 own_b.append(cb)
                     return own_b
 
-                if _stacked_side_seat(
+                seat = _stacked_side_seat(
                     _t_boxes,
                     tink,
                     t_size,
@@ -583,11 +592,30 @@ def _avoid(
                     t_rivals,
                     preferred_side=side_name,
                     only_side=True,
-                ) is not None:
+                    prefer_clear_offset=not ladder,
+                )
+                if seat is not None:
                     side_scores[side_name] += 1
-        chosen_side = "left" if side_scores["left"] > side_scores["right"] else "right"
+                    if not ladder:
+                        seat_dx = (seat[0] - tink[2]) if side_name == "right" else (tink[0] - seat[0])
+                        if seat_dx >= 4.0:
+                            clean_scores[side_name] += 1
+        if not ladder:
+            chosen_side = (
+                "left"
+                if (clean_scores["left"], side_scores["left"])
+                > (clean_scores["right"], side_scores["right"])
+                else "right"
+            )
+        else:
+            chosen_side = "left" if side_scores["left"] > side_scores["right"] else "right"
         chosen_dx: float | None = None
-        for cand_dx, cand_reach in ((1.8, TAG_REACH), (2.6, TAG_REACH), (8.5, 12.0), (10.0, 12.0)):
+        dx_candidates = (
+            ((8.5, 12.0), (10.0, 12.0), (4.5, TAG_REACH))
+            if not ladder
+            else ((1.8, TAG_REACH), (2.6, TAG_REACH), (8.5, 12.0), (10.0, 12.0))
+        )
+        for cand_dx, cand_reach in dx_candidates:
             all_clear = True
             for tid in col:
                 tlayout = tags.get(tid)
@@ -621,18 +649,27 @@ def _avoid(
                 )
                 t_others.extend(conductors)
                 t_others.extend(all_wires)
+                if stacked_dot_obstacles:
+                    t_others.extend(stacked_dot_obstacles)
                 t_size = float(tlayout[3])
                 x1, y1, x2, y2 = tink
-                mid_y = (y1 + y2) * 0.5 + t_size * 0.35
                 sx = x2 + cand_dx if chosen_side == "right" else x1 - cand_dx
                 salign = "start" if chosen_side == "right" else "end"
-                tb_cand = tag_boxes(tid, (sx, mid_y, salign, t_size))
-                if (
-                    not tb_cand
-                    or any(not _inside(b, bounds) for b in tb_cand)
-                    or _hits(tb_cand, t_others)
-                    or (t_rivals and not _reads_as_own(tb_cand[0], tink, t_rivals, reach=cand_reach))
-                ):
+                y_cands = _stacked_y_candidates(
+                    y1, y2, t_size, prefer_clear_offset=not ladder
+                )
+                found_y = False
+                for cand_y in y_cands:
+                    tb_cand = tag_boxes(tid, (sx, cand_y, salign, t_size))
+                    if (
+                        tb_cand
+                        and all(_inside(b, bounds) for b in tb_cand)
+                        and not _hits(tb_cand, t_others)
+                        and (not t_rivals or _reads_as_own(tb_cand[0], tink, t_rivals, reach=cand_reach))
+                    ):
+                        found_y = True
+                        break
+                if not found_y:
                     all_clear = False
                     break
             if all_clear:
@@ -705,8 +742,11 @@ def _avoid(
             )
             # For stacked vertical terminal columns, prefer a clean side seat on
             # the column's chosen side when the tag sits above/below in the gap
-            # or landed on the opposite side while space permits.
+            # or landed on the opposite side (or off-row in non-ladder mode)
+            # while space permits.
             stacked_top_seat = False
+            stacked_misaligned = False
+            stacked_only_pref_side = False
             pref_side: str | None = None
             pref_dx: float | None = None
             if is_stacked_term and own and own_ink is not None:
@@ -714,22 +754,54 @@ def _avoid(
                 tb = own[0]
                 if tb[2] > own_ink[0] - 0.5 and tb[0] < own_ink[2] + 0.5:
                     stacked_top_seat = True
+                elif not ladder:
+                    on_pref_side = (
+                        tb[0] >= own_ink[2] + 0.5
+                        if pref_side == "right"
+                        else tb[2] <= own_ink[0] - 0.5
+                    )
+                    in_y_band = tb[1] >= own_ink[1] - 1.5 and tb[3] <= own_ink[3] + 1.5
+                    reads_own = _reads_as_own(tb, own_ink, rival_inks, reach=own_reach)
+                    aligned_dx = True
+                    if pref_dx is not None:
+                        exp_x = (
+                            own_ink[2] + pref_dx
+                            if pref_side == "right"
+                            else own_ink[0] - pref_dx
+                        )
+                        exp_align = "start" if pref_side == "right" else "end"
+                        aligned_dx = (
+                            abs(float(layout[0]) - exp_x) <= 0.5
+                            and layout[2] == exp_align
+                        )
+                    else:
+                        actual_dx = (
+                            tb[0] - own_ink[2]
+                            if pref_side == "right"
+                            else own_ink[0] - tb[2]
+                        )
+                        aligned_dx = actual_dx >= 4.0
+                    if not on_pref_side or not in_y_band or not reads_own or not aligned_dx:
+                        stacked_misaligned = True
+                        stacked_only_pref_side = in_y_band and reads_own
             out_of_bounds = any(not _inside(box, bounds) for box in own)
-            only_oob = out_of_bounds and not _hits(own, blocked_by) and not off_own and not stacked_top_seat
-            if not own or (
-                not _hits(own, blocked_by)
-                and not off_own
-                and not out_of_bounds
-                and not stacked_top_seat
-            ):
+            hits_blocked = _hits(own, blocked_by)
+            needs_normal = hits_blocked or off_own or out_of_bounds or stacked_top_seat
+            only_oob = out_of_bounds and not hits_blocked and not off_own and not stacked_top_seat
+            if not own or (not needs_normal and not stacked_misaligned):
                 continue
             tag_ink = [*(box for boxes in crossing.values() for box in boxes), *link_ink]
+            tag_fixed = (
+                [*fixed, *stacked_dot_obstacles]
+                if (is_stacked_term and not ladder and stacked_dot_obstacles)
+                else fixed
+            )
             found = _search_tag(
                 cid,
                 layout,
                 sheet,
                 tag_all_bodies,
-                fixed,
+                tag_fixed,
                 tags,
                 tag_boxes,
                 marks,
@@ -745,6 +817,9 @@ def _avoid(
                 prefer_side=is_stacked_term,
                 preferred_side=pref_side,
                 preferred_dx=pref_dx,
+                side_only=stacked_misaligned and not needs_normal,
+                only_preferred_side=stacked_only_pref_side and not needs_normal,
+                prefer_clear_offset=is_stacked_term and not ladder,
             )
             if found is not None and found != layout:
                 if only_oob:
@@ -1090,6 +1165,9 @@ def _search_tag(
     prefer_side: bool = False,
     preferred_side: str | None = None,
     preferred_dx: float | None = None,
+    side_only: bool = False,
+    only_preferred_side: bool = False,
+    prefer_clear_offset: bool = False,
 ):
     x, y, align, size = layout
     comp = _comp(sheet, cid)
@@ -1141,9 +1219,13 @@ def _search_tag(
             rivals or [],
             preferred_side=preferred_side,
             preferred_dx=preferred_dx,
+            only_side=only_preferred_side,
+            prefer_clear_offset=prefer_clear_offset,
         )
         if side_seat is not None:
             return (side_seat[0], side_seat[1], side_seat[2], size)
+        if side_only:
+            return None
     if ink is not None:
         # The seat the plain search has always picked stands when no wire or
         # link arrow is drawn through it. Only a crossed seat is searched again
@@ -1202,6 +1284,26 @@ def _reads_as_own(box, owner_body, rivals, *, reach: float = TAG_REACH) -> bool:
     return all(_box_gap(box, other) > own + 0.2 for other in rivals)
 
 
+def _stacked_y_candidates(
+    y1: float,
+    y2: float,
+    size: float,
+    *,
+    prefer_clear_offset: bool = False,
+) -> tuple[float, ...]:
+    mid_y = (y1 + y2) * 0.5 + size * 0.35
+    if prefer_clear_offset:
+        step = max(3.6, size * 1.35)
+        return (
+            mid_y,
+            mid_y - step,
+            mid_y + step,
+            y1 + size * 0.9,
+            y2 - size * 0.25,
+        )
+    return (mid_y,)
+
+
 def _stacked_side_seat(
     boxes_at,
     body,
@@ -1213,40 +1315,72 @@ def _stacked_side_seat(
     preferred_side: str | None = None,
     preferred_dx: float | None = None,
     only_side: bool = False,
+    prefer_clear_offset: bool = False,
 ):
     """Side-aligned seats for vertically stacked terminals, clear of wires and bodies.
 
     Tries every valid seat on ``preferred_side`` (shared column offset first,
     then close seats within ``TAG_REACH``, then wide seats stepping cleanly
-    past an adjacent vertical wire riser) before falling back to the opposite
-    side when space on the preferred side is blocked.
+    past an adjacent vertical wire riser — or wide connection-dot-clearing
+    offsets first when ``prefer_clear_offset`` is set for non-ladder sheets)
+    before falling back to the opposite side when space on the preferred side
+    is blocked.
     """
 
     x1, y1, x2, y2 = body
     mid_y = (y1 + y2) * 0.5 + size * 0.35
-    right_seats: list[tuple[float, float, str, float]] = [
-        (x2 + 1.8, mid_y, "start", TAG_REACH),
-        (x2 + 2.6, mid_y, "start", TAG_REACH),
-        (x2 + 1.8, y1 + size * 0.9, "start", TAG_REACH),
-        (x2 + 1.8, y2 - size * 0.25, "start", TAG_REACH),
-        (x2 + 8.5, mid_y, "start", 12.0),
-        (x2 + 10.0, mid_y, "start", 12.0),
-    ]
-    left_seats: list[tuple[float, float, str, float]] = [
-        (x1 - 1.8, mid_y, "end", TAG_REACH),
-        (x1 - 2.6, mid_y, "end", TAG_REACH),
-        (x1 - 1.8, y1 + size * 0.9, "end", TAG_REACH),
-        (x1 - 1.8, y2 - size * 0.25, "end", TAG_REACH),
-        (x1 - 8.5, mid_y, "end", 12.0),
-        (x1 - 10.0, mid_y, "end", 12.0),
-    ]
+    if prefer_clear_offset:
+        y_cands = _stacked_y_candidates(y1, y2, size, prefer_clear_offset=True)
+        offsets = (
+            (8.5, 12.0),
+            (10.0, 12.0),
+            (4.5, TAG_REACH),
+            (2.6, TAG_REACH),
+            (1.8, TAG_REACH),
+        )
+        right_seats: list[tuple[float, float, str, float]] = [
+            (x2 + dx, sy, "start", reach)
+            for dx, reach in offsets
+            for sy in y_cands
+        ]
+        left_seats: list[tuple[float, float, str, float]] = [
+            (x1 - dx, sy, "end", reach)
+            for dx, reach in offsets
+            for sy in y_cands
+        ]
+    else:
+        right_seats = [
+            (x2 + 1.8, mid_y, "start", TAG_REACH),
+            (x2 + 2.6, mid_y, "start", TAG_REACH),
+            (x2 + 1.8, y1 + size * 0.9, "start", TAG_REACH),
+            (x2 + 1.8, y2 - size * 0.25, "start", TAG_REACH),
+            (x2 + 8.5, mid_y, "start", 12.0),
+            (x2 + 10.0, mid_y, "start", 12.0),
+        ]
+        left_seats = [
+            (x1 - 1.8, mid_y, "end", TAG_REACH),
+            (x1 - 2.6, mid_y, "end", TAG_REACH),
+            (x1 - 1.8, y1 + size * 0.9, "end", TAG_REACH),
+            (x1 - 1.8, y2 - size * 0.25, "end", TAG_REACH),
+            (x1 - 8.5, mid_y, "end", 12.0),
+            (x1 - 10.0, mid_y, "end", 12.0),
+        ]
     primary = preferred_side or "right"
     if preferred_dx is not None:
         reach = TAG_REACH if preferred_dx <= TAG_REACH else 12.0
+        pref_ys = _stacked_y_candidates(
+            y1, y2, size, prefer_clear_offset=prefer_clear_offset
+        )
         if primary == "right":
-            right_seats.insert(0, (x2 + preferred_dx, mid_y, "start", reach))
+            right_seats = [
+                *((x2 + preferred_dx, sy, "start", reach) for sy in pref_ys),
+                *right_seats,
+            ]
         else:
-            left_seats.insert(0, (x1 - preferred_dx, mid_y, "end", reach))
+            left_seats = [
+                *((x1 - preferred_dx, sy, "end", reach) for sy in pref_ys),
+                *left_seats,
+            ]
     ordered = (
         right_seats
         if (only_side and primary == "right")

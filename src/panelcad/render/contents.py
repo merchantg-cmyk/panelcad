@@ -452,11 +452,30 @@ def _cover_rev_rank(token: str) -> tuple[int, Any, Any] | None:
     return None
 
 
-def _cover_iso_date(value: str) -> str:
+def _cover_date_key(value: str) -> str:
+    """Normalize ISO (YYYY-MM-DD) and US (M/D/YYYY, MM/DD/YYYY) dates to YYYY-MM-DD."""
+
+    from datetime import date
     import re
 
     text = str(value or "").strip()
-    return text if re.fullmatch(r"\d{4}-\d{2}-\d{2}", text) else ""
+    if not text:
+        return ""
+    iso = re.fullmatch(r"(\d{4})-(\d{2})-(\d{2})", text)
+    if iso:
+        year, month, day = int(iso.group(1)), int(iso.group(2)), int(iso.group(3))
+        try:
+            return date(year, month, day).isoformat()
+        except ValueError:
+            return ""
+    slash = re.fullmatch(r"(\d{1,2})/(\d{1,2})/(\d{4})", text)
+    if slash:
+        month, day, year = int(slash.group(1)), int(slash.group(2)), int(slash.group(3))
+        try:
+            return date(year, month, day).isoformat()
+        except ValueError:
+            return ""
+    return ""
 
 
 def _latest_cover_revision(project) -> tuple[str, str]:
@@ -487,12 +506,12 @@ def _latest_cover_revision(project) -> tuple[str, str]:
     if uniform_ranks:
         best_idx = max(
             range(len(items)),
-            key=lambda i: (ranks[i], _cover_iso_date(str(items[i].date or "")), -i),
+            key=lambda i: (ranks[i], _cover_date_key(str(items[i].date or "")), -i),
         )
         chosen = items[best_idx]
         return str(chosen.rev).strip(), str(chosen.date or "").strip()
 
-    dates = [_cover_iso_date(str(item.date or "")) for item in items]
+    dates = [_cover_date_key(str(item.date or "")) for item in items]
     max_date = max(dates) if any(dates) else ""
     if issued:
         last_rev = str(getattr(issued[-1], "rev", "") or "").strip().lower()
@@ -557,7 +576,26 @@ def _fit_cover_title(title: str, max_width_mm: float) -> tuple[list[str], float]
             return lines, size
     size = 3.0
     max_chars = max(12, int(budget / (size * 0.60)))
-    return _wrap_cover_words(raw, max_chars)[:4], size
+    wrapped = _wrap_cover_words(raw, max_chars)
+    if len(wrapped) <= 4:
+        return wrapped, size
+    kept = list(wrapped[:4])
+    ellipsis = "..."
+    last = kept[-1].rstrip()
+    avail = max(1, max_chars - len(ellipsis))
+    if len(last) > avail:
+        cut = last[:avail]
+        if not last[avail].isspace() and " " in cut:
+            sp = cut.rfind(" ")
+            if sp >= max(1, avail // 2):
+                cut = cut[:sp]
+        last = cut.rstrip()
+    last = last.rstrip(" .,;:-") or last
+    kept[-1] = f"{last}{ellipsis}"
+    while _estimate_cover_text_w(kept[-1], size) > budget and len(last) > 1:
+        last = last[:-1].rstrip()
+        kept[-1] = f"{last}{ellipsis}"
+    return kept, size
 
 
 def _fit_single_line(text: str, max_width_mm: float, start_size: float, min_size: float = 2.0) -> tuple[str, float]:
@@ -653,8 +691,7 @@ def _draw_cover_sheet(painter: Painter, sheet: Sheet, project) -> None:
     if len(all_entries) > capacity:
         keep = max(0, capacity - 1)
         remaining = len(all_entries) - keep
-        noun = "sheet" if remaining == 1 else "sheets"
-        shown = [*all_entries[:keep], ("", f"... (+{remaining} more {noun})", "")]
+        shown = [*all_entries[:keep], ("", f"... (+{remaining} more sheets)", "")]
     else:
         shown = all_entries
 
