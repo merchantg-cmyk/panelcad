@@ -264,13 +264,19 @@ def _first_number(value: Any, pattern: re.Pattern[str] | None = None) -> float |
 
 
 def parse_watts_value(value: Any) -> float | None:
-    text = str(value or "").strip()
+    if isinstance(value, bool) or value is None:
+        return None
+    if isinstance(value, (int, float)):
+        return float(value)
+    text = str(value).strip()
     if not text:
         return None
-    if _KW_RE.search(text):
-        return float(_KW_RE.search(text).group(1)) * 1000.0
-    if _W_RE.search(text):
-        return float(_W_RE.search(text).group(1))
+    match_kw = _KW_RE.search(text)
+    if match_kw:
+        return float(match_kw.group(1)) * 1000.0
+    match_w = _W_RE.search(text)
+    if match_w:
+        return float(match_w.group(1))
     if _NUM_RE.fullmatch(text):
         return float(text)
     return None

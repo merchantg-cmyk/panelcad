@@ -680,6 +680,7 @@ def run_checks(
     """
 
     from panelcad.core.enclosure import collect_parts
+    from panelcad.library.panel import occupies_panel_layout
     from panelcad.library.parts import default_parts_catalog
 
     comp_by_id: dict[int, dict[str, Component]] = {}
@@ -696,7 +697,9 @@ def run_checks(
             loc.setdefault(comp.id, (sheet.id, comp.x, comp.y))
             kinds.setdefault(comp.id, set()).add(sheet.kind)
             if is_lay:
-                on_layout.add(comp.id)
+                dev = _device(catalog, comp)
+                if dev is None or occupies_panel_layout(dev, comp):
+                    on_layout.add(comp.id)
             if is_schem_or_io and is_coil_only_device(_device(catalog, comp)):
                 coil_only_tags.setdefault(comp.id, []).append(comp)
         comp_by_id[id(sheet)] = cmap
@@ -748,9 +751,14 @@ def run_checks(
     findings.extend(_panel_mounting_findings(project, catalog))
     findings.extend(_panel_enclosure_findings(project, catalog))
     findings.extend(_on_title_block(project, catalog))
-    findings.extend(_heat_rise_over_limit(project, catalog, collected_parts=collected_parts))
+    from panelcad.core.thermal import compute_heat_load
+
+    thermal_report = compute_heat_load(project, catalog, shared_parts)
+    findings.extend(_heat_rise_over_limit(project, catalog, thermal_report=thermal_report))
     findings.extend(
-        _thermal_limit_findings(project, catalog, parts=shared_parts if parts is None else None)
+        _thermal_limit_findings(
+            project, catalog, parts=shared_parts if parts is None else None, thermal_report=thermal_report
+        )
     )
     findings.extend(_missing_footprint(project, catalog, collected_parts=collected_parts, loc=loc))
     findings.extend(_soft_starter_without_overload(project))
@@ -1073,7 +1081,9 @@ def _layout_not_ready_findings(
                 loc.setdefault(comp.id, (sheet.id, comp.x, comp.y))
                 kinds.setdefault(comp.id, set()).add(sheet.kind)
                 if sheet.kind in LAYOUT_KINDS:
-                    on_layout.add(comp.id)
+                    dev = _device(catalog, comp)
+                    if dev is None or occupies_panel_layout(dev, comp):
+                        on_layout.add(comp.id)
     for sheet in project.sheets:
         for comp in sheet.components:
             if comp.id in seen:
@@ -1479,7 +1489,9 @@ def _layout_not_ready(
                 loc.setdefault(comp.id, (sheet.id, comp.x, comp.y))
                 kinds.setdefault(comp.id, set()).add(sheet.kind)
                 if sheet.kind in LAYOUT_KINDS:
-                    on_layout.add(comp.id)
+                    dev = _device(catalog, comp)
+                    if dev is None or occupies_panel_layout(dev, comp):
+                        on_layout.add(comp.id)
     for sheet in project.sheets:
         for comp in sheet.components:
             if comp.id in seen:
@@ -4142,13 +4154,21 @@ def _builtin_parts():
 
 
 def _thermal_limit_findings(
-    project: Project, catalog: Catalog, *, parts: Any = None
+    project: Project,
+    catalog: Catalog,
+    *,
+    parts: Any = None,
+    thermal_report: dict[str, Any] | None = None,
 ) -> list[Finding]:
     """Component max-ambient and sealed-enclosure closed-loop checks from the thermal report."""
 
     from panelcad.core.thermal import compute_heat_load
 
-    report = compute_heat_load(project, catalog, parts if parts is not None else _builtin_parts())
+    report = (
+        thermal_report
+        if thermal_report is not None
+        else compute_heat_load(project, catalog, parts if parts is not None else _builtin_parts())
+    )
     findings: list[Finding] = []
     for item in report.get("findings") or []:
         findings.append(
@@ -4166,37 +4186,51 @@ def _thermal_limit_findings(
 
 
 def _heat_rise_over_limit(
-    project: Project, catalog: Catalog, *, collected_parts: Any = None
+    project: Project,
+    catalog: Catalog,
+    *,
+    collected_parts: Any = None,
+    thermal_report: dict[str, Any] | None = None,
 ) -> list[Finding]:
-    from panelcad.core.enclosure import collect_parts, heat_report
+    """Check enclosure temperature rise using the same thermal calculator as the thermal report."""
 
-    sheet, enc = None, None
+    from panelcad.core.thermal import compute_heat_load
+
+    del collected_parts
+    report = (
+        thermal_report
+        if thermal_report is not None
+        else compute_heat_load(project, catalog, _builtin_parts())
+    )
+    enc_info = report.get("enclosure")
+    if not enc_info:
+        return []
+    rise = report.get("rise_k")
+    allowed = report.get("allowed_rise_k")
+    if rise is None or allowed is None or float(rise) <= float(allowed) + 1e-6:
+        return []
+    sheet_id = str(enc_info.get("sheet") or "")
+    enc_name = str(enc_info.get("name") or "") or "enclosure"
+    enc_x = None
+    enc_y = None
     for item in project.sheets:
-        if item.kind == "panel_layout" and item.enclosure is not None:
-            sheet, enc = item, item.enclosure
+        if item.id == sheet_id and item.enclosure is not None:
+            enc_x = item.enclosure.x
+            enc_y = item.enclosure.y
             break
-    if enc is None:
-        return []
-    options = _sizing_options(project)
-    cabinet, _door = collected_parts if collected_parts is not None else collect_parts(project, catalog)
-    if not cabinet:
-        return []
-    heat = heat_report(cabinet, None, options, enclosure=enc)
-    if heat.get("ok") or heat.get("rise_k") is None:
-        return []
     return [
         Finding(
             "heat_rise_over_limit",
             "warning",
             (
-                f"{sheet.id if sheet else 'panel'}: temperature rise {heat['rise_k']:g} K "
-                f"from {heat['watts_known']:g} W exceeds the {heat['allowed_rise_k']:g} K limit "
-                f"(ambient {heat['ambient_c']:g} °C, max {heat['max_internal_c']:g} °C)"
+                f"{sheet_id or 'panel'}: temperature rise {float(rise):g} K "
+                f"from {float(report['watts_total']):g} W exceeds the {float(allowed):g} K limit "
+                f"(ambient {float(report['ambient_c']):g} °C, max {float(report['max_internal_c']):g} °C)"
             ),
-            sheet=sheet.id if sheet else "",
-            ref=enc.name or "enclosure",
-            x=enc.x,
-            y=enc.y,
+            sheet=sheet_id,
+            ref=enc_name,
+            x=enc_x,
+            y=enc_y,
         )
     ]
 

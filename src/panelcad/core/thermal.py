@@ -480,9 +480,35 @@ def _is_url(value: Any) -> bool:
     return bool(_URL_RE.match(str(value or "").strip()))
 
 
+_ENCLOSURE_SIZING_KEYS: tuple[str, ...] = (
+    "ambient_c",
+    "max_internal_c",
+    "vfd_efficiency",
+    "psu_efficiency",
+    "transformer_efficiency",
+    "material",
+    "nema",
+)
+
+
 def settings_from(project: Project, overrides: dict[str, Any] | None = None) -> ThermalSettings:
+    from panelcad.core.enclosure import parse_watts_value
+
+    sizing = project.properties.get("enclosure_sizing") or {}
     raw = project.properties.get(THERMAL_KEY) or {}
-    data: dict[str, Any] = dict(raw) if isinstance(raw, dict) else {}
+    data: dict[str, Any] = {}
+    if isinstance(sizing, dict):
+        for key in _ENCLOSURE_SIZING_KEYS:
+            value = sizing.get(key)
+            if value in (None, "") and key == "nema":
+                value = sizing.get("nema_type")
+            if value not in (None, ""):
+                data[key] = value
+    if isinstance(raw, dict):
+        for key, value in raw.items():
+            if value is None and key not in {"min_internal_c", "min_ambient_c", "mount", "material", "nema"}:
+                continue
+            data[key] = value
     for key, value in (overrides or {}).items():
         if value is None and key not in {"min_internal_c", "min_ambient_c", "mount", "material", "nema"}:
             continue
@@ -492,7 +518,7 @@ def settings_from(project: Project, overrides: dict[str, Any] | None = None) -> 
         estimates = {}
     clean_estimates: dict[str, float] = {}
     for key, value in estimates.items():
-        number = _num(value)
+        number = parse_watts_value(value)
         if number is not None and number >= 0:
             clean_estimates[str(key)] = number
     known = {f.name for f in ThermalSettings.__dataclass_fields__.values()}
@@ -542,6 +568,8 @@ def _counts(device: Device, comp: Component) -> bool:
         return False
     footprint = effective_footprint(device, comp)
     if footprint.mount == "door":
+        return True
+    if footprint.mount == "none" and not footprint.in_panel and category == "control.plc":
         return True
     if footprint.mount in {"field", "none"} and not footprint.in_panel:
         return False
@@ -689,9 +717,31 @@ def part_rows(
     parts: PartsCatalog | None,
     settings: ThermalSettings,
 ) -> list[dict[str, Any]]:
+    from panelcad.core.enclosure import parse_watts_value
+    from panelcad.core.terminal_strip import has_schematic_terminal_strips, is_stale_terminal_furniture
+
+    has_real_strips = has_schematic_terminal_strips(project, catalog)
+    non_layout_ids = (
+        {
+            c.id
+            for sh in project.sheets
+            if sh.kind not in {"panel_layout", "door_layout", "layout"}
+            for c in sh.components
+        }
+        if has_real_strips
+        else set()
+    )
     merged: dict[str, dict[str, Any]] = {}
     for sheet in project.sheets:
         for comp in sheet.components:
+            if sheet.kind in {"panel_layout", "door_layout", "layout"} and is_stale_terminal_furniture(
+                project,
+                catalog,
+                comp,
+                has_real_strips=has_real_strips,
+                non_layout_ids=non_layout_ids,
+            ):
+                continue
             try:
                 device = catalog.get(comp.library_id)
             except KeyError:
@@ -724,9 +774,17 @@ def part_rows(
         category = device.category or ""
         published = _published_watts(props, part, device)
         library_watts = None if published is None else round(published[0], 4)
-        user_estimate = _num(comp.properties.get("watt_estimate"))
+        user_estimate = parse_watts_value(comp.properties.get("watt_estimate"))
         if user_estimate is None:
-            user_estimate = _num(props.get("watt_estimate"))
+            user_estimate = parse_watts_value(props.get("watt_estimate"))
+        if user_estimate is None:
+            for key in ("watts", "Pd", "pd", "heat", "dissipation", "power_loss", "loss_w"):
+                val = parse_watts_value(comp.properties.get(key))
+                if val is None:
+                    val = parse_watts_value(props.get(key))
+                if val is not None:
+                    user_estimate = val
+                    break
         ref_estimate = settings.estimates.get(ref)
         if user_estimate is not None:
             watts = user_estimate

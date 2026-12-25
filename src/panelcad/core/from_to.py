@@ -22,6 +22,15 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
+from panelcad.core.conductor import (
+    ConductorEnd,
+    ProjectConductorContext,
+    classify_conductor,
+    component_category,
+    default_power_color as default_power_color,
+    is_pe_component,
+    resolve_conductor_spec,
+)
 from panelcad.core.electrical import symbol_role, terminal_identity
 from panelcad.core.ladder import endpoint_is_rail, rail_names, rail_side
 from panelcad.core.models import Component, Device, Project, Sheet, Wire
@@ -58,7 +67,9 @@ WIRE_LIST_SCHEMA: dict[str, object] = {
         "Each end has sheet, NEMA line, and IEC column. size/color/type come from "
         "the wire, else that net, else the control or power entry, else *. "
         "An unknown gauge is TBD. The report does not substitute a default size. "
-        "Color and type still fall back (control BU MTW, power BK MTW). "
+        "Color follows electrical-code classification (PE GN/YE, neutral WH/BU, power BK, "
+        "ungrounded DC control BU, grounded DC 0V WH/BU, ungrounded 120 VAC RD, unknown TBD) "
+        "and type falls back to MTW. "
         "crossing is the strip terminal a conductor lands on, or blank when neither end is a terminal. "
         "Pass from_to=true (the drawing-agent tool always does) so result.rows is this report. "
         "Without from_to, result.rows stays the legacy device/terminal list and result.from_to is this report."
@@ -89,6 +100,10 @@ class _End:
     y: float | None
     raw: str
     link: str
+    is_pe: bool = False
+    component: Component | None = None
+    category: str = ""
+    library_id: str = ""
 
 
 @dataclass
@@ -175,61 +190,55 @@ def _pin_def(device: Device | None, pin_id: str):
     return None
 
 
-# Color and type used only when the wire, the net, a control/power entry, and
-# ``*`` all leave that field blank. Control is the shop 24 V circuit; power is a
-# line or motor lead (L1/T1/U1 and the same net names). Size is not in this
-# table: an unknown gauge is ``TBD`` on every project.
+# An unknown gauge is ``TBD`` on every project. Color and type fall back via
+# the shared conductor classifier in ``panelcad.core.conductor``.
 _UNKNOWN_GAUGE = "TBD"
-_BUILTIN_COLOR_TYPE = {
-    "control": ("BU", "MTW"),
-    "power": ("BK", "MTW"),
-}
-_POWER_NETS = frozenset({"L1", "L2", "L3", "T1", "T2", "T3", "U1", "V1", "W1"})
-_POWER_PINS = frozenset(
-    {
-        "L1",
-        "L2",
-        "L3",
-        "T1",
-        "T2",
-        "T3",
-        "T4",
-        "T5",
-        "T6",
-        "U",
-        "V",
-        "W",
-        "U1",
-        "U2",
-        "V1",
-        "V2",
-        "W1",
-        "W2",
-    }
-)
 
 
-def _named_spec(project: Project, name: str):
-    specs = getattr(project, "net_wire_specs", None) or {}
-    if name in specs:
-        return specs[name]
-    upper = name.upper()
-    for key, spec in specs.items():
-        if str(key).upper() == upper:
-            return spec
-    return None
+def _to_conductor_ends(ends: list[_End]) -> list[ConductorEnd]:
+    return [
+        ConductorEnd(
+            device=end.device,
+            pin=end.pin,
+            sheet_id=end.sheet_id,
+            component=end.component,
+            category=end.category,
+            library_id=end.library_id,
+            kind=end.kind,
+            is_pe=end.is_pe,
+            raw=end.raw,
+        )
+        for end in ends
+    ]
 
 
-def _conductor_class(number: str, net: str, ends: list[_End]) -> str:
-    token = str(number or net or "").strip().upper()
-    if token in _POWER_NETS:
-        return "power"
-    for end in ends:
-        if end.kind == "terminal":
-            continue
-        if str(end.pin or "").upper() in _POWER_PINS:
-            return "power"
-    return "control"
+def _conductor_class(
+    number: str,
+    net: str,
+    ends: list[_End],
+    *,
+    ctx: ProjectConductorContext | None = None,
+    sheet: Sheet | None = None,
+    wires: list[Wire] | None = None,
+) -> str:
+    if ctx is not None:
+        return classify_conductor(
+            ctx,
+            sheet,
+            number=number,
+            net=net,
+            ends=_to_conductor_ends(ends),
+            wires=wires,
+        ).kind
+    dummy = Project(name="")
+    return classify_conductor(
+        ProjectConductorContext(dummy),
+        sheet,
+        number=number,
+        net=net,
+        ends=_to_conductor_ends(ends),
+        wires=wires,
+    ).kind
 
 
 def _fill_spec(
@@ -241,38 +250,30 @@ def _fill_spec(
     net: str,
     number: str,
     ends: list[_End],
+    ctx: ProjectConductorContext | None = None,
+    sheet: Sheet | None = None,
+    wires: list[Wire] | None = None,
 ) -> tuple[str, str, str]:
-    """Wire field, then that net, then control/power, then *.
+    """Wire field, then that net, then class spec, then *.
 
-    Size stops there. A blank gauge is ``TBD``. Color and type still use the
-    report color and type when every spec leaves them blank.
+    Size stops there. A blank gauge is ``TBD``. Color and type use the shared
+    conductor classifier when every applicable spec leaves them blank.
     """
 
-    kind = _conductor_class(number, net, ends)
-    exact = _named_spec(project, net) if str(net or "").strip() else None
-    if exact is None and str(number or "").strip() and str(number).strip().upper() != str(net or "").strip().upper():
-        exact = _named_spec(project, number)
-    starred = _named_spec(project, "*")
-    class_spec = _named_spec(project, kind)
-    color_fallback = _builtin_color(project, kind, number=number, net=net, ends=ends)
-    type_fallback = _BUILTIN_COLOR_TYPE[kind][1]
-
-    def pick(current: str, attr: str, fallback: str) -> str:
-        if str(current or "").strip():
-            return str(current).strip()
-        for spec in (exact, class_spec, starred):
-            if spec is None:
-                continue
-            found = str(getattr(spec, attr) or "").strip()
-            if found:
-                return found
-        return fallback
-
-    return (
-        pick(size, "size", _UNKNOWN_GAUGE),
-        pick(color, "color", color_fallback),
-        pick(wire_type, "wire_type", type_fallback),
+    use_ctx = ctx if ctx is not None else ProjectConductorContext(project)
+    resolved_size, resolved_color, resolved_type, _cls = resolve_conductor_spec(
+        use_ctx,
+        sheet,
+        explicit_color=color,
+        explicit_gauge=size,
+        explicit_type=wire_type,
+        net=net,
+        number=number,
+        ends=_to_conductor_ends(ends),
+        wires=wires,
+        blank_gauge=_UNKNOWN_GAUGE,
     )
+    return (resolved_size, resolved_color, resolved_type)
 
 
 _AWG_SUFFIX = re.compile(r"\s+AWG$", re.I)
@@ -284,14 +285,36 @@ def _report_size(size: str) -> str:
     return _AWG_SUFFIX.sub("", str(size or "").strip()).strip()
 
 
-def _merged_spec(project: Project, wires: list[Wire], number: str, ends: list[_End]) -> tuple[str, str, str]:
+def _merged_spec(
+    project: Project,
+    wires: list[Wire],
+    number: str,
+    ends: list[_End],
+    *,
+    ctx: ProjectConductorContext | None = None,
+    sheet: Sheet | None = None,
+    fallback_net: str = "",
+) -> tuple[str, str, str]:
     size = color = wire_type = net = ""
     for wire in wires:
         size = size or _report_size(str(wire.gauge or ""))
         color = color or str(wire.color or "").strip()
         wire_type = wire_type or str(getattr(wire, "wire_type", "") or "").strip()
         net = net or str(wire.net or "").strip()
-    return _fill_spec(project, size, color, wire_type, net=net, number=number, ends=ends)
+    if not net and fallback_net:
+        net = fallback_net
+    return _fill_spec(
+        project,
+        size,
+        color,
+        wire_type,
+        net=net,
+        number=number,
+        ends=ends,
+        ctx=ctx,
+        sheet=sheet,
+        wires=wires,
+    )
 
 
 def _locate(project: Project, sheet: Sheet, x: float, y: float) -> tuple[str, str, str]:
@@ -392,6 +415,10 @@ def _describe(
         y=y,
         raw=text,
         link=link,
+        is_pe=is_pe_component(comp, catalog),
+        component=comp,
+        category=component_category(comp, catalog),
+        library_id=str(comp.library_id or "") if comp is not None else "",
     )
 
 
@@ -433,32 +460,6 @@ def _pair(project: Project, ends: list[_End]) -> list[tuple[_End, _End]]:
     return list(zip(ordered, ordered[1:]))
 
 
-def default_power_color(
-    project: Project,
-    *,
-    number: str = "",
-    net: str = "",
-    pins: tuple[str, ...] = (),
-) -> str:
-    """Color used when a power conductor has no color of its own.
-
-    Today every power conductor falls back to black. Phase colors belong in a
-    later change: NEMA BK/RD/BU, 480 V BR/OR/YE, IEC BN/BK/GY. ``number``,
-    ``net``, and ``pins`` (L1/L2/L3 and the motor leads) are already passed so
-    that change can read the phase here without a new call site.
-    """
-
-    del project, number, net, pins
-    return "BK"
-
-
-def _builtin_color(project: Project, kind: str, *, number: str, net: str, ends: list[_End]) -> str:
-    if kind == "power":
-        pins = tuple(end.pin for end in ends if end.pin)
-        return default_power_color(project, number=number, net=net, pins=pins)
-    return _BUILTIN_COLOR_TYPE[kind][0]
-
-
 def _crossing_for(end: _End) -> str:
     """Strip terminal this end lands on. Blank for a device pin."""
 
@@ -475,8 +476,21 @@ def _make_row(
     frm: _End,
     to: _End,
     wires: list[Wire],
+    ctx: ProjectConductorContext | None = None,
+    fallback_net: str = "",
 ) -> _Conductor:
-    size, color, wire_type = _merged_spec(project, wires, number, [frm, to])
+    sheet = ctx.sheet_by_id.get(frm.sheet_id) if ctx is not None else None
+    if sheet is None and ctx is not None:
+        sheet = ctx.sheet_by_id.get(to.sheet_id)
+    size, color, wire_type = _merged_spec(
+        project,
+        wires,
+        number,
+        [frm, to],
+        ctx=ctx,
+        sheet=sheet,
+        fallback_net=fallback_net,
+    )
     marks: list[str] = []
     for end in (frm, to):
         mark = _crossing_for(end)
@@ -497,6 +511,8 @@ def _make_row(
 def _rows_for_segments(
     project: Project,
     segs: list[_Seg],
+    *,
+    ctx: ProjectConductorContext | None = None,
 ) -> list[_Conductor]:
     """Real pin-to-pin rows. Rails are daisy-chained. Junctions are skipped."""
 
@@ -580,6 +596,7 @@ def _rows_for_segments(
                     frm=nodes[left_key],
                     to=nodes[right_key],
                     wires=[seg.wire],
+                    ctx=ctx,
                 )
             )
         bus_seen: set[tuple[str, str]] = set()
@@ -606,11 +623,18 @@ def _rows_for_segments(
                         stack.append(neighbor)
             rail_edges = [edge for edge in comp_edges if edge[0] in bus or edge[1] in bus]
             wires = [edge[2].wire for edge in rail_edges]
+            rail_net = next((str(w.net or "").strip() for w in wires if str(w.net or "").strip()), "")
             number = next((edge[2].number for edge in rail_edges if edge[2].number), "")
             direct_pairs = {frozenset((edge[0], edge[1])) for edge in direct}
             for frm, to in _pair(project, landings):
                 if frozenset((_node_key(frm), _node_key(to))) in direct_pairs:
                     continue
+                frm_key, to_key = _node_key(frm), _node_key(to)
+                pair_wires = [
+                    edge[2].wire
+                    for edge in rail_edges
+                    if edge[0] in (frm_key, to_key) or edge[1] in (frm_key, to_key)
+                ]
                 rows.append(
                     _make_row(
                         project,
@@ -618,7 +642,9 @@ def _rows_for_segments(
                         number=number,
                         frm=frm,
                         to=to,
-                        wires=wires,
+                        wires=pair_wires or wires,
+                        ctx=ctx,
+                        fallback_net=rail_net,
                     )
                 )
         pass_keys = {key for key in comp if nodes[key].passthrough and key not in bus_seen}
@@ -668,22 +694,25 @@ def _rows_for_segments(
                         frm=frm,
                         to=to,
                         wires=wires,
+                        ctx=ctx,
                     )
                 )
     return rows
 
 
 def _conductors(project: Project, catalog: Catalog | None) -> list[_Conductor]:
+    ctx = ProjectConductorContext(project, catalog)
+    use_catalog = ctx.catalog
     rows: list[_Conductor] = []
-    for group in wire_networks(project, catalog):
+    for group in wire_networks(project, use_catalog):
         segs: list[_Seg] = []
         for sheet, wire in group:
-            left = _describe(project, sheet, catalog, wire.frm, sibling_y=None)
-            right = _describe(project, sheet, catalog, wire.to, sibling_y=None)
+            left = _describe(project, sheet, use_catalog, wire.frm, sibling_y=None)
+            right = _describe(project, sheet, use_catalog, wire.to, sibling_y=None)
             if left.kind == "rail" and right.y is not None:
-                left = _describe(project, sheet, catalog, wire.frm, sibling_y=right.y)
+                left = _describe(project, sheet, use_catalog, wire.frm, sibling_y=right.y)
             if right.kind == "rail" and left.y is not None:
-                right = _describe(project, sheet, catalog, wire.to, sibling_y=left.y)
+                right = _describe(project, sheet, use_catalog, wire.to, sibling_y=left.y)
             segs.append(
                 _Seg(
                     sheet=sheet,
@@ -693,7 +722,7 @@ def _conductors(project: Project, catalog: Catalog | None) -> list[_Conductor]:
                     number=str(wire.number or "").strip(),
                 )
             )
-        rows.extend(_rows_for_segments(project, segs))
+        rows.extend(_rows_for_segments(project, segs, ctx=ctx))
     return rows
 
 

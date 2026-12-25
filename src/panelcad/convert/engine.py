@@ -489,6 +489,11 @@ def apply_conversion(
         chunk["status"] = "done"
         _stamp_working(session, ws)
         _save(ws)
+    from panelcad.core.terminal_strip import reconcile_panel_strips
+
+    if reconcile_panel_strips(session.project, session.catalog):
+        _stamp_working(session, ws)
+        _save(ws)
     _write_out(session, ws)
     payload = _public(ws)
     payload["done"] = True
@@ -802,6 +807,9 @@ def _execute(session: Any, ws: dict[str, Any], chunk: dict[str, Any]) -> None:
 
 
 def _apply_tags(session: Any, ws: dict[str, Any], chunk: dict[str, Any]) -> None:
+    from panelcad.core.terminal_strip import _purge_stale_terminal_furniture
+
+    _purge_stale_terminal_furniture(session.project, session.catalog)
     mapping = {str(old): str(new) for old, new in (chunk.get("tag_map") or {}).items() if old != new}
     _rename_all(session.project, mapping)
     prev = session.project.properties.get("convert_standard")
@@ -1972,12 +1980,36 @@ def _plan_tags(
     confidence_threshold: float = DEFAULT_CONFIDENCE_THRESHOLD,
     ai_decisions_out: list[dict[str, Any]] | None = None,
 ) -> tuple[dict[str, str], list[dict[str, str]]]:
+    from panelcad.core.terminal_strip import (
+        has_schematic_terminal_strips,
+        is_stale_terminal_furniture,
+    )
+
     project: Project = session.project
     selected = set(sheet_ids)
     sheet_pos = {sheet.id: index for index, sheet in enumerate(project.sheets)}
+    has_real_strips = has_schematic_terminal_strips(project, session.catalog)
+    non_layout_ids = (
+        {c.id for sh in project.sheets if sh.kind not in _LAYOUT_KINDS for c in sh.components}
+        if has_real_strips
+        else set()
+    )
+    strip_sheet_names = {
+        str(sh.strip or "").strip()
+        for sh in project.sheets
+        if sh.kind == "terminal" and str(sh.strip or "").strip()
+    }
     families: dict[str, dict[str, Any]] = {}
     for sheet in project.sheets:
         for comp in sheet.components:
+            if sheet.kind in _LAYOUT_KINDS and is_stale_terminal_furniture(
+                project,
+                session.catalog,
+                comp,
+                has_real_strips=has_real_strips,
+                non_layout_ids=non_layout_ids,
+            ):
+                continue
             parsed = parse_device_tag(comp.id)
             if parsed is None:
                 continue
@@ -1989,6 +2021,7 @@ def _plan_tags(
                 "id": comp.id,
                 "suffix": suffix,
                 "role": str(comp.properties.get("role") or ""),
+                "strip": str(comp.properties.get("strip") or ""),
                 "kind": sheet.kind,
                 "library_id": comp.library_id,
                 "sheet": sheet.id,
@@ -2052,8 +2085,25 @@ def _plan_tags(
                     fam["ai_role"] = res.role
         fam["prefix"] = prefix
         if _is_terminal_family(fam, prefix):
+            keep_hyphen = (
+                fam["base"] in strip_sheet_names
+                or any(str(m.get("strip") or "").strip() for m in members)
+                or (
+                    target_standard(target) == "IEC"
+                    and any(
+                        str(m.get("suffix") or "").startswith("-")
+                        and not str(m.get("id") or "").startswith("-")
+                        for m in members
+                    )
+                )
+            )
             for member in members:
-                member["suffix"] = convert_terminal_suffix(member["suffix"], target)
+                if keep_hyphen:
+                    sfx = str(member.get("suffix") or "")
+                    if len(sfx) >= 2 and sfx[0] in {":", "-"} and sfx[1:].isalnum():
+                        member["suffix"] = f"-{sfx[1:]}"
+                else:
+                    member["suffix"] = convert_terminal_suffix(member["suffix"], target)
         if keep_numbers:
             _assign_kept_number(fam, prefix, taken, mapping, bumps)
         else:
@@ -2101,6 +2151,21 @@ def _is_terminal_family(fam: dict[str, Any], prefix: str) -> bool:
     return False
 
 
+_ISA_TRANSMITTER_PREFIXES = frozenset(
+    {"AT", "DT", "FT", "LT", "MT", "PT", "QT", "ST", "TT", "VT", "WT", "ZT"}
+)
+
+
+def _is_isa_transmitter_prefix(prefix: str) -> bool:
+    """True for an ISA-5.1 transmitter letter pair (LT level, TT temperature, ...).
+
+    A generic IEC sensor letter such as B is not one, so it still converts to the
+    target library prefix (TT).
+    """
+
+    return prefix.upper() in _ISA_TRANSMITTER_PREFIXES
+
+
 def _target_prefix(session: Any, project: Project, fam: dict[str, Any], target: str) -> str:
     """Letter of the symbol we are switching to.
 
@@ -2127,6 +2192,27 @@ def _target_prefix(session: Any, project: Project, fam: dict[str, Any], target: 
         device = session.catalog.get(lib_id) if lib_id else None
     except KeyError:
         device = None
+    if (
+        src_prefix
+        and _is_isa_transmitter_prefix(src_prefix)
+        and (
+            "transmitter" in lib_id.lower()
+            or (device is not None and str(getattr(device, "category", "") or "").lower() == "load.transmitter")
+        )
+    ):
+        return src_prefix
+    if (
+        "accessories." in lib_id.lower()
+        or (device is not None and str(getattr(device, "category", "") or "").lower() == "connection.accessory")
+    ):
+        acc_prefix = role_prefix_for(
+            target,
+            role=role,
+            category=str(getattr(device, "category", "") or "") if device is not None else "connection.accessory",
+            library_id=lib_id,
+            source_prefix=src_prefix,
+        )
+        return acc_prefix or src_prefix or (device.ref_prefix if device is not None else "XS")
     overrides = getattr(project, "ref_prefixes", None)
     if device is not None and overrides:
         cat = str(getattr(device, "category", "") or "").strip()
@@ -2292,7 +2378,40 @@ def _rename_all(project: Project, mapping: dict[str, str]) -> None:
         temps.append((temp, new))
     for temp, new in temps:
         _rename_exact(project, temp, new, rails)
+    _rewrite_strip_names(project, dict(changed))
     _rewrite_texts(project, dict(changed), rails)
+
+
+def _rewrite_strip_names(project: Project, mapping: dict[str, str]) -> None:
+    """Keep strip sheets and strip properties in sync when strip terminals rename (e.g. TB1-1 -> X1-1)."""
+
+    strip_map: dict[str, str] = {}
+    for old, new in mapping.items():
+        op = parse_device_tag(old)
+        np = parse_device_tag(new)
+        if op is None or np is None:
+            continue
+        if not op[2] or not np[2]:
+            continue
+        if op[2][0] not in {"-", ":"} or np[2][0] not in {"-", ":"}:
+            continue
+        old_base = f"{op[0]}{op[1]}"
+        new_base = f"{np[0]}{np[1]}"
+        if old_base != new_base:
+            strip_map[old_base] = new_base
+    if not strip_map:
+        return
+    for sheet in project.sheets:
+        if sheet.kind == "terminal" and str(sheet.strip or "") in strip_map:
+            old_s = str(sheet.strip)
+            new_s = strip_map[old_s]
+            sheet.strip = new_s
+            if old_s in str(sheet.title or ""):
+                sheet.title = str(sheet.title).replace(old_s, new_s)
+        for comp in sheet.components:
+            cur_strip = str(comp.properties.get("strip") or "")
+            if cur_strip in strip_map:
+                comp.properties["strip"] = strip_map[cur_strip]
 
 
 def _rail_names(project: Project) -> set[str]:

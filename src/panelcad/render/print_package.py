@@ -500,7 +500,13 @@ def _collect_report_rows_and_note(session: Any, kind: str) -> tuple[list[dict[st
         counted = _bom_display_rows(grouped_rows(session.project, session.catalog))
         return with_needs_info_section(counted, session.project, session.catalog), ""
     if kind == "wires":
-        return wire_rows(session.project), ""
+        display: list[dict[str, str]] = []
+        for row in wire_rows(session.project, session.catalog):
+            item = dict(row)
+            if not str(item.get("gauge") or "").strip():
+                item["gauge"] = "TBD"
+            display.append(item)
+        return display, ""
     if kind == "from_to":
         return list(session.from_to_rows(sort="number")), ""
     if kind == "xref":

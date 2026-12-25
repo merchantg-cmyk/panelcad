@@ -222,10 +222,15 @@ def test_rail_nets_are_point_to_point_and_markers_follow():
     assert power["color"] == "BK"
     assert power["type"] == "MTW"
     # Control conductors are the 16 AWG NEC 430.72 size. The list stores it bare.
-    control = next(row for row in rows if "PS1:minus" in _ends(row))
-    assert control["size"] == "16"
-    assert control["color"] == "BU"
-    assert control["type"] == "MTW"
+    # Ungrounded 24V DC control is BU; 0V with unspecified grounding is TBD.
+    control_hot = next(row for row in rows if "PS1:plus" in _ends(row))
+    assert control_hot["size"] == "16"
+    assert control_hot["color"] == "BU"
+    assert control_hot["type"] == "MTW"
+    control_ret = next(row for row in rows if "PS1:minus" in _ends(row))
+    assert control_ret["size"] == "16"
+    assert control_ret["color"] == "TBD"
+    assert control_ret["type"] == "MTW"
 
 
 def test_power_color_hook_stays_black_until_phase_colors():
@@ -248,7 +253,7 @@ def test_builtin_and_class_spec_fallback():
     power = rows[tuple(sorted(("K1:T1", "MTR1:U1")))]
     control = rows[tuple(sorted(("K1:A2", "H1:X1")))]
     assert (power["size"], power["color"], power["type"]) == ("TBD", "BK", "MTW")
-    assert (control["size"], control["color"], control["type"]) == ("TBD", "BU", "MTW")
+    assert (control["size"], control["color"], control["type"]) == ("TBD", "TBD", "MTW")
 
     session.set_net_wire_spec("RUN", color="RD")
     session.set_net_wire_spec("power", size="12", color="BK", wire_type="THHN")
@@ -307,7 +312,7 @@ def test_unknown_gauge_is_tbd(tmp_path: Path):
     assert thick_row["size"] == "350 kcmil"
     assert odd_row["size"] == "2/0"
     assert (power_row["color"], power_row["type"]) == ("BK", "MTW")
-    assert (control_row["color"], control_row["type"]) == ("BU", "MTW")
+    assert (control_row["color"], control_row["type"]) == ("TBD", "MTW")
     assert power.gauge.strip() == ""
     assert control.gauge == ""
     assert left.gauge == "" and right.gauge == ""

@@ -14,6 +14,12 @@ from __future__ import annotations
 import re
 from typing import Any, Iterable, Literal
 
+from panelcad.core.conductor import (
+    ProjectConductorContext,
+    is_pe_component as is_pe_component,
+    make_wire_ends,
+    resolve_conductor_spec,
+)
 from panelcad.core.models import Component, Project, Sheet, Wire, WireNumbering
 from panelcad.library.catalog import Catalog
 
@@ -762,16 +768,34 @@ def number_wires(
     )
 
 
-def wire_list_rows(project: Project) -> list[dict[str, str]]:
+def wire_list_rows(project: Project, catalog: Catalog | None = None) -> list[dict[str, str]]:
     """From/to report: device and terminal at each end, number, color, gauge."""
 
+    ctx = ProjectConductorContext(project, catalog)
     rows: list[dict[str, str]] = []
     for sheet in project.sheets:
         if sheet.kind in {"panel_layout", "door_layout"}:
             continue
+        comps_by_id = ctx.comps_by_sheet.get(sheet.id, {})
         for wire in sheet.wires:
             frm_dev, frm_pin = split_end(wire.frm)
             to_dev, to_pin = split_end(wire.to)
+            net_raw = str(wire.net or "").strip()
+            num_raw = str(wire.number or "").strip()
+            ends = make_wire_ends(sheet, project, wire, ctx.catalog, comps_by_id)
+            gauge, color, _wire_type, _cls = resolve_conductor_spec(
+                ctx,
+                sheet,
+                explicit_color=str(wire.color or ""),
+                explicit_gauge=str(wire.gauge or ""),
+                explicit_type=str(getattr(wire, "wire_type", "") or ""),
+                net=net_raw,
+                number=num_raw,
+                ends=ends,
+                wires=[wire],
+                blank_gauge=wire.gauge,
+            )
+
             rows.append(
                 {
                     "sheet": sheet.id,
@@ -785,8 +809,8 @@ def wire_list_rows(project: Project) -> list[dict[str, str]]:
                     "to_terminal": to_pin,
                     "net": wire.net or "",
                     "label": wire.label,
-                    "color": wire.color,
-                    "gauge": wire.gauge,
+                    "color": color,
+                    "gauge": gauge,
                     "cable": wire.cable,
                 }
             )

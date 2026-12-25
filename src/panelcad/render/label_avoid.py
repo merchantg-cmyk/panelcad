@@ -468,20 +468,34 @@ def _avoid(
     plain_named = [(name, box) for name, box in named_bodies if name not in link_names]
     plain_bodies = [box for _name, box in plain_named]
     link_ink = [_shrink(box, 1.0 + TOUCH_DEPTH) for _name, box in links]
+    from panelcad.core.electrical import symbol_role
     from panelcad.core.ink import symbol_ink_box
 
     ink_of: dict[str, tuple[float, float, float, float]] = {}
     solid_body_of: dict[str, tuple[float, float, float, float]] = {}
+    terminal_ids: set[str] = set()
     for comp in sheet.components:
         device = catalog.devices.get(comp.library_id)
         if device is None:
             continue
         ink_of[comp.id] = symbol_ink_box(comp, device)
+        if symbol_role(device) == "terminal":
+            terminal_ids.add(comp.id)
         solid = _symbol_solid_box(comp, device)
         if solid is not None:
             solid_body_of[comp.id] = solid
         elif comp.id in body_of:
             solid_body_of[comp.id] = body_of[comp.id]
+    # Detect vertically stacked terminal columns (2+ terminals sharing X within 4 mm
+    # and spaced <= 24 mm vertically), where top-centered tags collide with the
+    # neighbor terminal directly above.
+    stacked_terminals: set[str] = set()
+    term_comps = [c for c in sheet.components if c.id in terminal_ids]
+    for i, a in enumerate(term_comps):
+        for b in term_comps[i + 1 :]:
+            if abs(float(a.x) - float(b.x)) <= 4.0 and abs(float(a.y) - float(b.y)) <= 26.0:
+                stacked_terminals.add(a.id)
+                stacked_terminals.add(b.id)
     chrome = sheet_chrome_obstacles(sheet, catalog, project=project)
     solid_bodies = [
         solid_body_of.get(name.split(":", 1)[1], box)
@@ -492,14 +506,33 @@ def _avoid(
         for cid, layout in list(tags.items()):
             own = tag_boxes(cid, layout)
             own_ink = ink_of.get(cid)
+            is_stacked_term = cid in stacked_terminals
             # Test a tag against its own drawn ink (not empty frame padding above
-            # the graphics), while keeping every foreign symbol's full body solid.
+            # the graphics). For stacked terminals, use drawn ink for neighbor
+            # terminals too so empty frame padding does not falsely mark neighbors
+            # as "covered" and allow a tag to land inside the adjacent terminal body.
             tag_plain_bodies = [
-                (own_ink if (own_ink is not None and name == f"body:{cid}") else box)
+                (
+                    ink_of[name.split(":", 1)[1]]
+                    if (
+                        name.startswith("body:")
+                        and name.split(":", 1)[1] in ink_of
+                        and (name == f"body:{cid}" or (is_stacked_term and name.split(":", 1)[1] in terminal_ids))
+                    )
+                    else box
+                )
                 for name, box in plain_named
             ]
             tag_all_bodies = [
-                (own_ink if (own_ink is not None and name == f"body:{cid}") else box)
+                (
+                    ink_of[name.split(":", 1)[1]]
+                    if (
+                        name.startswith("body:")
+                        and name.split(":", 1)[1] in ink_of
+                        and (name == f"body:{cid}" or (is_stacked_term and name.split(":", 1)[1] in terminal_ids))
+                    )
+                    else box
+                )
                 for name, box in named_bodies
             ]
             blocked_by = _others(
@@ -513,15 +546,34 @@ def _avoid(
                 for name, box in named_bodies
                 if name.startswith("body:") and name.split(":", 1)[1] != cid
             ]
+            own_reach = TAG_REACH
+            if is_stacked_term and own and own_ink is not None:
+                tb = own[0]
+                if tb[1] >= own_ink[1] - 1.5 and tb[3] <= own_ink[3] + 1.5 and (
+                    tb[0] >= own_ink[2] + 0.5 or tb[2] <= own_ink[0] - 0.5
+                ):
+                    own_reach = 12.0
             off_own = (
                 ladder
                 and bool(own)
                 and own_ink is not None
-                and not _reads_as_own(own[0], own_ink, rival_inks)
+                and not _reads_as_own(own[0], own_ink, rival_inks, reach=own_reach)
             )
+            # For stacked vertical terminal columns, prefer a clean side seat when
+            # the current tag sits above/below in the tight inter-terminal gap.
+            stacked_top_seat = False
+            if is_stacked_term and own and own_ink is not None:
+                tb = own[0]
+                if tb[2] > own_ink[0] - 0.5 and tb[0] < own_ink[2] + 0.5:
+                    stacked_top_seat = True
             out_of_bounds = any(not _inside(box, bounds) for box in own)
-            only_oob = out_of_bounds and not _hits(own, blocked_by) and not off_own
-            if not own or (not _hits(own, blocked_by) and not off_own and not out_of_bounds):
+            only_oob = out_of_bounds and not _hits(own, blocked_by) and not off_own and not stacked_top_seat
+            if not own or (
+                not _hits(own, blocked_by)
+                and not off_own
+                and not out_of_bounds
+                and not stacked_top_seat
+            ):
                 continue
             tag_ink = [*(box for boxes in crossing.values() for box in boxes), *link_ink]
             found = _search_tag(
@@ -540,8 +592,9 @@ def _avoid(
                 own_ink if own_ink is not None else body_of.get(cid),
                 captions=captions,
                 wires=all_wires,
-                rivals=[box for name, box in named_bodies if name.split(":", 1)[1] != cid],
+                rivals=rival_inks if is_stacked_term else [box for name, box in named_bodies if name.split(":", 1)[1] != cid],
                 ink=tag_ink,
+                prefer_side=is_stacked_term,
             )
             if found is not None and found != layout:
                 if only_oob:
@@ -884,6 +937,7 @@ def _search_tag(
     wires=None,
     rivals=None,
     ink=None,
+    prefer_side: bool = False,
 ):
     x, y, align, size = layout
     comp = _comp(sheet, cid)
@@ -919,12 +973,16 @@ def _search_tag(
             if boxes and all(_inside(box, bounds) for box in boxes) and not _hits(boxes, others):
                 return (trial[0], trial[1], trial[2], size)
     covered = None
-    if owner_body is not None:
+    if owner_body is not None and not prefer_side:
         covered = {
             tuple(box)
             for box in bodies
             if tuple(box) != tuple(owner_body) and _rects_touch(owner_body, box)
         }
+    if prefer_side and owner_body is not None:
+        side_seat = _stacked_side_seat(boxes_at, owner_body, size, others, bounds, rivals or [])
+        if side_seat is not None:
+            return (side_seat[0], side_seat[1], side_seat[2], size)
     if ink is not None:
         # The seat the plain search has always picked stands when no wire or
         # link arrow is drawn through it. Only a crossed seat is searched again
@@ -974,13 +1032,51 @@ def _box_gap(a, b) -> float:
     return hypot(dx, dy)
 
 
-def _reads_as_own(box, owner_body, rivals) -> bool:
+def _reads_as_own(box, owner_body, rivals, *, reach: float = TAG_REACH) -> bool:
     """True when the tag is near its symbol and no other symbol is nearer."""
 
     own = _box_gap(box, owner_body)
-    if own > TAG_REACH:
+    if own > reach:
         return False
     return all(_box_gap(box, other) > own + 0.2 for other in rivals)
+
+
+def _stacked_side_seat(boxes_at, body, size, others, bounds, rivals):
+    """Side-aligned seats for vertically stacked terminals, clear of wires and bodies.
+
+    Tries close side seats first (within ``TAG_REACH``), then steps cleanly past
+    an adjacent vertical wire riser beside the column while remaining strictly
+    nearest to its own terminal row.
+    """
+
+    x1, y1, x2, y2 = body
+    mid_y = (y1 + y2) * 0.5 + size * 0.35
+    near_seats = (
+        (x2 + 1.8, mid_y, "start", TAG_REACH),
+        (x2 + 2.6, mid_y, "start", TAG_REACH),
+        (x1 - 1.8, mid_y, "end", TAG_REACH),
+        (x1 - 2.6, mid_y, "end", TAG_REACH),
+        (x2 + 1.8, y1 + size * 0.9, "start", TAG_REACH),
+        (x1 - 1.8, y1 + size * 0.9, "end", TAG_REACH),
+        (x2 + 1.8, y2 - size * 0.25, "start", TAG_REACH),
+        (x1 - 1.8, y2 - size * 0.25, "end", TAG_REACH),
+    )
+    wide_seats = (
+        (x2 + 8.5, mid_y, "start", 12.0),
+        (x2 + 10.0, mid_y, "start", 12.0),
+        (x1 - 8.5, mid_y, "end", 12.0),
+        (x1 - 10.0, mid_y, "end", 12.0),
+    )
+    for sx, sy, align, reach in (*near_seats, *wide_seats):
+        boxes = boxes_at(sx, sy, align)
+        if not boxes or any(not _inside(box, bounds) for box in boxes):
+            continue
+        if _hits(boxes, others):
+            continue
+        if rivals and not _reads_as_own(boxes[0], body, rivals, reach=reach):
+            continue
+        return (sx, sy, align)
+    return None
 
 
 def _beside_body(boxes_at, body, size, others, bounds, rivals, covered=None):

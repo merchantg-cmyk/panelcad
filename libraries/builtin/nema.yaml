@@ -3038,3 +3038,45 @@ devices:
         - text: [65.5, 86.8, "DO7", 1.9]
     panel: { w: 45, h: 90, d: 70, din: true }
     props: { DI: 8, DO: 8, supply: 24VDC, type: io_block }
+
+  - id: accessories.end_plate
+    name: Terminal end plate
+    category: connection.accessory
+    ref_prefix: XP
+    tags: [accessory, end-plate]
+    schematic:
+      width: 8
+      height: 24
+      pins: []
+      draw:
+        - rect: [1, 2, 6, 20]
+    panel: { w: 2.5, h: 47, d: 48, din: true }
+    props: { accessory: end_plate }
+
+  - id: accessories.end_stop
+    name: Terminal end stop
+    category: connection.accessory
+    ref_prefix: XS
+    tags: [accessory, end-stop]
+    schematic:
+      width: 10
+      height: 24
+      pins: []
+      draw:
+        - rect: [1, 2, 8, 20]
+    panel: { w: 9.5, h: 47, d: 48, din: true }
+    props: { accessory: end_stop }
+
+  - id: accessories.partition
+    name: Terminal partition
+    category: connection.accessory
+    ref_prefix: XD
+    tags: [accessory, partition]
+    schematic:
+      width: 6
+      height: 24
+      pins: []
+      draw:
+        - rect: [1, 2, 4, 20]
+    panel: { w: 2, h: 47, d: 48, din: true }
+    props: { accessory: partition }

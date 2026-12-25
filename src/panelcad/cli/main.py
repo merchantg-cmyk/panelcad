@@ -367,7 +367,11 @@ def print_cmd(
       panelcad print pump.pcad.yaml --svg power.svg --dxf power.dxf --sheet power
     """
 
+    from panelcad.core.terminal_strip import panel_strips_need_reconcile, reconcile_panel_strips
+
     s = Session.open(project)
+    if panel_strips_need_reconcile(s.project, s.catalog):
+        reconcile_panel_strips(s.project, s.catalog)
     errors = s.validate()
     if errors:
         if json_out:
@@ -1868,7 +1872,11 @@ def validate(
       panelcad validate pump.pcad.yaml --design --json
     """
 
+    from panelcad.core.terminal_strip import panel_strips_need_reconcile, reconcile_panel_strips
+
     s = Session.open(project)
+    if panel_strips_need_reconcile(s.project, s.catalog):
+        reconcile_panel_strips(s.project, s.catalog)
     errors = s.validate()
     design_rows: list[dict[str, Any]] = []
     if design:
@@ -1979,9 +1987,12 @@ def check_cmd(
       panelcad check pump.pcad.yaml --json
     """
 
+    from panelcad.core.terminal_strip import panel_strips_need_reconcile, reconcile_panel_strips
     from panelcad.importer.agent_questions import questions_for
 
     session = Session.open(project)
+    if panel_strips_need_reconcile(session.project, session.catalog):
+        reconcile_panel_strips(session.project, session.catalog)
     errors = session.validate()
     problems = session.design_checks(include_suppressed=include_suppressed)
     questions = questions_for(session)

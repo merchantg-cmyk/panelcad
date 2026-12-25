@@ -233,6 +233,20 @@ def _ordered_parts(
     return sequence
 
 
+def _accessory_library_id(project: Project, catalog: Catalog, kind: str, strip: str = "") -> str:
+    default_id, _prefix = ACCESSORIES[kind]
+    nema_id = f"nema.accessories.{kind}"
+    if nema_id not in catalog.devices:
+        return default_id
+    if strip:
+        terms = _schematic_terminals(project, catalog, strip)
+        if any(str(comp.library_id or "").startswith("nema.") for _sh, comp in terms):
+            return nema_id
+        if any(str(comp.library_id or "").startswith("iec.") for _sh, comp in terms):
+            return default_id
+    return default_id
+
+
 def _place_accessory(
     session: Any,
     sheet: Sheet,
@@ -242,7 +256,8 @@ def _place_accessory(
     end: str = "",
     after: str = "",
 ) -> str:
-    library_id, prefix = ACCESSORIES[kind]
+    _default_id, prefix = ACCESSORIES[kind]
+    library_id = _accessory_library_id(session.project, session.catalog, kind, name)
     ref = _next_id(session.project, prefix)
     props: dict[str, str] = {"strip": name, "accessory": kind}
     if end:
@@ -398,40 +413,208 @@ def _retag(session: Any, name: str) -> list[dict[str, str]]:
     return renamed
 
 
-def sync_strip_panel(session: Any, strip: str) -> None:
-    """Pack this strip's terminals and end hardware on the panel DIN rail."""
+def has_schematic_terminal_strips(project: Project, catalog: Catalog) -> bool:
+    """True when the project defines at least one terminal strip on a schematic/I/O sheet."""
 
-    name = _require_name(strip)
-    project = session.project
-    catalog = session.catalog
+    for sheet in project.sheets:
+        if sheet.kind in LAYOUT_KINDS:
+            continue
+        for comp in sheet.components:
+            if str(comp.properties.get("accessory") or "").strip():
+                continue
+            if terminal_identity(comp, _device(catalog, comp)) is not None:
+                return True
+    return False
+
+
+def is_stale_terminal_furniture(
+    project: Project,
+    catalog: Catalog,
+    comp: Component,
+    *,
+    has_real_strips: bool | None = None,
+    non_layout_ids: set[str] | None = None,
+) -> bool:
+    """True for auto-generated circuit terminal placeholders superseded by a real strip."""
+
+    props = comp.properties or {}
+    if not props.get("layout_furniture"):
+        return False
+    if str(props.get("strip") or "").strip():
+        return False
+    if has_real_strips is None:
+        has_real_strips = has_schematic_terminal_strips(project, catalog)
+    if not has_real_strips:
+        return False
+    if non_layout_ids is None:
+        non_layout_ids = {
+            c.id
+            for sh in project.sheets
+            if sh.kind not in LAYOUT_KINDS
+            for c in sh.components
+        }
+    if comp.id in non_layout_ids:
+        return False
+    if str(props.get("layout_band") or "").strip().lower() == "terminal":
+        return True
+    if not props.get("layout_circuit"):
+        return False
+    device = _device(catalog, comp)
+    if device is None:
+        return False
+    cat = (device.category or "").lower()
+    if cat == "connection.terminal":
+        return True
+    acc = str(props.get("accessory") or device.properties.get("accessory") or "").strip().lower()
+    return cat == "connection.accessory" and acc in {"end_stop", "end_plate", "partition"}
+
+
+def _purge_stale_terminal_furniture(project: Project, catalog: Catalog) -> bool:
+    has_real = has_schematic_terminal_strips(project, catalog)
+    if not has_real:
+        return False
+    non_layout_ids = {
+        c.id
+        for sh in project.sheets
+        if sh.kind not in LAYOUT_KINDS
+        for c in sh.components
+    }
+    changed = False
+    for sheet in project.sheets:
+        if sheet.kind not in LAYOUT_KINDS:
+            continue
+        kept = [
+            comp
+            for comp in sheet.components
+            if not is_stale_terminal_furniture(
+                project,
+                catalog,
+                comp,
+                has_real_strips=True,
+                non_layout_ids=non_layout_ids,
+            )
+        ]
+        if len(kept) != len(sheet.components):
+            sheet.components = kept
+            changed = True
+    return changed
+
+
+def _panel_scale_for(panel: Sheet) -> float:
+    enc = getattr(panel, "enclosure", None)
+    if enc is None:
+        return 1.0
+    scale = float(getattr(enc, "draw_scale", 1.0) or 1.0)
+    if scale <= 0.0 or scale >= 0.999:
+        return 1.0
+    # Match existing components on this sheet; only apply draw_scale when
+    # placed panel devices are already scaled down to it.
+    if panel.components and all(
+        abs(float(getattr(c, "scale", 1.0) or 1.0) - 1.0) < 0.01 for c in panel.components
+    ):
+        return 1.0
+    return scale
+
+
+def _pick_clear_rail(
+    panel: Sheet,
+    total_w: float,
+    max_h: float,
+    clip_h: float,
+    blocked: list[tuple[float, float, float, float]],
+) -> tuple[Rail, float]:
+    from panelcad.core.layout import rects_overlap, tray_aabb
+
+    tray_boxes = [tray_aabb(t) for t in (panel.trays or [])]
+    best_rank: tuple[int, int, int, int] | None = None
+    best_choice: tuple[Rail, float] = (panel.rails[0], float(panel.rails[0].x))
+    for idx, rail in enumerate(panel.rails):
+        y = float(rail.y) - clip_h
+        rx = float(rail.x)
+        rlen = max(float(rail.length_mm), 0.0)
+        cursor = rx
+        guard = 0
+        while guard < 40 and max_h > 0 and any(
+            rects_overlap(cursor, y, max(total_w, 0.1), max_h, *box, tol=0.2) for box in blocked
+        ):
+            guard += 1
+            hits = [
+                box
+                for box in blocked
+                if rects_overlap(cursor, y, max(total_w, 0.1), max_h, *box, tol=0.2)
+            ]
+            cursor = max(box[0] + box[2] for box in hits)
+        hits_tray = 1 if (
+            max_h > 0
+            and any(
+                rects_overlap(cursor, y, max(total_w, 0.1), max_h, *tbox, tol=0.05)
+                for tbox in tray_boxes
+            )
+        ) else 0
+        overflows = 1 if (rlen > 0 and cursor + total_w > rx + rlen + 0.5) else 0
+        occupied = 1 if any(
+            rects_overlap(rx, y, max(rlen, total_w, 0.1), max_h, *box, tol=0.2)
+            for box in blocked
+        ) else 0
+        rank = (hits_tray, overflows, occupied, idx)
+        if best_rank is None or rank < best_rank:
+            best_rank = rank
+            best_choice = (rail, cursor)
+    return best_choice
+
+
+def _pack_strip_on_panel(
+    project: Project,
+    catalog: Catalog,
+    name: str,
+    panel: Sheet,
+    *,
+    allow_generic_furniture: bool = True,
+) -> bool:
+    from panelcad.core.layout import rects_overlap
+    from panelcad.library.panel import is_layout_ready, occupies_panel_layout
+
     terminals = _schematic_terminals(project, catalog, name)
     pairs = _accessories(project, name)
     if not terminals and not pairs:
-        return
+        return False
     records = [comp.model_copy(deep=True) for _sheet, comp in pairs]
     acc_ids = {comp.id for comp in records}
     term_ids = {comp.id for _sheet, comp in terminals}
-    from panelcad.library.panel import is_layout_ready, occupies_panel_layout
 
-    ready: list[tuple[str, Component, Sheet | None]] = []
+    ready: list[tuple[str, Component, Sheet | None, bool]] = []
     for kind, src, home in _ordered_parts(terminals, records):
         device = catalog.get(src.library_id)
-        if occupies_panel_layout(device, src) and not is_layout_ready(device, src):
-            continue
-        ready.append((kind, src, home))
-    existing_panels = [sheet for sheet in project.sheets if sheet.kind in LAYOUT_KINDS]
-    has_occupant = any(
-        occupies_panel_layout(catalog.get(src.library_id), src) for _kind, src, _home in ready
-    )
-    if not has_occupant and not existing_panels:
-        return
-    if existing_panels:
-        panel = existing_panels[0]
-        if not panel.rails:
-            panel.rails = [Rail(id="r1", x=40.0, y=80.0, length_mm=400.0)]
-    else:
-        panel = _ensure_panel(session)
-    copied_acc: set[str] = {src.id for _kind, src, _home in ready if src.id in acc_ids}
+        if kind == "terminal":
+            w_fp, h_fp = footprint_size(device, src)
+            if w_fp <= 0.0 or h_fp <= 0.0:
+                if not allow_generic_furniture:
+                    continue
+                w_mm, h_mm = _block_mm(catalog, src, kind)
+                if w_mm <= 0.0 or h_mm <= 0.0:
+                    continue
+                ready.append((kind, src, home, True))
+            elif occupies_panel_layout(device, src) and not is_layout_ready(device, src):
+                if not allow_generic_furniture:
+                    continue
+                w_mm, h_mm = _block_mm(catalog, src, kind)
+                if w_mm <= 0.0 or h_mm <= 0.0:
+                    continue
+                ready.append((kind, src, home, True))
+            else:
+                ready.append((kind, src, home, False))
+        else:
+            if occupies_panel_layout(device, src) and not is_layout_ready(device, src):
+                continue
+            ready.append((kind, src, home, False))
+
+    if not ready:
+        return False
+    if not panel.rails:
+        panel.rails = [Rail(id="r1", x=40.0, y=80.0, length_mm=400.0)]
+
+    _purge_stale_terminal_furniture(project, catalog)
+    copied_acc: set[str] = {src.id for _kind, src, _home, _furn in ready if src.id in acc_ids}
     for sheet in project.sheets:
         if sheet.kind in LAYOUT_KINDS:
             sheet.components = [
@@ -445,8 +628,8 @@ def sync_strip_panel(session: Any, strip: str) -> None:
             # Keep unready accessories on the strip sheet so the drawing / BOM
             # still lists them. Only the copies that landed on the panel leave.
             sheet.components = [comp for comp in sheet.components if comp.id not in copied_acc]
-    from panelcad.core.layout import rects_overlap
 
+    scale = _panel_scale_for(panel)
     blocked: list[tuple[float, float, float, float]] = []
     for comp in panel.components:
         try:
@@ -456,21 +639,59 @@ def sync_strip_panel(session: Any, strip: str) -> None:
         width, height = footprint_size(device, comp)
         if width > 0 and height > 0:
             blocked.append((comp.x, comp.y, width, height))
-    rail = panel.rails[0]
-    cursor = float(rail.x)
-    for _kind, src, _sheet in ready:
+
+    total_w = 0.0
+    max_h = 0.0
+    max_clip = 0.0
+    for kind, src, _home, _furn in ready:
         device = catalog.get(src.library_id)
-        width, height = footprint_size(device, src)
+        probe = src.model_copy(deep=True)
+        if scale < 0.999 and abs(float(probe.scale or 1.0) - 1.0) < 0.01:
+            probe.scale = scale
+        w, h = footprint_size(device, probe)
+        if w <= 0.0 or h <= 0.0:
+            bw, bh = _block_mm(catalog, probe, kind)
+            w = w if w > 0.0 else bw * float(probe.scale or 1.0)
+            h = h if h > 0.0 else bh * float(probe.scale or 1.0)
+        total_w += w
+        max_h = max(max_h, h)
+        max_clip = max(max_clip, clip_offset(device, probe))
+
+    rail, cursor = _pick_clear_rail(panel, total_w, max_h, max_clip, blocked)
+    for kind, src, _sheet, is_furniture in ready:
+        device = catalog.get(src.library_id)
         comp = src.model_copy(deep=True)
+        if scale < 0.999 and abs(float(comp.scale or 1.0) - 1.0) < 0.01:
+            comp.scale = scale
         comp.properties["strip"] = name
-        y = float(rail.y) - clip_offset(device, src)
+        if is_furniture:
+            comp.properties["layout_furniture"] = True
+        width, height = footprint_size(device, comp)
+        if width <= 0.0 or height <= 0.0:
+            bw, bh = _block_mm(catalog, comp, kind)
+            if kind == "terminal":
+                comp.properties["width_mm"] = bw
+                comp.properties["height_mm"] = bh
+                comp.properties["depth_mm"] = 48.0
+                comp.properties["din_rail"] = True
+                comp.properties["in_panel"] = True
+                comp.properties["mount"] = "din_rail"
+                comp.properties["dim_source"] = "generic"
+                comp.properties["layout_furniture"] = True
+            width = width if width > 0.0 else bw * float(comp.scale or 1.0)
+            height = height if height > 0.0 else bh * float(comp.scale or 1.0)
+        y = float(rail.y) - clip_offset(device, comp)
         step = max(float(width), 0.0)
         guard = 0
         while guard < 40 and height > 0 and any(
-            rects_overlap(cursor, y, step, height, *box, tol=0.2) for box in blocked
+            rects_overlap(cursor, y, max(step, 0.1), height, *box, tol=0.2) for box in blocked
         ):
             guard += 1
-            hits = [box for box in blocked if rects_overlap(cursor, y, max(step, 0.1), height, *box, tol=0.2)]
+            hits = [
+                box
+                for box in blocked
+                if rects_overlap(cursor, y, max(step, 0.1), height, *box, tol=0.2)
+            ]
             cursor = max(box[0] + box[2] for box in hits)
         comp.x = cursor
         comp.y = y
@@ -480,6 +701,182 @@ def sync_strip_panel(session: Any, strip: str) -> None:
         cursor += step
     if cursor - float(rail.x) > float(rail.length_mm):
         rail.length_mm = cursor - float(rail.x) + 2.0
+    return True
+
+
+def _strip_panel_is_broken(
+    project: Project,
+    catalog: Catalog,
+    panel: Sheet,
+    strip: str,
+) -> bool:
+    """Detect collapsed, dropped-terminal, or duct-colliding strip auto-sync on *panel*."""
+
+    from panelcad.core.layout import rects_overlap, tray_aabb
+
+    terminals = _schematic_terminals(project, catalog, strip)
+    if not terminals:
+        return False
+    term_ids = {comp.id for _sh, comp in terminals}
+    strip_comps = [
+        comp
+        for comp in panel.components
+        if str(comp.properties.get("strip") or "") == strip or comp.id in term_ids
+    ]
+    if not strip_comps:
+        return False
+    placed_terms = [comp for comp in strip_comps if comp.id in term_ids]
+    stops = [
+        comp
+        for comp in strip_comps
+        if str(comp.properties.get("accessory") or "") == "end_stop"
+    ]
+    # Broken signature 1: strip end stops are on panel while schematic terminals are missing.
+    if stops and len(placed_terms) < len(term_ids):
+        return True
+    # Broken signature 2: any placed terminal has a zero-size panel footprint or
+    # strip components share identical coordinates / overlap each other.
+    boxes: list[tuple[float, float, float, float]] = []
+    coords: list[tuple[float, float]] = []
+    for comp in strip_comps:
+        dev = _device(catalog, comp)
+        if dev is None:
+            continue
+        w, h = footprint_size(dev, comp)
+        if comp.id in term_ids and (w <= 0.0 or h <= 0.0):
+            return True
+        if w > 0.0 and h > 0.0:
+            boxes.append((comp.x, comp.y, w, h))
+        coords.append((float(comp.x), float(comp.y)))
+    for i, a in enumerate(coords):
+        for b in coords[i + 1 :]:
+            if abs(a[0] - b[0]) < 0.1 and abs(a[1] - b[1]) < 0.1:
+                return True
+    for i, a in enumerate(boxes):
+        for b in boxes[i + 1 :]:
+            if rects_overlap(*a, *b, tol=0.2):
+                return True
+    # Broken signature 3: strip auto-sync sits on a wire duct while another rail is clear.
+    tray_boxes = [tray_aabb(t) for t in (panel.trays or [])]
+    if stops and tray_boxes and len(panel.rails) >= 2:
+        hits_tray = any(
+            rects_overlap(*box, *tbox, tol=0.05) for box in boxes for tbox in tray_boxes
+        )
+        if hits_tray:
+            max_h = max((b[3] for b in boxes), default=BLOCK_H)
+            clip_h = max_h * 0.25
+            for rail in panel.rails:
+                ry = float(rail.y) - clip_h
+                if not any(
+                    rects_overlap(float(rail.x), ry, max(float(rail.length_mm), 10.0), max_h, *tbox, tol=0.05)
+                    for tbox in tray_boxes
+                ):
+                    return True
+    return False
+
+
+def _normalize_strip_accessories_standard(project: Project, catalog: Catalog) -> bool:
+    """Align generic strip accessories to nema.accessories.* when the strip uses NEMA terminals."""
+
+    changed = False
+    for name in _strip_names(project, catalog):
+        terms = _schematic_terminals(project, catalog, name)
+        if not any(str(c.library_id or "").startswith("nema.") for _sh, c in terms):
+            continue
+        for _sheet, comp in _accessories(project, name):
+            kind = str(comp.properties.get("accessory") or "").strip()
+            if kind not in ACCESSORIES:
+                continue
+            target = f"nema.accessories.{kind}"
+            if comp.library_id == f"iec.accessories.{kind}" and target in catalog.devices:
+                comp.library_id = target
+                changed = True
+    return changed
+
+
+def panel_strips_need_reconcile(project: Project, catalog: Catalog) -> bool:
+    """Fast read-only check before cloning/reconciling a saved project."""
+
+    has_real = has_schematic_terminal_strips(project, catalog)
+    if has_real:
+        non_layout_ids = {
+            c.id
+            for sh in project.sheets
+            if sh.kind not in LAYOUT_KINDS
+            for c in sh.components
+        }
+        for sheet in project.sheets:
+            if sheet.kind not in LAYOUT_KINDS:
+                continue
+            for comp in sheet.components:
+                if is_stale_terminal_furniture(
+                    project,
+                    catalog,
+                    comp,
+                    has_real_strips=True,
+                    non_layout_ids=non_layout_ids,
+                ):
+                    return True
+    for name in _strip_names(project, catalog):
+        terms = _schematic_terminals(project, catalog, name)
+        if any(str(c.library_id or "").startswith("nema.") for _sh, c in terms):
+            for _sh, comp in _accessories(project, name):
+                kind = str(comp.properties.get("accessory") or "").strip()
+                if (
+                    kind in ACCESSORIES
+                    and comp.library_id == f"iec.accessories.{kind}"
+                    and f"nema.accessories.{kind}" in catalog.devices
+                ):
+                    return True
+        for sheet in project.sheets:
+            if sheet.kind == "panel_layout" and _strip_panel_is_broken(project, catalog, sheet, name):
+                return True
+    return False
+
+
+def reconcile_panel_strips(project: Project, catalog: Catalog) -> bool:
+    """Repair stale circuit terminal furniture and collapsed/duct-hitting strip syncs."""
+
+    changed = _purge_stale_terminal_furniture(project, catalog)
+    if _normalize_strip_accessories_standard(project, catalog):
+        changed = True
+    for name in _strip_names(project, catalog):
+        for sheet in project.sheets:
+            if sheet.kind != "panel_layout":
+                continue
+            if _strip_panel_is_broken(project, catalog, sheet, name):
+                if _pack_strip_on_panel(project, catalog, name, sheet, allow_generic_furniture=True):
+                    changed = True
+    return changed
+
+
+def sync_strip_panel(session: Any, strip: str) -> None:
+    """Pack this strip's terminals and end hardware on the panel DIN rail."""
+
+    name = _require_name(strip)
+    project = session.project
+    catalog = session.catalog
+    terminals = _schematic_terminals(project, catalog, name)
+    pairs = _accessories(project, name)
+    if not terminals and not pairs:
+        return
+    records = [comp.model_copy(deep=True) for _sheet, comp in pairs]
+    from panelcad.library.panel import is_layout_ready, occupies_panel_layout
+
+    existing_panels = [sheet for sheet in project.sheets if sheet.kind in LAYOUT_KINDS]
+    if not existing_panels:
+        ready_occupant = any(
+            occupies_panel_layout(catalog.get(src.library_id), src)
+            and is_layout_ready(catalog.get(src.library_id), src)
+            for _kind, src, _home in _ordered_parts(terminals, records)
+        )
+        if not ready_occupant:
+            return
+        panel = _ensure_panel(session)
+        _pack_strip_on_panel(project, catalog, name, panel, allow_generic_furniture=False)
+        return
+    panel = existing_panels[0]
+    _pack_strip_on_panel(project, catalog, name, panel, allow_generic_furniture=True)
 
 
 def _sync_pages(session: Any, name: str) -> int:

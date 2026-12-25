@@ -24,7 +24,7 @@ LAYOUT_KINDS = {"panel_layout", "door_layout", "layout"}
 _SKIP_CATEGORIES = ("connection.notes", "connection.offpage", "connection.node", "connection.ground")
 _CHILD_RE = re.compile(r"^([A-Za-z]+\d+)[-.](\d+)$")
 _CHILD_NAME_RE = re.compile(r"^([A-Za-z]+\d+)[-.]([A-Za-z][A-Za-z0-9]*)$")
-_TERM_RE = re.compile(r"^([A-Za-z]+[A-Za-z0-9]*?)[-.](\d+)$")
+_TERM_RE = re.compile(r"^-?([A-Za-z]+[A-Za-z0-9]*?)[-.:](\d+)$")
 # Coil / contact / parent stay the historic family. Breakers, disconnects,
 # drives, operators, and PLC modules join so multi-page elements share a tag.
 FAMILY_ROLES = frozenset(
@@ -1103,17 +1103,67 @@ def _continuation_ids(project: Project) -> dict[str, list[str]]:
     return found
 
 
+def _follow_terminal(
+    project: Project,
+    catalog: Catalog,
+    term_sheet: Sheet,
+    term_comp: Component,
+    entry_pin: str,
+    visited: set[str],
+) -> tuple[Sheet, Component, Device | None, str] | None:
+    """Traverse across a feed-through terminal to find a field device on the far side."""
+
+    term_dev = _device(catalog, term_comp)
+    pins = [p.id for p in (term_dev.pins if term_dev is not None else ())]
+    exit_pins = [pid for pid in pins if pid.upper() != str(entry_pin or "").upper()]
+    if not exit_pins:
+        exit_pins = ["B"] if str(entry_pin or "").upper() == "A" else ["A"]
+    for exit_pin in exit_pins:
+        token = _pin_end(term_comp.id, exit_pin)
+        for wire_sheet, wire in _lands_project(project, term_comp.id, exit_pin):
+            far = wire.to if str(wire.frm).upper() == token else wire.frm
+            ref, _, far_pin = str(far).partition(".")
+            if not ref or ref in visited:
+                continue
+            found = _comp_on(project, wire_sheet, ref)
+            if found is None:
+                continue
+            dev_sheet, comp = found
+            device = _device(catalog, comp)
+            if _is_offpage(device):
+                followed = _follow_offpage(project, catalog, wire, visited | {ref})
+                if followed is None:
+                    continue
+                dev_sheet, comp, device = followed
+                far_pin = ""
+                if comp.id in visited:
+                    continue
+            if device is not None and symbol_role(device) == "terminal":
+                nested = _follow_terminal(
+                    project, catalog, dev_sheet, comp, far_pin, visited | {comp.id}
+                )
+                if nested is not None:
+                    return nested
+                continue
+            return (dev_sheet, comp, device, far_pin)
+    return None
+
+
 def _connected_end(
     project: Project,
     catalog: Catalog,
     plc_ref: str,
     pin_id: str,
-) -> tuple[str, str, str, str, str, str]:
-    """Device, function, wire, sheet id, NEMA line, and default tag.
+) -> tuple[str, str, str, str, str, str, str]:
+    """Device, function, wire, sheet id, NEMA line, default tag, and via-terminal.
 
     The line is the rung through the symbol, the same Y cross-reference uses,
     not the symbol origin. Returns empty strings when the point is spare.
     ``wire`` is still filled when a wire lands but the other end cannot be named.
+    When a wire routes through a terminal block, follows the net past the
+    terminal to the field device; if nothing is wired past the terminal,
+    reports ``Field (via <terminal>)`` rather than presenting the terminal as
+    the field device.
     """
 
     from panelcad.core.xref import component_rung_y
@@ -1122,7 +1172,8 @@ def _connected_end(
     landed = _lands_project(project, plc_ref, pin_id)
     token = _pin_end(plc_ref, pin_id)
     sheets = list(project.sheets)
-    chosen: tuple[Sheet, Wire, Sheet, Component, Device | None, str] | None = None
+    chosen: tuple[Sheet, Wire, Sheet, Component, Device | None, str, str] | None = None
+    terminal_fallback: tuple[Sheet, Wire, Sheet, Component, Device | None, str] | None = None
     wire_no = ""
     for wire_sheet, wire in landed:
         if not wire_no:
@@ -1136,22 +1187,51 @@ def _connected_end(
             continue
         dev_sheet, comp = found
         device = _device(catalog, comp)
+        via_terminal = ""
         if _is_offpage(device):
             followed = _follow_offpage(project, catalog, wire, {plc_ref, ref})
             if followed is None:
                 continue
             dev_sheet, comp, device = followed
             far_pin = ""
-        chosen = (wire_sheet, wire, dev_sheet, comp, device, far_pin)
+        if (
+            device is not None
+            and symbol_role(device) == "terminal"
+            and (
+                bool(_TERM_RE.match(comp.id))
+                or bool(str(comp.properties.get("strip") or "").strip())
+            )
+        ):
+            via_terminal = comp.id
+            beyond = _follow_terminal(
+                project, catalog, dev_sheet, comp, far_pin, {plc_ref, comp.id}
+            )
+            if beyond is not None:
+                b_sheet, b_comp, b_dev, b_pin = beyond
+                chosen = (wire_sheet, wire, b_sheet, b_comp, b_dev, b_pin, via_terminal)
+                wire_no = str(wire.number or wire.net or "") or wire_no
+                break
+            if terminal_fallback is None:
+                terminal_fallback = (wire_sheet, wire, dev_sheet, comp, device, far_pin)
+                wire_no = str(wire.number or wire.net or "") or wire_no
+            continue
+        chosen = (wire_sheet, wire, dev_sheet, comp, device, far_pin, via_terminal)
         wire_no = str(wire.number or wire.net or "") or wire_no
         break
-    if chosen is None:
-        return "", "", wire_no, "", "", ""
-    _wire_sheet, _wire, dev_sheet, comp, device, far_pin = chosen
-    device_id, function, tag = _connected_identity(comp, device, far_pin)
-    rung_y = component_rung_y(comp, device)
-    line = str(nema_line_at(dev_sheet, rung_y, sheet_number(sheets, dev_sheet.id), project=project))
-    return device_id, function, wire_no, dev_sheet.id, line, tag
+    if chosen is not None:
+        _wire_sheet, _wire, dev_sheet, comp, device, far_pin, via_terminal = chosen
+        device_id, function, tag = _connected_identity(comp, device, far_pin)
+        rung_y = component_rung_y(comp, device)
+        line = str(nema_line_at(dev_sheet, rung_y, sheet_number(sheets, dev_sheet.id), project=project))
+        return device_id, function, wire_no, dev_sheet.id, line, tag, via_terminal
+    if terminal_fallback is not None:
+        _wire_sheet, _wire, dev_sheet, comp, device, _far_pin = terminal_fallback
+        term_ref = comp.id
+        rung_y = component_rung_y(comp, device)
+        line = str(nema_line_at(dev_sheet, rung_y, sheet_number(sheets, dev_sheet.id), project=project))
+        piece = _tag_piece(term_ref) or term_ref
+        return f"Field (via {term_ref})", "", wire_no, dev_sheet.id, line, f"Field_{piece}", term_ref
+    return "", "", wire_no, "", "", "", ""
 
 
 def io_rows(project: Project, catalog: Catalog) -> list[dict[str, str]]:
@@ -1192,14 +1272,14 @@ def io_rows(project: Project, catalog: Catalog) -> list[dict[str, str]]:
                 if str(meta.get("type") or "").upper() in {"DI", "DO", "AI", "AO"}:
                     kind = str(meta.get("type")).upper()
                 note = str(meta.get("description") or "").strip()
-                other, function, wire_no, dev_sheet, line, connected_tag = _connected_end(
+                other, function, wire_no, dev_sheet, line, connected_tag, via_terminal = _connected_end(
                     project, catalog, comp.id, pin.id
                 )
                 # Points 8–15 are drawn on the continuation card (IO1_2.I08),
                 # so the wire does not land on the home id.
                 if not other and not wire_no:
                     for cont_id in continuations.get(comp.id, ()):
-                        other, function, wire_no, dev_sheet, line, connected_tag = _connected_end(
+                        other, function, wire_no, dev_sheet, line, connected_tag, via_terminal = _connected_end(
                             project, catalog, cont_id, pin.id
                         )
                         if other or wire_no:
@@ -1242,6 +1322,8 @@ def io_rows(project: Project, catalog: Catalog) -> list[dict[str, str]]:
                     parts = [other or tag]
                     if function:
                         parts.append(function)
+                    if via_terminal and f"via {via_terminal}" not in (other or ""):
+                        parts.append(f"via {via_terminal}")
                     if note and note != function:
                         parts.append(note)
                     if wire_no:
@@ -1258,6 +1340,7 @@ def io_rows(project: Project, catalog: Catalog) -> list[dict[str, str]]:
                         "description": description,
                         "wire": wire_no,
                         "device": other,
+                        "terminal": via_terminal if spare != "yes" else "",
                         "library_id": comp.library_id,
                         "point": point,
                         "tag": tag,
