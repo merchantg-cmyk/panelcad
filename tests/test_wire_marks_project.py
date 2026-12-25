@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 from panelcad.api.session import Session
+from panelcad.examples.dol import build_dol
 from panelcad.examples.power_budget import build_plc_hoa
 from panelcad.importer import geometry as importer_geometry
-from panelcad.render import label_avoid, wire_labels
+from panelcad.render import label_avoid, wire_labels, wiring
 from panelcad.render.io_ladder import draw_io_sheet
 from panelcad.render.network import draw_network_sheet
 from panelcad.render.painter import Painter
@@ -189,11 +190,13 @@ def test_geometry_problems_passes_project_to_place_wire_marks(monkeypatch) -> No
     assert caps_with
     assert caps_with != caps_without
 
-    routes = route_sheet_wires(sheet, session.catalog)
+    routes = route_sheet_wires(sheet, session.catalog, project=session.project)
     expected_with = place_wire_marks(
-        sheet, session.catalog, routes, ladder=False, project=session.project
+        sheet, session.catalog, routes, ladder=True, project=session.project
     )
+    expected_ladder_without = place_wire_marks(sheet, session.catalog, routes, ladder=True)
     expected_without = place_wire_marks(sheet, session.catalog, routes, ladder=False)
+    assert expected_with != expected_ladder_without
     assert expected_with != expected_without
 
     seen: list[tuple[str, bool, object, dict[str, tuple[float, float, str]]]] = []
@@ -211,9 +214,10 @@ def test_geometry_problems_passes_project_to_place_wire_marks(monkeypatch) -> No
 
     control_calls = [row for row in seen if row[0] == "motor-control"]
     assert len(control_calls) == 1
-    assert control_calls[0][1] is False
+    assert control_calls[0][1] is True
     assert control_calls[0][2] is session.project
     assert control_calls[0][3] == expected_with
+    assert control_calls[0][3] != expected_ladder_without
     assert control_calls[0][3] != expected_without
 
     # Backwards compatibility: omitting project on _text_on_wire keeps no-project behavior.
@@ -234,3 +238,54 @@ def test_geometry_problems_passes_project_to_place_wire_marks(monkeypatch) -> No
     assert len(stamped_calls) == 1
     assert stamped_calls[0][1] is True
     assert stamped_calls[0][2] is session.project
+
+
+def test_draw_network_sheet_passes_project_to_route_sheet_wires(monkeypatch) -> None:
+    session = build_dol()
+    sheet = session.sheet("ethernet")
+
+    unset = object()
+    seen: list[tuple[str, object]] = []
+    real_route = wiring.route_sheet_wires
+
+    def _spy(sh, cat, *, project=unset):
+        assert project is not unset
+        seen.append((sh.id, project))
+        return real_route(sh, cat, project=project)
+
+    monkeypatch.setattr(wiring, "route_sheet_wires", _spy)
+
+    draw_network_sheet(_RecordingPainter(), sheet, session.catalog, project=session.project)
+    assert seen == [("ethernet", session.project)]
+
+    draw_network_sheet(_RecordingPainter(), sheet, session.catalog)
+    assert seen == [("ethernet", session.project), ("ethernet", None)]
+
+
+def test_geometry_problems_passes_project_to_route_sheet_wires(monkeypatch) -> None:
+    session = build_plc_hoa()
+    session.project.title_block.drawing_style = "ladder"
+    sheet = session.sheet("motor-control")
+    sheet.drawing_style = ""
+
+    unset = object()
+    seen: list[tuple[str, object]] = []
+    real_route = importer_geometry.route_sheet_wires
+
+    def _spy(sh, cat, *, project=unset):
+        assert project is not unset
+        seen.append((sh.id, project))
+        return real_route(sh, cat, project=project)
+
+    monkeypatch.setattr(importer_geometry, "route_sheet_wires", _spy)
+
+    problems = importer_geometry.geometry_problems(session.project, session.catalog)
+    assert isinstance(problems, list)
+    expected_ids = [
+        sh.id
+        for sh in session.project.sheets
+        if sh.kind not in {"panel_layout", "door_layout"}
+    ]
+    assert [row[0] for row in seen] == expected_ids
+    assert all(proj is session.project for _sid, proj in seen)
+    assert ("motor-control", session.project) in seen

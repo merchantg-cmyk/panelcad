@@ -13,6 +13,8 @@ from panelcad.render.sheet import parse_pin_ref
 
 NODE_W = 72.0
 NODE_H = 42.0
+NETWORK_SEE_DY = 3.5
+NETWORK_SEE_SIZE = 2.0
 
 _KIND_FILL = {
     "ethernet": "#c8e6c9",
@@ -92,6 +94,53 @@ def network_endpoint(sheet: Sheet, catalog: Catalog, ref: str) -> tuple[float, f
         return (comp.x + w, comp.y + h / 2.0)
 
 
+def network_see_origin(
+    device: Device,
+    component: Component,
+    ports: list[CommPort] | None = None,
+) -> tuple[float, float, float, str]:
+    """Baseline (x, y, size, align) for a network node's SEE footer."""
+
+    group = effective_ports(device, component) if ports is None else ports
+    w, h = node_size(len(group))
+    s = component.visual_scale()
+    w, h = w * s, h * s
+    return (component.x + w / 2.0, component.y + h + NETWORK_SEE_DY, NETWORK_SEE_SIZE, "middle")
+
+
+def network_see_footer_boxes(
+    sheet: Sheet,
+    catalog: Catalog,
+    project: Any = None,
+) -> list[tuple[float, float, float, float]]:
+    """Painted SEE footer text boxes on a network sheet (empty unless network + project)."""
+
+    from panelcad.core.ink import text_box
+    from panelcad.core.layout import is_network_sheet
+
+    if project is None or not is_network_sheet(sheet):
+        return []
+    from panelcad.render.xref import reference_marks
+
+    marks = reference_marks(project, sheet, catalog)
+    if not marks:
+        return []
+    boxes: list[tuple[float, float, float, float]] = []
+    for comp in sheet.components:
+        see = marks.get(comp.id, "")
+        if not see:
+            continue
+        try:
+            device = catalog.get(comp.library_id)
+        except KeyError:
+            continue
+        sx, sy, size, align = network_see_origin(device, comp)
+        box = text_box(sx, sy, see, size, align)
+        if box is not None:
+            boxes.append(box)
+    return boxes
+
+
 def draw_network_node(
     painter: Painter, device: Device, component: Component, medium: str = "", see: str = ""
 ) -> None:
@@ -118,7 +167,8 @@ def draw_network_node(
         align="middle",
     )
     if see:
-        painter.text(component.x + w / 2.0, component.y + h + 3.5, see, 2.0, align="middle")
+        sx, sy, size, align = network_see_origin(device, component, ports)
+        painter.text(sx, sy, see, size, align=align)
     layout = port_layout(ports, w, h)
     for p in ports:
         lx, ly = layout[p.id]
@@ -158,7 +208,7 @@ def draw_network_sheet(painter: Painter, sheet: Sheet, catalog: Catalog, project
     from panelcad.render.wiring import route_sheet_wires
 
     try:
-        routes = route_sheet_wires(sheet, catalog)
+        routes = route_sheet_wires(sheet, catalog, project=project)
     except (KeyError, ValueError):
         routes = {}
     marks = place_wire_marks(sheet, catalog, routes, ladder=False, project=project)
