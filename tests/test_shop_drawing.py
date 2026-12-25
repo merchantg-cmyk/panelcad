@@ -1296,3 +1296,72 @@ def test_iec_control_screen_matches_the_print():
         if wire.id in marks and wire.drawn_mark(ladder=True)
     }
     assert seated & {str(number) for number in range(201, 210)}
+
+
+def test_line_side_supply_callouts_and_caps_clear_top_pin_captions():
+    """Incoming L1/L2/L3 supply cap bars and labels must not collide with top breaker 1/3/5 captions."""
+
+    import xml.etree.ElementTree as ET
+    from pathlib import Path
+
+    from panelcad.render.phase_ink import line_side_callouts
+    from panelcad.render.sheet_labels import colliding_sheet_labels, pin_caption_boxes
+    from panelcad.render.svg import sheet_to_svg
+
+    repo_root = Path(__file__).resolve().parents[1]
+    cases: list[tuple[str, Session, str]] = [
+        ("dol_starter_yaml", Session.open(repo_root / "examples" / "dol_starter.pcad.yaml"), "power"),
+    ]
+    for std in ("IEC", "NEMA/ANSI"):
+        for kind in ("dol", "reversing", "star_delta"):
+            s = Session.create(f"supply-cap-{std}-{kind}")
+            s.set_title_block(standard=std)
+            res = s.insert_circuit(standard=std, kind=kind, control="local")
+            cases.append((f"{std}:{kind}", s, res["sheet"]))
+
+    for name, sess, sid in cases:
+        sheet = sess.sheet(sid)
+        callouts = line_side_callouts(sess.project, sheet, sess.catalog)
+        assert callouts, name
+        pins = pin_caption_boxes(sheet, sess.catalog, project=sess.project)
+        assert pins, name
+        for callout in callouts:
+            cbox = text_box(callout.x, callout.y, callout.text, callout.size, callout.align)
+            assert cbox is not None
+            cap_box = None
+            if callout.cap is not None and len(callout.cap) >= 2:
+                xs = [pt[0] for pt in callout.cap]
+                ys = [pt[1] for pt in callout.cap]
+                cap_box = (min(xs) - 0.35, min(ys) - 0.35, max(xs) + 0.35, max(ys) + 0.35)
+            for pname, pbox in pins:
+                assert not boxes_overlap(pbox, cbox), (name, pname, pbox, callout.text, cbox)
+                if cap_box is not None:
+                    assert not boxes_overlap(pbox, cap_box), (name, pname, pbox, callout.text, cap_box)
+        colls = [
+            msg
+            for msg in colliding_sheet_labels(sess.project, sess.catalog, sheet, ladder=False)
+            if "supply" in msg
+        ]
+        assert colls == [], (name, colls)
+
+    # Also prove the real rendered SVG (draw_sheet_body) tucks Q1 pins 1/3/5 below the top pin y.
+    dol = cases[0][1]
+    pwr = dol.sheet("power")
+    q1 = pwr.component("Q1")
+    svg = sheet_to_svg(pwr, dol.catalog, project=dol.project)
+    root = ET.fromstring(svg)
+    q1_top_texts = []
+    for el in root.iter():
+        if not el.tag.endswith("text"):
+            continue
+        txt = (el.text or "").strip()
+        if txt not in {"1", "3", "5"}:
+            continue
+        x = float(el.get("x") or 0.0)
+        y = float(el.get("y") or 0.0)
+        if q1.x <= x <= q1.x + 40.0 and q1.y - 6.0 <= y <= q1.y + 8.0:
+            q1_top_texts.append((txt, x, y))
+    assert len(q1_top_texts) == 3, q1_top_texts
+    for txt, _x, y in q1_top_texts:
+        assert y > q1.y + 1.0, f"Q1 pin {txt} rendered above/at pin y={q1.y} into supply cap (y={y})"
+
