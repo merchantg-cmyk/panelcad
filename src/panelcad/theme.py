@@ -284,6 +284,10 @@ _CANVAS_PAPER: dict[str, str] = {
     "enclosure_backplate": "#f3f1ea",
     "needs_info": "#c45c00",
     "needs_info_fill": "#ffe3b3",
+    "zone_active": "#0b4ea2",
+    "obstacle_body": "#0b4ea2",
+    "obstacle_wire_mark": "#c0392b",
+    "obstacle_pin_caption": "#1b7f3a",
 }
 
 _CANVAS_WHITE = dict(_CANVAS_PAPER)
@@ -368,6 +372,10 @@ _CANVAS_DARK: dict[str, str] = {
     "enclosure_backplate": "#32363d",
     "needs_info": "#ffb347",
     "needs_info_fill": "#5a3a10",
+    "zone_active": "#8eb6ff",
+    "obstacle_body": "#7eb6ff",
+    "obstacle_wire_mark": "#ff8d7a",
+    "obstacle_pin_caption": "#7dcea0",
 }
 
 CANVAS = {"paper": _CANVAS_PAPER, "white": _CANVAS_WHITE, "dark": _CANVAS_DARK}

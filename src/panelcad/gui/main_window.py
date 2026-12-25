@@ -353,6 +353,11 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
 
         self.canvas = SchematicView(self.session, self)
         self.sheet_bar = SheetBar()
+        from panelcad.gui.review_layers import ReviewLayersBar
+
+        self.review_layers_bar = ReviewLayersBar(self)
+        self.review_layers_bar.layer_toggled.connect(self.set_review_layer)
+        self.canvas.review_layers_changed.connect(self._on_review_layers_changed)
         central = QWidget()
         layout = QVBoxLayout(central)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -364,6 +369,7 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
         self._sheet_empty = EmptyState()
         self._sheet_empty.clicked.connect(self._empty_sheet_action)
         layout.addWidget(self.sheet_bar)
+        layout.addWidget(self.review_layers_bar)
         layout.addWidget(self._hint_banner)
         layout.addWidget(self._sheet_empty)
         layout.addWidget(self.canvas, 1)
@@ -719,6 +725,7 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
         self._toolbar_icons: list[tuple[QAction, str]] = []
         self._theme_actions: dict[str, QAction] = {}
         self._canvas_actions: dict[str, QAction] = {}
+        self._review_layer_actions: dict[str, QAction] = {}
         self._make_menus()
         self._make_toolbar()
         bar = QStatusBar()
@@ -1098,12 +1105,15 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
                 self.mode_switcher.apply_theme()
             if hasattr(self, "build_toolbar"):
                 self.build_toolbar.apply_theme()
+            if hasattr(self, "review_layers_bar"):
+                self.review_layers_bar.apply_theme()
             if hasattr(self, "capture_panel"):
                 self.capture_panel.apply_theme()
             if hasattr(self, "troubleshoot_panel"):
                 self.troubleshoot_panel.apply_theme()
             self._recolor_toolbar()
             self.canvas.setBackgroundBrush(QBrush(canvas_qcolor("paper")))
+            self.canvas.refresh_overlays_theme()
             selected = self.canvas.selected_refs()
             self.canvas.reload()
             self.canvas.restore_selection(selected)
@@ -1114,6 +1124,36 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
             from panelcad.theme import unsubscribe
 
             unsubscribe(self.refresh_theme)
+
+    def _review_layer_action_toggled(self, checked: bool) -> None:
+        sender = self.sender()
+        key = str(sender.property("layer_key") or "") if sender is not None else ""
+        if key:
+            self.set_review_layer(key, checked)
+
+    def set_review_layer(self, key: str, enabled: bool) -> None:
+        """Toggle a view-only viewport review layer without mutating the project."""
+        if self.canvas.review_layer(key) != bool(enabled):
+            self.canvas.set_review_layer(key, bool(enabled))
+        else:
+            self._on_review_layers_changed(self.canvas.review_layers.as_dict())
+
+    def _on_review_layers_changed(self, state: dict) -> None:
+        if hasattr(self, "review_layers_bar"):
+            self.review_layers_bar.sync_state(self.canvas.review_layers)
+        for key, act in getattr(self, "_review_layer_actions", {}).items():
+            wanted = bool(state.get(key, act.isChecked()))
+            if act.isChecked() != wanted:
+                act.blockSignals(True)
+                act.setChecked(wanted)
+                act.blockSignals(False)
+
+    def copy_hover_ref(self) -> str:
+        """Copy the current/pinned sheet-zone reference via shortcut or menu."""
+        copied = self.canvas.copy_hover_ref(from_shortcut=True)
+        if copied:
+            self._status(f"Copied reference: {copied}")
+        return copied
 
     def open_settings(self) -> None:
         from panelcad.gui.settings_dialog import SettingsDialog
@@ -1650,6 +1690,16 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
         edit.addAction(self._act("&Bigger", "]", self.bigger))
         edit.addAction(self._act("S&maller", "[", self.smaller))
         edit.addAction(self._act("&Delete selected", QKeySequence.StandardKey.Delete, self.delete_selected))
+        self._copy_ref_action = self._act(
+            "Copy &reference", "Ctrl+Shift+C", self.copy_hover_ref
+        )
+        self._copy_ref_action.setStatusTip(
+            "Copy the current or pinned sheet-zone reference to the clipboard"
+        )
+        self._copy_ref_action.setToolTip(
+            "Copy the current or pinned sheet-zone reference (Ctrl+Shift+C)"
+        )
+        edit.addAction(self._copy_ref_action)
         edit.addSeparator()
         edit.addAction(self._act("&Unlock connection points", "U", lambda: self.canvas.set_selected_pins_locked(False)))
         edit.addAction(self._act("&Lock connection points", "Shift+U", lambda: self.canvas.set_selected_pins_locked(True)))
@@ -1747,6 +1797,22 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
         self._phase_action.setCheckable(True)
         self._phase_action.triggered.connect(self._choose_phase)
         view.addAction(self._phase_action)
+        review_menu = view.addMenu("Review &layers")
+        review_tip = "Toggle view-only schematic review layers without changing exports"
+        review_menu.menuAction().setToolTip(review_tip)
+        review_menu.menuAction().setStatusTip(review_tip)
+        from panelcad.gui.review_layers import LAYER_KEYS, LAYER_LABELS
+
+        for key in LAYER_KEYS:
+            act = QAction(LAYER_LABELS[key], self)
+            act.setCheckable(True)
+            act.setChecked(self.canvas.review_layer(key))
+            act.setStatusTip(f"Show or hide {LAYER_LABELS[key].lower()} in the viewport")
+            act.setToolTip(f"Show or hide {LAYER_LABELS[key].lower()} in the viewport")
+            act.setProperty("layer_key", key)
+            act.toggled.connect(self._review_layer_action_toggled)
+            review_menu.addAction(act)
+            self._review_layer_actions[key] = act
         view.addAction(self._act("&Settings…", "Ctrl+,", self.open_settings))
         view.addAction(self._act("Reset &layout", None, self.reset_tool_windows))
 

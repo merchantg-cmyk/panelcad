@@ -75,6 +75,20 @@ def _register_schematic_view_cls(cls: type) -> None:
 def _is_schematic_view(obj: object) -> bool:
     return _SCHEMATIC_VIEW_CLS is not None and isinstance(obj, _SCHEMATIC_VIEW_CLS)
 
+
+def _review_layer_enabled(item: QGraphicsItem, key: str, default: bool = True) -> bool:
+    """Viewport-only review layer visibility check. Defaults safely outside a view."""
+    scene = item.scene()
+    if scene is None or not scene.views():
+        return default
+    view = scene.views()[0]
+    if not _is_schematic_view(view):
+        return default
+    layers = getattr(view, "review_layers", None)
+    if layers is None:
+        return default
+    return layers.get(key)
+
 SNAP = 2.5
 PANEL_SNAP = 1.0
 # Half-width of a wire click. The old stroker was 6 mm (±3 mm). A fixed pixel
@@ -377,7 +391,7 @@ class PinItem(QGraphicsItem):
             painter.setBrush(Qt.BrushStyle.NoBrush)
             painter.setPen(QPen(_qc("pin_muted"), 0.35))
             painter.drawEllipse(QPointF(0, 0), r, r)
-        if self._hot or wiring or not self._locked:
+        if (self._hot or wiring or not self._locked) and _review_layer_enabled(self, "pin_captions", True):
             draw_world_text(painter, r + 1.3, -0.3, self.display_label, 2.3, align="start")
 
     def hoverEnterEvent(self, event) -> None:
@@ -885,6 +899,7 @@ class ComponentItem(QGraphicsItem):
             draw_world_text(
                 painter, self._w / 2.0, 14.6 * scale, f"SEE {xref}", 1.8, align="middle", color=ink
             )
+        show_pin_caps = _review_layer_enabled(self, "pin_captions", True)
         for pin in self.device.pins:
             if limit and pin.id not in mapped:
                 continue
@@ -907,15 +922,16 @@ class ComponentItem(QGraphicsItem):
             painter.setPen(QPen(_qc("ink"), 0.35))
             if side == "left":
                 painter.drawLine(QPointF(wx, wy), QPointF(wx + 6.0 * scale, wy))
-                draw_world_text(
-                    painter,
-                    wx + 7.4 * scale,
-                    wy - 0.2 * scale,
-                    caption,
-                    2.1,
-                    align="start",
-                    color=ink,
-                )
+                if show_pin_caps:
+                    draw_world_text(
+                        painter,
+                        wx + 7.4 * scale,
+                        wy - 0.2 * scale,
+                        caption,
+                        2.1,
+                        align="start",
+                        color=ink,
+                    )
                 if desc:
                     draw_world_text(
                         painter,
@@ -928,15 +944,16 @@ class ComponentItem(QGraphicsItem):
                     )
             elif side == "right":
                 painter.drawLine(QPointF(wx - 6.0 * scale, wy), QPointF(wx, wy))
-                draw_world_text(
-                    painter,
-                    wx - 7.4 * scale,
-                    wy - 0.2 * scale,
-                    caption,
-                    2.1,
-                    align="end",
-                    color=ink,
-                )
+                if show_pin_caps:
+                    draw_world_text(
+                        painter,
+                        wx - 7.4 * scale,
+                        wy - 0.2 * scale,
+                        caption,
+                        2.1,
+                        align="end",
+                        color=ink,
+                    )
                 if desc:
                     draw_world_text(
                         painter,
@@ -949,26 +966,28 @@ class ComponentItem(QGraphicsItem):
                     )
             elif side == "top":
                 painter.drawLine(QPointF(wx, wy), QPointF(wx, wy + 6.0 * scale))
-                draw_world_text(
-                    painter,
-                    wx + 2.4 * scale,
-                    wy + 3.2 * scale,
-                    caption,
-                    2.0,
-                    align="start",
-                    color=ink,
-                )
+                if show_pin_caps:
+                    draw_world_text(
+                        painter,
+                        wx + 2.4 * scale,
+                        wy + 3.2 * scale,
+                        caption,
+                        2.0,
+                        align="start",
+                        color=ink,
+                    )
             else:
                 painter.drawLine(QPointF(wx, wy - 6.0 * scale), QPointF(wx, wy))
-                draw_world_text(
-                    painter,
-                    wx + 2.4 * scale,
-                    wy - 3.0 * scale,
-                    caption,
-                    2.0,
-                    align="start",
-                    color=ink,
-                )
+                if show_pin_caps:
+                    draw_world_text(
+                        painter,
+                        wx + 2.4 * scale,
+                        wy - 3.0 * scale,
+                        caption,
+                        2.0,
+                        align="start",
+                        color=ink,
+                    )
 
     def paint(self, painter: QPainter, option: QStyleOptionGraphicsItem, widget: QWidget | None = None) -> None:
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
@@ -1038,11 +1057,12 @@ class ComponentItem(QGraphicsItem):
                 py = ly * self._scale
                 painter.drawLine(QPointF(0, py), QPointF(self._w, py))
             painter.setPen(QPen(_qc("ink"), 0.35))
-            for lx, ly, cap, left in self._pin_draw:
-                px = lx * self._scale
-                py = ly * self._scale
-                tx = px + (3.5 if left else -3.5)
-                draw_world_text(painter, tx, py - 0.6, cap, 2.0, align="start" if left else "end")
+            if _review_layer_enabled(self, "pin_captions", True):
+                for lx, ly, cap, left in self._pin_draw:
+                    px = lx * self._scale
+                    py = ly * self._scale
+                    tx = px + (3.5 if left else -3.5)
+                    draw_world_text(painter, tx, py - 0.6, cap, 2.0, align="start" if left else "end")
             return
         if self.network:
             painter.setPen(QPen(_qc("network_stroke"), 0.5))
@@ -1052,16 +1072,17 @@ class ComponentItem(QGraphicsItem):
             draw_world_text(painter, self._w / 2.0, 8.0, self.component_id, 3.2, align="middle")
             draw_world_text(painter, self._w / 2.0, 16.0, self.device.name[:18], 2.1, align="middle")
             draw_world_text(painter, self._w / 2.0, 25.0, self._addr or "TBD", 2.2, align="middle")
-            for lx, ly, cap, left in self._pin_draw:
-                tx = lx * self._scale + (4.0 if not left else -4.0)
-                draw_world_text(
-                    painter,
-                    tx,
-                    ly * self._scale - 0.4,
-                    cap,
-                    1.9,
-                    align="start" if not left else "end",
-                )
+            if _review_layer_enabled(self, "pin_captions", True):
+                for lx, ly, cap, left in self._pin_draw:
+                    tx = lx * self._scale + (4.0 if not left else -4.0)
+                    draw_world_text(
+                        painter,
+                        tx,
+                        ly * self._scale - 0.4,
+                        cap,
+                        1.9,
+                        align="start" if not left else "end",
+                    )
             return
         coil = "circle"
         scene = self.scene()
@@ -1237,23 +1258,24 @@ class ComponentItem(QGraphicsItem):
                 for line in rating_captions(comp):
                     draw_world_text(painter, -1.4 * self._scale, y_rate, line, 2.2, align="end")
                     y_rate += 3.1 * self._scale
-                for pin in self.device.pins:
-                    if str(pin.id) in self._hidden_pins:
-                        continue
-                    cap = pin_caption(pin, comp)
-                    if not cap or cap == pin.id:
-                        continue
-                    lx, ly = comp.pin_xy(pin)
-                    px, py = lx * self._scale, ly * self._scale
-                    side = comp.pin_side(pin)
-                    if side == "left":
-                        draw_world_text(painter, px - 2.2, py + 0.8, cap, 2.0, align="end")
-                    elif side == "right":
-                        draw_world_text(painter, px + 2.2, py + 0.8, cap, 2.0, align="start")
-                    elif side == "top":
-                        draw_world_text(painter, px, py - 2.6, cap, 2.0, align="middle")
-                    else:
-                        draw_world_text(painter, px, py + 3.6, cap, 2.0, align="middle")
+                if not _is_schematic_view(view) and _review_layer_enabled(self, "pin_captions", True):
+                    for pin in self.device.pins:
+                        if str(pin.id) in self._hidden_pins:
+                            continue
+                        cap = pin_caption(pin, comp)
+                        if not cap or cap == pin.id:
+                            continue
+                        lx, ly = comp.pin_xy(pin)
+                        px, py = lx * self._scale, ly * self._scale
+                        side = comp.pin_side(pin)
+                        if side == "left":
+                            draw_world_text(painter, px - 2.2, py + 0.8, cap, 2.0, align="end")
+                        elif side == "right":
+                            draw_world_text(painter, px + 2.2, py + 0.8, cap, 2.0, align="start")
+                        elif side == "top":
+                            draw_world_text(painter, px, py - 2.6, cap, 2.0, align="middle")
+                        else:
+                            draw_world_text(painter, px, py + 3.6, cap, 2.0, align="middle")
         except (KeyError, AttributeError, TypeError):
             pass
 
@@ -1462,26 +1484,30 @@ class WireItem(QGraphicsPathItem):
         self.setPen(pen)
 
     def paint(self, painter, option, widget=None) -> None:
-        if self._outline is not None and not self.isSelected():
-            painter.save()
-            halo = QPen(self._outline, self._idle_width + 0.9)
-            halo.setCapStyle(Qt.PenCapStyle.RoundCap)
-            halo.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
-            painter.setPen(halo)
-            painter.setBrush(Qt.BrushStyle.NoBrush)
-            painter.drawPath(self.path())
-            painter.restore()
-        super().paint(painter, option, widget)
-        if not self._label:
+        show_wires = _review_layer_enabled(self, "wires", True)
+        show_numbers = _review_layer_enabled(self, "wire_numbers", True)
+        if show_wires:
+            if self._outline is not None and not self.isSelected():
+                painter.save()
+                halo = QPen(self._outline, self._idle_width + 0.9)
+                halo.setCapStyle(Qt.PenCapStyle.RoundCap)
+                halo.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+                painter.setPen(halo)
+                painter.setBrush(Qt.BrushStyle.NoBrush)
+                painter.drawPath(self.path())
+                painter.restore()
+            super().paint(painter, option, widget)
+        if not show_numbers or not self._label:
             return
         x, y = self._label_pos()
-        knock = self._label_knockout_rect()
-        if knock is not None:
-            painter.save()
-            painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(QBrush(_qc("paper")))
-            painter.drawRect(knock)
-            painter.restore()
+        if show_wires:
+            knock = self._label_knockout_rect()
+            if knock is not None:
+                painter.save()
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(QBrush(_qc("paper")))
+                painter.drawRect(knock)
+                painter.restore()
         draw_world_text(painter, x, y, self._label, 2.4, align=self._label_align)
 
     def itemChange(self, change: QGraphicsItem.GraphicsItemChange, value):
@@ -1573,7 +1599,7 @@ class WireHandleItem(QGraphicsItem):
         self, painter: QPainter, option: QStyleOptionGraphicsItem, widget: QWidget | None = None
     ) -> None:
         del option, widget
-        if self._unlocked_pin is not None:
+        if self._unlocked_pin is not None or not _review_layer_enabled(self, "wires", True):
             return
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         if self.kind == "end":
@@ -1651,6 +1677,8 @@ class PhaseCalloutItem(QGraphicsItem):
         return QRectF(self._x - w, self._y - h, w * 2, h * 1.6)
 
     def paint(self, painter: QPainter, option: QStyleOptionGraphicsItem, widget: QWidget | None = None) -> None:
+        if not _review_layer_enabled(self, "wires", True):
+            return
         color = _qc("ink") if self._outline else QColor(_screen_hex(self._stroke))
         painter.setPen(QPen(color, 0.35))
         draw_world_text(painter, self._x, self._y, self._text, self._size, align=self._align)
@@ -1685,7 +1713,7 @@ class PhaseLeadItem(QGraphicsItem):
         return QRectF(min(xs) - pad, min(ys) - pad, max(xs) - min(xs) + pad * 2, max(ys) - min(ys) + pad * 2)
 
     def paint(self, painter: QPainter, option: QStyleOptionGraphicsItem, widget: QWidget | None = None) -> None:
-        if len(self._points) < 2:
+        if len(self._points) < 2 or not _review_layer_enabled(self, "wires", True):
             return
         path = QPainterPath()
         path.moveTo(self._points[0][0], self._points[0][1])
@@ -1719,6 +1747,11 @@ class RailJunctionItem(QGraphicsEllipseItem):
         self.setZValue(21)
         self.setAcceptedMouseButtons(Qt.MouseButton.NoButton)
         self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsSelectable, False)
+
+    def paint(self, painter: QPainter, option: QStyleOptionGraphicsItem, widget: QWidget | None = None) -> None:
+        if not _review_layer_enabled(self, "wires", True):
+            return
+        super().paint(painter, option, widget)
 
 
 class EnclosureItem(QGraphicsItem):
@@ -2424,6 +2457,293 @@ class TraceWireMark(QGraphicsPathItem):
         self.setZValue(19)
         self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsSelectable, False)
         self.setAcceptedMouseButtons(Qt.MouseButton.NoButton)
+
+    def paint(self, painter: QPainter, option: QStyleOptionGraphicsItem, widget: QWidget | None = None) -> None:
+        if not _review_layer_enabled(self, "wires", True):
+            return
+        super().paint(painter, option, widget)
+
+
+class SheetZoneOverlayItem(QGraphicsItem):
+    """Viewport-only bottom zone column labels and active hovered zone highlights.
+
+    ``SheetChromeItem`` draws the printed border with top column numbers and
+    left/right row letters, while ``TitleBlockItem`` covers the bottom edge of
+    ``working_rect``. This overlay paints the matching bottom column numbers in
+    the bottom margin strip below the title block and highlights the currently
+    hovered zone cell along all four borders. Never printed or exported.
+    """
+
+    def __init__(self, session: Session) -> None:
+        super().__init__()
+        self.session = session
+        self.setZValue(82)
+        self.setAcceptedMouseButtons(Qt.MouseButton.NoButton)
+        self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsSelectable, False)
+        w, h = session.sheet().page.dimensions()
+        self._w, self._h = float(w), float(h)
+
+    def boundingRect(self) -> QRectF:
+        return QRectF(0.0, 0.0, self._w, self._h)
+
+    def shape(self) -> QPainterPath:
+        return QPainterPath()
+
+    def _view(self) -> SchematicView | None:
+        scene = self.scene()
+        if scene is None or not scene.views():
+            return None
+        view = scene.views()[0]
+        return view if _is_schematic_view(view) else None
+
+    def paint(
+        self,
+        painter: QPainter,
+        option: QStyleOptionGraphicsItem,
+        widget: QWidget | None = None,
+    ) -> None:
+        del option, widget
+        from panelcad.gui.hover_ref import border_zone_layout
+        from panelcad.render.titleblock import ZONE, ZONE_FRAME_STROKE, ZONE_TICK_STROKE
+
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        try:
+            sheet = self.session.sheet()
+        except KeyError:
+            return
+        layout = border_zone_layout(sheet)
+        by = layout.bottom_band_y
+
+        view = self._view()
+        active = view.active_hover_zone() if view is not None else None
+        if active is not None:
+            row_idx, col = active
+            if 1 <= col <= layout.cols and 1 <= row_idx <= layout.rows:
+                tint = QColor(_qc("zone_active"))
+                tint.setAlpha(40)
+                painter.save()
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(QBrush(tint))
+                cx0 = layout.wx + (col - 1) * layout.cw
+                ry0 = layout.wy + (row_idx - 1) * layout.rh
+                painter.drawRect(QRectF(cx0, layout.wy - ZONE, layout.cw, ZONE))
+                painter.drawRect(QRectF(cx0, by, layout.cw, ZONE))
+                painter.drawRect(QRectF(layout.wx - ZONE, ry0, ZONE, layout.rh))
+                painter.drawRect(QRectF(layout.wx + layout.ww, ry0, ZONE, layout.rh))
+                painter.restore()
+
+        painter.save()
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.setPen(QPen(_qc("notes_stroke"), ZONE_FRAME_STROKE))
+        painter.drawLine(QPointF(layout.wx, by + ZONE), QPointF(layout.wx + layout.ww, by + ZONE))
+        painter.drawLine(QPointF(layout.wx, by), QPointF(layout.wx, by + ZONE))
+        painter.drawLine(
+            QPointF(layout.wx + layout.ww, by), QPointF(layout.wx + layout.ww, by + ZONE)
+        )
+        painter.setPen(QPen(_qc("grid_major"), ZONE_TICK_STROKE))
+        for tick in layout.ticks:
+            if tick.edge == "bottom":
+                painter.drawLine(QPointF(tick.x1, tick.y1), QPointF(tick.x2, tick.y2))
+        painter.restore()
+
+        for lbl in layout.labels:
+            if lbl.edge == "bottom":
+                draw_world_text(painter, lbl.x, lbl.y, lbl.text, lbl.size_mm, align="middle")
+
+
+class SheetPinCaptionsItem(QGraphicsItem):
+    """Viewport pin captions for schematic sheets, matching print placement 1:1.
+
+    Respects the view-only ``Pin Captions`` review toggle without mutating the
+    project or exports.
+    """
+
+    def __init__(self, session: Session) -> None:
+        super().__init__()
+        self.session = session
+        self.setZValue(16)
+        self.setAcceptedMouseButtons(Qt.MouseButton.NoButton)
+        self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsSelectable, False)
+        w, h = session.sheet().page.dimensions()
+        self._w, self._h = float(w), float(h)
+
+    def boundingRect(self) -> QRectF:
+        return QRectF(0.0, 0.0, self._w, self._h)
+
+    def shape(self) -> QPainterPath:
+        return QPainterPath()
+
+    def paint(
+        self,
+        painter: QPainter,
+        option: QStyleOptionGraphicsItem,
+        widget: QWidget | None = None,
+    ) -> None:
+        del option, widget
+        if not _review_layer_enabled(self, "pin_captions", True):
+            return
+        from panelcad.core.ink import pin_label_anchor, stacked_power_tuck
+        from panelcad.core.ladder import is_three_phase_power_sheet, sheet_drawing_style
+        from panelcad.core.layout import is_layout_sheet, is_network_sheet
+        from panelcad.core.pins import pin_already_drawn, pin_caption, shadowed_terminal_texts
+        from panelcad.render.sheet import pin_side_world, pin_world
+        from panelcad.render.unused_poles import (
+            has_unused_poles_ok,
+            is_suppressed_unused_power_pin,
+        )
+
+        try:
+            sheet = self.session.sheet()
+        except KeyError:
+            return
+        if sheet.kind != "schematic" or is_layout_sheet(sheet) or is_network_sheet(sheet):
+            return
+        catalog = self.session.catalog
+        project = self.session.project
+        style = sheet_drawing_style(sheet, project)
+        ladder = style == "ladder"
+        column = style == "iec"
+        elementary = ladder or column
+        iec_numbers = column or str(getattr(sheet, "standard", "") or "") == "IEC"
+        power_numbers = (not elementary) and is_three_phase_power_sheet(sheet)
+
+        power_pins: list[tuple[float, float]] = []
+        if not elementary:
+            for comp in sheet.components:
+                device = catalog.devices.get(comp.library_id)
+                if device is None:
+                    continue
+                for pin in device.pins:
+                    power_pins.append(pin_world(comp, pin))
+
+        wired_ends = {wire.frm for wire in sheet.wires} | {wire.to for wire in sheet.wires}
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        for comp in sheet.components:
+            device = catalog.devices.get(comp.library_id)
+            if device is None:
+                continue
+            if (device.category or "").lower().startswith("connection.notes"):
+                continue
+            if comp.properties.get("ladder_card") or comp.properties.get("ladder_coil"):
+                continue
+            hidden_pins = {str(pin_id) for pin_id in (comp.properties.get("hidden_pins") or [])}
+            unused_poles_ok = has_unused_poles_ok(comp)
+            shadowed = shadowed_terminal_texts(device, comp)
+            selector = "selector" in (device.category or "").lower()
+            for pin in device.pins:
+                if pin.id in hidden_pins:
+                    continue
+                if is_suppressed_unused_power_pin(
+                    comp, pin, wired_ends, unused_poles_ok=unused_poles_ok
+                ):
+                    continue
+                cap = pin_caption(pin, comp)
+                if not cap or pin_already_drawn(device, pin, cap, shadowed=shadowed):
+                    continue
+                override = cap != pin.id
+                show_id = (
+                    iec_numbers
+                    or power_numbers
+                    or (device.category or "").lower() == "switching.safety"
+                ) and cap == pin.id
+                if column and selector and cap in {"H", "A"}:
+                    continue
+                if ladder and not override:
+                    continue
+                if cap == pin.id and not show_id:
+                    continue
+                wx, wy = pin_world(comp, pin)
+                side = pin_side_world(comp, pin)
+                size = 3.2 if ladder else 1.9
+                tuck = (not elementary) and stacked_power_tuck(side, wx, wy, power_pins)
+                tx, ty, align = pin_label_anchor(
+                    wx, wy, side, ladder=ladder, column=column, caption=cap, tuck=tuck
+                )
+                draw_world_text(painter, tx, ty, cap, size, align=align)
+
+
+class ReviewObstaclesOverlayItem(QGraphicsItem):
+    """Viewport-only diagnostic overlay of real symbol bounds and label obstacles."""
+
+    def __init__(self, session: Session) -> None:
+        super().__init__()
+        self.session = session
+        self.setZValue(72)
+        self.setAcceptedMouseButtons(Qt.MouseButton.NoButton)
+        self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsSelectable, False)
+        w, h = session.sheet().page.dimensions()
+        self._w, self._h = float(w), float(h)
+        self._cache: tuple[tuple, object] | None = None
+
+    def boundingRect(self) -> QRectF:
+        return QRectF(0.0, 0.0, self._w, self._h)
+
+    def shape(self) -> QPainterPath:
+        return QPainterPath()
+
+    def _obstacles(self):
+        from panelcad.gui.review_layers import collect_review_obstacles
+
+        sheet = self.session.sheet()
+        key = (
+            sheet.id,
+            int(getattr(self.session, "_drawing_generation", 0)),
+            tuple(
+                (c.id, round(float(c.x), 2), round(float(c.y), 2), int(c.rotation or 0))
+                for c in sheet.components
+            ),
+            len(sheet.wires),
+        )
+        if self._cache is not None and self._cache[0] == key:
+            return self._cache[1]
+        data = collect_review_obstacles(sheet, self.session.catalog, self.session.project)
+        self._cache = (key, data)
+        return data
+
+    def paint(
+        self,
+        painter: QPainter,
+        option: QStyleOptionGraphicsItem,
+        widget: QWidget | None = None,
+    ) -> None:
+        del option, widget
+        if not _review_layer_enabled(self, "obstacles", False):
+            return
+        try:
+            data = self._obstacles()
+        except (KeyError, ValueError, IndexError, AttributeError):
+            return
+
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+
+        def _draw_group(
+            boxes,
+            color_role: str,
+            fill_alpha: int,
+            pen_width: float,
+            pen_style: Qt.PenStyle,
+        ) -> None:
+            base = QColor(_qc(color_role))
+            fill = QColor(base)
+            fill.setAlpha(fill_alpha)
+            stroke = QColor(base)
+            stroke.setAlpha(210)
+            pen = QPen(stroke, pen_width, pen_style)
+            pen.setCosmetic(True)
+            painter.setPen(pen)
+            painter.setBrush(QBrush(fill))
+            for _name, (x0, y0, x1, y1) in boxes:
+                w = float(x1) - float(x0)
+                h = float(y1) - float(y0)
+                if w <= 0.0 or h <= 0.0:
+                    continue
+                painter.drawRect(QRectF(float(x0), float(y0), w, h))
+
+        _draw_group(data.symbol_boxes, "obstacle_body", 26, 1.5, Qt.PenStyle.DashLine)
+        _draw_group(data.wire_mark_obstacles, "obstacle_wire_mark", 28, 1.15, Qt.PenStyle.DashDotLine)
+        _draw_group(data.pin_caption_boxes, "obstacle_pin_caption", 38, 1.15, Qt.PenStyle.SolidLine)
+        painter.restore()
 
 
 @dataclass
