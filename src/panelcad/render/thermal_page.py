@@ -112,7 +112,7 @@ def _row_heights(report: dict[str, Any], page_w: float) -> list[float]:
 def _box_line(report: dict[str, Any]) -> str:
     enc = report.get("enclosure") or {}
     if not enc:
-        return "Needs info: no enclosure size is set. A page outline is not used."
+        return "Enclosure not sized, heat not checked. No enclosure size is set; a page outline is not used."
     rating = enc.get("nema") or "—"
     rating_text = rating if str(rating).startswith("IP") else f"NEMA {rating}"
     return (

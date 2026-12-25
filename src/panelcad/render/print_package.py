@@ -342,6 +342,50 @@ def _chunk(rows: Sequence[Any], size: int) -> list[tuple[int, int]]:
     return out
 
 
+def _tokenize_for_wrap(raw: str, cpl: int) -> list[str]:
+    """Split on whitespace while keeping short parenthetical groups intact."""
+
+    words = raw.split()
+    tokens: list[str] = []
+    i = 0
+    while i < len(words):
+        word = words[i]
+        if word.startswith("(") and not word.endswith(")"):
+            group = [word]
+            j = i + 1
+            while j < len(words):
+                group.append(words[j])
+                if words[j].endswith(")") or words[j].endswith("),"):
+                    break
+                j += 1
+            joined = " ".join(group)
+            if (words[min(j, len(words) - 1)].endswith((")", "),"))) and len(joined) <= cpl:
+                tokens.append(joined)
+                i = j + 1
+                continue
+        tokens.append(word)
+        i += 1
+    return tokens
+
+
+def _split_long_token(word: str, cpl: int) -> list[str]:
+    """Split a token exceeding ``cpl``, preferring natural delimiters when possible."""
+
+    parts: list[str] = []
+    min_split = max(1, cpl // 2)
+    while len(word) > cpl:
+        cut = cpl
+        for idx in range(cpl - 1, min_split - 1, -1):
+            if word[idx] in "-_:/.,":
+                cut = idx + 1
+                break
+        parts.append(word[:cut])
+        word = word[cut:]
+    if word:
+        parts.append(word)
+    return parts
+
+
 def wrap_lines(text: str, width_mm: float, size_mm: float, *, bold: bool = False) -> list[str]:
     """Word-wrap for table cells. Long tokens are split; nothing is ellipsized.
 
@@ -357,17 +401,17 @@ def wrap_lines(text: str, width_mm: float, size_mm: float, *, bold: bool = False
     cpl = max(4, int(max(width_mm - 2.6, 4.0) / max(size_mm, 1.0) / CHAR_W))
     lines: list[str] = []
     current = ""
-    for word in raw.split():
+    for word in _tokenize_for_wrap(raw, cpl):
         trial = f"{current} {word}".strip() if current else word
         if len(trial) <= cpl:
             current = trial
             continue
         if current:
             lines.append(current)
-        while len(word) > cpl:
-            lines.append(word[:cpl])
-            word = word[cpl:]
-        current = word
+        pieces = _split_long_token(word, cpl) if len(word) > cpl else [word]
+        if len(pieces) > 1:
+            lines.extend(pieces[:-1])
+        current = pieces[-1]
     if current:
         lines.append(current)
     return lines or [""]
@@ -1512,10 +1556,16 @@ def _report_spec(
             [22.0, 18.0, 28.0, 0.0, 40.0, 24.0, 16.0],
         )
     if kind == "plc_io":
+        if any(str(row.get("terminal") or "").strip() for row in (rows or [])):
+            return (
+                ["module", "point", "type", "tag", "device", "terminal", "spare", "description"],
+                ["PLC", "ADDRESS", "TYPE", "TAG", "DEVICE", "TERMINAL", "SPARE", "DESCRIPTION"],
+                [14.0, 16.0, 11.0, 23.0, 28.0, 17.0, 12.0, 0.0],
+            )
         return (
             ["module", "point", "type", "tag", "device", "spare", "description"],
             ["PLC", "ADDRESS", "TYPE", "TAG", "DEVICE", "SPARE", "DESCRIPTION"],
-            [18.0, 18.0, 12.0, 22.0, 20.0, 14.0, 0.0],
+            [15.0, 17.0, 11.0, 24.0, 29.0, 12.0, 0.0],
         )
     return (
         ["severity", "check", "message", "sheet", "ref"],

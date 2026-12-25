@@ -487,15 +487,159 @@ def _avoid(
         elif comp.id in body_of:
             solid_body_of[comp.id] = body_of[comp.id]
     # Detect vertically stacked terminal columns (2+ terminals sharing X within 4 mm
-    # and spaced <= 24 mm vertically), where top-centered tags collide with the
+    # and spaced <= 26 mm vertically), where top-centered tags collide with the
     # neighbor terminal directly above.
     stacked_terminals: set[str] = set()
     term_comps = [c for c in sheet.components if c.id in terminal_ids]
+    stacked_adj: dict[str, set[str]] = {}
     for i, a in enumerate(term_comps):
         for b in term_comps[i + 1 :]:
             if abs(float(a.x) - float(b.x)) <= 4.0 and abs(float(a.y) - float(b.y)) <= 26.0:
                 stacked_terminals.add(a.id)
                 stacked_terminals.add(b.id)
+                stacked_adj.setdefault(a.id, set()).add(b.id)
+                stacked_adj.setdefault(b.id, set()).add(a.id)
+    term_by_id = {c.id: c for c in term_comps}
+    stacked_columns: list[list[str]] = []
+    seen_stack: set[str] = set()
+    for comp in sorted(term_comps, key=lambda c: (float(c.x), float(c.y), c.id)):
+        if comp.id not in stacked_terminals or comp.id in seen_stack:
+            continue
+        col: list[str] = []
+        queue = [comp.id]
+        seen_stack.add(comp.id)
+        while queue:
+            cur = queue.pop(0)
+            col.append(cur)
+            for nb in stacked_adj.get(cur, ()):
+                if nb not in seen_stack:
+                    seen_stack.add(nb)
+                    queue.append(nb)
+        col.sort(key=lambda tid: (float(term_by_id[tid].y), tid))
+        stacked_columns.append(col)
+
+    # Choose one consistent side (and uniform X offset when clear) per stacked
+    # terminal column so every terminal in the column aligns on the same side
+    # whenever space permits.
+    stacked_pref: dict[str, tuple[str, float | None]] = {}
+    for col in stacked_columns:
+        col_set = set(col)
+        side_scores: dict[str, int] = {"right": 0, "left": 0}
+        for side_name in ("right", "left"):
+            for tid in col:
+                tlayout = tags.get(tid)
+                tink = ink_of.get(tid)
+                if tlayout is None or tink is None:
+                    continue
+                t_bodies = [
+                    (
+                        ink_of[name.split(":", 1)[1]]
+                        if (
+                            name.startswith("body:")
+                            and name.split(":", 1)[1] in ink_of
+                            and (name == f"body:{tid}" or name.split(":", 1)[1] in terminal_ids)
+                        )
+                        else box
+                    )
+                    for name, box in named_bodies
+                ]
+                t_rivals = [
+                    ink_of.get(name.split(":", 1)[1], box)
+                    for name, box in named_bodies
+                    if name.startswith("body:") and name.split(":", 1)[1] != tid
+                ]
+                t_others = _others(
+                    [],
+                    t_bodies,
+                    fixed,
+                    _all_tags(tags, tag_boxes, skip_ids=col_set),
+                    _all_marks(marks, mark_boxes),
+                    xref_boxes(),
+                )
+                t_others.extend(conductors)
+                t_others.extend(all_wires)
+                t_size = float(tlayout[3])
+                t_comp = _comp(sheet, tid) if captions else None
+
+                def _t_boxes(px, py, palign, _tid=tid, _sz=t_size, _comp=t_comp):
+                    trial = (px, py, palign, _sz)
+                    own_b = []
+                    b = text_box(px, py, _tid, _sz, palign)
+                    if b is not None:
+                        own_b.append(b)
+                    if _comp is not None:
+                        for cx, cy, calign, csize, line in caption_layouts(_comp, trial):
+                            cb = text_box(cx, cy, line, csize, calign)
+                            if cb is not None:
+                                own_b.append(cb)
+                    return own_b
+
+                if _stacked_side_seat(
+                    _t_boxes,
+                    tink,
+                    t_size,
+                    t_others,
+                    bounds,
+                    t_rivals,
+                    preferred_side=side_name,
+                    only_side=True,
+                ) is not None:
+                    side_scores[side_name] += 1
+        chosen_side = "left" if side_scores["left"] > side_scores["right"] else "right"
+        chosen_dx: float | None = None
+        for cand_dx, cand_reach in ((1.8, TAG_REACH), (2.6, TAG_REACH), (8.5, 12.0), (10.0, 12.0)):
+            all_clear = True
+            for tid in col:
+                tlayout = tags.get(tid)
+                tink = ink_of.get(tid)
+                if tlayout is None or tink is None:
+                    continue
+                t_bodies = [
+                    (
+                        ink_of[name.split(":", 1)[1]]
+                        if (
+                            name.startswith("body:")
+                            and name.split(":", 1)[1] in ink_of
+                            and (name == f"body:{tid}" or name.split(":", 1)[1] in terminal_ids)
+                        )
+                        else box
+                    )
+                    for name, box in named_bodies
+                ]
+                t_rivals = [
+                    ink_of.get(name.split(":", 1)[1], box)
+                    for name, box in named_bodies
+                    if name.startswith("body:") and name.split(":", 1)[1] != tid
+                ]
+                t_others = _others(
+                    [],
+                    t_bodies,
+                    fixed,
+                    _all_tags(tags, tag_boxes, skip_ids=col_set),
+                    _all_marks(marks, mark_boxes),
+                    xref_boxes(),
+                )
+                t_others.extend(conductors)
+                t_others.extend(all_wires)
+                t_size = float(tlayout[3])
+                x1, y1, x2, y2 = tink
+                mid_y = (y1 + y2) * 0.5 + t_size * 0.35
+                sx = x2 + cand_dx if chosen_side == "right" else x1 - cand_dx
+                salign = "start" if chosen_side == "right" else "end"
+                tb_cand = tag_boxes(tid, (sx, mid_y, salign, t_size))
+                if (
+                    not tb_cand
+                    or any(not _inside(b, bounds) for b in tb_cand)
+                    or _hits(tb_cand, t_others)
+                    or (t_rivals and not _reads_as_own(tb_cand[0], tink, t_rivals, reach=cand_reach))
+                ):
+                    all_clear = False
+                    break
+            if all_clear:
+                chosen_dx = cand_dx
+                break
+        for tid in col:
+            stacked_pref[tid] = (chosen_side, chosen_dx)
     chrome = sheet_chrome_obstacles(sheet, catalog, project=project)
     solid_bodies = [
         solid_body_of.get(name.split(":", 1)[1], box)
@@ -559,10 +703,14 @@ def _avoid(
                 and own_ink is not None
                 and not _reads_as_own(own[0], own_ink, rival_inks, reach=own_reach)
             )
-            # For stacked vertical terminal columns, prefer a clean side seat when
-            # the current tag sits above/below in the tight inter-terminal gap.
+            # For stacked vertical terminal columns, prefer a clean side seat on
+            # the column's chosen side when the tag sits above/below in the gap
+            # or landed on the opposite side while space permits.
             stacked_top_seat = False
+            pref_side: str | None = None
+            pref_dx: float | None = None
             if is_stacked_term and own and own_ink is not None:
+                pref_side, pref_dx = stacked_pref.get(cid, ("right", None))
                 tb = own[0]
                 if tb[2] > own_ink[0] - 0.5 and tb[0] < own_ink[2] + 0.5:
                     stacked_top_seat = True
@@ -595,6 +743,8 @@ def _avoid(
                 rivals=rival_inks if is_stacked_term else [box for name, box in named_bodies if name.split(":", 1)[1] != cid],
                 ink=tag_ink,
                 prefer_side=is_stacked_term,
+                preferred_side=pref_side,
+                preferred_dx=pref_dx,
             )
             if found is not None and found != layout:
                 if only_oob:
@@ -938,6 +1088,8 @@ def _search_tag(
     rivals=None,
     ink=None,
     prefer_side: bool = False,
+    preferred_side: str | None = None,
+    preferred_dx: float | None = None,
 ):
     x, y, align, size = layout
     comp = _comp(sheet, cid)
@@ -980,7 +1132,16 @@ def _search_tag(
             if tuple(box) != tuple(owner_body) and _rects_touch(owner_body, box)
         }
     if prefer_side and owner_body is not None:
-        side_seat = _stacked_side_seat(boxes_at, owner_body, size, others, bounds, rivals or [])
+        side_seat = _stacked_side_seat(
+            boxes_at,
+            owner_body,
+            size,
+            others,
+            bounds,
+            rivals or [],
+            preferred_side=preferred_side,
+            preferred_dx=preferred_dx,
+        )
         if side_seat is not None:
             return (side_seat[0], side_seat[1], side_seat[2], size)
     if ink is not None:
@@ -1041,33 +1202,59 @@ def _reads_as_own(box, owner_body, rivals, *, reach: float = TAG_REACH) -> bool:
     return all(_box_gap(box, other) > own + 0.2 for other in rivals)
 
 
-def _stacked_side_seat(boxes_at, body, size, others, bounds, rivals):
+def _stacked_side_seat(
+    boxes_at,
+    body,
+    size,
+    others,
+    bounds,
+    rivals,
+    *,
+    preferred_side: str | None = None,
+    preferred_dx: float | None = None,
+    only_side: bool = False,
+):
     """Side-aligned seats for vertically stacked terminals, clear of wires and bodies.
 
-    Tries close side seats first (within ``TAG_REACH``), then steps cleanly past
-    an adjacent vertical wire riser beside the column while remaining strictly
-    nearest to its own terminal row.
+    Tries every valid seat on ``preferred_side`` (shared column offset first,
+    then close seats within ``TAG_REACH``, then wide seats stepping cleanly
+    past an adjacent vertical wire riser) before falling back to the opposite
+    side when space on the preferred side is blocked.
     """
 
     x1, y1, x2, y2 = body
     mid_y = (y1 + y2) * 0.5 + size * 0.35
-    near_seats = (
+    right_seats: list[tuple[float, float, str, float]] = [
         (x2 + 1.8, mid_y, "start", TAG_REACH),
         (x2 + 2.6, mid_y, "start", TAG_REACH),
-        (x1 - 1.8, mid_y, "end", TAG_REACH),
-        (x1 - 2.6, mid_y, "end", TAG_REACH),
         (x2 + 1.8, y1 + size * 0.9, "start", TAG_REACH),
-        (x1 - 1.8, y1 + size * 0.9, "end", TAG_REACH),
         (x2 + 1.8, y2 - size * 0.25, "start", TAG_REACH),
-        (x1 - 1.8, y2 - size * 0.25, "end", TAG_REACH),
-    )
-    wide_seats = (
         (x2 + 8.5, mid_y, "start", 12.0),
         (x2 + 10.0, mid_y, "start", 12.0),
+    ]
+    left_seats: list[tuple[float, float, str, float]] = [
+        (x1 - 1.8, mid_y, "end", TAG_REACH),
+        (x1 - 2.6, mid_y, "end", TAG_REACH),
+        (x1 - 1.8, y1 + size * 0.9, "end", TAG_REACH),
+        (x1 - 1.8, y2 - size * 0.25, "end", TAG_REACH),
         (x1 - 8.5, mid_y, "end", 12.0),
         (x1 - 10.0, mid_y, "end", 12.0),
+    ]
+    primary = preferred_side or "right"
+    if preferred_dx is not None:
+        reach = TAG_REACH if preferred_dx <= TAG_REACH else 12.0
+        if primary == "right":
+            right_seats.insert(0, (x2 + preferred_dx, mid_y, "start", reach))
+        else:
+            left_seats.insert(0, (x1 - preferred_dx, mid_y, "end", reach))
+    ordered = (
+        right_seats
+        if (only_side and primary == "right")
+        else left_seats
+        if (only_side and primary == "left")
+        else ([*right_seats, *left_seats] if primary == "right" else [*left_seats, *right_seats])
     )
-    for sx, sy, align, reach in (*near_seats, *wide_seats):
+    for sx, sy, align, reach in ordered:
         boxes = boxes_at(sx, sy, align)
         if not boxes or any(not _inside(box, bounds) for box in boxes):
             continue
@@ -2017,10 +2204,16 @@ def _rating_boxes(sheet: Sheet, catalog: Catalog) -> list[tuple[float, float, fl
     return boxes
 
 
-def _all_tags(tags, tag_boxes, *, skip: str = "") -> list[tuple[float, float, float, float]]:
+def _all_tags(
+    tags,
+    tag_boxes,
+    *,
+    skip: str = "",
+    skip_ids: set[str] | frozenset[str] | None = None,
+) -> list[tuple[float, float, float, float]]:
     out = []
     for cid, layout in tags.items():
-        if cid == skip:
+        if cid == skip or (skip_ids is not None and cid in skip_ids):
             continue
         out.extend(tag_boxes(cid, layout))
     return out

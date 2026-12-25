@@ -482,6 +482,8 @@ def decisions_for_tags_chunk(
     for row in chunk.get("tag_bumps") or []:
         old_tag = str(row.get("from") or "")
         new_tag = str(row.get("to") or "")
+        if old_tag and old_tag == new_tag:
+            continue
         sh_id = _find_component_sheet(src_proj, old_tag)
         decisions.append(
             ConversionDecision(

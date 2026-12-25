@@ -273,7 +273,7 @@ def _export_package_report_body(
         )
         wrote("bom.csv", "bom_grouped.csv")
     if want("wires.csv"):
-        write_csv(root / "wires.csv", wire_rows(session.project))
+        write_csv(root / "wires.csv", wire_rows(session.project, session.catalog))
         wrote("wires.csv")
     if want("cross_reference.csv"):
         write_csv(root / "cross_reference.csv", session.cross_reference_rows())
@@ -550,6 +550,8 @@ def import_wires(session: Any, path: Path | str) -> dict[str, Any]:
             continue
         try:
             session.active_sheet_id = sheet.id
+            raw_color = str(norm.get("color") or "").strip()
+            raw_gauge = str(norm.get("gauge") or "").strip()
             w = session.wire(
                 frm,
                 to,
@@ -557,8 +559,8 @@ def import_wires(session: Any, path: Path | str) -> dict[str, Any]:
                 sheet_id=sheet.id,
                 label=norm.get("label") or None,
                 number=norm.get("number") or None,
-                color=norm.get("color") or None,
-                gauge=norm.get("gauge") or None,
+                color=None if (not raw_color or raw_color.upper() == "TBD") else raw_color,
+                gauge=None if (not raw_gauge or raw_gauge.upper() == "TBD") else raw_gauge,
                 cable=norm.get("cable") or None,
             )
             added.append(w.id)

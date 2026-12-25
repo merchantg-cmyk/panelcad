@@ -2162,7 +2162,7 @@ devices:
         - rect: [4, 6, 8, 12]
         - line: [0, 12, 4, 12]
         - line: [12, 12, 16, 12]
-    panel: { w: 0, h: 0, d: 0, din: false, in_panel: false, mount: none, dims: generic, symbol_only: true }
+    panel: { w: 5.2, h: 47, d: 48, din: true }
     props: { section: 2.5mm2, Ith: 24A, Un: 800V, jumper_family: generic, pitch_mm: 5.2 }
 
   - id: loads.fan_24v

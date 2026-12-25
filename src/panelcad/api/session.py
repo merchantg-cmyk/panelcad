@@ -5827,7 +5827,7 @@ class Session(
         from panelcad.render.reports import wire_rows, write_csv
 
         dest = Path(path)
-        write_csv(dest, wire_rows(self.project))
+        write_csv(dest, wire_rows(self.project, self.catalog))
         return dest
 
     def from_to_rows(self, sort: str = "number") -> list[dict[str, str]]:

@@ -847,6 +847,7 @@ def _apply_tags(session: Any, ws: dict[str, Any], chunk: dict[str, Any]) -> None
             "ref": row["from"],
         }
         for row in (chunk.get("tag_bumps") or [])
+        if str(row.get("from") or "") != str(row.get("to") or "")
     ]
     if _is_ai_enabled(ws):
         ai_backend = _resolve_ws_ai_backend(session, ws)
@@ -2152,12 +2153,32 @@ def _is_terminal_family(fam: dict[str, Any], prefix: str) -> bool:
 
 
 _ISA_TRANSMITTER_PREFIXES = frozenset(
-    {"AT", "DT", "FT", "LT", "MT", "PT", "QT", "ST", "TT", "VT", "WT", "ZT"}
+    {
+        "AT",
+        "DT",
+        "FT",
+        "LT",
+        "MT",
+        "PT",
+        "QT",
+        "ST",
+        "TT",
+        "VT",
+        "WT",
+        "ZT",
+        "AIT",
+        "LIT",
+        "PIT",
+        "PDT",
+        "FIT",
+        "TIT",
+        "DPI",
+    }
 )
 
 
 def _is_isa_transmitter_prefix(prefix: str) -> bool:
-    """True for an ISA-5.1 transmitter letter pair (LT level, TT temperature, ...).
+    """True for an ISA-5.1 transmitter prefix (2-letter LT/TT/... or 3-letter AIT/LIT/PIT/PDT/FIT/TIT/DPI).
 
     A generic IEC sensor letter such as B is not one, so it still converts to the
     target library prefix (TT).
@@ -2179,7 +2200,8 @@ def _target_prefix(session: Any, project: Project, fam: dict[str, Any], target: 
     """
 
     leader = min(fam["members"].values(), key=_rank)
-    lib_id = str(leader["library_id"] or "")
+    src_lib = str(leader["library_id"] or "")
+    lib_id = src_lib
     role = str(leader.get("role") or "")
     parsed = parse_device_tag(leader["id"])
     src_prefix = parsed[0] if parsed else ""
@@ -2197,7 +2219,11 @@ def _target_prefix(session: Any, project: Project, fam: dict[str, Any], target: 
         and _is_isa_transmitter_prefix(src_prefix)
         and (
             "transmitter" in lib_id.lower()
-            or (device is not None and str(getattr(device, "category", "") or "").lower() == "load.transmitter")
+            or "transmitter" in src_lib.lower()
+            or (
+                device is not None
+                and "transmitter" in str(getattr(device, "category", "") or "").lower()
+            )
         )
     ):
         return src_prefix
@@ -2271,8 +2297,9 @@ def _assign_kept_number(
     for member, new_id in zip(members, assigned, strict=True):
         mapping[member["id"]] = new_id
         taken.add(new_id)
-    if bumped:
-        bumps.append({"from": fam["base"], "to": f"{prefix}{chosen_n}", "flag": "tag_collision"})
+    target_base = f"{prefix}{chosen_n}"
+    if bumped and target_base != fam["base"]:
+        bumps.append({"from": fam["base"], "to": target_base, "flag": "tag_collision"})
 
 
 def _assign_sequential(
@@ -2303,11 +2330,13 @@ def _assign_sequential(
             for member, new_id in zip(members, assigned, strict=True):
                 mapping[member["id"]] = new_id
                 taken.add(new_id)
-            # A normal rename (S2 -> PB1) is not a collision. Flag only a hole
-            # left because some other tag already holds that number.
-            if skipped:
+            # A normal rename (S2 -> PB1) is not a collision, and keeping a
+            # tag's own valid name (XS3 -> XS3) is not a collision either. Flag
+            # only a hole that forces a device onto a different number.
+            target_base = f"{prefix}{number}"
+            if skipped and target_base != fam["base"]:
                 bumps.append(
-                    {"from": fam["base"], "to": f"{prefix}{number}", "flag": "tag_collision"}
+                    {"from": fam["base"], "to": target_base, "flag": "tag_collision"}
                 )
             number += 1
 

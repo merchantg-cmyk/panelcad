@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import re
 from dataclasses import dataclass
 from typing import Any, Literal
@@ -51,13 +52,14 @@ VFD_EFFICIENCY_DEFAULT = 0.97
 PSU_EFFICIENCY_DEFAULT = 0.88
 TRANSFORMER_EFFICIENCY_DEFAULT = 0.95
 
-_NUM_RE = re.compile(r"([0-9]+(?:[.][0-9]+)?)")
-_KW_RE = re.compile(r"([0-9]+(?:[.][0-9]+)?)\s*kW\b", re.I)
-_W_RE = re.compile(r"([0-9]+(?:[.][0-9]+)?)\s*W\b", re.I)
-_HP_RE = re.compile(r"([0-9]+(?:[.][0-9]+)?)\s*h(?:p|orse)", re.I)
-_VA_RE = re.compile(r"([0-9]+(?:[.][0-9]+)?)\s*VA\b", re.I)
-_VOLT_RE = re.compile(r"([0-9]+(?:[.][0-9]+)?)\s*V", re.I)
-_AMP_RE = re.compile(r"([0-9]+(?:[.][0-9]+)?)\s*A\b", re.I)
+_NUM_RE = re.compile(r"([+-]?\s*[0-9]+(?:[.][0-9]+)?)")
+_KW_RE = re.compile(r"(?:^|[\s(:=,])([+-]?\s*[0-9]+(?:[.][0-9]+)?)\s*kW\b", re.I)
+_W_RE = re.compile(r"(?:^|[\s(:=,])([+-]?\s*[0-9]+(?:[.][0-9]+)?)\s*W\b", re.I)
+_HP_RE = re.compile(r"(?:^|[\s(:=,])([+-]?\s*[0-9]+(?:[.][0-9]+)?)\s*h(?:p|orse)", re.I)
+_VA_RE = re.compile(r"(?:^|[\s(:=,])([+-]?\s*[0-9]+(?:[.][0-9]+)?)\s*VA\b", re.I)
+_VOLT_RE = re.compile(r"(?:^|[\s(:=,])([+-]?\s*[0-9]+(?:[.][0-9]+)?)\s*V", re.I)
+_AMP_RE = re.compile(r"(?:^|[\s(:=,])([+-]?\s*[0-9]+(?:[.][0-9]+)?)\s*A\b", re.I)
+_NONFINITE_RE = re.compile(r"\b(?:nan|inf(?:inity)?)\b", re.I)
 
 # NEMA 4 / 4X satisfy a Type 12 indoor spec; Type 1 does not.
 _NEMA_COVERS: dict[str, frozenset[str]] = {
@@ -250,16 +252,31 @@ def _merged_props(device: Device, component: Component | None) -> dict[str, Any]
     return props
 
 
+def _parse_nonneg_float(raw: str) -> float | None:
+    try:
+        val = float(raw.replace(" ", ""))
+    except ValueError:
+        return None
+    if not math.isfinite(val) or val < 0.0:
+        return None
+    return val
+
+
 def _first_number(value: Any, pattern: re.Pattern[str] | None = None) -> float | None:
-    text = str(value or "").strip()
-    if not text:
+    if isinstance(value, bool) or value is None:
+        return None
+    if isinstance(value, (int, float)):
+        val = float(value)
+        return val if math.isfinite(val) and val >= 0.0 else None
+    text = str(value).strip().replace("\u2212", "-")
+    if not text or _NONFINITE_RE.search(text):
         return None
     if pattern is not None:
         match = pattern.search(text)
         if match:
-            return float(match.group(1))
+            return _parse_nonneg_float(match.group(1))
     if _NUM_RE.fullmatch(text):
-        return float(text)
+        return _parse_nonneg_float(text)
     return None
 
 
@@ -267,55 +284,33 @@ def parse_watts_value(value: Any) -> float | None:
     if isinstance(value, bool) or value is None:
         return None
     if isinstance(value, (int, float)):
-        return float(value)
-    text = str(value).strip()
-    if not text:
+        val = float(value)
+        return val if math.isfinite(val) and val >= 0.0 else None
+    text = str(value).strip().replace("\u2212", "-")
+    if not text or _NONFINITE_RE.search(text):
         return None
     match_kw = _KW_RE.search(text)
     if match_kw:
-        return float(match_kw.group(1)) * 1000.0
+        kw = _parse_nonneg_float(match_kw.group(1))
+        return None if kw is None else kw * 1000.0
     match_w = _W_RE.search(text)
     if match_w:
-        return float(match_w.group(1))
+        return _parse_nonneg_float(match_w.group(1))
     if _NUM_RE.fullmatch(text):
-        return float(text)
+        return _parse_nonneg_float(text)
     return None
 
 
 def parse_kw(value: Any) -> float | None:
-    text = str(value or "").strip()
-    if not text:
-        return None
-    match = _KW_RE.search(text)
-    if match:
-        return float(match.group(1))
-    if _NUM_RE.fullmatch(text):
-        return float(text)
-    return None
+    return _first_number(value, _KW_RE)
 
 
 def parse_hp(value: Any) -> float | None:
-    text = str(value or "").strip()
-    if not text:
-        return None
-    match = _HP_RE.search(text)
-    if match:
-        return float(match.group(1))
-    if _NUM_RE.fullmatch(text):
-        return float(text)
-    return None
+    return _first_number(value, _HP_RE)
 
 
 def parse_va(value: Any) -> float | None:
-    text = str(value or "").strip()
-    if not text:
-        return None
-    match = _VA_RE.search(text)
-    if match:
-        return float(match.group(1))
-    if _NUM_RE.fullmatch(text):
-        return float(text)
-    return None
+    return _first_number(value, _VA_RE)
 
 
 def hp_to_kw(hp: float) -> float:
