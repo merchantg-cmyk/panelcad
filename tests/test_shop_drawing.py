@@ -1365,3 +1365,61 @@ def test_line_side_supply_callouts_and_caps_clear_top_pin_captions():
     for txt, _x, y in q1_top_texts:
         assert y > q1.y + 1.0, f"Q1 pin {txt} rendered above/at pin y={q1.y} into supply cap (y={y})"
 
+
+def test_power_sheet_pin_dots_stay_solid_over_phase_undercoat(tmp_path):
+    """Phase-run white undercoats must not slice power terminal pin dots into two crescents."""
+
+    import xml.etree.ElementTree as ET
+    from pathlib import Path
+
+    from PIL import Image
+
+    from panelcad.importer.ingest import rasterize_pdf
+    from panelcad.render.svg import sheet_to_svg
+
+    repo_root = Path(__file__).resolve().parents[1]
+    session = Session.open(repo_root / "examples" / "dol_starter.pcad.yaml")
+    pwr = session.sheet("power")
+
+    # 1. SVG order: every terminal pin dot (r=0.7) is emitted after every #ffffff phase undercoat stroke.
+    svg = sheet_to_svg(pwr, session.catalog, project=session.project)
+    root = ET.fromstring(svg)
+    last_white_undercoat = -1
+    pin_dot_indices: list[tuple[int, float, float]] = []
+    for idx, el in enumerate(root.iter()):
+        tag = el.tag.rsplit("}", 1)[-1]
+        if tag == "polyline" and (el.get("stroke") or "").lower() == "#ffffff":
+            last_white_undercoat = idx
+        elif tag == "circle" and abs(float(el.get("r") or 0.0) - 0.7) < 0.05:
+            pin_dot_indices.append((idx, float(el.get("cx") or 0.0), float(el.get("cy") or 0.0)))
+    assert last_white_undercoat >= 0, "expected white phase undercoat polylines on 3-phase power sheet"
+    assert pin_dot_indices, "expected power pin dots on 3-phase power sheet"
+    sliced = [item for item in pin_dot_indices if item[0] < last_white_undercoat]
+    assert sliced == [], f"pin dots emitted before white phase undercoat (idx<{last_white_undercoat}): {sliced[:5]}"
+
+    # 2. PDF raster check: inner disk of Q1/K1/F1 power terminal dots has 0 white pixels and dark center.
+    dpi = 300
+    px_per_mm = dpi / 25.4
+    pdf = tmp_path / "power.pdf"
+    session.export_pdf(pdf, sheet_id="power")
+    pages = rasterize_pdf(pdf, tmp_path / "r", dpi=dpi)
+    im = Image.open(pages[0]).convert("RGB")
+    r_px = max(2, int(0.45 * px_per_mm))
+    for ref, pids in (("Q1", ("1", "3", "5", "2", "4", "6")), ("K1", ("L1", "L2", "L3")), ("F1", ("1", "3", "5"))):
+        comp = pwr.component(ref)
+        dev = session.catalog.get(comp.library_id)
+        for pid in pids:
+            wx, wy = pin_world(comp, dev.pin(pid))
+            cx, cy = int(round(wx * px_per_mm)), int(round(wy * px_per_mm))
+            white_px = 0
+            for dy in range(-r_px, r_px + 1):
+                for dx in range(-r_px, r_px + 1):
+                    if dx * dx + dy * dy <= r_px * r_px:
+                        r, g, b = im.getpixel((cx + dx, cy + dy))
+                        if r > 200 and g > 200 and b > 200:
+                            white_px += 1
+            center_rgb = im.getpixel((cx, cy))
+            assert white_px == 0, f"{ref}.{pid} dot sliced by white undercoat ({white_px} white px)"
+            assert max(center_rgb) < 60, f"{ref}.{pid} dot center not solid dark ink: {center_rgb}"
+
+
