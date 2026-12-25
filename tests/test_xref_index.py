@@ -801,3 +801,54 @@ def test_trace_wire_selects_plc_pin_by_exact_id():
     assert end10["location"] == row10["location"]
     assert end1["page_zone"] != row10["page_zone"]
     assert end10["page_zone"] != row1["page_zone"]
+
+
+def test_ink_text_boxes_uses_project_drawing_style_for_unstamped_ladder_sheet(monkeypatch):
+    """Unstamped sheet in a ladder project gets ladder pin captions in _ink_text_boxes."""
+
+    from panelcad.render import xref
+    from panelcad.render.sheet_labels import pin_caption_boxes
+
+    s = Session.create("Unstamped Ladder Xref Obstacles")
+    s.set_title_block(standard="NEMA/ANSI", drawing_style="ladder")
+    s.insert_circuit(kind="dol", control="local", standard="NEMA/ANSI")
+    sheet = s.sheet("motor-control")
+    sheet.drawing_style = ""
+
+    assert sheet.drawing_style == ""
+    assert s.project.title_block.drawing_style == "ladder"
+
+    pin_with_project = [
+        box for _name, box in pin_caption_boxes(sheet, s.catalog, project=s.project)
+    ]
+    pin_without_project = [box for _name, box in pin_caption_boxes(sheet, s.catalog)]
+    assert pin_with_project
+    assert pin_with_project != pin_without_project
+
+    ink_with_project = xref._ink_text_boxes(
+        sheet, s.catalog, ladder=True, project=s.project
+    )
+    ink_without_project = xref._ink_text_boxes(sheet, s.catalog, ladder=True)
+    assert ink_with_project[: len(pin_with_project)] == pin_with_project
+    assert ink_without_project[: len(pin_without_project)] == pin_without_project
+    assert ink_with_project != ink_without_project
+
+    seen: list[tuple[object, list[tuple[float, float, float, float]]]] = []
+    real_ink_text_boxes = xref._ink_text_boxes
+
+    def _spy(sh, cat, *, ladder=False, project=None):
+        result = real_ink_text_boxes(sh, cat, ladder=ladder, project=project)
+        seen.append((project, result))
+        return result
+
+    monkeypatch.setattr(xref, "_ink_text_boxes", _spy)
+    placed = xref._place_xref_labels(s.project, s.catalog, sheet, ladder=True)
+
+    assert len(seen) == 1
+    assert seen[0][0] is s.project
+    assert seen[0][1][: len(pin_with_project)] == pin_with_project
+    assert seen[0][1] == ink_with_project
+    for ann, x, y, align in placed:
+        abox = annotation_box(ann, x, y, align)
+        for cbox in pin_with_project:
+            assert not boxes_overlap(abox, cbox), (ann.owner, abox, cbox)

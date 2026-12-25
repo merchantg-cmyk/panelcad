@@ -973,3 +973,56 @@ def test_ethernet_hops_do_not_share_a_number():
     serial = list(s.sheet("serial").wires)
     assert serial
     assert serial[0].number not in {eth[0].number, eth[1].number}
+
+
+def test_caption_obstacles_uses_project_drawing_style_for_unstamped_ladder_sheet(monkeypatch):
+    """Unstamped sheet in a ladder project gets ladder pin captions in _caption_obstacles."""
+
+    from panelcad.render import wire_labels
+    from panelcad.render.sheet_labels import pin_caption_boxes
+
+    s = Session.create("Unstamped Ladder Wire Obstacles")
+    s.set_title_block(standard="NEMA/ANSI", drawing_style="ladder")
+    s.insert_circuit(kind="dol", control="local", standard="NEMA/ANSI")
+    sheet = s.sheet("motor-control")
+    sheet.drawing_style = ""
+
+    assert sheet.drawing_style == ""
+    assert s.project.title_block.drawing_style == "ladder"
+
+    expected_with_project = [
+        box for _name, box in pin_caption_boxes(sheet, s.catalog, project=s.project)
+    ]
+    expected_without_project = [box for _name, box in pin_caption_boxes(sheet, s.catalog)]
+    assert expected_with_project
+    assert expected_with_project != expected_without_project
+
+    assert (
+        wire_labels._caption_obstacles(sheet, s.catalog, project=s.project)
+        == expected_with_project
+    )
+    assert wire_labels._caption_obstacles(sheet, s.catalog) == expected_without_project
+
+    seen: list[tuple[object, list[tuple[float, float, float, float]]]] = []
+    real_caption_obstacles = wire_labels._caption_obstacles
+
+    def _spy(sh, cat, *, project=None):
+        result = real_caption_obstacles(sh, cat, project=project)
+        seen.append((project, result))
+        return result
+
+    monkeypatch.setattr(wire_labels, "_caption_obstacles", _spy)
+    routes = route_sheet_wires(sheet, s.catalog, project=s.project)
+    marks = place_wire_marks(sheet, s.catalog, routes, ladder=True, project=s.project)
+
+    assert len(seen) == 1
+    assert seen[0][0] is s.project
+    assert seen[0][1] == expected_with_project
+    assert marks
+    for wire in sheet.wires:
+        at = marks.get(wire.id)
+        if not at:
+            continue
+        mbox = mark_box(at[0], at[1], wire.drawn_mark(ladder=True), align=at[2])
+        for cbox in expected_with_project:
+            assert not boxes_overlap(mbox, cbox), (wire.id, mbox, cbox)

@@ -181,6 +181,7 @@ def _ink_text_boxes(
     catalog: Catalog,
     *,
     ladder: bool = False,
+    project: Project | None = None,
 ) -> list[tuple[float, float, float, float]]:
     """Pin numbers, nameplates, extra captions, and tags — not symbol AABBs.
 
@@ -193,7 +194,7 @@ def _ink_text_boxes(
     from panelcad.render.sheet_labels import caption_layouts, pin_caption_boxes
 
     boxes: list[tuple[float, float, float, float]] = []
-    for _name, box in pin_caption_boxes(sheet, catalog):
+    for _name, box in pin_caption_boxes(sheet, catalog, project=project):
         boxes.append(box)
     align = "middle" if ladder else "start"
     for comp in sheet.components:
@@ -690,7 +691,7 @@ def _place_xref_labels(
     frame = _frame_box(sheet)
     title = _title_obstacle(sheet)
     symbols = _symbol_boxes(sheet, catalog, ladder=ladder, project=project)
-    ink_text = _ink_text_boxes(sheet, catalog, ladder=ladder)
+    ink_text = _ink_text_boxes(sheet, catalog, ladder=ladder, project=project)
     wire_boxes, _stroke_boxes = _wire_boxes(sheet, catalog, ladder, project)
     obstacles = symbols + wire_boxes + _rail_boxes(sheet, ladder=ladder) + [title]
     placed: list[tuple[XrefAnnotation, float, float, str]] = []
