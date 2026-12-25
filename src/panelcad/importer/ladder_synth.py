@@ -399,7 +399,7 @@ def _classify_device_role_and_library(
 
     if ("overload" in low_type or re.match(r"^(OL|F)\d+$", up_tag)) and has_3ph_pins:
         lid = "iec.protection.overload_9a" if is_iec else "nema.protection.overload"
-        dpins = ["1", "3", "5", "2", "4", "6"] if is_iec else ["T1", "T2", "T3", "2", "4", "6"]
+        dpins = ["1", "3", "5", "2", "4", "6"]
         return "power_overload", lid, dpins
 
     if re.match(r"^OL\d*(-\d+)?$", up_tag) and not has_3ph_pins:
@@ -1355,7 +1355,7 @@ def _power_top_pins(dev: ImportDeviceEntry, std: str) -> list[str]:
     if dev.role == "power_contactor":
         return ["L1", "L2", "L3"]
     if dev.role == "power_overload":
-        return ["1", "3", "5"] if is_iec else ["T1", "T2", "T3"]
+        return ["1", "3", "5"]
     if "disconnect" in dev.library_id and not is_iec:
         return ["L1", "L2", "L3"]
     return ["1", "3", "5"]

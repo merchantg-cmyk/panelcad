@@ -243,6 +243,8 @@ _POWER_POLE_PAIRS = (
     ("R_L2", "R_T2"),
     ("R_L3", "R_T3"),
 )
+# Current nema.protection.overload uses 1/3/5 -> 2/4/6 (covered by _POWER_POLE_PAIRS).
+# Retained for backward compatibility with legacy symbols/data using T1/T2/T3 -> 2/4/6.
 _NEMA_OL_POLE_PAIRS = (("T1", "2"), ("T2", "4"), ("T3", "6"))
 _CONTROL_CONTACT_PAIRS = (
     ("11", "12"), ("21", "22"), ("13", "14"), ("23", "24"),

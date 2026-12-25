@@ -6,7 +6,7 @@ import math
 from typing import Any, Literal
 
 from pydantic import BaseModel as PydanticBaseModel
-from pydantic import ConfigDict, Field, field_validator
+from pydantic import ConfigDict, Field, field_validator, model_validator
 
 from panelcad.core.geometry import Page, Point
 from panelcad.core.revisions import RevisionControl
@@ -620,6 +620,13 @@ class Project(BaseModel):
         if value in (None, {}, ""):
             return []
         return value
+
+    @model_validator(mode="after")
+    def _migrate_legacy_pins(self) -> Project:
+        from panelcad.core.migrations import migrate_legacy_nema_overload_pins
+
+        migrate_legacy_nema_overload_pins(self)
+        return self
 
     @property
     def metadata(self) -> dict[str, Any]:

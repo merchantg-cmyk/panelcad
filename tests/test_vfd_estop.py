@@ -462,7 +462,7 @@ def test_vfd_estop_parallel_dol_parallel_24v_branch_master_contactor_and_message
     for bpin, cpin, vpin in (("2", "L1", "L1"), ("4", "L2", "L2"), ("6", "L3", "L3")):
         par_dol.wire(f"CB1.{bpin}", f"M_DOL.{cpin}", net=f"L_{bpin}")
         par_dol.wire(f"CB1.{bpin}", f"VFD1.{vpin}", net=f"L_{bpin}")
-    par_dol.wire("M_DOL.T1", "OL1.T1", net="T1")
+    par_dol.wire("M_DOL.T1", "OL1.1", net="T1")
     par_dol.wire("OL1.2", "MTR_DOL.T1", net="U1")
     par_dol.wire("PS1.plus", "ES1.1", net="24V")
     par_dol.wire("ES1.2", "M_DOL.A1", net="ES_DOL")

@@ -916,9 +916,11 @@ class Session(
         p_name = p.name
         stem = p_name[:-10] if p_name.endswith(".pcad.yaml") else p.stem
         if has_embed or has_reconstruct or p.with_name(f"{stem}.reconstruct.yaml").is_file():
+            from panelcad.core.migrations import migrate_legacy_nema_overload_pins
             from panelcad.reconstruct.store import apply_sidecar
 
             apply_sidecar(project, p)
+            migrate_legacy_nema_overload_pins(project)
         session = cls(project, catalog=default_catalog(p.parent), path=p)
         if any(
             "resolved_library" in comp.properties

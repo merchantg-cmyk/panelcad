@@ -209,7 +209,7 @@ def test_rail_nets_are_point_to_point_and_markers_follow():
     hot = [row for row in rows if row["wire_number"] == "24V"]
     hot_ends = {end for row in hot for end in _ends(row)}
     assert "PS1:plus" in hot_ends
-    ol = [row for row in markers if row["device"] == "OL1" and row["pin"] == "T1"]
+    ol = [row for row in markers if row["device"] == "OL1" and row["pin"] == "1"]
     assert len(ol) == 2
     assert {row["text"] for row in ol} == {"101"}
     for number in ("203", "204", "206"):
@@ -217,7 +217,7 @@ def test_rail_nets_are_point_to_point_and_markers_follow():
         pins = [f"{row['device']}:{row['pin']}" for row in branch]
         assert branch
         assert any(pins.count(pin) >= 2 for pin in pins)
-    power = next(row for row in rows if "OL1:T1" in _ends(row))
+    power = next(row for row in rows if "OL1:1" in _ends(row))
     assert power["size"] == "14"
     assert power["color"] == "BK"
     assert power["type"] == "MTW"

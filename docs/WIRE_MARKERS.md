@@ -22,7 +22,7 @@ CLI: `panelcad electrical from-to JOB.pcad.yaml --out from_to.csv --sort number`
 
 ## Wire markers
 
-One printed marker per conductor end. The marker count is twice the from-to rows. Two conductors that land on the same pin (`OL1:T1` from `M1:T1` and from `M2:T1`) print two markers there. A junction dot, an off-page arrow, or a rail name is not an end. Ends with no number are skipped (`blank_ends`). Every marker has a device and a pin.
+One printed marker per conductor end. The marker count is twice the from-to rows. Two conductors that land on the same pin (`OL1:1` from `M1:T1` and from `M2:T1`) print two markers there. A junction dot, an off-page arrow, or a rail name is not an end. Ends with no number are skipped (`blank_ends`). Every marker has a device and a pin.
 
 `style` is `heat-shrink` or `clip-on`.
 

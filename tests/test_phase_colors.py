@@ -82,7 +82,7 @@ def test_nema_reversing_colors_follow_the_l1_l3_swap(tmp_path):
     rev = _id(result, "rev")
     overload = _id(result, "overload")
     swapped = _between(session, sheet_id, f"{breaker}.2", f"{rev}.L3")
-    crossed = _between(session, sheet_id, f"{rev}.T1", f"{overload}.T1")
+    crossed = _between(session, sheet_id, f"{rev}.T1", f"{overload}.1")
     assert pens[swapped.id].phase == "L1"
     assert pens[swapped.id].stroke == "#6b3e23"
     assert pens[swapped.id].outline is None
@@ -318,7 +318,7 @@ def test_phase_follows_every_pole_from_supply_to_the_motor():
             assert run.pen.stroke != "#0b4ea2"
 
     # L2 is red straight through the forward contactor. L1 and L3 swap on M2.
-    for ref in (f"{breaker}.4", f"{fwd}.L2", f"{fwd}.T2", f"{overload}.T2", f"{overload}.4", f"{motor}.T2"):
+    for ref in (f"{breaker}.4", f"{fwd}.L2", f"{fwd}.T2", f"{overload}.3", f"{overload}.4", f"{motor}.T2"):
         _expect(ref, "L2")
     for ref in (f"{breaker}.2", f"{rev}.L3", f"{rev}.T3"):
         _expect(ref, "L1")

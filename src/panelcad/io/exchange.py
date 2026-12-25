@@ -510,6 +510,9 @@ def import_sheet(session: Any, path: Path | str, *, replace: bool = True) -> str
         raise ValueError(f"cannot import {src.name} as a sheet; expected YAML") from exc
     data = yaml.safe_load(text)
     sheet = Sheet.model_validate(data)
+    from panelcad.core.migrations import migrate_legacy_nema_overload_sheet
+
+    migrate_legacy_nema_overload_sheet(sheet)
     existing = [s for s in session.project.sheets if s.id == sheet.id]
     if existing:
         if not replace:

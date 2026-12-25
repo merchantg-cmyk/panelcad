@@ -478,16 +478,17 @@ IEC_PINS = PinScheme(
     start_out="14",
 )
 
-# Existing nema.yaml overload / motor / disconnect / operators keep their pins.
-# New NEMA breakers, power contactors, VFD, and PSU use IEC-style power pins.
+# Existing nema.yaml motor / disconnect / operators keep their pins.
+# NEMA overload (1/3/5 line, 2/4/6 load) and NEMA breakers, power contactors,
+# VFD, and PSU use IEC-style power pins.
 NEMA_PINS = PinScheme(
     branch_align="1",
     branch_out=_PHASE_BOTTOM,
     disc_align="L1",
     disc_out=("T1", "T2", "T3"),
     disc_1ph_out=("T1", "T2"),
-    ol_align="T1",
-    ol_in=("T1", "T2", "T3"),
+    ol_align="1",
+    ol_in=_OL_IN,
     ol_out=_OL_OUT,
     motor_align="T1",
     motor=("T1", "T2", "T3"),

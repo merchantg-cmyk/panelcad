@@ -1,9 +1,9 @@
 wire_number,from,to,from_sheet,from_line,from_column,to_sheet,to_line,to_column,size,color,type,crossing
-101,M1:T1,OL1:T1,main,110,7,main,111,7,14,BK,MTW,
+101,M1:T1,OL1:1,main,110,7,main,111,7,14,BK,MTW,
 101,OL1:2,MTR1:T1,main,115,7,main,115,7,14,BK,MTW,
-102,M1:T2,OL1:T2,main,110,8,main,111,8,14,BK,MTW,
+102,M1:T2,OL1:3,main,110,8,main,111,8,14,BK,MTW,
 102,OL1:4,MTR1:T2,main,115,8,main,115,8,14,BK,MTW,
-103,M1:T3,OL1:T3,main,110,8,main,111,8,14,BK,MTW,
+103,M1:T3,OL1:5,main,110,8,main,111,8,14,BK,MTW,
 103,OL1:6,MTR1:T3,main,115,8,main,115,8,14,BK,MTW,
 201,ES1:2,PB1:1,motor-control,206,2,motor-control,206,4,16,BU,MTW,
 202,PB1:2,OL1-95:95,motor-control,206,5,motor-control,206,7,16,BU,MTW,
