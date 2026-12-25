@@ -249,9 +249,13 @@ def _export_package_report_body(
     def wrote(*rels: str) -> None:
         written.extend(rels)
 
-    save_project(session.project, root / PROJECT_YAML, backup=False)
+    from panelcad.library.catalog import sync_project_local_library
+
+    proj_copy = session.project.model_copy(deep=False)
+    sync_project_local_library(proj_copy, session.catalog)
+    save_project(proj_copy, root / PROJECT_YAML, backup=False)
     (root / PROJECT_JSON).write_text(
-        json.dumps(session.project.model_dump(mode="json", by_alias=True), indent=2),
+        json.dumps(proj_copy.model_dump(mode="json", by_alias=True), indent=2),
         encoding="utf-8",
     )
     _write_yaml(root / "title_block.yaml", session.project.title_block.model_dump(mode="json"))

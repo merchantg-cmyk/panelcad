@@ -198,7 +198,11 @@ def _project_snapshot(session: "Session") -> tuple[bytes, str]:
     dest = folder / "project.pcad.yaml"
     source = str(session.path or "")
     try:
-        _lazy_get("save_project")(session.project, dest)
+        from panelcad.library.catalog import sync_project_local_library
+
+        proj_copy = session.project.model_copy(deep=False)
+        sync_project_local_library(proj_copy, session.catalog)
+        _lazy_get("save_project")(proj_copy, dest)
         return dest.read_bytes(), source
     finally:
         shutil.rmtree(folder, ignore_errors=True)
@@ -317,6 +321,10 @@ class Session(
             import panelcad.reconstruct.placeholder  # noqa: F401 — register layout_ready extras
         project_dir = path.parent if path else None
         self.catalog = catalog or default_catalog(project_dir)
+        if getattr(project, "local_library", None):
+            from panelcad.library.catalog import install_project_local_library
+
+            install_project_local_library(project, self.catalog)
         self.parts = parts or default_parts_catalog(project_dir)
         self.path = Path(path) if path else None
         visible = [s.id for s in project.sheets if not s.closed]
@@ -3401,6 +3409,7 @@ class Session(
         self._refuse_unsafe_save(dest)
         previous = self.path
         previous_logo = self.project.title_block.logo
+        previous_local_library = dict(self.project.local_library)
         media = self._relocated_paths()
         self.path = dest
         try:
@@ -3423,6 +3432,9 @@ class Session(
                 write_resolved_library(self)
             except Exception as exc:
                 _log_io("error", f"needs_info_library {_safe_io_error(exc)}")
+            from panelcad.library.catalog import sync_project_local_library
+
+            sync_project_local_library(self.project, self.catalog)
             self._push_share_event(dest, previous)
             try:
                 _lazy_get("save_project")(self.project, dest)
@@ -3432,6 +3444,7 @@ class Session(
         except Exception:
             self.path = previous
             self.project.title_block.logo = previous_logo
+            self.project.local_library = previous_local_library
             self._restore_relocated_paths(media)
             raise
         from panelcad.io import share as project_share

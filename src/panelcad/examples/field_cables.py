@@ -139,6 +139,9 @@ def _land_on_strip(session: Session, device_ref: str, strip: str, *, sheet_id: s
         properties={"strip": strip, "terminal": "G"},
         snap=False,
     )
+    from panelcad.core.terminal_strip import sync_strip_panel
+
+    sync_strip_panel(session, strip)
 
 
 def _add_transmitter(session: Session, sheet_id: str) -> None:
@@ -186,12 +189,70 @@ def _add_transmitter(session: Session, sheet_id: str) -> None:
         properties={"strip": "TB2", "terminal": "G"},
         snap=False,
     )
+    from panelcad.core.terminal_strip import sync_strip_panel
+
+    sync_strip_panel(session, "TB2")
 
 
 def _add_tray(session: Session, tray_id: str) -> None:
+    from panelcad.core.layout import (
+        enclosure_drawn_size,
+        footprint_size,
+        rail_aabb,
+        rects_overlap,
+        tray_aabb,
+    )
+
     panel = next((sheet for sheet in session.project.sheets if sheet.kind == "panel_layout"), None)
     if panel is None:
         panel = session.add_sheet("panel", title="Enclosure", kind="panel_layout")
     if any(tray.id == tray_id for tray in panel.trays):
         return
-    panel.trays.append(WireTray(id=tray_id, x=30, y=40, length_mm=500, width_mm=60))
+    enc = panel.enclosure
+    if enc is None:
+        panel.trays.append(WireTray(id=tray_id, x=38.0, y=210.0, length_mm=221.0, width_mm=22.0))
+        return
+    dw, dh, scale = enclosure_drawn_size(enc)
+    ex0, ey0 = float(enc.x), float(enc.y)
+    ex1, ey1 = ex0 + dw, ey0 + dh
+    margin_x = min(20.0, max(8.0, dw * 0.08))
+    margin_y = min(16.0, max(8.0, dh * 0.05))
+    duct_w = 22.0 * (scale if scale > 0 else 1.0)
+    duct_gap = 16.0 * (scale if scale > 0 else 1.0)
+
+    if panel.rails:
+        x = max(ex0 + margin_x, min(float(r.x) for r in panel.rails))
+        right = min(ex1 - margin_x, max(float(r.x) + float(r.length_mm) for r in panel.rails))
+        length = max(40.0, right - x)
+    else:
+        x = ex0 + margin_x
+        length = max(40.0, dw - 2.0 * margin_x)
+
+    obstacles: list[tuple[float, float, float, float]] = [rail_aabb(r) for r in panel.rails]
+    obstacles.extend(tray_aabb(t) for t in panel.trays)
+    for comp in panel.components:
+        try:
+            dev = session.catalog.get(comp.library_id)
+        except KeyError:
+            continue
+        cw, ch = footprint_size(dev, comp)
+        if cw > 0 and ch > 0:
+            obstacles.append((float(comp.x), float(comp.y), cw, ch))
+
+    occupied_bottom = max((oy + oh for _ox, oy, _ow, oh in obstacles), default=ey0 + margin_y)
+    y = round(occupied_bottom + duct_gap, 1)
+    if y + duct_w > ey1 - margin_y:
+        # Fall back to scanning clear horizontal bands inside the enclosure.
+        candidates = [
+            round(ey1 - margin_y - duct_w, 1),
+            round(ey0 + margin_y, 1),
+        ]
+        for cand in candidates:
+            if cand >= ey0 + margin_y and cand + duct_w <= ey1 - margin_y and not any(
+                rects_overlap(x, cand, length, duct_w, *obs, tol=0.05) for obs in obstacles
+            ):
+                y = cand
+                break
+        else:
+            y = max(ey0 + margin_y, round(ey1 - margin_y - duct_w, 1))
+    panel.trays.append(WireTray(id=tray_id, x=x, y=y, length_mm=length, width_mm=duct_w))

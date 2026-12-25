@@ -245,6 +245,8 @@ def dump_project(project: Project) -> str:
         data.pop("cross_reference", None)
     _prune_revision_control(data)
     _prune_reconstruct(data)
+    if not data.get("local_library"):
+        data.pop("local_library", None)
     cables = data.get("cables") or []
     if not cables:
         data.pop("cables", None)
@@ -253,6 +255,8 @@ def dump_project(project: Project) -> str:
     if _default_phase_colors(data.get("phase_colors")):
         data.pop("phase_colors", None)
     _prune_panels(data)
+    if not data.get("local_library"):
+        data.pop("local_library", None)
     for sheet in data.get("sheets", []):
         if not sheet.get("rails"):
             sheet.pop("rails", None)
@@ -350,6 +354,8 @@ def omit_default_panel_fields(data: dict) -> None:
     """Drop empty multi-panel fields from a dumped project, including a revision snapshot."""
 
     _prune_panels(data)
+    if not data.get("local_library"):
+        data.pop("local_library", None)
     for sheet in data.get("sheets") or []:
         if isinstance(sheet, dict) and not sheet.get("panel"):
             sheet.pop("panel", None)

@@ -426,3 +426,53 @@ def test_enclosure_rail_and_duct_detail() -> None:
     draw_tray(tp, sheet.trays[0], mm_scale=enc.draw_scale)
     # Outer box + finger ribs + longitudinal cover lines
     assert tp.primitive_count >= 12
+
+
+def test_reversing_motor_enclosure_terminals_and_tray_a() -> None:
+    """Reversing motor sample places all load-side TB1 terminals and keeps TRAY-A inside and clear."""
+
+    from panelcad.core.checks import run_checks
+    from panelcad.core.layout import footprint_size
+    from panelcad.core.terminal_strip import reconcile_panel_strips
+    from panelcad.examples.field_cables import build_reversing_motor_sample
+
+    session = build_reversing_motor_sample()
+    panel = next(sheet for sheet in session.project.sheets if sheet.kind == "panel_layout")
+    enc = panel.enclosure
+    assert enc is not None
+
+    expected_terminals = {"TB1-1", "TB1-2", "TB1-3", "TB1-G"}
+    placed_ids = {comp.id for comp in panel.components}
+    assert expected_terminals <= placed_ids
+
+    # Reconciling strips (as print_package / seated_project does) must keep all terminals.
+    reconcile_panel_strips(session.project, session.catalog)
+    assert expected_terminals <= {comp.id for comp in panel.components}
+
+    # TRAY-A stays strictly inside the enclosure and clear of rails, other trays, and parts.
+    tray_a = next((t for t in panel.trays if t.id == "TRAY-A"), None)
+    assert tray_a is not None
+    dw, dh, _scale = enclosure_drawn_size(enc)
+    ex0, ey0, ex1, ey1 = enc.x, enc.y, enc.x + dw, enc.y + dh
+    tx, ty, tw, th = tray_aabb(tray_a)
+    assert tx >= ex0 - 0.1 and ty >= ey0 - 0.1 and tx + tw <= ex1 + 0.1 and ty + th <= ey1 + 0.1
+    for rail in panel.rails:
+        assert not rects_overlap(tx, ty, tw, th, *rail_aabb(rail)), f"TRAY-A overlaps rail {rail.id}"
+    for other in panel.trays:
+        if other is not tray_a:
+            assert not rects_overlap(tx, ty, tw, th, *tray_aabb(other)), f"TRAY-A overlaps {other.id}"
+    for comp in panel.components:
+        dev = session.catalog.get(comp.library_id)
+        cw, ch = footprint_size(dev, comp)
+        if cw > 0 and ch > 0:
+            assert not rects_overlap(tx, ty, tw, th, comp.x, comp.y, cw, ch), (
+                f"TRAY-A overlaps part {comp.id}"
+            )
+
+    findings = run_checks(session.project, session.catalog)
+    assert not [f for f in findings if f.check in {"device_overlap", "device_on_wire_duct"}]
+    assert not [
+        f for f in findings if f.check == "missing_panel" and any(t in f.message for t in expected_terminals)
+    ]
+    _assert_sheet_quality(session, panel.id, "reversing_motor_enclosure")
+

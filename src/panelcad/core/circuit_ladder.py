@@ -425,6 +425,24 @@ def _seal_start(series: list[_Part], seal_under: _Part | None) -> _Part | None:
     return None
 
 
+def _existing_pin_net(session: Any, sheet_id: str, pin_ref: str) -> str:
+    """Return the net already attached to ``pin_ref`` on ``sheet_id``, if any."""
+
+    token = str(pin_ref or "").strip().upper()
+    if not token or "." not in token:
+        return ""
+    try:
+        page = session.sheet(sheet_id)
+    except KeyError:
+        return ""
+    for wire in page.wires:
+        if str(wire.frm).strip().upper() == token or str(wire.to).strip().upper() == token:
+            net = str(wire.net or "").strip()
+            if net:
+                return net
+    return ""
+
+
 def wire_rung(
     connect: Any,
     end: Any,
@@ -491,7 +509,15 @@ def wire_rung(
                     ),
                     sheet,
                 )
-        connect(feed or hot, dest, hop_net() if feed else hot, sheet_id=src_sheet, to_sheet=dest_sheet)
+        if feed:
+            direct_net = (
+                _existing_pin_net(session, src_sheet, feed)
+                or (_existing_pin_net(session, dest_sheet, dest) if join is not None else "")
+                or hop_net()
+            )
+        else:
+            direct_net = hot
+        connect(feed or hot, dest, direct_net, sheet_id=src_sheet, to_sheet=dest_sheet)
         if join is None:
             _return_to_rail(session, connect, end, output, out_ret, ret, sheet)
         return
@@ -499,7 +525,10 @@ def wire_rung(
     in_net: dict[int, str] = {}
     out_hop: dict[int, str] = {}
     first_in, _ = _in_out(session, series[0], pins)
-    first_net = hot if feed is None else hop_net()
+    if feed is None:
+        first_net = hot
+    else:
+        first_net = _existing_pin_net(session, sheet, feed) or hop_net()
     # A reused E-stop may live on another sheet. Leaving sheet_id unset lets
     # the caller open a cross-sheet wire; a same-sheet tap stays put.
     if tap is not None and getattr(tap, "reuse", False):
@@ -518,7 +547,9 @@ def wire_rung(
         in_net[id(right)] = name
     last = series[-1]
     _lin, lout = _in_out(session, last, pins)
-    last_net = hop_net()
+    last_net = _existing_pin_net(session, dest_sheet, dest) if join is not None else ""
+    if not last_net:
+        last_net = hop_net()
     connect(end(last, lout), dest, last_net, sheet_id=sheet, to_sheet=dest_sheet)
     out_hop[id(last)] = last_net
     if join is not None:

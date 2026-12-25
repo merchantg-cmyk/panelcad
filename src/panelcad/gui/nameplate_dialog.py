@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import QTimer
+from PySide6.QtCore import QSize, QTimer
 from PySide6.QtGui import QColor, QPainter
 from PySide6.QtWidgets import (
     QComboBox,
@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QPushButton,
     QScrollArea,
+    QSizePolicy,
     QSplitter,
     QTextEdit,
     QVBoxLayout,
@@ -57,8 +58,11 @@ class NameplatePreview(QWidget):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._plate = None
-        self.setMinimumSize(420, 280)
+        self.setMinimumSize(260, 180)
         self.setAutoFillBackground(True)
+
+    def sizeHint(self) -> QSize:
+        return QSize(480, 300)
 
     def set_plate(self, plate) -> None:
         self._plate = plate
@@ -72,7 +76,7 @@ class NameplatePreview(QWidget):
         if plate is None:
             painter.end()
             return
-        margin = 28
+        margin = min(28, max(12, min(self.width(), self.height()) // 12))
         avail_w = max(10, self.width() - 2 * margin)
         avail_h = max(10, self.height() - 2 * margin)
         scale = min(avail_w / plate.width_mm, avail_h / plate.height_mm)
@@ -101,11 +105,12 @@ class NameplateDialog(QDialog):
 
         root = QVBoxLayout(self)
         splitter = QSplitter()
+        splitter.setChildrenCollapsible(False)
         root.addWidget(splitter, stretch=1)
 
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
-        scroll.setMinimumWidth(480)
+        scroll.setMinimumWidth(340)
         form_host = QWidget()
         self.form = QFormLayout(form_host)
         # Long labels sit above the field so the edit is the full form width.
@@ -117,13 +122,16 @@ class NameplateDialog(QDialog):
 
         right = QWidget()
         right_layout = QVBoxLayout(right)
+        right_layout.setContentsMargins(4, 0, 0, 0)
         self.preview = NameplatePreview()
         right_layout.addWidget(self.preview, stretch=1)
         self.working = QTextEdit()
         self.working.setReadOnly(True)
-        self.working.setMinimumHeight(180)
+        self.working.setMinimumHeight(140)
         right_layout.addWidget(self.working)
         splitter.addWidget(right)
+        splitter.setStretchFactor(0, 2)
+        splitter.setStretchFactor(1, 3)
         splitter.setSizes([460, 700])
 
         options = QHBoxLayout()
@@ -234,7 +242,9 @@ class NameplateDialog(QDialog):
         self.service.setCurrentIndex(0 if service is None else (2 if service else 1))
         self.control_only.setCurrentIndex(1 if store.get("control_circuit_only") else 0)
         self.locations.setText(str(store.get("disconnect_locations") or ""))
+        self.locations.setCursorPosition(0)
         self.caution.setText(str(store.get("caution_text") or CAUTION_TEMPLATE))
+        self.caution.setCursorPosition(0)
         self.caution_ok.setCurrentIndex(1 if store.get("caution_confirmed") else 0)
         self.hole_d.setValue(float(store.get("hole_diameter_in") or 0))
         self.hole_inset.setValue(float(store.get("hole_inset_in") or 0))
@@ -254,9 +264,14 @@ class NameplateDialog(QDialog):
             edit.setObjectName(f"nameplate-{item.key}")
             edit.setTextMargins(8, 1, 8, 1)
             edit.setCursorPosition(0)
+            edit.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
             shown = item.value or ""
             if shown:
-                edit.setMinimumWidth(edit.fontMetrics().horizontalAdvance(shown) + 28)
+                # Cap minimum width so a long value stays editable without pushing
+                # the badge and Reset button past the right edge of the scroll area.
+                edit.setMinimumWidth(min(180, edit.fontMetrics().horizontalAdvance(shown) + 28))
+            else:
+                edit.setMinimumWidth(120)
             note = str(item.note or "").strip()
             if note:
                 edit.setToolTip(note)
@@ -273,13 +288,17 @@ class NameplateDialog(QDialog):
             flag = _flag_label(item)
             badge = QLabel({"OVR": "overridden", "CONFIRM": "confirm", "VERIFY": "verify"}.get(flag, ""))
             badge.setObjectName(f"badge-{item.key}")
+            badge.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Preferred)
             reset = _quiet_button("Reset")
+            reset.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
             reset.clicked.connect(lambda _checked=False, key=item.key: self._reset_field(key))
             host = QWidget()
             row_host = QHBoxLayout(host)
             row_host.setContentsMargins(0, 0, 0, 0)
             row_host.addWidget(edit, stretch=1)
             row_host.addWidget(badge)
+            if not badge.text():
+                badge.hide()
             row_host.addWidget(reset)
             self.form.addRow(item.label, host)
             self._edits[item.key] = edit

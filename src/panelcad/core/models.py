@@ -585,6 +585,9 @@ class Project(BaseModel):
     location_system: str = ""
     phase_colors: PhaseColors | None = None
     reconstruct: Any = None
+    # Embedded definitions for non-builtin library parts used by this project.
+    # Omitted from YAML when empty so projects without local parts stay unchanged.
+    local_library: dict[str, dict[str, Any]] = Field(default_factory=dict)
     sheets: list[Sheet] = Field(default_factory=list)
     # Who last wrote the file, and a short save history for a shared folder.
     # Omitted from YAML until a save records them. Revision snapshots leave them out.

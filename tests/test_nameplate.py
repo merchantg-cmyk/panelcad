@@ -1001,3 +1001,69 @@ def test_dol_starter_does_not_invent_supplies_and_accepts_fla(tmp_path: Path):
     dol_lines = title_block_lines(session.project, session.catalog)
     assert dol_lines[0] != "3 PH"
     assert not dol_lines[0] or "V" in dol_lines[0] or "FLA" in dol_lines[0]
+
+
+def test_nameplate_dialog_does_not_clip_right_edge_at_default_or_narrow_width() -> None:
+    """Every field, label, preview, and button stays inside the visible right edge at default and 796 px."""
+
+    from PySide6.QtWidgets import QApplication, QScrollArea, QSplitter, QWidget
+
+    from panelcad.gui.nameplate_dialog import NameplateDialog
+
+    if QApplication.instance() is None:
+        QApplication([])
+    session = _base("Narrow dialog check")
+    session.set_title_block(company="Panel shop industrial controls and automation")
+    _place(session, "nema.loads.motor_3ph", "M1", FLA="14")
+    session.nameplate_set(fla="18", sccr="65")
+
+    dialog = NameplateDialog(session)
+    dialog.show()
+    QApplication.processEvents()
+
+    def _assert_no_right_clip(expected_max_w: int) -> None:
+        assert dialog.width() <= expected_max_w, (dialog.width(), expected_max_w)
+        scroll = dialog.findChild(QScrollArea)
+        splitter = dialog.findChild(QSplitter)
+        assert scroll is not None and splitter is not None
+        assert splitter.count() == 2
+        left_pane = splitter.widget(0)
+        right_pane = splitter.widget(1)
+        left_right_edge = left_pane.mapTo(dialog, left_pane.rect().topRight()).x()
+        right_left_edge = right_pane.mapTo(dialog, right_pane.rect().topLeft()).x()
+        assert left_right_edge <= right_left_edge, (left_right_edge, right_left_edge)
+
+        offenders: list[tuple[str, str, int, int]] = []
+        for child in dialog.findChildren(QWidget):
+            if not child.isVisibleTo(dialog):
+                continue
+            top_left = child.mapTo(dialog, child.rect().topLeft())
+            right = top_left.x() + child.width()
+            if right > dialog.width():
+                offenders.append((type(child).__name__, child.objectName(), right, dialog.width()))
+        assert offenders == [], f"widgets clip past dialog right edge: {offenders}"
+
+        viewport = scroll.viewport()
+        form_host = scroll.widget()
+        assert form_host is not None
+        vp_offenders: list[tuple[str, str, int, int]] = []
+        for child in form_host.findChildren(QWidget):
+            if not child.isVisibleTo(form_host):
+                continue
+            top_left = child.mapTo(viewport, child.rect().topLeft())
+            right = top_left.x() + child.width()
+            if right > viewport.width():
+                vp_offenders.append((type(child).__name__, child.objectName(), right, viewport.width()))
+        assert vp_offenders == [], f"form widgets clip past scroll viewport right edge: {vp_offenders}"
+
+    # Default size check
+    _assert_no_right_clip(dialog.width())
+
+    # Narrowed to 796 px width
+    assert dialog.minimumSizeHint().width() <= 796
+    dialog.resize(796, 700)
+    QApplication.processEvents()
+    assert dialog.width() == 796
+    _assert_no_right_clip(796)
+    dialog.close()
+

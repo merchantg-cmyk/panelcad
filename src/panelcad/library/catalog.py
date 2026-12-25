@@ -454,6 +454,75 @@ def device_to_raw(device: Device) -> dict[str, Any]:
     return raw
 
 
+def _library_namespace(library_id: str, device_id: str) -> str:
+    suffix = f".{device_id}"
+    if device_id and library_id.endswith(suffix) and len(library_id) > len(suffix):
+        return library_id[: -len(suffix)]
+    if "." in library_id:
+        return library_id.split(".", 1)[0]
+    return "local"
+
+
+def sync_project_local_library(project: Any, catalog: Catalog) -> None:
+    """Persist non-builtin library parts referenced by ``project`` into ``project.local_library``."""
+
+    from panelcad.library.paths import is_builtin_path
+
+    used_ids = sorted(
+        {
+            str(comp.library_id)
+            for sheet in getattr(project, "sheets", []) or []
+            for comp in getattr(sheet, "components", []) or []
+            if getattr(comp, "library_id", None)
+        }
+    )
+    existing = getattr(project, "local_library", None)
+    existing_map = dict(existing) if isinstance(existing, dict) else {}
+    embedded: dict[str, dict[str, Any]] = {}
+    for lid in used_ids:
+        device = catalog.devices.get(lid)
+        if device is None:
+            saved = existing_map.get(lid)
+            if isinstance(saved, dict):
+                embedded[lid] = dict(saved)
+            continue
+        if is_builtin_path(catalog.source_path(lid)):
+            continue
+        raw = device_to_raw(device)
+        if device.panel.depth_from_generic and isinstance(raw.get("panel"), dict):
+            raw["panel"]["depth_from_generic"] = True
+        lib_name = _library_namespace(lid, device.id)
+        if device.standard and normalize_standard(lib_name) != device.standard:
+            raw["standard"] = device.standard
+        embedded[lid] = raw
+    project.local_library = embedded
+
+
+def install_project_local_library(project: Any, catalog: Catalog) -> None:
+    """Register embedded project-local library devices into ``catalog`` when missing."""
+
+    stored = getattr(project, "local_library", None)
+    if not isinstance(stored, dict):
+        return
+    for lid, raw in stored.items():
+        if not isinstance(raw, dict):
+            continue
+        key = str(lid)
+        if key in catalog.devices:
+            continue
+        device_id = str(raw.get("id") or "").strip()
+        if not device_id:
+            continue
+        lib_name = _library_namespace(key, device_id)
+        device = _device_from_raw(lib_name, raw)
+        panel_raw = raw.get("panel")
+        if isinstance(panel_raw, dict) and panel_raw.get("depth_from_generic"):
+            device.panel.depth_from_generic = True
+        if device.library_id != key:
+            device.library_id = key
+        catalog.devices[key] = device
+
+
 _CATALOG_CACHE = FingerprintCache(name="device-catalog")
 _CATALOG_CACHE_MAX = 4
 

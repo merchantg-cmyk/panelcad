@@ -262,7 +262,7 @@ class SessionPortsMixin:
                             ports=list(c.ports),
                         )
                     )
-        packed = arrange_io(dest, self.catalog)
+        packed = arrange_io(dest, self.catalog, project=self.project)
         return {"sheet": dest.id, "modules": packed["modules"], "field": packed["field"]}
 
 

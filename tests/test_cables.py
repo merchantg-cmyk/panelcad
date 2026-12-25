@@ -226,6 +226,48 @@ def test_plc_hoa_analog_sample_splits_vfd_and_instrument(tmp_path: Path):
     assert pulls["2PR #18 shielded instrument"]["pull_length"] == "44"
 
 
+def test_plc_hoa_analog_motor_control_wiring_and_net_hygiene() -> None:
+    """Lock in PB2 pin wiring and consistent net names across shared-node wire numbers."""
+
+    from panelcad.core.electrical import wire_number_conflicts
+
+    session = build_plc_hoa_analog_sample()
+    sheet = session.sheet("motor-control")
+
+    # PB2 pin 3 (from SEL1.2) and pin 4 (to OP1.A and CR1-13.4) are both connected.
+    pb2_pins = {
+        end
+        for wire in sheet.wires
+        for end in (str(wire.frm), str(wire.to))
+        if end.startswith("PB2.")
+    }
+    assert pb2_pins == {"PB2.3", "PB2.4"}
+    assert not [
+        f
+        for f in run_checks(session.project, session.catalog)
+        if f.check == "open_ended_device" and f.sheet_id == "motor-control"
+    ]
+
+    # Every wire number on motor-control corresponds to a single net name and electrical node.
+    assert wire_number_conflicts(session.project, session.catalog) == []
+    by_num: dict[str, set[str]] = {}
+    for wire in sheet.wires:
+        num = str(wire.number or "").strip()
+        if num:
+            by_num.setdefault(num, set()).add(str(wire.net or "").strip())
+    for num, nets in by_num.items():
+        assert len(nets) == 1, f"wire number {num} spans multiple nets: {nets}"
+
+    # Specifically lock in the shared-node nets on 201 (PB3.3) and 202 (PB3.4).
+    by_id = {w.id: w for w in sheet.wires}
+    assert by_id["w13"].number == "201" and by_id["w16"].number == "201"
+    assert by_id["w13"].net == by_id["w16"].net == "ESTOP:1"
+    assert by_id["w14"].number == "202" and by_id["w17"].number == "202" and by_id["w18"].number == "202"
+    assert by_id["w14"].net == by_id["w17"].net == by_id["w18"].net == "ESTOP:2"
+    assert by_id["w21"].number == by_id["w24"].number == "205"
+    assert by_id["w21"].net == by_id["w24"].net
+
+
 def test_iec_tags_and_prefix_override():
     session = _motor_strip()
     session.project.title_block.standard = "IEC"

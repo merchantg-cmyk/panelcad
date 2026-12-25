@@ -288,6 +288,7 @@ def _path_boxes(points: list, inflate: float) -> list[tuple[float, float, float,
 def cloud_obstacles(
     sheet: Sheet,
     catalog: object | None = None,
+    project: Project | None = None,
 ) -> list[tuple[float, float, float, float]]:
     """Rails, devices, and wire routes the rev triangle must stay off."""
 
@@ -310,7 +311,7 @@ def cloud_obstacles(
         boxes.append(_component_box(sheet, comp, _device(catalog, comp.library_id)))
     from panelcad.render.wiring import route_sheet_wires
 
-    for pts in route_sheet_wires(sheet, catalog).values():
+    for pts in route_sheet_wires(sheet, catalog, project=project).values():
         boxes.extend(_path_boxes(list(pts), 1.2))
     return boxes
 
@@ -403,6 +404,7 @@ def paint_revision_cloud(
     cloud: object,
     sheet: Sheet,
     catalog: object | None = None,
+    project: Project | None = None,
 ) -> None:
     """One scalloped cloud, its shop note, and the rev delta."""
 
@@ -418,7 +420,7 @@ def paint_revision_cloud(
     rev = str(getattr(cloud, "rev", "") or "").strip()
     if not rev:
         return
-    blocks = cloud_obstacles(sheet, catalog)
+    blocks = cloud_obstacles(sheet, catalog, project=project)
     ink = note_bounds(x, y, w, h, note)
     if ink is not None:
         blocks.append(ink)
@@ -447,4 +449,4 @@ def draw_revision_clouds(
     if not mine:
         return
     for cloud in mine:
-        paint_revision_cloud(painter, cloud, sheet, catalog)
+        paint_revision_cloud(painter, cloud, sheet, catalog, project=project)

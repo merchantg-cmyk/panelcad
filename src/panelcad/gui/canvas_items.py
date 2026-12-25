@@ -1902,11 +1902,12 @@ class SheetChromeItem(QGraphicsItem):
 class RevisionCloudItem(QGraphicsItem):
     """Scalloped revision cloud. Ignores the mouse so devices under it stay selectable."""
 
-    def __init__(self, cloud, sheet, catalog=None) -> None:
+    def __init__(self, cloud, sheet, catalog=None, project=None) -> None:
         super().__init__()
         self.cloud = cloud
         self._sheet = sheet
         self._catalog = catalog
+        self._project = project
         from panelcad.render.clouds import drawn_box
 
         self._box = drawn_box(cloud, sheet)
@@ -1930,7 +1931,7 @@ class RevisionCloudItem(QGraphicsItem):
         from panelcad.render.clouds import paint_revision_cloud
 
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        paint_revision_cloud(QtPainter(painter), self.cloud, self._sheet, self._catalog)
+        paint_revision_cloud(QtPainter(painter), self.cloud, self._sheet, self._catalog, project=self._project)
 
 
 class TitleBlockItem(QGraphicsItem):
