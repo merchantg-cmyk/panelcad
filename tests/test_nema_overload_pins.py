@@ -1110,3 +1110,255 @@ def test_pin_caption_boxes_matches_draw_sheet_body_power_sheet_styles() -> None:
                     c_box,
                     p_box,
                 )
+
+
+def test_single_sheet_migration_cross_sheet_clash_and_unknown_dest_sheet() -> None:
+    """Unqualified cross-sheet clash protection and strict explicit dest_sheet lookup."""
+
+    # 1. Direct call with overload_refs_by_sheet + non_overload_refs_by_sheet (no extra_overload_refs):
+    #    OL1 is an overload on pwr1 and a non-overload on pwr2; OL2 clashes with nothing.
+    clash_sheet = Sheet(
+        id="ctrl",
+        components=[
+            Component(
+                id="OP_CLASH_UNQUAL",
+                library_id="iec.connection.offpage_ref",
+                x=20.0,
+                y=20.0,
+                properties={"dest_ref": "OL1", "dest_pin": "T1", "link": "OL1.T1"},
+            ),
+            Component(
+                id="OP_CLASH_PWR1",
+                library_id="iec.connection.offpage_ref",
+                x=20.0,
+                y=40.0,
+                properties={
+                    "dest_sheet": "pwr1",
+                    "dest_ref": "OL1",
+                    "dest_pin": "T1",
+                    "link": "pwr1:OL1.T1|ctrl:OP_CLASH_PWR1.1",
+                },
+            ),
+            Component(
+                id="OP_CLASH_PWR2",
+                library_id="iec.connection.offpage_ref",
+                x=20.0,
+                y=60.0,
+                properties={
+                    "dest_sheet": "pwr2",
+                    "dest_ref": "OL1",
+                    "dest_pin": "T2",
+                    "link": "pwr2:OL1.T2|ctrl:OP_CLASH_PWR2.1",
+                },
+            ),
+            Component(
+                id="OP_CLEAN_UNQUAL",
+                library_id="iec.connection.offpage_ref",
+                x=20.0,
+                y=80.0,
+                properties={"dest_ref": "OL2", "dest_pin": "T2", "link": "OL2.T2"},
+            ),
+        ],
+    )
+    assert (
+        migrate_legacy_nema_overload_sheet(
+            clash_sheet,
+            overload_refs_by_sheet={"pwr1": {"OL1", "OL2"}, "pwr2": set()},
+            non_overload_refs_by_sheet={"pwr2": {"OL1"}},
+        )
+        is True
+    )
+    assert clash_sheet.component("OP_CLASH_UNQUAL").properties["dest_pin"] == "T1"
+    assert clash_sheet.component("OP_CLASH_UNQUAL").properties["link"] == "OL1.T1"
+    assert clash_sheet.component("OP_CLASH_PWR1").properties["dest_pin"] == "1"
+    assert (
+        clash_sheet.component("OP_CLASH_PWR1").properties["link"]
+        == "pwr1:OL1.1|ctrl:OP_CLASH_PWR1.1"
+    )
+    assert clash_sheet.component("OP_CLASH_PWR2").properties["dest_pin"] == "T2"
+    assert (
+        clash_sheet.component("OP_CLASH_PWR2").properties["link"]
+        == "pwr2:OL1.T2|ctrl:OP_CLASH_PWR2.1"
+    )
+    assert clash_sheet.component("OP_CLEAN_UNQUAL").properties["dest_pin"] == "3"
+    assert clash_sheet.component("OP_CLEAN_UNQUAL").properties["link"] == "OL2.3"
+    # Idempotent.
+    assert (
+        migrate_legacy_nema_overload_sheet(
+            clash_sheet,
+            overload_refs_by_sheet={"pwr1": {"OL1", "OL2"}, "pwr2": set()},
+            non_overload_refs_by_sheet={"pwr2": {"OL1"}},
+        )
+        is False
+    )
+
+    # 2. Direct call with overload_refs_by_sheet only, no clash: unqualified dest_pin still rewrites.
+    no_clash_sheet = Sheet(
+        id="ctrl",
+        components=[
+            Component(
+                id="OP_UNQUAL",
+                library_id="iec.connection.offpage_ref",
+                x=20.0,
+                y=20.0,
+                properties={"dest_ref": "OL1", "dest_pin": "T2", "link": "OL1.T2"},
+            ),
+        ],
+    )
+    assert (
+        migrate_legacy_nema_overload_sheet(
+            no_clash_sheet,
+            overload_refs_by_sheet={"pwr": {"OL1"}},
+        )
+        is True
+    )
+    assert no_clash_sheet.component("OP_UNQUAL").properties["dest_pin"] == "3"
+    assert no_clash_sheet.component("OP_UNQUAL").properties["link"] == "OL1.3"
+    assert (
+        migrate_legacy_nema_overload_sheet(
+            no_clash_sheet,
+            overload_refs_by_sheet={"pwr": {"OL1"}},
+        )
+        is False
+    )
+
+    # 3. Explicit unknown dest_sheet does NOT fall back (overload_refs_by_sheet, self-sheet, and project).
+    dangling_sheet = Sheet(
+        id="ctrl",
+        components=[
+            Component(
+                id="OP_MISSING",
+                library_id="iec.connection.offpage_ref",
+                x=20.0,
+                y=20.0,
+                properties={
+                    "dest_sheet": "missing",
+                    "dest_ref": "OL1",
+                    "dest_pin": "T1",
+                    "link": "missing:OL1.T1|ctrl:OP_MISSING.1",
+                },
+            ),
+            Component(
+                id="OP_KNOWN",
+                library_id="iec.connection.offpage_ref",
+                x=20.0,
+                y=40.0,
+                properties={
+                    "dest_sheet": "pwr",
+                    "dest_ref": "OL1",
+                    "dest_pin": "T3",
+                    "link": "pwr:OL1.T3|ctrl:OP_KNOWN.1",
+                },
+            ),
+        ],
+    )
+    assert (
+        migrate_legacy_nema_overload_sheet(
+            dangling_sheet,
+            overload_refs_by_sheet={"pwr": {"OL1"}},
+        )
+        is True
+    )
+    assert dangling_sheet.component("OP_MISSING").properties["dest_pin"] == "T1"
+    assert (
+        dangling_sheet.component("OP_MISSING").properties["link"]
+        == "missing:OL1.T1|ctrl:OP_MISSING.1"
+    )
+    assert dangling_sheet.component("OP_KNOWN").properties["dest_pin"] == "5"
+    assert (
+        dangling_sheet.component("OP_KNOWN").properties["link"]
+        == "pwr:OL1.5|ctrl:OP_KNOWN.1"
+    )
+    assert (
+        migrate_legacy_nema_overload_sheet(
+            dangling_sheet,
+            overload_refs_by_sheet={"pwr": {"OL1"}},
+        )
+        is False
+    )
+
+    # 4. Self-sheet dest_sheet still works while unknown dest_sheet does not fall back to own_ol_refs.
+    self_sheet = Sheet(
+        id="pwr",
+        components=[
+            Component(id="OL1", library_id="nema.protection.overload", x=40.0, y=100.0),
+            Component(
+                id="OP_SELF",
+                library_id="iec.connection.offpage_ref",
+                x=100.0,
+                y=100.0,
+                properties={
+                    "dest_sheet": "pwr",
+                    "dest_ref": "OL1",
+                    "dest_pin": "T1",
+                    "link": "pwr:OL1.T1",
+                },
+            ),
+            Component(
+                id="OP_UNKNOWN",
+                library_id="iec.connection.offpage_ref",
+                x=100.0,
+                y=120.0,
+                properties={
+                    "dest_sheet": "nonexistent",
+                    "dest_ref": "OL1",
+                    "dest_pin": "T2",
+                    "link": "nonexistent:OL1.T2",
+                },
+            ),
+        ],
+    )
+    assert migrate_legacy_nema_overload_sheet(self_sheet) is True
+    assert self_sheet.component("OP_SELF").properties["dest_pin"] == "1"
+    assert self_sheet.component("OP_SELF").properties["link"] == "pwr:OL1.1"
+    assert self_sheet.component("OP_UNKNOWN").properties["dest_pin"] == "T2"
+    assert self_sheet.component("OP_UNKNOWN").properties["link"] == "nonexistent:OL1.T2"
+    assert migrate_legacy_nema_overload_sheet(self_sheet) is False
+
+    # 5. Project-level migration also leaves explicit unknown dest_sheet untouched.
+    proj = Project(
+        name="UnknownDestSheetProj",
+        sheets=[
+            Sheet(
+                id="pwr",
+                components=[
+                    Component(id="OL1", library_id="nema.protection.overload", x=40.0, y=100.0)
+                ],
+            ),
+            Sheet(
+                id="ctrl",
+                components=[
+                    Component(
+                        id="OP_MISSING",
+                        library_id="iec.connection.offpage_ref",
+                        x=20.0,
+                        y=20.0,
+                        properties={
+                            "dest_sheet": "missing",
+                            "dest_ref": "OL1",
+                            "dest_pin": "T1",
+                            "link": "missing:OL1.T1",
+                        },
+                    ),
+                    Component(
+                        id="OP_PWR",
+                        library_id="iec.connection.offpage_ref",
+                        x=20.0,
+                        y=40.0,
+                        properties={
+                            "dest_sheet": "pwr",
+                            "dest_ref": "OL1",
+                            "dest_pin": "T2",
+                            "link": "pwr:OL1.T2",
+                        },
+                    ),
+                ],
+            ),
+        ],
+    )
+    # Note: Project model_validator already runs migrate_legacy_nema_overload_pins on construction.
+    assert proj.sheet("ctrl").component("OP_MISSING").properties["dest_pin"] == "T1"
+    assert proj.sheet("ctrl").component("OP_MISSING").properties["link"] == "missing:OL1.T1"
+    assert proj.sheet("ctrl").component("OP_PWR").properties["dest_pin"] == "3"
+    assert proj.sheet("ctrl").component("OP_PWR").properties["link"] == "pwr:OL1.3"
+    assert migrate_legacy_nema_overload_pins(proj) is False

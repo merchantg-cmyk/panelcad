@@ -1009,6 +1009,8 @@ def _pin_obstacles(sheet: Sheet, catalog: Catalog) -> list[tuple[float, float, f
 def _caption_obstacles(
     sheet: Sheet,
     catalog: Catalog,
+    *,
+    project: Project | None = None,
 ) -> list[tuple[float, float, float, float]]:
     """Pin captions as the sheet paints them.
 
@@ -1018,7 +1020,7 @@ def _caption_obstacles(
 
     from panelcad.render.sheet_labels import pin_caption_boxes
 
-    return [box for _name, box in pin_caption_boxes(sheet, catalog)]
+    return [box for _name, box in pin_caption_boxes(sheet, catalog, project=project)]
 
 
 def _route_parts(
@@ -2801,7 +2803,7 @@ def place_wire_marks(
     schematic_boxes = _schematic_bodies(sheet, catalog)
     io_boxes = _io_body_obstacles(sheet, catalog)
     tag_bands = _tag_bands(sheet)
-    caption_boxes = _caption_obstacles(sheet, catalog)
+    caption_boxes = _caption_obstacles(sheet, catalog, project=project)
     # Nearer than CLEAR only on IEC columns and generated I/O. NEMA power
     # seats (the locked 5 hp coordinates) stay on the CLEAR grid.
     close = iec or bool(io_boxes)
