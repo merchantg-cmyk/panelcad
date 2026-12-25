@@ -13,6 +13,10 @@ from panelcad.render.layout import draw_panel_sheet
 from panelcad.render.network import draw_network_sheet
 from panelcad.render.painter import Painter, draw_device
 from panelcad.render.sheet import pin_world
+from panelcad.render.unused_poles import (
+    has_unused_poles_ok,
+    is_suppressed_unused_power_pin,
+)
 
 
 def draw_sheet_body(
@@ -137,19 +141,15 @@ def draw_sheet_body(
         if comp.properties.get("ladder_card") or comp.properties.get("ladder_coil"):
             continue
         hidden_pins = {str(pin_id) for pin_id in (comp.properties.get("hidden_pins") or [])}
-        unused_poles_ok = str((comp.properties or {}).get("unused_poles_ok") or "").strip().lower() in {
-            "1",
-            "true",
-            "yes",
-            "y",
-            "on",
-        }
+        unused_poles_ok = has_unused_poles_ok(comp)
         shadowed = shadowed_terminal_texts(device, comp)
         selector = "selector" in (device.category or "").lower()
         for pin in device.pins:
             if pin.id in hidden_pins:
                 continue
-            if unused_poles_ok and pin.electrical == "power" and f"{comp.id}.{pin.id}" not in wired_ends:
+            if is_suppressed_unused_power_pin(
+                comp, pin, wired_ends, unused_poles_ok=unused_poles_ok
+            ):
                 continue
             cap = pin_caption(pin, comp)
             if not cap or pin_already_drawn(device, pin, cap, shadowed=shadowed):
