@@ -1423,3 +1423,64 @@ def test_power_sheet_pin_dots_stay_solid_over_phase_undercoat(tmp_path):
             assert max(center_rgb) < 60, f"{ref}.{pid} dot center not solid dark ink: {center_rgb}"
 
 
+def test_canvas_top_line_side_pin_captions_tuck_below_supply_caps(monkeypatch):
+    """The live Qt canvas tucks CB1 pins 1/3/5 below their pin dots, clear of the L1/L2/L3 supply caps."""
+
+    from PySide6.QtGui import QImage, QPainter
+    from PySide6.QtWidgets import QApplication, QStyleOptionGraphicsItem
+
+    import panelcad.gui.canvas as canvas_mod
+    from panelcad.gui.canvas import SchematicView, SheetPinCaptionsItem
+    from panelcad.render.phase_ink import line_side_callouts
+    from panelcad.render.sheet_labels import pin_caption_boxes
+
+    QApplication.instance() or QApplication([])
+    session = Session.create("screen supply caps")
+    session.set_title_block(standard="NEMA/ANSI")
+    result = session.insert_circuit(standard="NEMA/ANSI", kind="dol", control="local")
+    session.set_active_sheet(result["sheet"])
+    sheet = session.sheet(result["sheet"])
+    cb1 = sheet.component("CB1")
+    device = session.catalog.get(cb1.library_id)
+    top_pins = {pid: pin_world(cb1, device.pin(pid)) for pid in ("1", "3", "5")}
+
+    view = SchematicView(session)
+    item = next(child for child in view.scene.items() if isinstance(child, SheetPinCaptionsItem))
+    painted: list[tuple[str, float, float, str, float]] = []
+    original = canvas_mod.draw_world_text
+
+    def _capture(painter, x, y, text, size_mm, align="middle", *args, **kwargs):
+        painted.append((str(text), float(x), float(y), str(align), float(size_mm)))
+        return original(painter, x, y, text, size_mm, align, *args, **kwargs)
+
+    monkeypatch.setattr(canvas_mod, "draw_world_text", _capture)
+    image = QImage(8, 8, QImage.Format.Format_ARGB32)
+    painter = QPainter(image)
+    item.paint(painter, QStyleOptionGraphicsItem(), None)
+    painter.end()
+
+    print_boxes = dict(pin_caption_boxes(sheet, session.catalog, project=session.project))
+    callouts = line_side_callouts(session.project, sheet, session.catalog)
+    assert callouts
+    for pid, (wx, wy) in top_pins.items():
+        near = [
+            entry
+            for entry in painted
+            if entry[0] == pid and abs(entry[1] - (wx + 1.5)) < 0.3 and wy - 3.0 <= entry[2] <= wy + 4.0
+        ]
+        assert len(near) == 1, (pid, near, painted)
+        _txt, x, y, align, size = near[0]
+        assert y > wy + 1.0, f"canvas CB1 pin {pid} caption sits at/above its pin dot (baseline y={y}, pin y={wy})"
+        box = text_box(x, y, pid, size, align)
+        assert box is not None
+        expected = print_boxes[f"pin:CB1:{pid}"]
+        assert all(abs(a - b) < 0.05 for a, b in zip(box, expected)), (pid, box, expected)
+        for callout in callouts:
+            cbox = text_box(callout.x, callout.y, callout.text, callout.size, callout.align)
+            assert cbox is not None
+            assert not boxes_overlap(box, cbox), (pid, box, callout.text, cbox)
+            if callout.cap is not None and len(callout.cap) >= 2:
+                xs = [pt[0] for pt in callout.cap]
+                ys = [pt[1] for pt in callout.cap]
+                cap_box = (min(xs) - 0.35, min(ys) - 0.35, max(xs) + 0.35, max(ys) + 0.35)
+                assert not boxes_overlap(box, cap_box), (pid, box, callout.text, cap_box)

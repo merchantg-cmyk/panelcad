@@ -2609,12 +2609,12 @@ class SheetPinCaptionsItem(QGraphicsItem):
 
         power_pins: list[tuple[float, float]] = []
         if not elementary:
-            for comp in sheet.components:
-                device = catalog.devices.get(comp.library_id)
-                if device is None:
-                    continue
-                for pin in device.pins:
-                    power_pins.append(pin_world(comp, pin))
+            # Same tuck list as the PDF/SVG painter: component pins plus the
+            # incoming top supply-cap tips, so top line-side 1/3/5 captions sit
+            # below their pin dots clear of the L1/L2/L3 supply caps.
+            from panelcad.render.sheet_labels import power_tuck_pins
+
+            power_pins = power_tuck_pins(sheet, catalog, project=project)
 
         wired_ends = {wire.frm for wire in sheet.wires} | {wire.to for wire in sheet.wires}
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
