@@ -641,16 +641,22 @@ def _tag_reads_as_earth(
 def pin_caption_boxes(
     sheet: Sheet,
     catalog: Catalog,
+    *,
+    project: Project | None = None,
 ) -> list[tuple[str, tuple[float, float, float, float]]]:
     """Pin captions as ``draw_sheet_body`` paints them."""
 
     from panelcad.core.ink import pin_label_anchor, stacked_power_tuck
-    from panelcad.core.ladder import is_three_phase_power_sheet
+    from panelcad.core.ladder import is_three_phase_power_sheet, sheet_drawing_style
     from panelcad.core.pins import pin_already_drawn, pin_caption, shadowed_terminal_texts
     from panelcad.render.sheet import pin_side_world, pin_world
+    from panelcad.render.unused_poles import (
+        has_unused_poles_ok,
+        is_suppressed_unused_power_pin,
+    )
 
     power_sheet = is_three_phase_power_sheet(sheet)
-    style = "freeform" if power_sheet else str(getattr(sheet, "drawing_style", "") or "")
+    style = sheet_drawing_style(sheet, project)
     column = style == "iec"
     ladder = style == "ladder"
     iec_numbers = column or str(getattr(sheet, "standard", "") or "") == "IEC"
@@ -670,19 +676,15 @@ def pin_caption_boxes(
         if device is None:
             continue
         hidden = {str(pin_id) for pin_id in (comp.properties.get("hidden_pins") or [])}
-        unused_poles_ok = str((comp.properties or {}).get("unused_poles_ok") or "").strip().lower() in {
-            "1",
-            "true",
-            "yes",
-            "y",
-            "on",
-        }
+        unused_poles_ok = has_unused_poles_ok(comp)
         shadowed = shadowed_terminal_texts(device, comp)
         selector = "selector" in (device.category or "").lower()
         for pin in device.pins:
             if pin.id in hidden:
                 continue
-            if unused_poles_ok and pin.electrical == "power" and f"{comp.id}.{pin.id}" not in wired_ends:
+            if is_suppressed_unused_power_pin(
+                comp, pin, wired_ends, unused_poles_ok=unused_poles_ok
+            ):
                 continue
             cap = pin_caption(pin, comp)
             if not cap or pin_already_drawn(device, pin, cap, shadowed=shadowed):
@@ -780,7 +782,7 @@ def sheet_text_boxes(
         items.append((f"xref:{ann.kind}:{ann.owner}", annotation_box(ann, x, y, aalign)))
 
     items.extend(_line_number_boxes(project, sheet, catalog, sheet_no=sheet_no))
-    items.extend(pin_caption_boxes(sheet, catalog))
+    items.extend(pin_caption_boxes(sheet, catalog, project=project))
     from panelcad.render.phase_ink import line_side_callouts
 
     for callout in line_side_callouts(project, sheet, catalog):

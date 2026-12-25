@@ -510,13 +510,36 @@ def import_sheet(session: Any, path: Path | str, *, replace: bool = True) -> str
         raise ValueError(f"cannot import {src.name} as a sheet; expected YAML") from exc
     data = yaml.safe_load(text)
     sheet = Sheet.model_validate(data)
-    from panelcad.core.migrations import migrate_legacy_nema_overload_sheet
-
-    migrate_legacy_nema_overload_sheet(sheet)
     existing = [s for s in session.project.sheets if s.id == sheet.id]
+    if existing and not replace:
+        raise ValueError(f"sheet '{sheet.id}' already exists")
+    from panelcad.core.migrations import (
+        NEMA_OVERLOAD_LIBRARY_ID,
+        migrate_legacy_nema_overload_sheet,
+    )
+
+    other_sheets = [s for s in session.project.sheets if s.id != sheet.id]
+    if other_sheets:
+        by_sheet: dict[str, set[str]] = {}
+        all_other_ol: set[str] = set()
+        other_non_ol: set[str] = set()
+        for other in other_sheets:
+            ol_ids: set[str] = set()
+            for comp in getattr(other, "components", None) or ():
+                if comp.library_id == NEMA_OVERLOAD_LIBRARY_ID:
+                    ol_ids.add(comp.id)
+                    all_other_ol.add(comp.id)
+                else:
+                    other_non_ol.add(comp.id)
+            by_sheet[other.id] = ol_ids
+        migrate_legacy_nema_overload_sheet(
+            sheet,
+            extra_overload_refs=all_other_ol - other_non_ol,
+            overload_refs_by_sheet=by_sheet,
+        )
+    else:
+        migrate_legacy_nema_overload_sheet(sheet)
     if existing:
-        if not replace:
-            raise ValueError(f"sheet '{sheet.id}' already exists")
         idx = session.project.sheets.index(existing[0])
         session.project.sheets[idx] = sheet
     else:

@@ -5,6 +5,8 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable, Mapping
+
     from panelcad.core.models import Project, Sheet
 
 NEMA_OVERLOAD_LIBRARY_ID = "nema.protection.overload"
@@ -56,7 +58,11 @@ def _rewrite_link(
                 changed = True
             parts.append(f"{sid}:{new_end}")
         else:
-            refs = sheet_ol_refs.get(default_sheet, fallback_ol_refs) if default_sheet else fallback_ol_refs
+            refs = (
+                sheet_ol_refs.get(default_sheet, set()) | fallback_ol_refs
+                if default_sheet
+                else fallback_ol_refs
+            )
             new_piece, hit = _rewrite_endpoint(piece, refs)
             if hit:
                 changed = True
@@ -72,8 +78,9 @@ def _migrate_overload_component(comp: Any) -> bool:
         ov_changed = False
         for key, value in overrides.items():
             mapped = _mapped_legacy_pin(key)
-            if mapped is not None and mapped not in overrides and mapped not in remapped_ov:
-                remapped_ov[mapped] = value
+            if mapped is not None:
+                if mapped not in overrides and mapped not in remapped_ov:
+                    remapped_ov[mapped] = value
                 ov_changed = True
             else:
                 remapped_ov[key] = value
@@ -91,8 +98,9 @@ def _migrate_overload_component(comp: Any) -> bool:
         labels_changed = False
         for key, value in pin_labels.items():
             mapped = _mapped_legacy_pin(key)
-            if mapped is not None and mapped not in pin_labels and mapped not in remapped_labels:
-                remapped_labels[mapped] = value
+            if mapped is not None:
+                if mapped not in pin_labels and mapped not in remapped_labels:
+                    remapped_labels[mapped] = value
                 labels_changed = True
             else:
                 remapped_labels[key] = value
@@ -217,20 +225,49 @@ def _migrate_sheet_internal(
     return changed
 
 
-def migrate_legacy_nema_overload_sheet(sheet: Sheet) -> bool:
+def migrate_legacy_nema_overload_sheet(
+    sheet: Sheet,
+    *,
+    extra_overload_refs: Iterable[str] | None = None,
+    overload_refs_by_sheet: Mapping[str, Iterable[str]] | None = None,
+) -> bool:
     """Rewrite legacy T1/T2/T3 line pins on ``nema.protection.overload`` in a single sheet.
+
+    Optional ``extra_overload_refs`` (overload ids on other sheets) and
+    ``overload_refs_by_sheet`` (per-sheet overload ids for other sheets) let
+    cross-sheet off-page ``dest_pin`` and ``link`` properties rewrite cleanly
+    even when ``sheet`` itself has no overload.
 
     Idempotent: calling a second time makes no changes and returns ``False``.
     """
 
-    ol_refs = {
-        comp.id
-        for comp in (getattr(sheet, "components", None) or ())
-        if comp.library_id == NEMA_OVERLOAD_LIBRARY_ID
-    }
-    if not ol_refs:
+    own_ol_refs: set[str] = set()
+    own_non_ol_refs: set[str] = set()
+    for comp in getattr(sheet, "components", None) or ():
+        if comp.library_id == NEMA_OVERLOAD_LIBRARY_ID:
+            own_ol_refs.add(comp.id)
+        else:
+            own_non_ol_refs.add(comp.id)
+
+    sheet_ol_refs: dict[str, set[str]] = {}
+    by_sheet_ol_refs: set[str] = set()
+    if overload_refs_by_sheet:
+        for sid, refs in overload_refs_by_sheet.items():
+            sid_s = str(sid)
+            if sid_s == sheet.id:
+                continue
+            ref_set = {str(r) for r in refs if r}
+            sheet_ol_refs[sid_s] = ref_set
+            by_sheet_ol_refs.update(ref_set)
+    sheet_ol_refs[sheet.id] = own_ol_refs
+
+    extra_refs = {str(r) for r in (extra_overload_refs or ()) if r}
+    if not own_ol_refs and not extra_refs and not by_sheet_ol_refs:
         return False
-    return _migrate_sheet_internal(sheet, {sheet.id: ol_refs}, ol_refs)
+
+    cross_fallback = extra_refs if extra_overload_refs is not None else by_sheet_ol_refs
+    fallback_ol_refs = own_ol_refs | (cross_fallback - own_non_ol_refs)
+    return _migrate_sheet_internal(sheet, sheet_ol_refs, fallback_ol_refs)
 
 
 def _migrate_reconstruct_obj(

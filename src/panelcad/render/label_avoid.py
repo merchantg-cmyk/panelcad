@@ -409,7 +409,7 @@ def _avoid(
     wx, wy, ww, wh = working_rect(sheet)
     bounds = (wx, wy, wx + ww, wy + wh)
     tx, ty, tw, th = title_block_rect(sheet)
-    fixed = [box for _name, box in pin_caption_boxes(sheet, catalog)]
+    fixed = [box for _name, box in pin_caption_boxes(sheet, catalog, project=project)]
     fixed.extend(box for _name, box in _line_number_boxes(project, sheet, catalog, sheet_no=sheet_no))
     from panelcad.render.phase_ink import line_side_callouts
 

@@ -470,6 +470,10 @@ class SheetKnockoutContext:
         from panelcad.render.junctions import junction_points, sheet_wire_nets
         from panelcad.render.painter import is_control_coil
         from panelcad.render.sheet_labels import pin_caption_boxes
+        from panelcad.render.unused_poles import (
+            has_unused_poles_ok,
+            is_suppressed_unused_power_pin,
+        )
 
         from panelcad.core.ladder import is_three_phase_power_sheet
 
@@ -515,17 +519,13 @@ class SheetKnockoutContext:
             selector = "selector" in cat
             is_special_card = bool(comp.properties.get("ladder_card"))
             is_special_coil = bool(comp.properties.get("ladder_coil"))
-            unused_poles_ok = str((comp.properties or {}).get("unused_poles_ok") or "").strip().lower() in {
-                "1",
-                "true",
-                "yes",
-                "y",
-                "on",
-            }
+            unused_poles_ok = has_unused_poles_ok(comp)
             for pin in device.pins:
                 if pin.id in hidden:
                     continue
-                if unused_poles_ok and pin.electrical == "power" and f"{comp.id}.{pin.id}" not in wired_ends:
+                if is_suppressed_unused_power_pin(
+                    comp, pin, wired_ends, unused_poles_ok=unused_poles_ok
+                ):
                     continue
                 wx, wy = pin_world(comp, pin)
                 world_pins.append((pin.id, wx, wy))
@@ -730,7 +730,9 @@ class SheetKnockoutContext:
         self._caption_boxes.extend(chrome.callout_text_boxes)
 
         # Pin captions, device tags, and sibling wire marks.
-        self._caption_boxes.extend(box for _name, box in pin_caption_boxes(sheet, catalog))
+        self._caption_boxes.extend(
+            box for _name, box in pin_caption_boxes(sheet, catalog, project=project)
+        )
         if self._tags:
             for cid, (tx, ty, talign, tsize) in self._tags.items():
                 tbox = text_box(tx, ty, cid, tsize, talign)

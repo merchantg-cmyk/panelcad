@@ -12,13 +12,17 @@ from panelcad.api.session import Session
 from panelcad.convert.table import pin_map
 from panelcad.core.checks import run_checks
 from panelcad.core.from_to import export_from_to
-from panelcad.core.migrations import migrate_legacy_nema_overload_pins
+from panelcad.core.migrations import (
+    migrate_legacy_nema_overload_pins,
+    migrate_legacy_nema_overload_sheet,
+)
 from panelcad.core.models import (
     Cable,
     CableConductor,
     Component,
     Device,
     PinDef,
+    PinOverride,
     Project,
     Sheet,
     Wire,
@@ -648,3 +652,461 @@ def test_rendered_nema_dol_schematic_shows_ol1_pin_labels_without_overlap(tmp_pa
     pdf_path = tmp_path / "nema_dol.pdf"
     s.export_pdf(pdf_path)
     assert pdf_path.is_file() and pdf_path.stat().st_size > 1000
+
+
+def test_overload_migration_drops_stale_legacy_keys_when_numeric_exists() -> None:
+    """When both legacy T1/T2/T3 and numeric 1/3/5 keys exist, keep numeric and drop legacy."""
+
+    # Both key orderings (legacy before numeric, numeric before legacy) and case/whitespace variants.
+    ol1 = Component(
+        id="OL1",
+        library_id="nema.protection.overload",
+        x=40.0,
+        y=100.0,
+        pin_overrides={
+            "T1": {"x": 1.0, "y": 1.0, "side": "top"},
+            "1": {"x": 8.0, "y": 0.0, "side": "top"},
+            "3": {"x": 18.0, "y": 0.0, "side": "top"},
+            "t2 ": {"x": 2.0, "y": 2.0, "side": "top"},
+            "T3": {"x": 3.0, "y": 3.0, "side": "top"},
+            "5": {"x": 28.0, "y": 0.0, "side": "top"},
+            "2": {"x": 8.0, "y": 50.0, "side": "bottom"},
+        },
+        properties={
+            "pin_labels": {
+                "T1": "stale_t1",
+                "1": "1/L1",
+                "3": "3/L2",
+                " t2": "stale_t2",
+                "T3 ": "stale_t3",
+                "5": "5/L3",
+                "2": "2/T1",
+            },
+            "hidden_pins": ["T1", "1", "t3 ", "5"],
+        },
+    )
+    # Case/whitespace duplicate legacy keys without a pre-existing numeric key keep the first value.
+    ol2 = Component(
+        id="OL2",
+        library_id="nema.protection.overload",
+        x=120.0,
+        y=100.0,
+        pin_overrides={
+            "t1": {"x": 9.0, "y": 0.0, "side": "top"},
+            "T1 ": {"x": 99.0, "y": 0.0, "side": "top"},
+        },
+        properties={
+            "pin_labels": {
+                "t2": "3/L2",
+                "T2 ": "dup_t2",
+            },
+        },
+    )
+    # Non-overload components (contactor and motor) with T1/T2/T3 keys remain untouched.
+    cont = Component(
+        id="M1",
+        library_id="nema.contactors.ac3_9a",
+        x=40.0,
+        y=20.0,
+        pin_overrides={"T1": {"x": 10.0, "y": 70.0, "side": "bottom"}},
+        properties={"pin_labels": {"T1": "2/T1", "T2": "4/T2"}},
+    )
+    motor = Component(
+        id="MTR1",
+        library_id="nema.loads.motor_3ph",
+        x=40.0,
+        y=190.0,
+        pin_overrides={"T1": {"x": 8.0, "y": 0.0, "side": "top"}},
+        properties={"pin_labels": {"T1": "U1"}},
+    )
+    sheet = Sheet(id="pwr", components=[ol1, ol2, cont, motor])
+
+    assert migrate_legacy_nema_overload_sheet(sheet) is True
+    assert ol1.pin_overrides == {
+        "1": PinOverride(x=8.0, y=0.0, side="top"),
+        "3": PinOverride(x=18.0, y=0.0, side="top"),
+        "5": PinOverride(x=28.0, y=0.0, side="top"),
+        "2": PinOverride(x=8.0, y=50.0, side="bottom"),
+    }
+    assert ol1.properties["pin_labels"] == {
+        "1": "1/L1",
+        "3": "3/L2",
+        "5": "5/L3",
+        "2": "2/T1",
+    }
+    assert ol1.properties["hidden_pins"] == ["1", "5"]
+
+    assert ol2.pin_overrides == {"1": PinOverride(x=9.0, y=0.0, side="top")}
+    assert ol2.properties["pin_labels"] == {"3": "3/L2"}
+
+    # Non-overload contactor and motor are completely untouched.
+    assert cont.pin_overrides == {"T1": PinOverride(x=10.0, y=70.0, side="bottom")}
+    assert cont.properties["pin_labels"] == {"T1": "2/T1", "T2": "4/T2"}
+    assert motor.pin_overrides == {"T1": PinOverride(x=8.0, y=0.0, side="top")}
+    assert motor.properties["pin_labels"] == {"T1": "U1"}
+
+    # Idempotent on second pass (both sheet-level and project-level).
+    assert migrate_legacy_nema_overload_sheet(sheet) is False
+    proj = Project(name="IdempotentDrop", sheets=[sheet])
+    assert migrate_legacy_nema_overload_pins(proj) is False
+
+
+def test_single_sheet_migration_cross_sheet_offpage_extra_overload_refs() -> None:
+    """migrate_legacy_nema_overload_sheet rewrites cross-sheet off-page refs when supplied."""
+
+    def _make_ctrl_sheet() -> Sheet:
+        return Sheet(
+            id="ctrl",
+            components=[
+                Component(
+                    id="OP_WITH_SHEET",
+                    library_id="iec.connection.offpage_ref",
+                    x=20.0,
+                    y=40.0,
+                    properties={
+                        "dest_sheet": "pwr",
+                        "dest_ref": "OL1",
+                        "dest_pin": "T1",
+                        "link": "pwr:OL1.T1|ctrl:OP_WITH_SHEET.1",
+                    },
+                ),
+                Component(
+                    id="OP_NO_SHEET",
+                    library_id="iec.connection.offpage_ref",
+                    x=20.0,
+                    y=60.0,
+                    properties={
+                        "dest_ref": "OL1",
+                        "dest_pin": "T2",
+                        "link": "OL1.T2",
+                    },
+                ),
+                Component(
+                    id="OP_NON_OL",
+                    library_id="iec.connection.offpage_ref",
+                    x=20.0,
+                    y=80.0,
+                    properties={
+                        "dest_sheet": "pwr",
+                        "dest_ref": "M1",
+                        "dest_pin": "T1",
+                        "link": "pwr:M1.T1|ctrl:OP_NON_OL.1",
+                    },
+                ),
+            ],
+        )
+
+    # 1. Existing single-sheet caller with no extra refs behaves exactly as before.
+    plain = _make_ctrl_sheet()
+    assert migrate_legacy_nema_overload_sheet(plain) is False
+    assert plain.component("OP_WITH_SHEET").properties["dest_pin"] == "T1"
+    assert plain.component("OP_NO_SHEET").properties["dest_pin"] == "T2"
+    assert plain.component("OP_NON_OL").properties["dest_pin"] == "T1"
+
+    # 2. With extra_overload_refs, cross-sheet off-page pins and links rewrite even with no local OL.
+    with_extra = _make_ctrl_sheet()
+    assert migrate_legacy_nema_overload_sheet(with_extra, extra_overload_refs={"OL1"}) is True
+    assert with_extra.component("OP_WITH_SHEET").properties["dest_pin"] == "1"
+    assert (
+        with_extra.component("OP_WITH_SHEET").properties["link"]
+        == "pwr:OL1.1|ctrl:OP_WITH_SHEET.1"
+    )
+    assert with_extra.component("OP_NO_SHEET").properties["dest_pin"] == "3"
+    assert with_extra.component("OP_NO_SHEET").properties["link"] == "OL1.3"
+    # Non-overload dest_ref is never rewritten.
+    assert with_extra.component("OP_NON_OL").properties["dest_pin"] == "T1"
+    assert with_extra.component("OP_NON_OL").properties["link"] == "pwr:M1.T1|ctrl:OP_NON_OL.1"
+    # Idempotent.
+    assert migrate_legacy_nema_overload_sheet(with_extra, extra_overload_refs={"OL1"}) is False
+
+    # 3. With overload_refs_by_sheet, sheet scoping is respected.
+    by_sheet = _make_ctrl_sheet()
+    by_sheet.components.append(
+        Component(
+            id="OP_WRONG_SHEET",
+            library_id="iec.connection.offpage_ref",
+            x=20.0,
+            y=100.0,
+            properties={
+                "dest_sheet": "other",
+                "dest_ref": "OL1",
+                "dest_pin": "T3",
+                "link": "other:OL1.T3",
+            },
+        )
+    )
+    assert (
+        migrate_legacy_nema_overload_sheet(
+            by_sheet,
+            overload_refs_by_sheet={"pwr": {"OL1"}, "other": set()},
+        )
+        is True
+    )
+    assert by_sheet.component("OP_WITH_SHEET").properties["dest_pin"] == "1"
+    assert by_sheet.component("OP_NO_SHEET").properties["dest_pin"] == "3"
+    assert by_sheet.component("OP_NON_OL").properties["dest_pin"] == "T1"
+    assert by_sheet.component("OP_WRONG_SHEET").properties["dest_pin"] == "T3"
+    assert by_sheet.component("OP_WRONG_SHEET").properties["link"] == "other:OL1.T3"
+    assert (
+        migrate_legacy_nema_overload_sheet(
+            by_sheet,
+            overload_refs_by_sheet={"pwr": {"OL1"}, "other": set()},
+        )
+        is False
+    )
+
+    # 4. Single-sheet caller on a sheet that owns its own overload still works as before.
+    own_ol_sheet = Sheet(
+        id="pwr",
+        components=[
+            Component(id="OL1", library_id="nema.protection.overload", x=40.0, y=100.0),
+            Component(id="M1", library_id="nema.contactors.ac3_9a", x=40.0, y=20.0),
+        ],
+        wires=[Wire(id="w1", frm="M1.T1", to="OL1.T1", number="101")],
+    )
+    assert migrate_legacy_nema_overload_sheet(own_ol_sheet) is True
+    assert own_ol_sheet.wires[0].frm == "M1.T1"
+    assert own_ol_sheet.wires[0].to == "OL1.1"
+    assert migrate_legacy_nema_overload_sheet(own_ol_sheet) is False
+
+
+def test_import_sheet_migrates_cross_sheet_offpage_dest_pin(tmp_path: Path) -> None:
+    """import_sheet passes existing project overload refs so cross-sheet off-page pins migrate."""
+
+    import yaml
+
+    sess = Session.create("CrossSheetImport")
+    sess.set_title_block(standard="NEMA/ANSI")
+    sess.insert_circuit(kind="dol", control="none", standard="NEMA/ANSI")
+    assert sess.project.sheet("main").component("OL1").library_id == "nema.protection.overload"
+
+    ctrl_dict = {
+        "id": "ctrl_imp",
+        "title": "Control Import",
+        "kind": "schematic",
+        "standard": "NEMA/ANSI",
+        "components": [
+            {
+                "id": "OP1",
+                "library_id": "iec.connection.offpage_ref",
+                "x": 20.0,
+                "y": 40.0,
+                "properties": {
+                    "dest_sheet": "main",
+                    "dest_ref": "OL1",
+                    "dest_pin": "T1",
+                    "link": "main:OL1.T1|ctrl_imp:OP1.1",
+                },
+            },
+            {
+                "id": "OP2",
+                "library_id": "iec.connection.offpage_ref",
+                "x": 20.0,
+                "y": 60.0,
+                "properties": {
+                    "dest_sheet": "main",
+                    "dest_ref": "M1",
+                    "dest_pin": "T1",
+                    "link": "main:M1.T1|ctrl_imp:OP2.1",
+                },
+            },
+        ],
+        "wires": [],
+    }
+    ctrl_path = tmp_path / "ctrl_imp.yaml"
+    ctrl_path.write_text(yaml.safe_dump(ctrl_dict, sort_keys=False), encoding="utf-8")
+
+    # Adding a new sheet into a project that already has OL1 on sheet "main".
+    assert import_sheet(sess, ctrl_path, replace=True) == "ctrl_imp"
+    imported = sess.project.sheet("ctrl_imp")
+    assert imported.component("OP1").properties["dest_pin"] == "1"
+    assert imported.component("OP1").properties["link"] == "main:OL1.1|ctrl_imp:OP1.1"
+    assert imported.component("OP2").properties["dest_pin"] == "T1"
+    assert imported.component("OP2").properties["link"] == "main:M1.T1|ctrl_imp:OP2.1"
+
+    # Replacing an existing sheet with the same id also uses the other sheets' overload refs.
+    ctrl_dict["components"][0]["properties"]["dest_pin"] = "T3"
+    ctrl_dict["components"][0]["properties"]["link"] = "main:OL1.T3|ctrl_imp:OP1.1"
+    ctrl_path.write_text(yaml.safe_dump(ctrl_dict, sort_keys=False), encoding="utf-8")
+    assert import_sheet(sess, ctrl_path, replace=True) == "ctrl_imp"
+    replaced = sess.project.sheet("ctrl_imp")
+    assert replaced.component("OP1").properties["dest_pin"] == "5"
+    assert replaced.component("OP1").properties["link"] == "main:OL1.5|ctrl_imp:OP1.1"
+    assert replaced.component("OP2").properties["dest_pin"] == "T1"
+
+
+def test_pin_caption_boxes_matches_draw_sheet_body_power_sheet_styles() -> None:
+    """pin_caption_boxes agrees with painted draw_sheet_body captions across power-sheet styles."""
+
+    from panelcad.core.ink import text_box
+    from panelcad.core.ladder import sheet_drawing_style
+    from panelcad.render.contents import draw_sheet_body
+    from panelcad.render.painter import Painter
+
+    class _CapturePainter(Painter):
+        def __init__(self) -> None:
+            self.layer = ""
+            self.texts: list[tuple[float, float, str, float, str]] = []
+
+        def set_layer(self, name: str) -> None:
+            self.layer = name
+
+        def set_stroke(self, color: str, width: float) -> None:
+            pass
+
+        def set_fill(self, color: str | None) -> None:
+            pass
+
+        def rect(self, x: float, y: float, w: float, h: float) -> None:
+            pass
+
+        def line(self, x1: float, y1: float, x2: float, y2: float) -> None:
+            pass
+
+        def circle(self, x: float, y: float, r: float) -> None:
+            pass
+
+        def arc(self, cx: float, cy: float, radius: float, start_deg: float, sweep_deg: float) -> None:
+            pass
+
+        def polyline(self, points: list[tuple[float, float]]) -> None:
+            pass
+
+        def polygon(self, points: list[tuple[float, float]]) -> None:
+            pass
+
+        def text(
+            self,
+            x: float,
+            y: float,
+            text: str,
+            size: float,
+            align: str = "middle",
+            rotate: float = 0,
+            *,
+            bold: bool = False,
+        ) -> None:
+            if self.layer == "TEXT" and text:
+                self.texts.append((x, y, text, size, align))
+
+        def image(self, path: str, x: float, y: float, w: float, h: float) -> None:
+            pass
+
+    cases: list[tuple[str, Project, Sheet, object]] = []
+
+    # 1. Stamped NEMA power sheet.
+    s_nema = Session.create("Stamped NEMA Power")
+    s_nema.set_title_block(standard="NEMA/ANSI")
+    s_nema.insert_circuit(kind="dol", control="none", standard="NEMA/ANSI")
+    cases.append(("stamped_nema", s_nema.project, s_nema.project.sheet("main"), s_nema.catalog))
+
+    # 2. Stamped IEC power sheet.
+    s_iec = Session.create("Stamped IEC Power")
+    s_iec.set_title_block(standard="IEC")
+    s_iec.insert_circuit(kind="dol", control="none", standard="IEC")
+    cases.append(("stamped_iec", s_iec.project, s_iec.project.sheet("main"), s_iec.catalog))
+
+    # 3. Unstamped in-memory IEC power sheet with drawing_style="iec".
+    cat = default_catalog()
+    unstamped_iec_sheet = Sheet(
+        id="pwr_iec",
+        title="IEC Power",
+        kind="schematic",
+        standard="IEC",
+        drawing_style="iec",
+        components=[
+            Component(id="Q1", library_id="iec.breakers.mcb_3p_32a", x=40.0, y=20.0),
+            Component(id="K1", library_id="iec.contactors.ac3_9a", x=40.0, y=90.0),
+            Component(id="F1", library_id="iec.protection.overload_9a", x=40.0, y=165.0),
+            Component(id="M1", library_id="iec.loads.motor_3ph", x=40.0, y=230.0),
+        ],
+        wires=[
+            Wire(id="w1", frm="Q1.2", to="K1.L1", number="L1"),
+            Wire(id="w2", frm="Q1.4", to="K1.L2", number="L2"),
+            Wire(id="w3", frm="Q1.6", to="K1.L3", number="L3"),
+            Wire(id="w4", frm="K1.T1", to="F1.1", number="101"),
+            Wire(id="w5", frm="K1.T2", to="F1.3", number="102"),
+            Wire(id="w6", frm="K1.T3", to="F1.5", number="103"),
+            Wire(id="w7", frm="F1.2", to="M1.U1", number="104"),
+            Wire(id="w8", frm="F1.4", to="M1.V1", number="105"),
+            Wire(id="w9", frm="F1.6", to="M1.W1", number="106"),
+        ],
+    )
+    unstamped_iec_proj = Project(
+        name="Unstamped IEC Power",
+        title_block={"standard": "IEC"},
+        sheets=[unstamped_iec_sheet],
+    )
+    cases.append(("unstamped_iec", unstamped_iec_proj, unstamped_iec_sheet, cat))
+
+    # 4. Unstamped in-memory power sheet with drawing_style="ladder".
+    unstamped_ladder_sheet = Sheet(
+        id="pwr_ladder",
+        title="Ladder Style Power",
+        kind="schematic",
+        standard="NEMA/ANSI",
+        drawing_style="ladder",
+        components=[
+            Component(id="CB1", library_id="nema.breakers.mcb_3p_32a", x=40.0, y=20.0),
+            Component(id="M1", library_id="nema.contactors.ac3_9a", x=40.0, y=90.0),
+            Component(id="OL1", library_id="nema.protection.overload", x=40.0, y=165.0),
+            Component(id="MTR1", library_id="nema.loads.motor_3ph", x=40.0, y=230.0),
+        ],
+        wires=[
+            Wire(id="w1", frm="CB1.2", to="M1.L1", number="L1"),
+            Wire(id="w2", frm="CB1.4", to="M1.L2", number="L2"),
+            Wire(id="w3", frm="CB1.6", to="M1.L3", number="L3"),
+            Wire(id="w4", frm="M1.T1", to="OL1.1", number="101"),
+            Wire(id="w5", frm="M1.T2", to="OL1.3", number="102"),
+            Wire(id="w6", frm="M1.T3", to="OL1.5", number="103"),
+            Wire(id="w7", frm="OL1.2", to="MTR1.T1", number="104"),
+            Wire(id="w8", frm="OL1.4", to="MTR1.T2", number="105"),
+            Wire(id="w9", frm="OL1.6", to="MTR1.T3", number="106"),
+        ],
+    )
+    unstamped_ladder_proj = Project(
+        name="Unstamped Ladder Power",
+        title_block={"standard": "NEMA/ANSI", "drawing_style": "ladder"},
+        sheets=[unstamped_ladder_sheet],
+    )
+    cases.append(("unstamped_ladder", unstamped_ladder_proj, unstamped_ladder_sheet, cat))
+
+    for label, proj, sh, sheet_cat in cases:
+        # All callers (svg.py, page.py, dxf.py, ansi_drafting.py) resolve style via sheet_drawing_style.
+        drawn_style = sheet_drawing_style(sh, proj)
+        assert drawn_style == "freeform", (label, drawn_style)
+
+        clear_resolved_labels()
+        probe = _CapturePainter()
+        draw_sheet_body(
+            probe,
+            sh,
+            sheet_cat,
+            drawing_style=drawn_style,
+            project=proj,
+            sheet_no=1,
+        )
+        painted_boxes: list[tuple[str, tuple[float, float, float, float]]] = []
+        for x, y, txt, size, align in probe.texts:
+            if abs(size - 1.9) < 1e-6:
+                box = text_box(x, y, txt, size, align)
+                assert box is not None
+                painted_boxes.append((txt, box))
+
+        for with_project in (None, proj):
+            computed = pin_caption_boxes(sh, sheet_cat, project=with_project)
+            computed_boxes = [(name.split(":", 2)[2], box) for name, box in computed]
+            assert len(computed_boxes) == len(painted_boxes) > 0, (
+                label,
+                with_project is not None,
+                computed_boxes,
+                painted_boxes,
+            )
+            for (c_txt, c_box), (p_txt, p_box) in zip(computed_boxes, painted_boxes, strict=True):
+                assert c_txt == p_txt, (label, c_txt, p_txt)
+                assert all(abs(a - b) < 1e-6 for a, b in zip(c_box, p_box, strict=True)), (
+                    label,
+                    c_txt,
+                    c_box,
+                    p_box,
+                )
