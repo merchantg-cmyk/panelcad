@@ -756,7 +756,7 @@ def test_nema_and_jic_use_nema_symbols_and_pins():
     assert _lib(result, "motor") == "nema.loads.motor_3ph"
     wires = _wires(result)
     assert ("CB1.2", "M1.L1", "L1") in wires
-    assert ("M1.T1", "OL1.T1", "T1") in wires
+    assert ("M1.T1", "OL1.1", "T1") in wires
     assert ("OL1.2", "MTR1.T1", "T1") in wires
     assert session.sheet().component("MTR1").properties["kW"] == 1.5
     _assert_no_overlap(session)

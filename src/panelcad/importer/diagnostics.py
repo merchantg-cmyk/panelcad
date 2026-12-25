@@ -909,14 +909,14 @@ def load_truth(path: Path | str) -> list[dict[str, Any]]:
 
     Device tags, wire numbers, and bus labels are the printed text.
     Connection endpoints are library pin ids. An overload's line pins are
-    T1 T2 T3 and its load pins are 2 4 6. A contactor's line pins are L1 L2 L3
+    1 3 5 and its load pins are 2 4 6. A contactor's line pins are L1 L2 L3
     and its load pins are T1 T2 T3. A motor's leads are T1 T2 T3.
     Pole 1 is the top pin when the ladder runs down the page, and the left pin
     when the ladder runs across the page.
     ``style: printed`` on a connection maps an overload's printed T1 T2 T3 onto
     library load pins 2 4 6, and a contactor pole 1 2 3 onto L1 L2 L3, before
-    the pins are compared. The default is library pin ids, so a wire on the
-    overload line pin T1 does not match the load pin 2.
+    the pins are compared. The default is library pin ids, so a wire on an
+    overload line pin does not match the load pin 2.
     """
 
     file = Path(path)

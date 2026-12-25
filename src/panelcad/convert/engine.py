@@ -310,6 +310,9 @@ def _build_conversion_plan(
     confidence_threshold: float = DEFAULT_CONFIDENCE_THRESHOLD,
 ) -> dict[str, Any]:
     project: Project = session.project
+    from panelcad.core.migrations import migrate_legacy_nema_overload_pins
+
+    migrate_legacy_nema_overload_pins(project)
     if sheets is None:
         sheet_ids = [sheet.id for sheet in project.sheets]
     else:
@@ -1687,9 +1690,24 @@ def _swap_one(
     mapping = ai_mapping if ai_mapping is not None else pin_map(comp.library_id, target)
     target_pins = {pin.id for pin in device.pins}
     wired = _wired_pins(session.project, comp.id, sheet.id)
+    legacy_ol_map: dict[str, str] = {}
+    if (
+        comp.library_id == "nema.protection.overload"
+        and new_lib == "iec.protection.overload_9a"
+    ):
+        # Preserve connections on legacy in-memory NEMA overloads still wired to T1/T2/T3.
+        legacy_ol = {"T1": "1", "T2": "3", "T3": "5"}
+        legacy_refs = (
+            set(wired)
+            | set(comp.pin_overrides or {})
+            | set((comp.properties.get("pin_labels") or {}) if isinstance(comp.properties.get("pin_labels"), dict) else ())
+            | {str(p) for p in (comp.properties.get("hidden_pins") or [])}
+        )
+        legacy_ol_map = {k: v for k, v in legacy_ol.items() if k in legacy_refs and k not in mapping}
+    effective_mapping = {**mapping, **legacy_ol_map} if legacy_ol_map else mapping
     blocked = []
     for pin in wired:
-        mapped = mapping.get(pin, pin)
+        mapped = effective_mapping.get(pin, pin)
         if mapped not in target_pins:
             blocked.append(pin)
     extras = extra_pins(comp.library_id, target)
@@ -1712,9 +1730,11 @@ def _swap_one(
         return
     source_lib = comp.library_id
     comp.library_id = new_lib
+    if legacy_ol_map:
+        _remap_pins(session.project, comp, legacy_ol_map, target_pins, [])
     if mapping:
         _remap_pins(session.project, comp, mapping, target_pins, rewrites)
-    else:
+    elif not legacy_ol_map:
         _drop_unknown_hidden(comp, target_pins)
     _remap_contact_properties(session.project, comp, target)
     _keep_supply_pin_labels(comp, device)
@@ -1987,6 +2007,9 @@ def _plan_tags(
     )
 
     project: Project = session.project
+    from panelcad.core.migrations import migrate_legacy_nema_overload_pins
+
+    migrate_legacy_nema_overload_pins(project)
     selected = set(sheet_ids)
     sheet_pos = {sheet.id: index for index, sheet in enumerate(project.sheets)}
     has_real_strips = has_schematic_terminal_strips(project, session.catalog)

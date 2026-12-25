@@ -365,6 +365,8 @@ def pin_label_anchor(
             return (wx - 2.2, wy + 0.8, "end")
         if column:
             return (wx - 0.3, wy - 2.2, "end")
+        if caption in {"A1", "A2"}:
+            return (wx - 0.8, wy - 2.2, "end")
         return (wx + 0.4, wy - 2.4, "start")
     if side == "right":
         if ladder:

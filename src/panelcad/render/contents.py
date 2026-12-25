@@ -64,10 +64,13 @@ def draw_sheet_body(
     from panelcad.render.sheet import pin_side_world
     from panelcad.render.titleblock import INK
 
+    from panelcad.core.ladder import is_three_phase_power_sheet
+
     ladder = drawing_style == "ladder" and (sheet.kind == "schematic" or generated_io)
     column = drawing_style == "iec" and sheet.kind == "schematic"
     elementary = ladder or column
     iec_numbers = column or str(getattr(sheet, "standard", "") or "") == "IEC"
+    power_numbers = (not elementary) and is_three_phase_power_sheet(sheet)
     from panelcad.core.ink import stacked_power_tuck
 
     tag_at: dict = {}
@@ -115,6 +118,7 @@ def draw_sheet_body(
         painter.set_layer("DEVICES")
         draw_device(painter, device, comp, sheet=sheet, note_pass="box")
 
+    wired_ends = {wire.frm for wire in sheet.wires} | {wire.to for wire in sheet.wires}
     # Pass 2: schematic symbols, pin dots, and pin captions.
     for comp, device in other_comps:
         painter.set_layer("DEVICES")
@@ -133,17 +137,28 @@ def draw_sheet_body(
         if comp.properties.get("ladder_card") or comp.properties.get("ladder_coil"):
             continue
         hidden_pins = {str(pin_id) for pin_id in (comp.properties.get("hidden_pins") or [])}
+        unused_poles_ok = str((comp.properties or {}).get("unused_poles_ok") or "").strip().lower() in {
+            "1",
+            "true",
+            "yes",
+            "y",
+            "on",
+        }
         shadowed = shadowed_terminal_texts(device, comp)
         selector = "selector" in (device.category or "").lower()
         for pin in device.pins:
             if pin.id in hidden_pins:
+                continue
+            if unused_poles_ok and pin.electrical == "power" and f"{comp.id}.{pin.id}" not in wired_ends:
                 continue
             cap = pin_caption(pin, comp)
             if not cap or pin_already_drawn(device, pin, cap, shadowed=shadowed):
                 continue
             override = cap != pin.id
             show_id = (
-                iec_numbers or (device.category or "").lower() == "switching.safety"
+                iec_numbers
+                or power_numbers
+                or (device.category or "").lower() == "switching.safety"
             ) and cap == pin.id
             if column and selector and cap in {"H", "A"}:
                 continue

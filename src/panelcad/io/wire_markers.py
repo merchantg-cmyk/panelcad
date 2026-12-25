@@ -109,7 +109,7 @@ WIRE_MARKER_SCHEMA: dict[str, object] = {
     "op": "export_wire_markers",
     "description": (
         "Print-ready wire markers, one row per conductor end. The count is twice "
-        "the from-to rows: two conductors on the same pin (OL1:T1 from M1 and from M2) "
+        "the from-to rows: two conductors on the same pin (OL1:1 from M1 and from M2) "
         "print two markers. A junction dot is not an end. style is heat-shrink or clip-on. "
         "target=generic writes the PanelCAD CSV (header: text,end,device,pin,sheet,"
         "location,size,color,type,style). "

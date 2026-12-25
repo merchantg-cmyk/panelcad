@@ -249,6 +249,8 @@ _POWER_PAIRS = {
         ("L3", "W"),
     )
 }
+# Current nema.protection.overload uses 1/3/5 -> 2/4/6 (covered by _CANDIDATE_PAIRS).
+# Retained for backward compatibility with legacy symbols/data using T1/T2/T3 -> 2/4/6.
 _NEMA_OL_PAIRS = (
     ("T1", "2"),
     ("T2", "4"),

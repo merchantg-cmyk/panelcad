@@ -1,7 +1,7 @@
 wire_number,from,to,from_sheet,from_line,from_column,to_sheet,to_line,to_column,size,color,type,crossing
-101,M1:T1,OL1:T1,power,111,2,power,111,2,TBD,BK,MTW,
-102,M1:T2,OL1:T2,power,111,2,power,111,2,TBD,BK,MTW,
-103,M1:T3,OL1:T3,power,111,3,power,111,3,TBD,BK,MTW,
+101,M1:T1,OL1:1,power,111,2,power,111,2,TBD,BK,MTW,
+102,M1:T2,OL1:3,power,111,2,power,111,2,TBD,BK,MTW,
+103,M1:T3,OL1:5,power,111,3,power,111,3,TBD,BK,MTW,
 104,OL1:2,MTR1:T1,power,115,2,power,115,2,TBD,BK,MTW,
 105,OL1:4,MTR1:T2,power,115,2,power,115,2,TBD,BK,MTW,
 106,OL1:6,MTR1:T3,power,115,3,power,115,3,TBD,BK,MTW,

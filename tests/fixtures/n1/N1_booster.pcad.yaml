@@ -185,7 +185,7 @@ sheets:
     points: []
   - id: w4
     from: M1.T1
-    to: OL1.T1
+    to: OL1.1
     net: T1
     label: 10 AWG
     number: '101'
@@ -193,7 +193,7 @@ sheets:
     points: []
   - id: w5
     from: M1.T2
-    to: OL1.T2
+    to: OL1.3
     net: T2
     label: 10 AWG
     number: '102'
@@ -201,7 +201,7 @@ sheets:
     points: []
   - id: w6
     from: M1.T3
-    to: OL1.T3
+    to: OL1.5
     net: T3
     label: 10 AWG
     number: '103'

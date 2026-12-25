@@ -471,11 +471,15 @@ class SheetKnockoutContext:
         from panelcad.render.painter import is_control_coil
         from panelcad.render.sheet_labels import pin_caption_boxes
 
+        from panelcad.core.ladder import is_three_phase_power_sheet
+
         hand_io = self._hand_io or (is_io_sheet(sheet) and not is_generated_io_sheet(sheet))
         generated_io = is_generated_io_sheet(sheet)
         iec_numbers = str(getattr(sheet, "drawing_style", "") or "") == "iec" or (
             str(getattr(sheet, "standard", "") or "") == "IEC"
         )
+        power_numbers = (not ladder) and is_three_phase_power_sheet(sheet)
+        wired_ends = {wire.frm for wire in sheet.wires} | {wire.to for wire in sheet.wires}
         pin_pts: list[tuple[float, float, str]] = []
         for comp in sheet.components:
             try:
@@ -511,8 +515,17 @@ class SheetKnockoutContext:
             selector = "selector" in cat
             is_special_card = bool(comp.properties.get("ladder_card"))
             is_special_coil = bool(comp.properties.get("ladder_coil"))
+            unused_poles_ok = str((comp.properties or {}).get("unused_poles_ok") or "").strip().lower() in {
+                "1",
+                "true",
+                "yes",
+                "y",
+                "on",
+            }
             for pin in device.pins:
                 if pin.id in hidden:
+                    continue
+                if unused_poles_ok and pin.electrical == "power" and f"{comp.id}.{pin.id}" not in wired_ends:
                     continue
                 wx, wy = pin_world(comp, pin)
                 world_pins.append((pin.id, wx, wy))
@@ -524,7 +537,11 @@ class SheetKnockoutContext:
                     cap = pin_caption(pin, comp)
                     if cap and not pin_already_drawn(device, pin, cap, shadowed=shadowed):
                         override = cap != pin.id
-                        show_id = iec_numbers and cap == pin.id
+                        show_id = (
+                            iec_numbers
+                            or power_numbers
+                            or (device.category or "").lower() == "switching.safety"
+                        ) and cap == pin.id
                         if not (selector and cap in {"H", "A"}) and (override or show_id):
                             visible_dot = True
                 self._pin_dots.append((f"{comp.id}.{pin.id}", visible_dot, _dot_box(wx, wy, 0.85)))

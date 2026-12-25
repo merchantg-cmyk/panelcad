@@ -57,6 +57,8 @@ _NAMES = {
 }
 
 _SEED = {"L1": "L1", "L2": "L2", "L3": "L3", "1": "L1", "3": "L2", "5": "L3"}
+# Current nema.protection.overload uses 1/3/5 -> 2/4/6 (covered by _POLES above).
+# Retained for backward compatibility with legacy symbols/data using T1/T2/T3 -> 2/4/6.
 _NEMA_OL_POLES: tuple[tuple[str, str], ...] = (
     ("T1", "2"),
     ("T2", "4"),

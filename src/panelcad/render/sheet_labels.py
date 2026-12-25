@@ -645,13 +645,16 @@ def pin_caption_boxes(
     """Pin captions as ``draw_sheet_body`` paints them."""
 
     from panelcad.core.ink import pin_label_anchor, stacked_power_tuck
+    from panelcad.core.ladder import is_three_phase_power_sheet
     from panelcad.core.pins import pin_already_drawn, pin_caption, shadowed_terminal_texts
     from panelcad.render.sheet import pin_side_world, pin_world
 
-    style = str(getattr(sheet, "drawing_style", "") or "")
+    power_sheet = is_three_phase_power_sheet(sheet)
+    style = "freeform" if power_sheet else str(getattr(sheet, "drawing_style", "") or "")
     column = style == "iec"
     ladder = style == "ladder"
     iec_numbers = column or str(getattr(sheet, "standard", "") or "") == "IEC"
+    power_numbers = (not ladder and not column) and power_sheet
     power_pins: list[tuple[float, float]] = []
     if not ladder and not column:
         for comp in sheet.components:
@@ -660,22 +663,36 @@ def pin_caption_boxes(
                 continue
             for pin in device.pins:
                 power_pins.append(pin_world(comp, pin))
+    wired_ends = {wire.frm for wire in sheet.wires} | {wire.to for wire in sheet.wires}
     items: list[tuple[str, tuple[float, float, float, float]]] = []
     for comp in sheet.components:
         device = catalog.devices.get(comp.library_id)
         if device is None:
             continue
         hidden = {str(pin_id) for pin_id in (comp.properties.get("hidden_pins") or [])}
+        unused_poles_ok = str((comp.properties or {}).get("unused_poles_ok") or "").strip().lower() in {
+            "1",
+            "true",
+            "yes",
+            "y",
+            "on",
+        }
         shadowed = shadowed_terminal_texts(device, comp)
         selector = "selector" in (device.category or "").lower()
         for pin in device.pins:
             if pin.id in hidden:
                 continue
+            if unused_poles_ok and pin.electrical == "power" and f"{comp.id}.{pin.id}" not in wired_ends:
+                continue
             cap = pin_caption(pin, comp)
             if not cap or pin_already_drawn(device, pin, cap, shadowed=shadowed):
                 continue
             override = cap != pin.id
-            show_id = iec_numbers and cap == pin.id
+            show_id = (
+                iec_numbers
+                or power_numbers
+                or (device.category or "").lower() == "switching.safety"
+            ) and cap == pin.id
             if column and selector and cap in {"H", "A"}:
                 continue
             if ladder and not override:

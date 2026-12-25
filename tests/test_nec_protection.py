@@ -244,7 +244,7 @@ def test_nec_240_4_g_motor_branch_exempt_but_ordinary_branch_checked() -> None:
     motor_branch.place("nema.protection.overload", ref="OL1", x=20, y=180)
     motor_branch.place("nema.loads.motor_3ph", ref="MTR1", x=20, y=250)
     w1 = motor_branch.wire("CB1.2", "M1.L1", net="L1")
-    w2 = motor_branch.wire("M1.T1", "OL1.T1", net="T1")
+    w2 = motor_branch.wire("M1.T1", "OL1.1", net="T1")
     w3 = motor_branch.wire("OL1.2", "MTR1.T1", net="U1")
     for w in (w1, w2, w3):
         w.gauge = "14 AWG"
@@ -266,7 +266,7 @@ def test_nec_240_4_g_motor_branch_exempt_but_ordinary_branch_checked() -> None:
 
 
 def test_pole_pair_traversal_through_terminal_disconnect_contactor_overload() -> None:
-    # Chain: CB1 (20 A) -> TB1 (A->B) -> DISC1 (L1->T1) -> K1 (L1->T1) -> OL1 (T1->2) -> TB2 (non-motor).
+    # Chain: CB1 (20 A) -> TB1 (A->B) -> DISC1 (L1->T1) -> K1 (L1->T1) -> OL1 (1->2) -> TB2 (non-motor).
     # Upstream wires are 12 AWG (OK for 20 A); final wire past all devices is 14 AWG (15 A -> flags!).
     s = Session.create("Chain")
     s.place("nema.breakers.mcb_3p_32a", ref="CB1", x=20, y=20, properties={"In": "20A"})
@@ -278,7 +278,7 @@ def test_pole_pair_traversal_through_terminal_disconnect_contactor_overload() ->
     w1 = s.wire("CB1.2", "TB1-1.A", net="L1A")
     w2 = s.wire("TB1-1.B", "DISC1.L1", net="L1B")
     w3 = s.wire("DISC1.T1", "K1.L1", net="L1C")
-    w4 = s.wire("K1.T1", "OL1.T1", net="L1D")
+    w4 = s.wire("K1.T1", "OL1.1", net="L1D")
     w5 = s.wire("OL1.2", "TB2-1.A", net="L1E")
     for w in (w1, w2, w3, w4):
         w.gauge = "12 AWG"
@@ -366,7 +366,7 @@ def _motor_branch_with_breaker(amps: str = "25A") -> tuple[Session, tuple[str, s
     s.place("nema.protection.overload", ref="OL1", x=20, y=180)
     s.place("nema.loads.motor_3ph", ref="MTR1", x=20, y=250)
     w1 = s.wire("CB1.2", "M1.L1", net="L1")
-    w2 = s.wire("M1.T1", "OL1.T1", net="T1")
+    w2 = s.wire("M1.T1", "OL1.1", net="T1")
     w3 = s.wire("OL1.2", "MTR1.T1", net="U1")
     for w in (w1, w2, w3):
         w.gauge = "14 AWG"
@@ -407,10 +407,10 @@ def test_motor_exemption_flags_taps_and_second_loads_not_motor_path() -> None:
     assert rows_ctrl_14[0]["target"] == w_ctrl_14.id
     assert "430.72" in rows_ctrl_14[0]["message"]
 
-    # (2) 18 AWG tap at the overload (line side OL1.T1 and load side OL1.2) is flagged.
+    # (2) 18 AWG tap at the overload (line side OL1.1 and load side OL1.2) is flagged.
     tap_ol_in, _ = _motor_branch_with_breaker("25A")
     tap_ol_in.place("nema.terminals.feed_through", ref="TB_OL1", x=120, y=180)
-    w_ol_in = tap_ol_in.wire("OL1.T1", "TB_OL1.A", net="TAP_OL_IN")
+    w_ol_in = tap_ol_in.wire("OL1.1", "TB_OL1.A", net="TAP_OL_IN")
     w_ol_in.gauge = "18 AWG"
     rows_ol_in = _protection_rows(tap_ol_in)
     assert len(rows_ol_in) == 1

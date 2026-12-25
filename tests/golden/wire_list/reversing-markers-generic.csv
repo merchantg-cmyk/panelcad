@@ -1,20 +1,20 @@
 text,end,device,pin,sheet,location,size,color,type,style
 101,from,M1,T1,main,main 110,14,BK,MTW,heat-shrink
-101,to,OL1,T1,main,main 111,14,BK,MTW,heat-shrink
+101,to,OL1,1,main,main 111,14,BK,MTW,heat-shrink
 101,from,M2,T1,main,main 110,14,BK,MTW,heat-shrink
-101,to,OL1,T1,main,main 111,14,BK,MTW,heat-shrink
+101,to,OL1,1,main,main 111,14,BK,MTW,heat-shrink
 101,from,OL1,2,main,main 115,14,BK,MTW,heat-shrink
 101,to,MTR1,T1,main,main 115,14,BK,MTW,heat-shrink
 102,from,M1,T2,main,main 110,14,BK,MTW,heat-shrink
-102,to,OL1,T2,main,main 111,14,BK,MTW,heat-shrink
+102,to,OL1,3,main,main 111,14,BK,MTW,heat-shrink
 102,from,M2,T2,main,main 110,14,BK,MTW,heat-shrink
-102,to,OL1,T2,main,main 111,14,BK,MTW,heat-shrink
+102,to,OL1,3,main,main 111,14,BK,MTW,heat-shrink
 102,from,OL1,4,main,main 115,14,BK,MTW,heat-shrink
 102,to,MTR1,T2,main,main 115,14,BK,MTW,heat-shrink
 103,from,M1,T3,main,main 110,14,BK,MTW,heat-shrink
-103,to,OL1,T3,main,main 111,14,BK,MTW,heat-shrink
+103,to,OL1,5,main,main 111,14,BK,MTW,heat-shrink
 103,from,M2,T3,main,main 110,14,BK,MTW,heat-shrink
-103,to,OL1,T3,main,main 111,14,BK,MTW,heat-shrink
+103,to,OL1,5,main,main 111,14,BK,MTW,heat-shrink
 103,from,OL1,6,main,main 115,14,BK,MTW,heat-shrink
 103,to,MTR1,T3,main,main 115,14,BK,MTW,heat-shrink
 201,from,ES1,2,motor-control,motor-control 206,16,BU,MTW,heat-shrink

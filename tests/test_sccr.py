@@ -217,7 +217,7 @@ def test_panel_rating_is_the_lowest_result():
     _place(session, "nema.contactors.ac3_9a", "M1", 20, 80, sccr_ka=25)
     _place(session, "nema.protection.overload", "OL1", 20, 140, sccr_ka=18)
     session.wire("CB1.2", "M1.L1")
-    session.wire("M1.T1", "OL1.T1")
+    session.wire("M1.T1", "OL1.1")
     rated = session.compute_sccr()
     assert rated["panel_sccr_ka"] == 18
     assert rated["limiting_refs"] == ["OL1"]
@@ -498,11 +498,11 @@ def _multimotor() -> Session:
     session.wire("FU1.2", "TB1.IN")
     session.wire("TB1.T1", "CB1.1")
     session.wire("CB1.2", "M1.L1")
-    session.wire("M1.T1", "OL1.T1")
+    session.wire("M1.T1", "OL1.1")
     session.wire("OL1.2", "MTR1.T1")
     session.wire("TB1.T2", "CB2.1")
     session.wire("CB2.2", "M2.L1")
-    session.wire("M2.T1", "OL2.T1")
+    session.wire("M2.T1", "OL2.1")
     session.wire("OL2.2", "MTR2.T1")
     return session
 

@@ -772,7 +772,7 @@ def test_nema_overloads_erc_and_overload_1ph_pins():
     assert top_pins == ["1", "3"]
     assert bot_pins == ["2", "4"]
 
-    # Missing load pin "4" on overload_1ph and missing load pin "4" on 3-phase NEMA overload (T1/2, T2/4, T3/6).
+    # Missing load pin "4" on overload_1ph and missing load pin "4" on 3-phase NEMA overload (1/2, 3/4, 5/6).
     sheet = Sheet(
         id="pwr",
         name="Power",
@@ -785,9 +785,9 @@ def test_nema_overloads_erc_and_overload_1ph_pins():
             Component(id="MTR2", library_id="nema.loads.motor_1ph", x=120.0, y=150.0),
         ],
         wires=[
-            Wire(id="w1", frm="L1", to="OL1.T1", number="101"),
-            Wire(id="w2", frm="L2", to="OL1.T2", number="102"),
-            Wire(id="w3", frm="L3", to="OL1.T3", number="103"),
+            Wire(id="w1", frm="L1", to="OL1.1", number="101"),
+            Wire(id="w2", frm="L2", to="OL1.3", number="102"),
+            Wire(id="w3", frm="L3", to="OL1.5", number="103"),
             Wire(id="w4", frm="OL1.2", to="MTR1.T1", number="104"),
             # Omit OL1.4
             Wire(id="w5", frm="OL1.6", to="MTR1.T3", number="106"),
@@ -804,7 +804,7 @@ def test_nema_overloads_erc_and_overload_1ph_pins():
 
     graph = build_graph(proj, cat)
     ol1_edges = [e for e in graph.edges if e.ref == "OL1" and e.domain == "power"]
-    assert any({e.pin_a, e.pin_b} == {"T1", "2"} for e in ol1_edges), ol1_edges
+    assert any({e.pin_a, e.pin_b} == {"1", "2"} for e in ol1_edges), ol1_edges
     ol2_edges = [e for e in graph.edges if e.ref == "OL2" and e.domain == "power"]
     assert any({e.pin_a, e.pin_b} == {"1", "2"} for e in ol2_edges), ol2_edges
 
@@ -1008,10 +1008,10 @@ def test_nec_protection_reversing_pair_motor_branch_exempt():
     motor_rev.place("nema.loads.motor_3ph", ref="MTR1", x=20, y=250)
     motor_wires = [
         motor_rev.wire("CB1.2", "M1.F_L1", net="L1"),
-        motor_rev.wire("M1.F_T1", "OL1.T1", net="F_T1"),
+        motor_rev.wire("M1.F_T1", "OL1.1", net="F_T1"),
         motor_rev.wire("OL1.2", "MTR1.T1", net="U1"),
         motor_rev.wire("CB1.6", "M1.R_L1", net="L3"),
-        motor_rev.wire("M1.R_T1", "OL1.T3", net="R_T1"),
+        motor_rev.wire("M1.R_T1", "OL1.5", net="R_T1"),
         motor_rev.wire("OL1.6", "MTR1.T3", net="W1"),
     ]
     for wire in motor_wires:
@@ -1069,7 +1069,7 @@ def test_nec_protection_contactor_4p_t4_undersized_wire():
 
 
 def test_nema_overload_pairs_scoped_in_print_sanity():
-    """Fix B (print_sanity): T2-4 not bridged on contactor_2p_1no; nema.protection.overload traces T1-2/T2-4/T3-6."""
+    """Fix B (print_sanity): T2-4 not bridged on contactor_2p_1no; nema.protection.overload traces 1-2/3-4/5-6."""
 
     from panelcad.core.models import Project, Sheet, Wire
     from panelcad.core.print_sanity import _build_context, _pass_through_pairs, _pin_node, print_sanity_findings
@@ -1085,7 +1085,7 @@ def test_nema_overload_pairs_scoped_in_print_sanity():
 
     comp_ol = Component(id="OL1", library_id="nema.protection.overload", x=60.0, y=40.0)
     pairs_ol = {frozenset(pair) for pair in _pass_through_pairs(dev_ol, comp_ol)}
-    assert {frozenset(("T1", "2")), frozenset(("T2", "4")), frozenset(("T3", "6"))} <= pairs_ol
+    assert {frozenset(("1", "2")), frozenset(("3", "4")), frozenset(("5", "6"))} <= pairs_ol
 
     # End-to-end: L1 -> M1.L2 (power pole) and M1.4 -> L2 (aux) must NOT falsely report rail_to_rail_short.
     s_2p_ctrl = Sheet(
@@ -1119,7 +1119,7 @@ def test_nema_overload_pairs_scoped_in_print_sanity():
     ]
     assert shorts_2p == [], shorts_2p
 
-    # End-to-end: nema.protection.overload still traces T1-2, T2-4, and T3-6 in graph and pole checks.
+    # End-to-end: nema.protection.overload traces 1-2, 3-4, and 5-6 in graph and pole checks.
     s_ol_full = Sheet(
         id="ol_pwr",
         name="OL Power",
@@ -1130,9 +1130,9 @@ def test_nema_overload_pairs_scoped_in_print_sanity():
             Component(id="MTR1", library_id="nema.loads.motor_3ph", x=80.0, y=160.0),
         ],
         wires=[
-            Wire(id="w1", frm="L1", to="OL1.T1", number="101"),
-            Wire(id="w2", frm="L2", to="OL1.T2", number="102"),
-            Wire(id="w3", frm="L3", to="OL1.T3", number="103"),
+            Wire(id="w1", frm="L1", to="OL1.1", number="101"),
+            Wire(id="w2", frm="L2", to="OL1.3", number="102"),
+            Wire(id="w3", frm="L3", to="OL1.5", number="103"),
             Wire(id="w4", frm="OL1.2", to="MTR1.T1", number="104"),
             Wire(id="w5", frm="OL1.4", to="MTR1.T2", number="105"),
             Wire(id="w6", frm="OL1.6", to="MTR1.T3", number="106"),
@@ -1140,7 +1140,7 @@ def test_nema_overload_pairs_scoped_in_print_sanity():
     )
     proj_ol_full = Project(name="OLFull", sheets=[s_ol_full])
     ctx_ol = _build_context(s_ol_full, proj_ol_full, cat, {c.id: c for c in s_ol_full.components})
-    for line_pin, load_pin in (("T1", "2"), ("T2", "4"), ("T3", "6")):
+    for line_pin, load_pin in (("1", "2"), ("3", "4"), ("5", "6")):
         assert _pin_node("OL1", load_pin) in ctx_ol.pin_adj.get(_pin_node("OL1", line_pin), ()), (
             line_pin,
             load_pin,
@@ -1164,7 +1164,7 @@ def test_nema_overload_pairs_scoped_in_print_sanity():
 
 
 def test_nema_overload_pairs_scoped_in_troubleshoot():
-    """Fix B (troubleshoot): T2-4 not bridged on contactor_2p_1no; nema.protection.overload traces T1-2/T2-4/T3-6."""
+    """Fix B (troubleshoot): T2-4 not bridged on contactor_2p_1no; nema.protection.overload traces 1-2/3-4/5-6."""
 
     from panelcad.core.models import Project, Sheet, Wire
     from panelcad.core.troubleshoot import build_graph
@@ -1210,9 +1210,9 @@ def test_nema_overload_pairs_scoped_in_troubleshoot():
             Component(id="MTR1", library_id="nema.loads.motor_3ph", x=40.0, y=190.0),
         ],
         wires=[
-            Wire(id="w1", frm="CB1.2", to="OL1.T1", number="L1"),
-            Wire(id="w2", frm="CB1.4", to="OL1.T2", number="L2"),
-            Wire(id="w3", frm="CB1.6", to="OL1.T3", number="L3"),
+            Wire(id="w1", frm="CB1.2", to="OL1.1", number="L1"),
+            Wire(id="w2", frm="CB1.4", to="OL1.3", number="L2"),
+            Wire(id="w3", frm="CB1.6", to="OL1.5", number="L3"),
             Wire(id="w4", frm="OL1.2", to="MTR1.T1", number="T1"),
             Wire(id="w5", frm="OL1.4", to="MTR1.T2", number="T2"),
             Wire(id="w6", frm="OL1.6", to="MTR1.T3", number="T3"),
@@ -1220,11 +1220,11 @@ def test_nema_overload_pairs_scoped_in_troubleshoot():
     )
     g_ol = build_graph(Project(name="NemaOLTrace", sheets=[s_ol]), cat)
     ol_power = {frozenset((e.pin_a, e.pin_b)) for e in g_ol.edges if e.ref == "OL1" and e.domain == "power"}
-    assert ol_power == {frozenset(("T1", "2")), frozenset(("T2", "4")), frozenset(("T3", "6"))}, ol_power
+    assert ol_power == {frozenset(("1", "2")), frozenset(("3", "4")), frozenset(("5", "6"))}, ol_power
 
 
 def test_nema_overload_pairs_scoped_in_phase_color():
-    """Fix B (phase_color): T2-4 not bridged on contactor_2p_1no; nema.protection.overload traces T1-2/T2-4/T3-6."""
+    """Fix B (phase_color): T2-4 not bridged on contactor_2p_1no; nema.protection.overload traces 1-2/3-4/5-6."""
 
     from panelcad.core.models import Project, Sheet, Wire
     from panelcad.core.phase_color import pin_phase_map, wire_phase_pens
@@ -1273,9 +1273,9 @@ def test_nema_overload_pairs_scoped_in_phase_color():
             Component(id="MTR1", library_id="nema.loads.motor_3ph", x=40.0, y=190.0),
         ],
         wires=[
-            Wire(id="w1", frm="CB1.2", to="OL1.T1", number="L1"),
-            Wire(id="w2", frm="CB1.4", to="OL1.T2", number="L2"),
-            Wire(id="w3", frm="CB1.6", to="OL1.T3", number="L3"),
+            Wire(id="w1", frm="CB1.2", to="OL1.1", number="L1"),
+            Wire(id="w2", frm="CB1.4", to="OL1.3", number="L2"),
+            Wire(id="w3", frm="CB1.6", to="OL1.5", number="L3"),
             Wire(id="w4", frm="OL1.2", to="MTR1.T1", number="T1"),
             Wire(id="w5", frm="OL1.4", to="MTR1.T2", number="T2"),
             Wire(id="w6", frm="OL1.6", to="MTR1.T3", number="T3"),

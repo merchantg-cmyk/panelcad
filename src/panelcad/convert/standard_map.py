@@ -520,9 +520,8 @@ ENTRIES: list[dict[str, Any]] = [
         "id": "protection.overload",
         "nema": "nema.protection.overload",
         "iec": "iec.protection.overload_9a",
-        "pins_nema_to_iec": {"T1": "1", "T2": "3", "T3": "5"},
         "iec_only": ["97", "98"],
-        "note": "Line terminals T1/T2/T3 and 1/3/5 share coordinates. 2/4/6 and 95/96 already match. Circuit Builder SymbolSet pairs these two ids.",
+        "note": "Line terminals 1/3/5, load terminals 2/4/6, and aux 95/96 match on both symbols. Circuit Builder SymbolSet pairs these two ids.",
     },
     {
         "id": "protection.overload_1ph",

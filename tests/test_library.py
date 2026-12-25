@@ -192,7 +192,7 @@ def test_generic_starters_iec_and_nema():
         "nema.operators.estop": {"1", "2"},
         "nema.operators.pilot_light": {"X1", "X2"},
         "nema.protection.fuse_10a": {"1", "2"},
-        "nema.protection.overload": {"T1", "T2", "T3", "95", "96"},
+        "nema.protection.overload": {"1", "3", "5", "2", "4", "6", "95", "96"},
         "nema.protection.disconnect_3p": {"L1", "L2", "L3", "T1", "T2", "T3"},
         "nema.terminals.pe": {"A", "B"},
         "nema.breakers.mcb_3p_32a": {"1", "2", "4", "6"},
@@ -562,7 +562,7 @@ def test_power_symbols_match_print_contacts():
     assert any(p.type == "arc" for p in mpcb.primitives)
     assert not any(p.type == "text" and p.text == "F" for p in ol.primitives)
     nema_ol = cat.get("nema.protection.overload")
-    assert {p.id for p in nema_ol.pins} >= {"T1", "T2", "T3", "2", "4", "6", "95", "96"}
+    assert {p.id for p in nema_ol.pins} >= {"1", "3", "5", "2", "4", "6", "95", "96"}
     assert any(p.side == "bottom" for p in nema_ol.pins)
     plc = cat.get("iec.plc.compact_16dio")
     assert all(p.text != "-A" for p in plc.primitives)

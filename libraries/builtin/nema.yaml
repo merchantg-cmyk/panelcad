@@ -802,9 +802,9 @@ devices:
       width: 36
       height: 50
       pins:
-        - { id: T1, x: 8, y: 0, side: top, electrical: power }
-        - { id: T2, x: 18, y: 0, side: top, electrical: power }
-        - { id: T3, x: 28, y: 0, side: top, electrical: power }
+        - { id: "1", x: 8, y: 0, side: top, electrical: power }
+        - { id: "3", x: 18, y: 0, side: top, electrical: power }
+        - { id: "5", x: 28, y: 0, side: top, electrical: power }
         - { id: "2", x: 8, y: 50, side: bottom, electrical: power }
         - { id: "4", x: 18, y: 50, side: bottom, electrical: power }
         - { id: "6", x: 28, y: 50, side: bottom, electrical: power }

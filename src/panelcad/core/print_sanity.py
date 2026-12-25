@@ -140,6 +140,8 @@ _REVERSING_POWER_POLES: tuple[tuple[str, str], ...] = (
     ("R_L2", "R_T2"),
     ("R_L3", "R_T3"),
 )
+# Current nema.protection.overload uses 1/3/5 -> 2/4/6 (covered by _NUMERIC_POWER_POLES).
+# Retained for backward compatibility with legacy symbols/data using T1/T2/T3 -> 2/4/6.
 _NEMA_OL_POWER_POLES: tuple[tuple[str, str], ...] = (("T1", "2"), ("T2", "4"), ("T3", "6"))
 
 _POS_SUPPLY_RE = re.compile(r"^(?:\+?24\s*V(?:DC|AC)?|\+24|24V\+|L\+)$", re.IGNORECASE)
@@ -243,7 +245,11 @@ def _is_passive_interconnect(device: Device | None, comp: Component) -> bool:
 
 
 def _is_nema_overload(device: Device | None, pin_ids: set[str]) -> bool:
-    """True for 3-phase NEMA overload symbols that map line T1/T2/T3 to load 2/4/6."""
+    """True for legacy 3-phase NEMA overload symbols that map line T1/T2/T3 to load 2/4/6.
+
+    Current ``nema.protection.overload`` uses 1/3/5 line and 2/4/6 load, which
+    are traced and checked via ``_NUMERIC_POWER_POLES`` / ``_CONTACT_POLE_PAIRS``.
+    """
 
     if device is None or symbol_role(device) == "contact":
         return False
