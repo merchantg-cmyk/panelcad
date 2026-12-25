@@ -89,12 +89,12 @@ def apply_ga500_if_assigned(session: Any, result: dict[str, Any]) -> None:
     _apply(session, sheet, drive, result)
 
 
-def sheet_net_crossings(sheet: Any, catalog: Any) -> list[str]:
+def sheet_net_crossings(sheet: Any, catalog: Any, project: Any = None) -> list[str]:
     """Different nets whose drawn segments cross or overlap."""
 
     from panelcad.render.wiring import route_sheet_wires
 
-    routes = route_sheet_wires(sheet, catalog)
+    routes = route_sheet_wires(sheet, catalog, project=project)
     segs: list[tuple[str, str, Point, Point]] = []
     for wire in sheet.wires:
         pts = routes.get(wire.id) or []
@@ -113,12 +113,19 @@ def sheet_net_crossings(sheet: Any, catalog: Any) -> list[str]:
     return hits
 
 
-def sheet_close_parallels(sheet: Any, catalog: Any, *, gap: float = 6.0, run: float = 18.0) -> list[str]:
+def sheet_close_parallels(
+    sheet: Any,
+    catalog: Any,
+    project: Any = None,
+    *,
+    gap: float = 6.0,
+    run: float = 18.0,
+) -> list[str]:
     """Different nets that run side by side long enough to read as one wire."""
 
     from panelcad.render.wiring import route_sheet_wires
 
-    routes = route_sheet_wires(sheet, catalog)
+    routes = route_sheet_wires(sheet, catalog, project=project)
     segs: list[tuple[str, str, Point, Point]] = []
     for wire in sheet.wires:
         pts = routes.get(wire.id) or []

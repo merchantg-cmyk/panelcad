@@ -469,17 +469,17 @@ def is_stale_terminal_furniture(
     return cat == "connection.accessory" and acc in {"end_stop", "end_plate", "partition"}
 
 
-def _purge_stale_terminal_furniture(project: Project, catalog: Catalog) -> bool:
+def _purge_stale_terminal_furniture_sheets(project: Project, catalog: Catalog) -> set[str]:
     has_real = has_schematic_terminal_strips(project, catalog)
     if not has_real:
-        return False
+        return set()
     non_layout_ids = {
         c.id
         for sh in project.sheets
         if sh.kind not in LAYOUT_KINDS
         for c in sh.components
     }
-    changed = False
+    purged: set[str] = set()
     for sheet in project.sheets:
         if sheet.kind not in LAYOUT_KINDS:
             continue
@@ -496,8 +496,12 @@ def _purge_stale_terminal_furniture(project: Project, catalog: Catalog) -> bool:
         ]
         if len(kept) != len(sheet.components):
             sheet.components = kept
-            changed = True
-    return changed
+            purged.add(sheet.id)
+    return purged
+
+
+def _purge_stale_terminal_furniture(project: Project, catalog: Catalog) -> bool:
+    return bool(_purge_stale_terminal_furniture_sheets(project, catalog))
 
 
 def _panel_scale_for(panel: Sheet) -> float:
@@ -837,14 +841,15 @@ def panel_strips_need_reconcile(project: Project, catalog: Catalog) -> bool:
 def reconcile_panel_strips(project: Project, catalog: Catalog) -> bool:
     """Repair stale circuit terminal furniture and collapsed/duct-hitting strip syncs."""
 
-    changed = _purge_stale_terminal_furniture(project, catalog)
+    purged_sheets = _purge_stale_terminal_furniture_sheets(project, catalog)
+    changed = bool(purged_sheets)
     if _normalize_strip_accessories_standard(project, catalog):
         changed = True
     for name in _strip_names(project, catalog):
         for sheet in project.sheets:
             if sheet.kind != "panel_layout":
                 continue
-            if _strip_panel_is_broken(project, catalog, sheet, name):
+            if sheet.id in purged_sheets or _strip_panel_is_broken(project, catalog, sheet, name):
                 if _pack_strip_on_panel(project, catalog, name, sheet, allow_generic_furniture=True):
                     changed = True
     return changed

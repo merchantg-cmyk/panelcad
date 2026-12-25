@@ -3816,7 +3816,14 @@ class SchematicView(QGraphicsView):
         sheet = self.session.sheet()
         for cloud in store.clouds:
             if cloud.sheet == sheet.id and cloud.w > 0 and cloud.h > 0:
-                self._add(RevisionCloudItem(cloud, sheet, self.session.catalog))
+                self._add(
+                    RevisionCloudItem(
+                        cloud,
+                        sheet,
+                        self.session.catalog,
+                        project=self.session.project,
+                    )
+                )
 
     def _cancel_cloud_drag(self) -> None:
         self._cloud_origin = None

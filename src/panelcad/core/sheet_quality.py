@@ -71,10 +71,7 @@ def sheet_quality(sheet: Sheet, catalog: Catalog, project: Any = None) -> dict[s
                 nodes.join(key, by_net[net])
             else:
                 by_net[net] = key
-    try:
-        routes = route_sheet_wires(sheet, catalog, project) if project is not None else route_sheet_wires(sheet, catalog)
-    except TypeError:
-        routes = route_sheet_wires(sheet, catalog)
+    routes = route_sheet_wires(sheet, catalog, project=project)
     through: set[tuple[str, str]] = set()
     horiz: list[tuple[str, float, float, float]] = []
     vert: list[tuple[str, float, float, float]] = []

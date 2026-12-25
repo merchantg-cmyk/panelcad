@@ -532,6 +532,7 @@ def _arrange_layered_sheet(
     *,
     is_io: bool,
     reset_scale: bool = False,
+    project: Any = None,
 ) -> int:
     """Core signal-flow + pin-Y-aligned placement engine for schematic & compact I/O sheets."""
     comp_by_id: dict[str, Component] = {}
@@ -1191,6 +1192,7 @@ def _arrange_layered_sheet(
         wy,
         ww,
         y_bot_max,
+        project=project,
     )
 
     for w in sheet.wires:
@@ -1268,6 +1270,8 @@ def _seat_direct_rungs(
     wy: float,
     ww: float,
     y_bot_max: float,
+    *,
+    project: Any = None,
 ) -> None:
     """Put a load on the horizontal rung of the pin that feeds it.
 
@@ -1334,11 +1338,11 @@ def _seat_direct_rungs(
 
     def _quality() -> dict[str, int]:
         clear_route_cache()
-        return sheet_quality(sheet, catalog)
+        return sheet_quality(sheet, catalog, project)
 
     def _feed_yspan(src_id: str, src_pid: str, dst_id: str, dst_pid: str) -> float:
         clear_route_cache()
-        routes = route_sheet_wires(sheet, catalog)
+        routes = route_sheet_wires(sheet, catalog, project=project)
         ends = {f"{src_id}.{src_pid}", f"{dst_id}.{dst_pid}"}
         for wire in sheet.wires:
             if {str(wire.frm), str(wire.to)} != ends:
@@ -1481,9 +1485,9 @@ def _issue_signal_project(project: Any, catalog: Catalog) -> int:
     moved = 0
     for sheet in project.sheets:
         if is_compact_io_signal_sheet(sheet, catalog):
-            moved += int(arrange_io_signal_flow(sheet, catalog).get("moved") or 0)
+            moved += int(arrange_io_signal_flow(sheet, catalog, project=project).get("moved") or 0)
         elif is_signal_flow_sheet(sheet, catalog):
-            moved += arrange_signal_flow(sheet, catalog)
+            moved += arrange_signal_flow(sheet, catalog, project=project)
     return moved
 
 
@@ -1508,18 +1512,18 @@ def seated_project(project: Any, catalog: Catalog) -> Any:
     return printed
 
 
-def arrange_signal_flow(sheet: Sheet, catalog: Catalog) -> int:
+def arrange_signal_flow(sheet: Sheet, catalog: Catalog, project: Any = None) -> int:
     """Arrange a PLC/controller schematic sheet in left-to-right pin-aligned signal flow."""
     if not is_signal_flow_sheet(sheet, catalog):
         return 0
-    return _arrange_layered_sheet(sheet, catalog, is_io=False, reset_scale=False)
+    return _arrange_layered_sheet(sheet, catalog, is_io=False, reset_scale=False, project=project)
 
 
-def arrange_io_signal_flow(sheet: Sheet, catalog: Catalog) -> dict[str, Any]:
+def arrange_io_signal_flow(sheet: Sheet, catalog: Catalog, project: Any = None) -> dict[str, Any]:
     """Arrange a compact hand-drawn I/O sheet at full scale in left-to-right signal flow."""
     from panelcad.render.io_ladder import is_io_module
 
-    moved = _arrange_layered_sheet(sheet, catalog, is_io=True, reset_scale=True)
+    moved = _arrange_layered_sheet(sheet, catalog, is_io=True, reset_scale=True, project=project)
     modules = sum(
         1 for c in sheet.components if is_io_module(catalog.get(c.library_id))
     )

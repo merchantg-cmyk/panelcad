@@ -2458,7 +2458,7 @@ def _bond_same_net_crossings(session: Any, sheet: Any) -> None:
     from panelcad.render.wiring import route_sheet_wires
 
     for _guard in range(8):
-        routes = route_sheet_wires(sheet, session.catalog)
+        routes = route_sheet_wires(sheet, session.catalog, project=session.project)
         found: tuple[Any, Any, float, float] | None = None
         wires = [wire for wire in sheet.wires if len(routes.get(wire.id) or []) == 2]
         for index, left in enumerate(wires):

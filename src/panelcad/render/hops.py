@@ -13,7 +13,7 @@ from math import atan2, cos, hypot, pi, sin
 
 from panelcad.core.geometry import Point
 from panelcad.core.layout import is_generated_io_sheet
-from panelcad.core.models import Sheet, Wire
+from panelcad.core.models import Project, Sheet, Wire
 from panelcad.core.route import Rect, path_hits_obstacles
 from panelcad.library.catalog import Catalog
 from panelcad.render.wiring import component_obstacle, route_sheet_wires
@@ -50,11 +50,13 @@ def rendered_wire_paths(
     sheet: Sheet,
     catalog: Catalog,
     routes: dict[str, list[Point]] | None = None,
+    *,
+    project: Project | None = None,
 ) -> dict[str, list[list[Point]]]:
     """One polyline per electrical run, split where a hop opens a gap."""
 
     if routes is None:
-        routes = route_sheet_wires(sheet, catalog)
+        routes = route_sheet_wires(sheet, catalog, project=project)
     plain = {wid: [list(pts)] for wid, pts in routes.items() if len(pts) >= 2}
     if not is_generated_io_sheet(sheet):
         return plain
@@ -89,11 +91,11 @@ def label_routes(
     return out
 
 
-def conductor_hits(sheet: Sheet, catalog: Catalog) -> list[str]:
+def conductor_hits(sheet: Sheet, catalog: Catalog, project: Project | None = None) -> list[str]:
     """Different-net crossings and collinear overlaps, after hops are applied."""
 
-    routes = route_sheet_wires(sheet, catalog)
-    paths = rendered_wire_paths(sheet, catalog, routes)
+    routes = route_sheet_wires(sheet, catalog, project=project)
+    paths = rendered_wire_paths(sheet, catalog, routes, project=project)
     wires = {wire.id: wire for wire in sheet.wires}
     hits: list[str] = []
     ids = [wire.id for wire in sheet.wires if wire.id in paths]

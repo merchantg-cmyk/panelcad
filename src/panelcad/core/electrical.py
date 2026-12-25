@@ -889,9 +889,10 @@ def _comp_on(project: Project, sheet: Sheet, ref: str) -> tuple[Sheet, Component
             comp = page.component(ref)
         except KeyError:
             continue
-        if page.kind not in LAYOUT_KINDS:
+        if page.kind in SCHEMATIC_KINDS:
             return page, comp
-        fallback = (page, comp)
+        if fallback is None or page.kind not in LAYOUT_KINDS:
+            fallback = (page, comp)
     return fallback
 
 
@@ -906,7 +907,7 @@ def _lands_project(project: Project, ref: str, pin: str) -> list[tuple[Sheet, Wi
     token = f"{ref}.{pin}".upper()
     found: list[tuple[Sheet, Wire]] = []
     for sheet in project.sheets:
-        if sheet.kind in LAYOUT_KINDS:
+        if sheet.kind not in SCHEMATIC_KINDS:
             continue
         for wire in sheet.wires:
             if str(wire.frm).upper() == token or str(wire.to).upper() == token:
@@ -927,7 +928,7 @@ def _follow_offpage(
     if not number and not net:
         return None
     for sheet in project.sheets:
-        if sheet.kind in LAYOUT_KINDS:
+        if sheet.kind not in SCHEMATIC_KINDS:
             continue
         for other in sheet.wires:
             if other is wire:
@@ -1094,7 +1095,7 @@ def _continuation_ids(project: Project) -> dict[str, list[str]]:
 
     found: dict[str, list[str]] = {}
     for sheet in project.sheets:
-        if sheet.kind in LAYOUT_KINDS:
+        if sheet.kind not in SCHEMATIC_KINDS:
             continue
         for comp in sheet.components:
             home = str(comp.properties.get("io_continuation") or "").strip()
@@ -1252,7 +1253,7 @@ def io_rows(project: Project, catalog: Catalog) -> list[dict[str, str]]:
     used_tags: set[str] = set()
     continuations = _continuation_ids(project)
     for sheet in project.sheets:
-        if sheet.kind in LAYOUT_KINDS:
+        if sheet.kind not in SCHEMATIC_KINDS:
             continue
         for comp in sheet.components:
             device = _device(catalog, comp)
@@ -1403,7 +1404,11 @@ def import_io_csv(project: Project, catalog: Catalog, path: Path | str) -> dict[
         sheet_id = row.get("sheet") or ""
         comp: Component | None = None
         sheet: Sheet | None = None
-        pages = [project.sheet(sheet_id)] if sheet_id else list(project.sheets)
+        pages = (
+            [project.sheet(sheet_id)]
+            if sheet_id
+            else [page for page in project.sheets if page.kind in SCHEMATIC_KINDS]
+        )
         for page in pages:
             try:
                 comp = page.component(module)

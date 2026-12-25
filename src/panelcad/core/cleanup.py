@@ -76,12 +76,12 @@ def _clear_routes(sheet: Sheet) -> None:
         w.points = []
 
 
-def arrange_io(sheet: Sheet, catalog: Catalog) -> dict[str, Any]:
+def arrange_io(sheet: Sheet, catalog: Catalog, project: Any = None) -> dict[str, Any]:
     """Put I/O cards in ANSI columns and park field devices on their rungs, not on the card."""
     from panelcad.core.signal_layout import arrange_io_signal_flow, is_compact_io_signal_sheet
 
     if is_compact_io_signal_sheet(sheet, catalog):
-        return arrange_io_signal_flow(sheet, catalog)
+        return arrange_io_signal_flow(sheet, catalog, project=project)
 
     from panelcad.render.io_ladder import (
         LEFT_X,
@@ -973,7 +973,7 @@ def cleanup_sheet(session: Session, sheet: Sheet) -> dict[str, Any]:
     if is_generated_io_sheet(sheet):
         pass
     elif is_io_sheet(sheet):
-        fit = arrange_io(sheet, catalog)
+        fit = arrange_io(sheet, catalog, project=session.project)
         scaled = int(fit.get("scaled", 0))
         aligned = int(fit.get("field", 0))
         unstacked = 0
@@ -1046,7 +1046,7 @@ def cleanup_sheet(session: Session, sheet: Sheet) -> dict[str, Any]:
             elif layout_left_alone(sheet.id):
                 unstacked = 0
             elif is_signal_flow_sheet(sheet, catalog):
-                unstacked = arrange_signal_flow(sheet, catalog)
+                unstacked = arrange_signal_flow(sheet, catalog, project=session.project)
                 signal_flow_used = True
             elif _keeps_rungs(session, sheet) and (reflowed := _reflow_rungs(sheet, catalog)) is not None:
                 # The circuit builder already drew rungs. arrange_schematic
@@ -1649,7 +1649,7 @@ def _guarded_cleanup(session: Session, sheet_id: str) -> dict[str, Any]:
                 result = cleanup_sheet(session, page)
                 overflow = dict(session.project.properties.get("power_column_overflow") or {})
             elif name == "signal_flow":
-                moved = arrange_signal_flow(page, session.catalog)
+                moved = arrange_signal_flow(page, session.catalog, project=session.project)
                 result = {**idle, "unstacked": moved}
             else:
                 moved = 0

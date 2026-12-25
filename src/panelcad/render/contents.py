@@ -201,7 +201,7 @@ def draw_sheet_body(
     if generated_io:
         from panelcad.render.hops import label_routes, rendered_wire_paths
 
-        paths = rendered_wire_paths(sheet, catalog, routes)
+        paths = rendered_wire_paths(sheet, catalog, routes, project=project)
         mark_routes = label_routes(routes, paths)
     else:
         paths = None

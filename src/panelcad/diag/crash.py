@@ -797,8 +797,12 @@ def autosave_now() -> Path | None:
         return None
     try:
         from panelcad.io.yaml_format import save_project
+        from panelcad.library.catalog import sync_project_local_library
 
-        save_project(session.project, dest)
+        proj_copy = session.project.model_copy(deep=False)
+        if getattr(session, "catalog", None) is not None:
+            sync_project_local_library(proj_copy, session.catalog)
+        save_project(proj_copy, dest)
     except Exception as exc:
         log_event("error", f"autosave {type(exc).__name__}")
         return None
@@ -953,7 +957,12 @@ def _write_recovery() -> Path | None:
     except OSError:
         return None
     try:
-        save_project(session.project, dest)
+        from panelcad.library.catalog import sync_project_local_library
+
+        proj_copy = session.project.model_copy(deep=False)
+        if getattr(session, "catalog", None) is not None:
+            sync_project_local_library(proj_copy, session.catalog)
+        save_project(proj_copy, dest)
     except Exception as exc:
         log_event("error", f"recovery {type(exc).__name__}")
         return None

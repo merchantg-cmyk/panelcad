@@ -885,3 +885,36 @@ def test_keyence_omron_addresses_do_not_overlap(tmp_path: Path):
     sysmac_file = session.export_plc_tags(tmp_path / "nj.csv", target="sysmac")
     assert sysmac_file["verified"] is False
     assert sysmac_file["doc"] == SYSMAC_DOC
+
+
+def test_nema_dol_plc_io_list_does_not_duplicate_network_sheets(tmp_path: Path) -> None:
+    """Network sheets carry comm nodes, not PLC I/O points; each PLC channel appears once."""
+
+    import shutil
+
+    from panelcad.convert.engine import convert_standard
+    from panelcad.examples.dol import build_dol
+
+    source = Path(__file__).resolve().parents[1] / "examples" / "dol_starter.pcad.yaml"
+    copied = tmp_path / "dol_starter.pcad.yaml"
+    shutil.copy2(source, copied)
+    for idx, session in enumerate((Session.open(copied), build_dol())):
+        convert_standard(
+            session,
+            "NEMA/ANSI",
+            out=tmp_path / f"dol_{idx}-nema.pcad.yaml",
+            workspace=tmp_path / f"ws_{idx}",
+        )
+        assert any(sh.kind == "network" for sh in session.project.sheets)
+        rows = session.io_rows()
+        assert rows
+        assert all(session.project.sheet(row["sheet"]).kind in {"schematic", "io"} for row in rows)
+        pairs = [(row["module"], row["address"]) for row in rows]
+        assert len(pairs) == len(set(pairs)), f"duplicate PLC I/O rows: {pairs}"
+        plc1_rows = [row for row in rows if row["module"] == "PLC1"]
+        assert len(plc1_rows) == 8
+        for row in plc1_rows:
+            if row["spare"] == "yes":
+                assert row["tag"] == f"Spare_{row['address']}", row
+
+

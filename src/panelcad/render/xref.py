@@ -354,7 +354,7 @@ def iec_mirror_pockets(project: Project, catalog: Catalog, sheet: Sheet) -> list
     frame = _frame_box(sheet)
     symbols = _symbol_boxes(sheet, catalog, ladder=True)
     try:
-        routes = route_sheet_wires(sheet, catalog)
+        routes = route_sheet_wires(sheet, catalog, project=project)
     except (KeyError, ValueError, IndexError):
         routes = {}
     wires: list[tuple[float, float, float, float]] = []

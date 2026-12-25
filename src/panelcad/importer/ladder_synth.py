@@ -3369,9 +3369,9 @@ def _build_clean_block_control_sheet(
     )
 
     if is_compact_io_signal_sheet(sheet, catalog):
-        arrange_io_signal_flow(sheet, catalog)
+        arrange_io_signal_flow(sheet, catalog, project=project)
     elif is_signal_flow_sheet(sheet, catalog):
-        arrange_signal_flow(sheet, catalog)
+        arrange_signal_flow(sheet, catalog, project=project)
 
     return sheet
 
