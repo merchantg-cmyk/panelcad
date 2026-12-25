@@ -190,10 +190,19 @@ CITATIONS: tuple[dict[str, str], ...] = (
 )
 
 _NUM_RE = re.compile(r"(?:^|[\s(:=,])([+-]?[0-9]+(?:[.][0-9]+)?)")
-_SETTING_NUM_RE = re.compile(
-    r"^\s*([+-]?(?:\d+(?:\.\d*)?|\.\d+))\s*(?:°\s*C|deg\s*C|C|m|(%))?\s*$",
+_TEMP_SETTING_RE = re.compile(
+    r"^\s*([+-]?(?:\d+(?:\.\d*)?|\.\d+))\s*(?:°\s*C|deg\s*C|C)?\s*$",
     re.I,
 )
+_ALTITUDE_SETTING_RE = re.compile(
+    r"^\s*([+-]?(?:\d+(?:\.\d*)?|\.\d+))\s*(m|meters?|metres?|ft|feet|foot)?\s*$",
+    re.I,
+)
+_EFFICIENCY_SETTING_RE = re.compile(
+    r"^\s*([+-]?(?:\d+(?:\.\d*)?|\.\d+))\s*(%)?\s*$",
+    re.I,
+)
+_FT_TO_M = 0.3048
 _NONFINITE_RE = re.compile(r"\b(?:nan|inf(?:inity)?)\b", re.I)
 _URL_RE = re.compile(r"^https?://", re.I)
 _PLC_OR_DRIVE = ("control.plc", "drive.", "control.hmi")
@@ -476,13 +485,20 @@ def _num(value: Any) -> float | None:
     return val if math.isfinite(val) else None
 
 
-def _parse_setting_float(value: Any, *, efficiency: bool = False) -> float | None:
+def _parse_setting_float(
+    value: Any,
+    *,
+    efficiency: bool = False,
+    altitude: bool = False,
+) -> float | None:
     if isinstance(value, bool) or value is None:
         return None
     if isinstance(value, (int, float)):
         val = float(value)
         if not math.isfinite(val):
             return None
+        if altitude:
+            return None if val < 0.0 else val
         if efficiency:
             if val > 1.5 and val <= 100.0:
                 val /= 100.0
@@ -492,18 +508,34 @@ def _parse_setting_float(value: Any, *, efficiency: bool = False) -> float | Non
     text = str(value).strip().replace("\u2212", "-")
     if not text or _NONFINITE_RE.search(text):
         return None
-    match = _SETTING_NUM_RE.match(text)
-    if not match:
-        return None
-    val = float(match.group(1))
-    if not math.isfinite(val):
-        return None
+    if altitude:
+        match = _ALTITUDE_SETTING_RE.match(text)
+        if not match:
+            return None
+        val = float(match.group(1))
+        if not math.isfinite(val) or val < 0.0:
+            return None
+        unit = (match.group(2) or "").lower()
+        if unit in {"ft", "feet", "foot"}:
+            val *= _FT_TO_M
+        return val
     if efficiency:
+        match = _EFFICIENCY_SETTING_RE.match(text)
+        if not match:
+            return None
+        val = float(match.group(1))
+        if not math.isfinite(val):
+            return None
         if match.group(2) == "%" or (val > 1.5 and val <= 100.0):
             val /= 100.0
         if not (0.0 < val <= 1.0):
             return None
-    return val
+        return val
+    match = _TEMP_SETTING_RE.match(text)
+    if not match:
+        return None
+    val = float(match.group(1))
+    return val if math.isfinite(val) else None
 
 
 def _truthy(value: Any) -> bool | None:
@@ -532,8 +564,8 @@ _ENCLOSURE_SIZING_KEYS: tuple[str, ...] = (
 )
 
 
-_FLOAT_SETTING_KEYS = frozenset(
-    {"ambient_c", "max_internal_c", "component_max_c", "altitude_m"}
+_TEMP_SETTING_KEYS = frozenset(
+    {"ambient_c", "max_internal_c", "component_max_c"}
 )
 _EFFICIENCY_SETTING_KEYS = frozenset(
     {"vfd_efficiency", "psu_efficiency", "transformer_efficiency"}
@@ -573,8 +605,13 @@ def settings_from(project: Project, overrides: dict[str, Any] | None = None) -> 
                 continue
             if value is None:
                 continue
-            if key in _FLOAT_SETTING_KEYS:
+            if key in _TEMP_SETTING_KEYS:
                 parsed = _parse_setting_float(value)
+                if parsed is not None:
+                    fields[key] = parsed
+                continue
+            if key == "altitude_m":
+                parsed = _parse_setting_float(value, altitude=True)
                 if parsed is not None:
                     fields[key] = parsed
                 continue

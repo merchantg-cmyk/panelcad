@@ -53,6 +53,13 @@ PSU_EFFICIENCY_DEFAULT = 0.88
 TRANSFORMER_EFFICIENCY_DEFAULT = 0.95
 
 _NUM_RE = re.compile(r"([+-]?\s*[0-9]+(?:[.][0-9]+)?)")
+_WATTS_TOKEN = r"([+-]?\s*[0-9][0-9,]*(?:\.[0-9]+)?)"
+_KW_WATTS_RE = re.compile(rf"(?:^|[\s(:=]){_WATTS_TOKEN}\s*kW\b", re.I)
+_W_WATTS_RE = re.compile(rf"(?:^|[\s(:=]){_WATTS_TOKEN}\s*W\b", re.I)
+_PLAIN_WATTS_RE = re.compile(rf"^\s*{_WATTS_TOKEN}\s*$")
+_THOUSANDS_NUM_RE = re.compile(r"^[1-9]\d{0,2}(?:,\d{3})+(?:\.\d+)?$")
+_EURO_DECIMAL_RE = re.compile(r"^(?:0,\d+|[1-9]\d*,\d{1,2})$")
+_PLAIN_DECIMAL_RE = re.compile(r"^\d+(?:\.\d+)?$")
 _KW_RE = re.compile(r"(?:^|[\s(:=,])([+-]?\s*[0-9]+(?:[.][0-9]+)?)\s*kW\b", re.I)
 _W_RE = re.compile(r"(?:^|[\s(:=,])([+-]?\s*[0-9]+(?:[.][0-9]+)?)\s*W\b", re.I)
 _HP_RE = re.compile(r"(?:^|[\s(:=,])([+-]?\s*[0-9]+(?:[.][0-9]+)?)\s*h(?:p|orse)", re.I)
@@ -280,6 +287,24 @@ def _first_number(value: Any, pattern: re.Pattern[str] | None = None) -> float |
     return None
 
 
+def _parse_watts_number(raw: str) -> float | None:
+    token = raw.replace(" ", "")
+    if not token or token.startswith("-"):
+        return None
+    if token.startswith("+"):
+        token = token[1:]
+    if "," in token:
+        if _THOUSANDS_NUM_RE.fullmatch(token):
+            token = token.replace(",", "")
+        elif _EURO_DECIMAL_RE.fullmatch(token):
+            token = token.replace(",", ".")
+        else:
+            return None
+    elif not _PLAIN_DECIMAL_RE.fullmatch(token):
+        return None
+    return _parse_nonneg_float(token)
+
+
 def parse_watts_value(value: Any) -> float | None:
     if isinstance(value, bool) or value is None:
         return None
@@ -289,15 +314,16 @@ def parse_watts_value(value: Any) -> float | None:
     text = str(value).strip().replace("\u2212", "-")
     if not text or _NONFINITE_RE.search(text):
         return None
-    match_kw = _KW_RE.search(text)
+    match_kw = _KW_WATTS_RE.search(text)
     if match_kw:
-        kw = _parse_nonneg_float(match_kw.group(1))
+        kw = _parse_watts_number(match_kw.group(1))
         return None if kw is None else kw * 1000.0
-    match_w = _W_RE.search(text)
+    match_w = _W_WATTS_RE.search(text)
     if match_w:
-        return _parse_nonneg_float(match_w.group(1))
-    if _NUM_RE.fullmatch(text):
-        return _parse_nonneg_float(text)
+        return _parse_watts_number(match_w.group(1))
+    match_plain = _PLAIN_WATTS_RE.fullmatch(text)
+    if match_plain:
+        return _parse_watts_number(match_plain.group(1))
     return None
 
 
