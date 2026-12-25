@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
 from panelcad.core.layout import is_generated_io_sheet, is_io_sheet, is_layout_sheet, is_network_sheet
 from panelcad.core.models import Sheet
@@ -430,6 +431,148 @@ def _stroke_wire(painter: Painter, points: list[tuple[float, float]], *, inferre
             draw = not draw
 
 
+def _cover_rev_rank(token: str) -> tuple[int, Any, Any] | None:
+    """Comparable rank for common engineering revision labels (A<B<AA, 0<1<10, 1.0<1.2, R1<R2)."""
+
+    import re
+
+    text = str(token or "").strip()
+    if not text:
+        return None
+    if text.isdigit():
+        return (1, int(text), "")
+    if text.isalpha() and len(text) <= 2:
+        up = text.upper()
+        return (2, len(up), up)
+    if re.fullmatch(r"\d+(?:\.\d+)+", text):
+        return (3, tuple(int(part) for part in text.split(".")), "")
+    match = re.fullmatch(r"([A-Za-z]{1,3})[-_ ]?(\d+)", text)
+    if match:
+        return (4, match.group(1).upper(), int(match.group(2)))
+    return None
+
+
+def _cover_iso_date(value: str) -> str:
+    import re
+
+    text = str(value or "").strip()
+    return text if re.fullmatch(r"\d{4}-\d{2}-\d{2}", text) else ""
+
+
+def _latest_cover_revision(project) -> tuple[str, str]:
+    """Return (rev, date) for the latest revision regardless of list order."""
+
+    tb = project.title_block
+    items = [
+        item
+        for item in (getattr(tb, "revisions", ()) or ())
+        if str(getattr(item, "rev", "") or "").strip()
+    ]
+    store = getattr(project, "revision_control", None)
+    issued = list(getattr(store, "issued", ()) or ()) if store is not None else []
+    if not items:
+        if issued:
+            last = issued[-1]
+            return str(getattr(last, "rev", "") or "").strip(), str(getattr(last, "date", "") or "").strip()
+        return "", ""
+    if len(items) == 1:
+        only = items[0]
+        return str(only.rev).strip(), str(only.date or "").strip()
+
+    ranks = [_cover_rev_rank(str(item.rev)) for item in items]
+    rank_kinds = {r[0] for r in ranks if r is not None}
+    uniform_ranks = all(r is not None for r in ranks) and len(rank_kinds) == 1
+    if uniform_ranks and 4 in rank_kinds:
+        uniform_ranks = len({r[1] for r in ranks if r is not None}) == 1
+    if uniform_ranks:
+        best_idx = max(
+            range(len(items)),
+            key=lambda i: (ranks[i], _cover_iso_date(str(items[i].date or "")), -i),
+        )
+        chosen = items[best_idx]
+        return str(chosen.rev).strip(), str(chosen.date or "").strip()
+
+    dates = [_cover_iso_date(str(item.date or "")) for item in items]
+    max_date = max(dates) if any(dates) else ""
+    if issued:
+        last_rev = str(getattr(issued[-1], "rev", "") or "").strip().lower()
+        for idx, item in enumerate(items):
+            if str(item.rev).strip().lower() == last_rev:
+                if not max_date or not dates[idx] or dates[idx] >= max_date:
+                    return str(item.rev).strip(), str(item.date or "").strip()
+                break
+    if max_date:
+        best_idx = max(range(len(items)), key=lambda i: (dates[i], -i))
+        chosen = items[best_idx]
+        return str(chosen.rev).strip(), str(chosen.date or "").strip()
+    chosen = items[0]
+    return str(chosen.rev).strip(), str(chosen.date or "").strip()
+
+
+def _estimate_cover_text_w(text: str, size_mm: float) -> float:
+    return len(text) * max(size_mm, 1.0) * 0.60
+
+
+def _wrap_cover_words(text: str, max_chars: int) -> list[str]:
+    words = text.split()
+    if not words:
+        return [""]
+    lines: list[str] = []
+    cur = ""
+    for word in words:
+        trial = f"{cur} {word}".strip() if cur else word
+        if len(trial) <= max_chars:
+            cur = trial
+            continue
+        if cur:
+            lines.append(cur)
+        while len(word) > max_chars:
+            lines.append(word[:max_chars])
+            word = word[max_chars:]
+        cur = word
+    if cur:
+        lines.append(cur)
+    return lines or [""]
+
+
+def _fit_cover_title(title: str, max_width_mm: float) -> tuple[list[str], float]:
+    """Auto-shrink and/or wrap a cover title so it never overflows ``max_width_mm``."""
+
+    raw = " ".join(str(title or "Control Panel").split()) or "Control Panel"
+    budget = max(40.0, float(max_width_mm))
+    # Prefer a single crisp line when shrinking down to 5.2 mm keeps it readable.
+    for size in (8.0, 7.2, 6.4, 5.8, 5.2):
+        if _estimate_cover_text_w(raw, size) <= budget:
+            return [raw], size
+    # Longer titles (typically > 80 chars) wrap cleanly across 2–3 lines.
+    for size in (6.0, 5.4, 4.8, 4.4, 4.0, 3.6):
+        max_chars = max(12, int(budget / (size * 0.60)))
+        lines = _wrap_cover_words(raw, max_chars)
+        if len(lines) <= 2 and all(_estimate_cover_text_w(line, size) <= budget for line in lines):
+            return lines, size
+    for size in (4.8, 4.4, 4.0, 3.6, 3.2):
+        max_chars = max(12, int(budget / (size * 0.60)))
+        lines = _wrap_cover_words(raw, max_chars)
+        if len(lines) <= 3 and all(_estimate_cover_text_w(line, size) <= budget for line in lines):
+            return lines, size
+    size = 3.0
+    max_chars = max(12, int(budget / (size * 0.60)))
+    return _wrap_cover_words(raw, max_chars)[:4], size
+
+
+def _fit_single_line(text: str, max_width_mm: float, start_size: float, min_size: float = 2.0) -> tuple[str, float]:
+    raw = " ".join(str(text or "").split())
+    if not raw:
+        return "", start_size
+    size = start_size
+    while size > min_size + 1e-6 and _estimate_cover_text_w(raw, size) > max_width_mm:
+        size = round(max(min_size, size - 0.2), 2)
+    max_chars = max(6, int(max_width_mm / (size * 0.60)))
+    if len(raw) > max_chars:
+        raw = raw[: max(1, max_chars - 1)].rstrip() + "…"
+    return raw, size
+
+
 def _draw_cover_sheet(painter: Painter, sheet: Sheet, project) -> None:
     """Render an engineering title/index layout on an empty project Cover sheet."""
 
@@ -437,27 +580,34 @@ def _draw_cover_sheet(painter: Painter, sheet: Sheet, project) -> None:
 
     wx, wy, ww, wh = working_rect(sheet)
     tb = project.title_block
-    rev = ""
-    date_s = ""
-    for item in getattr(tb, "revisions", ()) or ():
-        if str(item.rev or "").strip():
-            rev = str(item.rev).strip()
-            date_s = str(item.date or "").strip()
-            break
+    rev, date_s = _latest_cover_revision(project)
     cx = wx + ww * 0.5
-    top = wy + min(26.0, wh * 0.12)
+    max_text_w = max(60.0, ww - 24.0)
+    top = wy + min(22.0, wh * 0.10)
 
     painter.set_layer("TEXT")
     painter.set_stroke(INK, 0.3)
     painter.set_fill(INK)
     if str(tb.company or "").strip():
-        painter.text(cx, top, str(tb.company).strip(), 4.2, align="middle")
-        top += 12.0
-    painter.text(cx, top + 4.0, str(project.name or "Control Panel"), 8.0, align="middle")
+        comp_txt, comp_sz = _fit_single_line(str(tb.company).strip(), max_text_w, 4.2, 2.4)
+        painter.text(cx, top, comp_txt, comp_sz, align="middle")
+        top += 10.0
+
+    title_lines, title_size = _fit_cover_title(str(project.name or "Control Panel"), max_text_w)
+    title_step = title_size * 1.35
+    y_cursor = top + title_size * 0.6
+    for line in title_lines:
+        painter.text(cx, y_cursor, line, title_size, align="middle")
+        y_cursor += title_step
+
     subtitle = str(project.properties.get("description") or "").strip()
     if not subtitle:
         subtitle = f"{len(project.sheets)}-Sheet Electrical Drawing Set"
-    painter.text(cx, top + 14.0, subtitle, 3.4, align="middle")
+    sub_txt, sub_sz = _fit_single_line(subtitle, max_text_w, 3.4, 2.2)
+    y_cursor += 2.5
+    painter.text(cx, y_cursor, sub_txt, sub_sz, align="middle")
+    y_cursor += 7.5
+
     meta = "   |   ".join(
         part
         for part in (
@@ -469,28 +619,58 @@ def _draw_cover_sheet(painter: Painter, sheet: Sheet, project) -> None:
         if part
     )
     if meta:
-        painter.text(cx, top + 22.0, meta, 2.6, align="middle")
+        meta_txt, meta_sz = _fit_single_line(meta, max_text_w, 2.6, 1.9)
+        painter.text(cx, y_cursor, meta_txt, meta_sz, align="middle")
+        y_cursor += 5.5
     painter.set_fill(None)
 
     painter.set_layer("OUTLINE")
     painter.set_stroke(RULE, 0.35)
     rule_w = min(ww * 0.72, 220.0)
-    painter.line(cx - rule_w * 0.5, top + 27.5, cx + rule_w * 0.5, top + 27.5)
+    painter.line(cx - rule_w * 0.5, y_cursor, cx + rule_w * 0.5, y_cursor)
 
     # Sheet index table centered below the title block header.
-    table_w = min(ww - 24.0, 210.0)
-    tx = cx - table_w * 0.5
-    ty = top + 36.0
-    col_no = 22.0
-    col_kind = 44.0
-    col_title = max(60.0, table_w - col_no - col_kind)
+    ty = y_cursor + 7.5
     row_h = 7.2
-    max_rows = max(1, int((wy + wh - 10.0 - ty - row_h) // row_h))
-    listed = list(project.sheets)[:max_rows]
+    max_rows = max(1, int((wy + wh - 8.0 - ty - row_h) // row_h))
+    all_entries = [
+        (str(idx), str(sh.title or sh.id).strip(), str(sh.kind or "schematic").replace("_", " "))
+        for idx, sh in enumerate(project.sheets, 1)
+    ]
 
-    def _draw_row(y_pos: float, cells: tuple[str, str, str], *, is_header: bool) -> None:
+    two_col = len(all_entries) > max_rows and ww >= 310.0
+    col_gap = 10.0
+    if two_col:
+        table_w = min((ww - 24.0 - col_gap) * 0.5, 180.0)
+        total_w = table_w * 2.0 + col_gap
+        starts = [cx - total_w * 0.5, cx + col_gap * 0.5]
+        capacity = max_rows * 2
+    else:
+        table_w = min(ww - 24.0, 210.0)
+        starts = [cx - table_w * 0.5]
+        capacity = max_rows
+
+    if len(all_entries) > capacity:
+        keep = max(0, capacity - 1)
+        remaining = len(all_entries) - keep
+        noun = "sheet" if remaining == 1 else "sheets"
+        shown = [*all_entries[:keep], ("", f"... (+{remaining} more {noun})", "")]
+    else:
+        shown = all_entries
+
+    if two_col:
+        split = min(max_rows, (len(shown) + 1) // 2)
+        groups = [shown[:split], shown[split:]]
+    else:
+        groups = [shown]
+
+    col_no = 18.0 if two_col else 22.0
+    col_kind = 38.0 if two_col else 44.0
+    col_title = max(56.0, table_w - col_no - col_kind)
+
+    def _draw_row(x_left: float, y_pos: float, cells: tuple[str, str, str], *, is_header: bool) -> None:
         widths = (col_no, col_title, col_kind)
-        x_cur = tx
+        x_cur = x_left
         painter.set_layer("OUTLINE")
         painter.set_stroke(RULE, 0.28)
         painter.set_fill(HEADER if is_header else CELL)
@@ -501,17 +681,19 @@ def _draw_cover_sheet(painter: Painter, sheet: Sheet, project) -> None:
         painter.set_layer("TEXT")
         painter.set_stroke(INK, 0.25)
         painter.set_fill(INK)
-        x_cur = tx
-        fsize = 2.3 if is_header else 2.5
+        x_cur = x_left
+        fsize = 2.3 if is_header else 2.4
         for w_col, text_val in zip(widths, cells, strict=True):
-            painter.text(x_cur + 2.2, y_pos + row_h * 0.68, text_val, fsize, align="start")
+            fitted, sz = _fit_single_line(text_val, max(8.0, w_col - 4.4), fsize, 1.8)
+            painter.text(x_cur + 2.2, y_pos + row_h * 0.68, fitted, sz, align="start")
             x_cur += w_col
         painter.set_fill(None)
 
-    _draw_row(ty, ("SHEET", "TITLE", "TYPE"), is_header=True)
-    y_cur = ty + row_h
-    for idx, sh in enumerate(listed, 1):
-        title = str(sh.title or sh.id).strip()
-        kind = str(sh.kind or "schematic").replace("_", " ")
-        _draw_row(y_cur, (str(idx), title, kind), is_header=False)
-        y_cur += row_h
+    for tx, group in zip(starts, groups, strict=True):
+        if not group:
+            continue
+        _draw_row(tx, ty, ("SHEET", "TITLE", "TYPE"), is_header=True)
+        y_cur = ty + row_h
+        for row_cells in group:
+            _draw_row(tx, y_cur, row_cells, is_header=False)
+            y_cur += row_h

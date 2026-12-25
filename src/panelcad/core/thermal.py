@@ -20,9 +20,10 @@ as manufacturer data.
 
 from __future__ import annotations
 
+import math
 import re
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Iterable
 
 from panelcad.core.jumper import is_jumper_device
 from panelcad.core.models import Component, Device, Enclosure, Project, Sheet
@@ -188,7 +189,12 @@ CITATIONS: tuple[dict[str, str], ...] = (
     },
 )
 
-_NUM_RE = re.compile(r"([0-9]+(?:[.][0-9]+)?)")
+_NUM_RE = re.compile(r"(?:^|[\s(:=,])([+-]?[0-9]+(?:[.][0-9]+)?)")
+_SETTING_NUM_RE = re.compile(
+    r"^\s*([+-]?(?:\d+(?:\.\d*)?|\.\d+))\s*(?:°\s*C|deg\s*C|C|m|(%))?\s*$",
+    re.I,
+)
+_NONFINITE_RE = re.compile(r"\b(?:nan|inf(?:inity)?)\b", re.I)
 _URL_RE = re.compile(r"^https?://", re.I)
 _PLC_OR_DRIVE = ("control.plc", "drive.", "control.hmi")
 
@@ -458,11 +464,46 @@ def _num(value: Any) -> float | None:
     if isinstance(value, bool) or value is None:
         return None
     if isinstance(value, (int, float)):
-        return float(value)
-    match = _NUM_RE.search(str(value).strip())
+        val = float(value)
+        return val if math.isfinite(val) else None
+    text = str(value).strip().replace("\u2212", "-")
+    if not text or _NONFINITE_RE.search(text):
+        return None
+    match = _NUM_RE.search(text)
     if not match:
         return None
-    return float(match.group(1))
+    val = float(match.group(1))
+    return val if math.isfinite(val) else None
+
+
+def _parse_setting_float(value: Any, *, efficiency: bool = False) -> float | None:
+    if isinstance(value, bool) or value is None:
+        return None
+    if isinstance(value, (int, float)):
+        val = float(value)
+        if not math.isfinite(val):
+            return None
+        if efficiency:
+            if val > 1.5 and val <= 100.0:
+                val /= 100.0
+            if not (0.0 < val <= 1.0):
+                return None
+        return val
+    text = str(value).strip().replace("\u2212", "-")
+    if not text or _NONFINITE_RE.search(text):
+        return None
+    match = _SETTING_NUM_RE.match(text)
+    if not match:
+        return None
+    val = float(match.group(1))
+    if not math.isfinite(val):
+        return None
+    if efficiency:
+        if match.group(2) == "%" or (val > 1.5 and val <= 100.0):
+            val /= 100.0
+        if not (0.0 < val <= 1.0):
+            return None
+    return val
 
 
 def _truthy(value: Any) -> bool | None:
@@ -491,49 +532,77 @@ _ENCLOSURE_SIZING_KEYS: tuple[str, ...] = (
 )
 
 
+_FLOAT_SETTING_KEYS = frozenset(
+    {"ambient_c", "max_internal_c", "component_max_c", "altitude_m"}
+)
+_EFFICIENCY_SETTING_KEYS = frozenset(
+    {"vfd_efficiency", "psu_efficiency", "transformer_efficiency"}
+)
+_OPT_FLOAT_SETTING_KEYS = frozenset({"min_internal_c", "min_ambient_c"})
+
+
 def settings_from(project: Project, overrides: dict[str, Any] | None = None) -> ThermalSettings:
     from panelcad.core.enclosure import parse_watts_value
 
     sizing = project.properties.get("enclosure_sizing") or {}
     raw = project.properties.get(THERMAL_KEY) or {}
-    data: dict[str, Any] = {}
-    if isinstance(sizing, dict):
-        for key in _ENCLOSURE_SIZING_KEYS:
-            value = sizing.get(key)
-            if value in (None, "") and key == "nema":
-                value = sizing.get("nema_type")
-            if value not in (None, ""):
-                data[key] = value
-    if isinstance(raw, dict):
-        for key, value in raw.items():
-            if value is None and key not in {"min_internal_c", "min_ambient_c", "mount", "material", "nema"}:
+    known = {f.name for f in ThermalSettings.__dataclass_fields__.values()}
+    fields: dict[str, Any] = {}
+    estimates_raw: dict[Any, Any] = {}
+
+    def _merge_layer(layer: dict[str, Any], *, keys: Iterable[str] | None = None) -> None:
+        iter_keys = keys if keys is not None else layer.keys()
+        for key in iter_keys:
+            value = layer.get(key)
+            if value in (None, "") and key == "nema" and keys is not None:
+                value = layer.get("nema_type")
+            if key == "estimates":
+                if isinstance(value, dict):
+                    estimates_raw.update(value)
                 continue
-            data[key] = value
-    for key, value in (overrides or {}).items():
-        if value is None and key not in {"min_internal_c", "min_ambient_c", "mount", "material", "nema"}:
-            continue
-        data[key] = value
-    estimates = data.get("estimates") or {}
-    if not isinstance(estimates, dict):
-        estimates = {}
+            if key not in known:
+                continue
+            if key in _OPT_FLOAT_SETTING_KEYS:
+                if value in (None, ""):
+                    if keys is None:
+                        fields[key] = None
+                    continue
+                parsed = _parse_setting_float(value)
+                if parsed is not None:
+                    fields[key] = parsed
+                continue
+            if value is None:
+                continue
+            if key in _FLOAT_SETTING_KEYS:
+                parsed = _parse_setting_float(value)
+                if parsed is not None:
+                    fields[key] = parsed
+                continue
+            if key in _EFFICIENCY_SETTING_KEYS:
+                parsed = _parse_setting_float(value, efficiency=True)
+                if parsed is not None:
+                    fields[key] = parsed
+                continue
+            if key == "outdoor":
+                flag = _truthy(value)
+                fields[key] = bool(value) if flag is None else flag
+                continue
+            if key in {"mount", "material", "nema"}:
+                if value != "" or keys is None:
+                    fields[key] = str(value)
+
+    if isinstance(sizing, dict):
+        _merge_layer(sizing, keys=_ENCLOSURE_SIZING_KEYS)
+    if isinstance(raw, dict):
+        _merge_layer(raw)
+    if overrides:
+        _merge_layer(overrides)
+
     clean_estimates: dict[str, float] = {}
-    for key, value in estimates.items():
+    for key, value in estimates_raw.items():
         number = parse_watts_value(value)
         if number is not None and number >= 0:
             clean_estimates[str(key)] = number
-    known = {f.name for f in ThermalSettings.__dataclass_fields__.values()}
-    fields = {key: value for key, value in data.items() if key in known and key != "estimates"}
-    if "outdoor" in fields:
-        fields["outdoor"] = bool(fields["outdoor"])
-    for key in ("ambient_c", "max_internal_c", "component_max_c", "altitude_m", "vfd_efficiency", "psu_efficiency", "transformer_efficiency"):
-        if key in fields and fields[key] is not None:
-            fields[key] = float(fields[key])
-    for key in ("min_internal_c", "min_ambient_c"):
-        if key in fields:
-            fields[key] = None if fields[key] in (None, "") else float(fields[key])
-    for key in ("mount", "material", "nema"):
-        if key in fields and fields[key] is not None:
-            fields[key] = str(fields[key])
     return ThermalSettings(estimates=clean_estimates, **fields)
 
 
@@ -597,16 +666,16 @@ def _output_kw(props: dict[str, Any]) -> float | None:
         text = str(raw)
         if re.search(r"hp|horse", text, re.I):
             horse = _num(raw)
-            return None if horse is None else horse * HP_TO_KW
+            return None if (horse is None or horse <= 0) else horse * HP_TO_KW
         if re.search(r"\bW\b", text) and not re.search(r"kW", text, re.I):
             watts = _num(raw)
-            return None if watts is None else watts / 1000.0
+            return None if (watts is None or watts <= 0) else watts / 1000.0
         number = _num(raw)
-        if number is not None:
+        if number is not None and number > 0:
             return number
     for key in ("hp", "HP", "horsepower"):
         horse = _num(props.get(key))
-        if horse is not None:
+        if horse is not None and horse > 0:
             return horse * HP_TO_KW
     return None
 
@@ -631,15 +700,17 @@ def _published_watts(
 ) -> tuple[float, str, str] | None:
     """(watts, url, note) from maker watt_loss or library heat_w."""
 
-    part_loss = None if part is None else part.watt_loss
+    from panelcad.core.enclosure import parse_watts_value
+
+    part_loss = None if part is None else parse_watts_value(part.watt_loss)
     part_url = "" if part is None else (part.watt_loss_source or part.source)
-    device_loss = _num(device.properties.get("watt_loss"))
+    device_loss = parse_watts_value(device.properties.get("watt_loss"))
     device_url = str(device.properties.get("watt_loss_source") or device.properties.get("source") or "")
     # Component watt_loss counts as maker data only with a URL. Otherwise it is
     # handled as a user estimate by the caller via watt_estimate.
     comp_url = str(props.get("watt_loss_source") or "")
     if "watt_loss" in (props or {}) and _is_url(comp_url):
-        watts = _num(props.get("watt_loss"))
+        watts = parse_watts_value(props.get("watt_loss"))
         if watts is not None:
             note = str(props.get("watt_loss_note") or "Published watt loss on this device.")
             return watts, comp_url, note
@@ -651,9 +722,9 @@ def _published_watts(
         return device_loss, device_url, note
 
     for source, url in (
-        (_num(props.get("heat_w")), str(props.get("catalog_source") or props.get("source") or "")),
-        (None if part is None else part.heat_w, "" if part is None else part.source),
-        (_num(device.properties.get("heat_w")), str(device.properties.get("source") or "")),
+        (parse_watts_value(props.get("heat_w")), str(props.get("catalog_source") or props.get("source") or "")),
+        (None if part is None else parse_watts_value(part.heat_w), "" if part is None else part.source),
+        (parse_watts_value(device.properties.get("heat_w")), str(device.properties.get("source") or "")),
     ):
         if source is None:
             continue
@@ -678,7 +749,7 @@ def _efficiency_estimate(props: dict[str, Any], category: str, settings: Thermal
     if cat.startswith("power.supply"):
         volts = _num(props.get("Vout") or props.get("V"))
         amps = _num(props.get("Iout") or props.get("current"))
-        if volts is None or amps is None:
+        if volts is None or amps is None or volts <= 0 or amps <= 0:
             kw = _output_kw(props)
             if kw is None:
                 return None
@@ -693,7 +764,7 @@ def _efficiency_estimate(props: dict[str, Any], category: str, settings: Thermal
         )
     if cat.startswith("power.transformer"):
         va = _num(props.get("VA") or props.get("va") or props.get("rating_va"))
-        if va is None:
+        if va is None or va <= 0:
             return None
         eff = min(0.99, max(0.5, settings.transformer_efficiency))
         watts = va * (1.0 / eff - 1.0)
@@ -864,10 +935,19 @@ def _ambient_limit(
     return None, "", ""
 
 
-def _finding(check: str, message: str, *, sheet: str, ref: str, x: float | None = None, y: float | None = None) -> dict[str, Any]:
+def _finding(
+    check: str,
+    message: str,
+    *,
+    sheet: str,
+    ref: str,
+    x: float | None = None,
+    y: float | None = None,
+    severity: str = "warning",
+) -> dict[str, Any]:
     return {
         "check": check,
-        "severity": "warning",
+        "severity": severity,
         "message": message,
         "sheet": sheet,
         "ref": ref,
@@ -1065,6 +1145,11 @@ def compute_heat_load(
     )
     design = _design_c(internal, cap, str(recommendation["kind"]))
     _apply_margins(rows, design)
+    unsized_sheet = (
+        next((sh for sh in project.sheets if sh.kind == "panel_layout"), None)
+        if enclosure is None
+        else None
+    )
     findings = _build_findings(
         rows,
         sheet,
@@ -1073,6 +1158,8 @@ def compute_heat_load(
         kind=str(recommendation["kind"]),
         nema=nema,
         recommendation=recommendation,
+        total=total,
+        unsized_sheet=unsized_sheet,
     )
     assumptions = _assumptions(
         settings,
@@ -1169,8 +1256,12 @@ def _recommend(
     if total <= 0 or surface <= 0 or excess is None or rise is None:
         if surface <= 0 and total > 0:
             base["summary"] = (
-                "Needs info: no enclosure size is set, so rise and cooling are not calculated. "
+                "Enclosure not sized, heat not checked. No enclosure size is set, so rise and cooling are not calculated. "
                 "A page outline is not a box size."
+            )
+        elif surface <= 0:
+            base["summary"] = (
+                "Enclosure not sized, heat not checked. No in-cabinet watt loss to remove."
             )
         elif heater:
             base["summary"] = f"No heat load. Heater {heater:g} W to hold the minimum temperature with the enclosure unpowered."
@@ -1315,8 +1406,21 @@ def _build_findings(
     kind: str,
     nema: str,
     recommendation: dict[str, Any],
+    total: float = 0.0,
+    unsized_sheet: Sheet | None = None,
 ) -> list[dict[str, Any]]:
     if enclosure is None or sheet is None:
+        if total > 0 or unsized_sheet is not None:
+            ref_name = "enclosure"
+            return [
+                _finding(
+                    "heat_not_checked",
+                    "Enclosure not sized, heat not checked.",
+                    sheet=unsized_sheet.id if unsized_sheet is not None else "",
+                    ref=ref_name,
+                    severity="info",
+                )
+            ]
         return []
     findings: list[dict[str, Any]] = []
     if design_c is not None:
@@ -1427,7 +1531,7 @@ def _assumptions(
     ]
     if enclosure_missing:
         lines.append(
-            "Needs info: no enclosure size is set, so rise, fan, and heater are not calculated. "
+            "Enclosure not sized, heat not checked. No enclosure size is set, so rise, fan, and heater are not calculated. "
             "A page outline is not a box size."
         )
     return lines

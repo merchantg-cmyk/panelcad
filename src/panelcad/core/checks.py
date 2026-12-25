@@ -108,6 +108,7 @@ CHECK_IDS: tuple[str, ...] = (
     "panel_needs_enclosure",
     "panel_enclosure_tight",
     "heat_rise_over_limit",
+    "heat_not_checked",
     "above_max_ambient",
     "nema4_filter_fan",
     "missing_footprint",
@@ -4171,10 +4172,12 @@ def _thermal_limit_findings(
     )
     findings: list[Finding] = []
     for item in report.get("findings") or []:
+        raw_sev = str(item.get("severity") or "warning").strip().lower()
+        sev: Severity = raw_sev if raw_sev in {"error", "warning", "info"} else "warning"  # type: ignore[assignment]
         findings.append(
             Finding(
                 str(item.get("check") or ""),
-                "warning",
+                sev,
                 str(item.get("message") or ""),
                 sheet=str(item.get("sheet") or ""),
                 ref=str(item.get("ref") or ""),

@@ -73,6 +73,18 @@ class _SessionFacade:
 Session = _SessionFacade()
 
 
+def _reconcile_panel_strips_if_needed(session: Any) -> None:
+    """Apply the same terminal-strip panel repair used by check, validate, and prints."""
+
+    from panelcad.core.terminal_strip import (
+        panel_strips_need_reconcile,
+        reconcile_panel_strips,
+    )
+
+    if panel_strips_need_reconcile(session.project, session.catalog):
+        reconcile_panel_strips(session.project, session.catalog)
+
+
 def _command_error(exc: BaseException) -> NoReturn:
     if isinstance(exc, typer.Exit):
         raise exc
@@ -367,11 +379,8 @@ def print_cmd(
       panelcad print pump.pcad.yaml --svg power.svg --dxf power.dxf --sheet power
     """
 
-    from panelcad.core.terminal_strip import panel_strips_need_reconcile, reconcile_panel_strips
-
     s = Session.open(project)
-    if panel_strips_need_reconcile(s.project, s.catalog):
-        reconcile_panel_strips(s.project, s.catalog)
+    _reconcile_panel_strips_if_needed(s)
     errors = s.validate()
     if errors:
         if json_out:
@@ -1872,11 +1881,8 @@ def validate(
       panelcad validate pump.pcad.yaml --design --json
     """
 
-    from panelcad.core.terminal_strip import panel_strips_need_reconcile, reconcile_panel_strips
-
     s = Session.open(project)
-    if panel_strips_need_reconcile(s.project, s.catalog):
-        reconcile_panel_strips(s.project, s.catalog)
+    _reconcile_panel_strips_if_needed(s)
     errors = s.validate()
     design_rows: list[dict[str, Any]] = []
     if design:
@@ -1939,6 +1945,7 @@ def _agent_snapshot(project: Path, sheet: str | None = None) -> dict[str, Any]:
     """Project state, Problems, and the wire list for an outside agent."""
 
     session = Session.open(project)
+    _reconcile_panel_strips_if_needed(session)
     data = session.describe(sheet)
     data["problems"] = session.design_checks()
     data["wire_list"] = session.wire_list_rows()
@@ -1987,12 +1994,10 @@ def check_cmd(
       panelcad check pump.pcad.yaml --json
     """
 
-    from panelcad.core.terminal_strip import panel_strips_need_reconcile, reconcile_panel_strips
     from panelcad.importer.agent_questions import questions_for
 
     session = Session.open(project)
-    if panel_strips_need_reconcile(session.project, session.catalog):
-        reconcile_panel_strips(session.project, session.catalog)
+    _reconcile_panel_strips_if_needed(session)
     errors = session.validate()
     problems = session.design_checks(include_suppressed=include_suppressed)
     questions = questions_for(session)
@@ -3157,6 +3162,7 @@ def electrical_checks(
 
     try:
         s = Session.open(project)
+        _reconcile_panel_strips_if_needed(s)
         rows = s.design_checks(include_suppressed=include_suppressed)
         if out:
             s.export_checks(out, include_suppressed=include_suppressed)
@@ -3218,7 +3224,7 @@ def electrical_thermal(
             f"A={report.get('surface_m2')} m²"
         )
     else:
-        typer.echo("no enclosure")
+        typer.echo("Enclosure not sized, heat not checked.")
     typer.echo(
         f"published {report.get('watts_published')} W  estimate {report.get('watts_estimate')} W  "
         f"total {report.get('watts_total')} W  rise {report.get('rise_k')} K  "

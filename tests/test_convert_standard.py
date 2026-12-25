@@ -1514,6 +1514,13 @@ def test_expanded_symbol_table_covers_timers_operators_fuses_terminals_and_loads
         assert counterpart(nema_id, "iec") == iec_id
         nema_dev = catalog.get(nema_id)
         iec_dev = catalog.get(iec_id)
+        if nema_id == "nema.terminals.x_2p5":
+            # Both standards give this terminal block a real 5.2 x 47 mm DIN-rail footprint.
+            for dev in (nema_dev, iec_dev):
+                assert dev.panel.din_rail is True
+                assert dev.panel.width_mm == 5.2
+                assert dev.panel.height_mm == 47.0
+            continue
         assert any(
             dev.panel.in_panel is False
             and dev.panel.din_rail is False
