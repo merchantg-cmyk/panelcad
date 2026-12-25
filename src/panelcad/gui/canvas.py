@@ -57,9 +57,13 @@ from panelcad.gui.canvas_items import (
     PinItem,
     RailItem,
     RailJunctionItem,
+    ResizeHandle,
+    ReviewObstaclesOverlayItem,
     RevisionCloudItem,
     SNAP,
     SheetChromeItem,
+    SheetPinCaptionsItem,
+    SheetZoneOverlayItem,
     TitleBlockItem,
     TraceHalo,
     TraceWireMark,
@@ -90,6 +94,13 @@ from panelcad.gui.canvas_items import (
     wire_drawn_scene_bounds,
     wire_hit_radius_scene,
     wire_hit_width_scene as wire_hit_width_scene,
+)
+from panelcad.gui.hover_ref import HoverRefState, HoverTarget, hit_test_view, sheet_display_name
+from panelcad.gui.review_layers import (
+    LAYER_KEYS,
+    HoverRefBadge,
+    ReviewLayerState,
+    ReviewObstaclesLegend,
 )
 from panelcad.render.io_ladder import is_io_module
 from panelcad.render.qt_painter import draw_world_text as draw_world_text
@@ -127,6 +138,8 @@ class SchematicView(QGraphicsView):
     pack_requested = Signal()
     view_changed = Signal()
     trace_clicked = Signal(str, str)
+    hover_ref_changed = Signal(str)
+    review_layers_changed = Signal(dict)
 
     def __init__(self, session: Session, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -205,6 +218,19 @@ class SchematicView(QGraphicsView):
         self._strip_caption = ""
         self._findings: list[dict[str, str]] = []
         self._trace_highlight = None
+        self.review_layers = ReviewLayerState()
+        self.hover_state = HoverRefState()
+        self._active_hover_zone: tuple[int, int] | None = None
+        self._zone_overlay: SheetZoneOverlayItem | None = None
+        self._pin_captions_item: SheetPinCaptionsItem | None = None
+        self._obstacles_overlay: ReviewObstaclesOverlayItem | None = None
+        self.hover_badge = HoverRefBadge(self.viewport())
+        self.hover_badge.badge_hover_changed.connect(self._on_hover_badge_entered)
+        self.hover_badge.copy_requested.connect(self.copy_hover_ref)
+        self.hover_badge.unpin_requested.connect(self.unpin_hover_ref)
+        self.hover_badge.show()
+        self.obstacles_legend = ReviewObstaclesLegend(self.viewport())
+        self.obstacles_legend.hide()
         self.setBackgroundBrush(QBrush(_qc("paper")))
         self.setAcceptDrops(True)
         self.viewport().setAcceptDrops(True)
@@ -219,6 +245,7 @@ class SchematicView(QGraphicsView):
         self.scene.selectionChanged.connect(self.selection_changed)
         self.selection_changed.connect(self._sync_wire_handles)
         self.reload()
+        self._position_hover_badge()
 
     def _add(self, item: QGraphicsItem) -> QGraphicsItem:
         """Add *item* to the scene and hold a Python reference so PySide cannot GC it."""
@@ -397,6 +424,17 @@ class SchematicView(QGraphicsView):
         # The parked picture can still sit where a drag left it. The model wins.
         self._resync_items_from_model()
         self._apply_read_only_flags()
+        self._zone_overlay = next(
+            (item for item in self._items if isinstance(item, SheetZoneOverlayItem)), None
+        )
+        self._pin_captions_item = next(
+            (item for item in self._items if isinstance(item, SheetPinCaptionsItem)), None
+        )
+        self._obstacles_overlay = next(
+            (item for item in self._items if isinstance(item, ReviewObstaclesOverlayItem)), None
+        )
+        self._reset_hover_for_sheet()
+        self._apply_review_layers()
 
     def _release_mouse_grab(self) -> None:
         scene = self.scene
@@ -586,6 +624,9 @@ class SchematicView(QGraphicsView):
         self._wire_preview = None
         self._cloud_preview = None
         self._cloud_origin = None
+        self._zone_overlay = None
+        self._pin_captions_item = None
+        self._obstacles_overlay = None
         for scene in scenes:
             scene.blockSignals(True)
             scene.clear()
@@ -621,6 +662,9 @@ class SchematicView(QGraphicsView):
         self._route_rail_checked = False
         self._cloud_preview = None
         self._cloud_origin = None
+        self._zone_overlay = None
+        self._pin_captions_item = None
+        self._obstacles_overlay = None
         self.scene.clear()
         sheet = self.session.sheet()
         self._shown_sheet_id = sheet.id
@@ -630,6 +674,10 @@ class SchematicView(QGraphicsView):
         self._add(SheetChromeItem(self.session))
         self._add(TitleBlockItem(self.session))
         self._add(LogoSlotItem(company_logo_rect(sheet), self.logo_clicked.emit))
+        self._zone_overlay = self._add(SheetZoneOverlayItem(self.session))
+        self._pin_captions_item = self._add(SheetPinCaptionsItem(self.session))
+        self._obstacles_overlay = self._add(ReviewObstaclesOverlayItem(self.session))
+        self._reset_hover_for_sheet()
         self._zip_tie_origin = None
         self._zip_tie_preview = None
         if is_wire_by_wire_sheet(sheet):
@@ -1429,6 +1477,10 @@ class SchematicView(QGraphicsView):
         comp.x, comp.y = nx, ny
         if getattr(item, "_is_note", False):
             item.sync_note_geometry(comp, sheet)
+        if _qt_item_alive(self._pin_captions_item):
+            self._pin_captions_item.update()
+        if _qt_item_alive(self._obstacles_overlay):
+            self._obstacles_overlay.update()
         # Full routing waits for mouse release. A straight segment keeps the
         # wire on the pin until then. Release drops stored waypoints and reroutes.
         self._preview_drag_wires(item.component_id)
@@ -1556,9 +1608,10 @@ class SchematicView(QGraphicsView):
         for item in self.items(self._to_point(view_pos)):
             if isinstance(item, ComponentItem) or getattr(item, "strip_block", False):
                 return item
-            parent = item.parentItem()
-            if isinstance(parent, ComponentItem) or getattr(parent, "strip_block", False):
-                return parent
+            if isinstance(item, (PinItem, ResizeHandle)):
+                parent = item.parentItem()
+                if isinstance(parent, ComponentItem) or getattr(parent, "strip_block", False):
+                    return parent
         return None
 
     def _pin_at(self, view_pos) -> PinItem | None:
@@ -1611,6 +1664,8 @@ class SchematicView(QGraphicsView):
     def wire_at_scene(self, scene_pos: QPointF) -> WireItem | None:
         """Closest wire whose screen hit contains ``scene_pos``, or None."""
 
+        if not self.review_layers.wires:
+            return None
         self._refresh_wire_hit_geometry()
         limit = wire_hit_radius_scene(self)
         best: WireItem | None = None
@@ -1713,7 +1768,7 @@ class SchematicView(QGraphicsView):
                 self.scene.removeItem(handle)
 
     def _sync_wire_handles(self, *, routes: dict[str, list[Point]] | None = None) -> None:
-        if self._read_only:
+        if self._read_only or not self.review_layers.wires:
             self._clear_wire_handles()
             return
         if self._syncing_wire_handles or self.scene is None:
@@ -2625,6 +2680,7 @@ class SchematicView(QGraphicsView):
             if self._in_title_block(scene_pos):
                 event.accept()
                 return
+            self.pin_hover_at(event.position())
             layout_sheet = is_layout_sheet(self.session.sheet())
             pin = None if layout_sheet else self._pin_at(event.position())
             wire = None if pin is not None else self._wire_at(event.position())
@@ -2669,6 +2725,8 @@ class SchematicView(QGraphicsView):
             self.setDragMode(QGraphicsView.DragMode.NoDrag)
             event.accept()
             return
+
+        self.pin_hover_at(event.position())
 
         if self.mode == "cloud":
             self.setDragMode(QGraphicsView.DragMode.NoDrag)
@@ -2786,6 +2844,7 @@ class SchematicView(QGraphicsView):
     def mouseMoveEvent(self, event) -> None:
         if not event.buttons():
             self._set_wire_hover(self._hover_wire_at(event.position()))
+            self.update_hover_at(event.position())
         if event.buttons() & Qt.MouseButton.MiddleButton:
             if self._middle_press_pos is not None and not self._panning:
                 if (event.position() - self._middle_press_pos).manhattanLength() >= 8:
@@ -3485,11 +3544,142 @@ class SchematicView(QGraphicsView):
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
+        self._position_hover_badge()
         if getattr(self, "_user_zoomed", True):
             return
         timer = getattr(self, "_fit_timer", None)
         if timer is not None:
             timer.start(150)
+
+    def review_layer(self, key: str) -> bool:
+        """Current viewport-only visibility state for one review layer."""
+        return self.review_layers.get(key)
+
+    def set_review_layer(self, key: str, enabled: bool) -> None:
+        """Toggle a view-only review layer and repaint immediately."""
+        if key not in LAYER_KEYS:
+            raise KeyError(f"unknown review layer {key!r}")
+        self.review_layers.set(key, bool(enabled))
+        self._apply_review_layers()
+        self.review_layers_changed.emit(self.review_layers.as_dict())
+
+    def _apply_review_layers(self) -> None:
+        if not self.review_layers.wires:
+            self._clear_wire_hover()
+            self._clear_wire_handles()
+        else:
+            self._sync_wire_handles()
+        legend = getattr(self, "obstacles_legend", None)
+        if legend is not None and _qt_item_alive(legend):
+            legend.setVisible(self.review_layers.obstacles)
+            self._position_hover_badge()
+        if self.scene is not None:
+            self.scene.update()
+        self.viewport().update()
+
+    def active_hover_zone(self) -> tuple[int, int] | None:
+        """1-based ``(row_index, col)`` currently highlighted on the border."""
+        return self._active_hover_zone
+
+    def _reset_hover_for_sheet(self) -> None:
+        self.hover_state.reset()
+        self._active_hover_zone = None
+        try:
+            sheet_name = sheet_display_name(self.session.sheet())
+        except (KeyError, AttributeError):
+            sheet_name = ""
+        self.hover_badge.set_sheet_fallback(sheet_name)
+        self._sync_hover_ui()
+
+    def _on_hover_badge_entered(self, inside: bool) -> None:
+        self.hover_state.set_over_badge(inside)
+        if inside:
+            self._clear_wire_hover()
+
+    def update_hover_at(self, view_pos) -> HoverTarget | None:
+        """Update the live hover readout for viewport coordinates ``view_pos``."""
+        pt = self._to_point(view_pos)
+        if self.hover_state.over_badge:
+            return self.hover_state.live
+        if (
+            self.hover_badge is not None
+            and _qt_item_alive(self.hover_badge)
+            and self.hover_badge.isVisible()
+            and self.hover_badge.geometry().contains(pt)
+        ):
+            return self.hover_state.live
+        target = hit_test_view(self, pt)
+        if target is None:
+            return None
+        self.hover_state.on_hover(target)
+        self._sync_hover_ui()
+        return target
+
+    def pin_hover_at(self, view_pos) -> HoverTarget | None:
+        """Pin the reference under viewport coordinates ``view_pos``."""
+        target = hit_test_view(self, view_pos)
+        if target is None:
+            return None
+        self.hover_state.on_click(target)
+        self._sync_hover_ui()
+        return target
+
+    def copy_hover_ref(self, *, from_shortcut: bool = False) -> str:
+        """Copy the pinned/current sheet-zone reference to the system clipboard."""
+        target = (
+            self.hover_state.on_copy_shortcut()
+            if from_shortcut
+            else self.hover_state.copy_target()
+        )
+        if target is None:
+            return ""
+        self._sync_hover_ui()
+        self.hover_badge.copy_to_clipboard(target.text)
+        self._position_hover_badge()
+        return target.text
+
+    def unpin_hover_ref(self) -> None:
+        """Release click-pinning so live object hovering takes over again."""
+        self.hover_state.unpin()
+        self._sync_hover_ui()
+
+    def _sync_hover_ui(self) -> None:
+        self.hover_badge.sync_state(self.hover_state)
+        self._position_hover_badge()
+        focus = self.hover_state.live or self.hover_state.pinned
+        new_zone = (focus.row_index, focus.col) if focus is not None else None
+        if new_zone != self._active_hover_zone:
+            self._active_hover_zone = new_zone
+            if _qt_item_alive(self._zone_overlay):
+                self._zone_overlay.update()
+        self.hover_ref_changed.emit(self.hover_state.copy_text())
+
+    def _position_hover_badge(self) -> None:
+        vp = self.viewport().rect()
+        margin = 10
+        badge = getattr(self, "hover_badge", None)
+        if badge is not None and _qt_item_alive(badge):
+            badge.adjustSize()
+            x = max(margin, vp.width() - badge.width() - margin)
+            y = margin
+            badge.move(x, y)
+            badge.raise_()
+        legend = getattr(self, "obstacles_legend", None)
+        if legend is not None and _qt_item_alive(legend) and legend.isVisible():
+            legend.adjustSize()
+            lx = max(margin, vp.width() - legend.width() - margin)
+            ly = max(margin, vp.height() - legend.height() - margin)
+            legend.move(lx, ly)
+            legend.raise_()
+
+    def refresh_overlays_theme(self) -> None:
+        badge = getattr(self, "hover_badge", None)
+        if badge is not None and _qt_item_alive(badge):
+            badge.apply_theme()
+        legend = getattr(self, "obstacles_legend", None)
+        if legend is not None and _qt_item_alive(legend):
+            legend.apply_theme()
+        self._position_hover_badge()
 
     def selected_refs(self) -> list[str]:
         refs: list[str] = []
@@ -3689,6 +3879,8 @@ class SchematicView(QGraphicsView):
             self._left_empty_press = False
             self._left_select_drag = False
             self._left_press_pos = None
+            if self.hover_state.locked:
+                self.unpin_hover_ref()
             self.cancel_wire()
             # Escape also cancels a half-finished move so the lock cannot stick.
             if self._gesture_edit or self.session.command_open():
