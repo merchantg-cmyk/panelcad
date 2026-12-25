@@ -322,7 +322,11 @@ def draw_io_sheet(
             routes = route_sheet_wires(sheet, catalog, project=project)
         except (KeyError, ValueError):
             routes = {}
-    marks = dict(resolved.marks) if resolved is not None else place_wire_marks(sheet, catalog, routes, ladder=False)
+    marks = (
+        dict(resolved.marks)
+        if resolved is not None
+        else place_wire_marks(sheet, catalog, routes, ladder=False, project=project)
+    )
     specs = bundle_spec_plan(sheet, routes, ladder=False)
     from panelcad.render.crossings import hop_routes
     from panelcad.render.junctions import junction_points, sheet_wire_nets

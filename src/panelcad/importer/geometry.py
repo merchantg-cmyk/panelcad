@@ -68,15 +68,22 @@ def _sheet_problems(project: Any, sheet: Any, catalog: Any) -> list[dict[str, st
     for item in structural_findings(project, catalog):
         if item.check == "dangling_wire" and item.sheet == sheet.id:
             found.append({"sheet": sheet.id, "kind": "dangling", "ref": item.ref})
-    found.extend(_text_on_wire(sheet, catalog, routes))
+    found.extend(_text_on_wire(sheet, catalog, routes, project=project))
     return found
 
 
-def _text_on_wire(sheet: Any, catalog: Any, routes: dict[str, list[Point]]) -> list[dict[str, str]]:
+def _text_on_wire(
+    sheet: Any,
+    catalog: Any,
+    routes: dict[str, list[Point]],
+    project: Any = None,
+) -> list[dict[str, str]]:
     if not routes:
         return []
     try:
-        marks = place_wire_marks(sheet, catalog, routes, ladder=sheet.drawing_style == "ladder")
+        marks = place_wire_marks(
+            sheet, catalog, routes, ladder=sheet.drawing_style == "ladder", project=project
+        )
     except (KeyError, ValueError):
         return [{"sheet": sheet.id, "kind": "wire_over_text", "ref": ""}]
     found = []

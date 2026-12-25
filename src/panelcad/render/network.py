@@ -161,7 +161,7 @@ def draw_network_sheet(painter: Painter, sheet: Sheet, catalog: Catalog, project
         routes = route_sheet_wires(sheet, catalog)
     except (KeyError, ValueError):
         routes = {}
-    marks = place_wire_marks(sheet, catalog, routes, ladder=False)
+    marks = place_wire_marks(sheet, catalog, routes, ladder=False, project=project)
     specs = bundle_spec_plan(sheet, routes, ladder=False)
     for wire in sheet.wires:
         pts = routes.get(wire.id) or []
