@@ -265,24 +265,33 @@ def read_pixels(
     binary = _ink(gray)
     insets = effective_insets(detect_frame_insets(binary, width_mm, height_mm), tokens, width_mm, height_mm)
     labeled = label_tokens(tokens, width_mm, height_mm, insets=insets, catalog=catalog)
-    # A one-pixel template only hits when the grid lands on the stroke. Dilate
-    # the ink so a match within the stroke width still counts.
-    match_ink = cv2.dilate(binary, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3)))
-    score_cache: dict[tuple[tuple[int, ...], bytes], np.ndarray] = {}
-    devices = [
-        _match_symbol(
-            tok,
-            match_ink,
-            ppm,
-            rgb.shape,
-            catalog,
-            standard,
-            height_mm=height_mm,
-            score_cache=score_cache,
-        )
-        for tok in labeled["tags"]
-    ]
-    del score_cache
+    if is_layout:
+        # Panel and door layouts draw physical silhouettes, not schematic
+        # symbols; running schematic template matching on them causes false
+        # hits (e.g. tiny fuse symbols matching screw rows).
+        devices = [
+            _layout_ocr_device(tok, height_mm=height_mm)
+            for tok in labeled["tags"]
+        ]
+    else:
+        # A one-pixel template only hits when the grid lands on the stroke. Dilate
+        # the ink so a match within the stroke width still counts.
+        match_ink = cv2.dilate(binary, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3)))
+        score_cache: dict[tuple[tuple[int, ...], bytes], np.ndarray] = {}
+        devices = [
+            _match_symbol(
+                tok,
+                match_ink,
+                ppm,
+                rgb.shape,
+                catalog,
+                standard,
+                height_mm=height_mm,
+                score_cache=score_cache,
+            )
+            for tok in labeled["tags"]
+        ]
+        del score_cache
     canvas = _ocr_canvas(gray, rgb)
     if not is_layout and not ocr_error:
         devices.extend(_coils_from_ink(gray, binary, devices, ppm, catalog, standard, match_ink=match_ink))
@@ -2168,6 +2177,42 @@ def _cell_words(cell: np.ndarray, pytesseract: Any, ppm: float, *, origin_x: int
             }
         )
     return found
+
+
+def _layout_ocr_device(
+    token: dict[str, Any],
+    *,
+    height_mm: float = 0.0,
+) -> dict[str, Any]:
+    """OCR tag on a physical panel/door layout; schematic templates do not apply."""
+
+    tag = str(token["text"])
+    left = float(token["x"]) - float(token.get("w") or 0) / 2.0
+    base_y = float(token["y"])
+    row: dict[str, Any] = {
+        "tag": tag,
+        "type": "",
+        "symbol": "",
+        "pins": [],
+        "x": round(left, 2),
+        "y": round(base_y + 2.5, 2),
+        "confidence": min(float(token.get("confidence") or 0.7), PREFIX_CONFIDENCE),
+        "unreadable": False,
+        "guess": True,
+        "library_id": "",
+        "pin_frame": "",
+        "scale": 1.0,
+        "source": "ocr",
+    }
+    title_floor = height_mm - 58.0 if height_mm else 0.0
+    if title_floor > 0 and float(token["y"]) >= title_floor:
+        row["needs_review"] = True
+        row["title_ink"] = True
+        return row
+    row["needs_review"] = True
+    row["unconfirmed"] = True
+    row["review_note"] = "the reader did not confirm a symbol"
+    return row
 
 
 def _match_symbol(

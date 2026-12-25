@@ -365,7 +365,7 @@ def pin_label_anchor(
             return (wx - 2.2, wy + 0.8, "end")
         if column:
             return (wx - 0.3, wy - 2.2, "end")
-        if caption in {"A1", "A2"}:
+        if caption in {"A1", "A2"} or caption.endswith(("_A1", "_A2")):
             return (wx - 0.8, wy - 2.2, "end")
         return (wx + 0.4, wy - 2.4, "start")
     if side == "right":
@@ -373,10 +373,14 @@ def pin_label_anchor(
             return (wx + 7.0, wy - 1.4, "start")
         if column:
             return (wx + 0.4, wy - 2.2, "start")
-        # 95–98 sit on the overload blades when the caption is left of the pin.
-        # Other right-hand numbers stay above the pin: a skirt runs past 13/14.
-        if caption in {"95", "96", "97", "98"}:
+        # 95–98 sit on the overload blades when the caption is left of the pin,
+        # and reversing-pair right coil pins (R_A1/R_A2) sit on the body wall.
+        # Pin 14 sits directly under the NO aux diagonal blade, so place it
+        # below its stub while staying inside x <= wx to clear any skirt wire.
+        if caption in {"95", "96", "97", "98"} or caption.endswith(("_A1", "_A2")):
             return (wx + 1.2, wy - 2.2, "start")
+        if caption == "14":
+            return (wx - 0.4, wy + 2.8, "end")
         return (wx - 0.4, wy - 2.4, "end")
     if side == "top":
         if ladder or column:

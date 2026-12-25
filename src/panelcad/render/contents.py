@@ -96,15 +96,18 @@ def draw_sheet_body(
         tag_at = place_device_tags(
             sheet, catalog, ladder=elementary, project=project, sheet_no=sheet_no
         )
-    power_pins: list[tuple[float, float]] = []
-    if not elementary:
-        for comp in sheet.components:
-            try:
-                device = catalog.get(comp.library_id)
-            except KeyError:
-                continue
-            for pin in device.pins:
-                power_pins.append(pin_world(comp, pin))
+    from panelcad.render.sheet_labels import power_tuck_pins
+
+    side_runs = None
+    if project is not None:
+        from panelcad.render.phase_ink import line_side_runs
+
+        side_runs = line_side_runs(project, sheet, catalog)
+    power_pins = (
+        power_tuck_pins(sheet, catalog, project=project, side_runs=side_runs)
+        if not elementary
+        else []
+    )
 
     from panelcad.core.panels import schematic_location_caption, schematic_tag_text
 
@@ -123,6 +126,7 @@ def draw_sheet_body(
         draw_device(painter, device, comp, sheet=sheet, note_pass="box")
 
     wired_ends = {wire.frm for wire in sheet.wires} | {wire.to for wire in sheet.wires}
+    drawn_pin_dots: list[tuple[float, float]] = []
     # Pass 2: schematic symbols, pin dots, and pin captions.
     for comp, device in other_comps:
         painter.set_layer("DEVICES")
@@ -168,10 +172,7 @@ def draw_sheet_body(
                 continue
             wx, wy = pin_world(comp, pin)
             if not elementary:
-                painter.set_layer("DEVICES")
-                painter.set_fill("#111111")
-                painter.circle(wx, wy, 0.7)
-                painter.set_fill(None)
+                drawn_pin_dots.append((wx, wy))
             side = pin_side_world(comp, pin)
             painter.set_layer("TEXT")
             painter.set_stroke("#111111", 0.3)
@@ -219,12 +220,11 @@ def draw_sheet_body(
     default_width = 0.55 if elementary else 0.45
     pens = wire_phase_pens(project, sheet, catalog) if project is not None else {}
     if project is not None:
-        from panelcad.render.phase_ink import line_side_callouts, line_side_runs, pole_runs
+        from panelcad.render.phase_ink import line_side_callouts, pole_runs
 
         # Paper under the phase color hides the black symbol ink: the supply
         # lead, and each pole's own blade, heater, and load lead. The trip bar
         # is not in this list.
-        side_runs = line_side_runs(project, sheet, catalog)
         runs = [*side_runs, *pole_runs(project, sheet, catalog)]
         # All paper first. A run's paper laid after its neighbour's colour cut a
         # white seam into every joint of a heater drawn as arcs.
@@ -343,6 +343,15 @@ def draw_sheet_body(
                 spec=specs.get(wire.id, ""),
                 knockout_ctx=knockout_ctx,
             )
+    if drawn_pin_dots:
+        # Paint terminal dots after phase-run white undercoats and wire strokes
+        # so the 0.75 mm undercoat never slices power pin dots into crescents.
+        painter.set_layer("DEVICES")
+        painter.set_stroke("#111111", 0.2)
+        painter.set_fill("#111111")
+        for wx, wy in drawn_pin_dots:
+            painter.circle(wx, wy, 0.7)
+        painter.set_fill(None)
     from panelcad.core.net_rails import (
         RAIL_LABEL_SIZE,
         RAIL_STROKE_WIDTH,

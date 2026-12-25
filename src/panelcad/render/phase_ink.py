@@ -57,19 +57,15 @@ def _is_truthy_flag(value: object) -> bool:
     return str(value or "").strip().lower() in {"1", "true", "yes", "y", "on"}
 
 
-def line_side_runs(project: Project, sheet: Sheet, catalog: Catalog) -> list[SupplyRun]:
-    """Unwired breaker (and contactor) line pins, colored from above the symbol."""
+def line_side_seed_pins(
+    sheet: Sheet, catalog: Catalog
+) -> list[tuple[Component, Device, PinDef, str]]:
+    """Unwired 3-phase line-side pins (1/3/5, L1/L2/L3, 1L1/2L2/3L3) on a power sheet."""
 
-    if palette_for(project, sheet) is None or _control_sheet(sheet):
+    if _control_sheet(sheet):
         return []
     wired = {wire.frm for wire in sheet.wires} | {wire.to for wire in sheet.wires}
-    try:
-        from panelcad.render.titleblock import working_rect
-
-        _wx, wy, _ww, _wh = working_rect(sheet)
-    except (KeyError, AttributeError, ValueError):
-        wy = 15.0
-    runs: list[SupplyRun] = []
+    found: list[tuple[Component, Device, PinDef, str]] = []
     for comp in sheet.components:
         try:
             device = catalog.get(comp.library_id)
@@ -105,12 +101,50 @@ def line_side_runs(project: Project, sheet: Sheet, catalog: Catalog) -> list[Sup
         if any_line_wired:
             continue
         for pin, phase in seed_pins:
-            pen = pen_for_phase(project, sheet, phase)
-            if pen is None:
-                continue
-            points = _lead_polyline(comp, device, pin, wy)
-            if len(points) >= 2:
-                runs.append(SupplyRun(points=points, pen=pen, ref=f"{comp.id}.{pin.id}"))
+            found.append((comp, device, pin, phase))
+    return found
+
+
+def line_side_tail_tips(sheet: Sheet, catalog: Catalog) -> list[tuple[float, float]]:
+    """Incoming top supply tail endpoints for unwired 3-phase line pins (no project needed)."""
+
+    try:
+        from panelcad.render.titleblock import working_rect
+
+        _wx, wy, _ww, _wh = working_rect(sheet)
+    except (KeyError, AttributeError, ValueError):
+        wy = 15.0
+    tips: list[tuple[float, float]] = []
+    for comp, device, pin, _phase in line_side_seed_pins(sheet, catalog):
+        points = _lead_polyline(comp, device, pin, wy)
+        if len(points) < 2:
+            continue
+        tx, ty = points[0]
+        _px, py = points[1]
+        if ty < py - 0.4:
+            tips.append((float(tx), float(ty)))
+    return tips
+
+
+def line_side_runs(project: Project, sheet: Sheet, catalog: Catalog) -> list[SupplyRun]:
+    """Unwired breaker (and contactor) line pins, colored from above the symbol."""
+
+    if palette_for(project, sheet) is None or _control_sheet(sheet):
+        return []
+    try:
+        from panelcad.render.titleblock import working_rect
+
+        _wx, wy, _ww, _wh = working_rect(sheet)
+    except (KeyError, AttributeError, ValueError):
+        wy = 15.0
+    runs: list[SupplyRun] = []
+    for comp, device, pin, phase in line_side_seed_pins(sheet, catalog):
+        pen = pen_for_phase(project, sheet, phase)
+        if pen is None:
+            continue
+        points = _lead_polyline(comp, device, pin, wy)
+        if len(points) >= 2:
+            runs.append(SupplyRun(points=points, pen=pen, ref=f"{comp.id}.{pin.id}"))
     return runs
 
 

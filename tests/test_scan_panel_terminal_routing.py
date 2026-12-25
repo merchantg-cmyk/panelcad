@@ -187,3 +187,66 @@ def test_panel_and_terminal_default_layout_is_preserve(tmp_path: Path):
     terminal = ImportJob.start([_fixture("terminal", "clean_300")], tmp_path / "terminal", backend="raster")
     terminal.build(target_standard="NEMA/ANSI")
     assert terminal.manifest.get("layout_mode") == "preserve"
+
+
+@pytest.mark.parametrize("layout_kind", ["panel_layout", "door_layout"])
+def test_read_pixels_skips_schematic_template_matching_on_layout_pages(monkeypatch, layout_kind: str):
+    """Physical panel/door layouts must not match schematic symbol templates onto silhouettes."""
+
+    from PIL import Image
+
+    from panelcad.importer import raster
+    from panelcad.library.catalog import default_catalog
+
+    def _forbidden_match(*_args, **_kwargs):
+        raise AssertionError("schematic _match_symbol must not run on layout pages")
+
+    monkeypatch.setattr(raster, "_match_symbol", _forbidden_match)
+    monkeypatch.setattr(
+        raster,
+        "_ocr_tokens",
+        lambda *_a, **_kw: [
+            {"text": "FU1", "x": 120.0, "y": 110.0, "w": 12.0, "h": 4.0, "confidence": 0.92},
+            {"text": "M1", "x": 160.0, "y": 110.0, "w": 10.0, "h": 4.0, "confidence": 0.91},
+            {"text": "CR9", "x": 200.0, "y": 395.0, "w": 10.0, "h": 4.0, "confidence": 0.90},
+        ],
+    )
+    monkeypatch.setattr(raster, "_title_tokens", lambda *_a, **_kw: [])
+    monkeypatch.setattr(raster, "page_kind_from_title", lambda *_a, **_kw: layout_kind)
+
+    blank = Image.new("RGB", (600, 840), (255, 255, 255))
+    page = raster.read_pixels(blank, 297.0, 420.0, default_catalog(), standard="NEMA/ANSI", allow_missing_ocr=True)
+    assert page["kind"] == layout_kind
+    by_tag = {str(d.get("tag") or ""): d for d in page["devices"]}
+    assert "FU1" in by_tag and "M1" in by_tag
+    for tag in ("FU1", "M1"):
+        dev = by_tag[tag]
+        assert dev["source"] == "ocr"
+        assert dev["library_id"] == ""
+        assert dev["guess"] is True
+        assert dev["unconfirmed"] is True
+        assert not dev.get("title_ink")
+    if "CR9" in by_tag:
+        assert by_tag["CR9"].get("title_ink") is True
+
+
+def test_panel_dpi200_keeps_fu1_without_false_schematic_match(tmp_path: Path):
+    """panel/dpi_200 must keep FU1 on the rebuilt backplate (never match fuse_control and drop it)."""
+
+    truth = json.loads((ROOT / "truth" / "panel.json").read_text(encoding="utf-8"))
+    job = ImportJob.start([_fixture("panel", "dpi_200")], tmp_path / "dpi_200", backend="raster")
+    built = job.build(layout_mode="preserve", target_standard=str(truth.get("standard") or "NEMA/ANSI"))
+    tags = {
+        comp.id
+        for sheet in built.project.sheets
+        for comp in sheet.components
+        if "offpage" not in str(comp.library_id or "")
+    }
+    assert "FU1" in tags, f"FU1 dropped on panel/dpi_200; placed={sorted(tags)}"
+    # Same panel recall floor as test_panel_scan_device_recall_floor: Linux OCR
+    # reads the five backplate devices but can miss the X1-1..X1-4 strip tags.
+    recall = _device_recall(tags, set(truth["devices"]))
+    assert recall + 1e-9 >= 0.555, f"panel/dpi_200 recall {recall:.3f} < 0.555; placed={sorted(tags)}"
+    backplate = {"DISC1", "FU1", "M1", "PS1", "CR1"}
+    assert backplate <= tags, f"backplate devices missing: {sorted(backplate - tags)}; placed={sorted(tags)}"
+

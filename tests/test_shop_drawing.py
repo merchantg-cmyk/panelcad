@@ -1296,3 +1296,191 @@ def test_iec_control_screen_matches_the_print():
         if wire.id in marks and wire.drawn_mark(ladder=True)
     }
     assert seated & {str(number) for number in range(201, 210)}
+
+
+def test_line_side_supply_callouts_and_caps_clear_top_pin_captions():
+    """Incoming L1/L2/L3 supply cap bars and labels must not collide with top breaker 1/3/5 captions."""
+
+    import xml.etree.ElementTree as ET
+    from pathlib import Path
+
+    from panelcad.render.phase_ink import line_side_callouts
+    from panelcad.render.sheet_labels import colliding_sheet_labels, pin_caption_boxes
+    from panelcad.render.svg import sheet_to_svg
+
+    repo_root = Path(__file__).resolve().parents[1]
+    cases: list[tuple[str, Session, str]] = [
+        ("dol_starter_yaml", Session.open(repo_root / "examples" / "dol_starter.pcad.yaml"), "power"),
+    ]
+    for std in ("IEC", "NEMA/ANSI"):
+        for kind in ("dol", "reversing", "star_delta"):
+            s = Session.create(f"supply-cap-{std}-{kind}")
+            s.set_title_block(standard=std)
+            res = s.insert_circuit(standard=std, kind=kind, control="local")
+            cases.append((f"{std}:{kind}", s, res["sheet"]))
+
+    for name, sess, sid in cases:
+        sheet = sess.sheet(sid)
+        callouts = line_side_callouts(sess.project, sheet, sess.catalog)
+        assert callouts, name
+        pins = pin_caption_boxes(sheet, sess.catalog, project=sess.project)
+        assert pins, name
+        for callout in callouts:
+            cbox = text_box(callout.x, callout.y, callout.text, callout.size, callout.align)
+            assert cbox is not None
+            cap_box = None
+            if callout.cap is not None and len(callout.cap) >= 2:
+                xs = [pt[0] for pt in callout.cap]
+                ys = [pt[1] for pt in callout.cap]
+                cap_box = (min(xs) - 0.35, min(ys) - 0.35, max(xs) + 0.35, max(ys) + 0.35)
+            for pname, pbox in pins:
+                assert not boxes_overlap(pbox, cbox), (name, pname, pbox, callout.text, cbox)
+                if cap_box is not None:
+                    assert not boxes_overlap(pbox, cap_box), (name, pname, pbox, callout.text, cap_box)
+        colls = [
+            msg
+            for msg in colliding_sheet_labels(sess.project, sess.catalog, sheet, ladder=False)
+            if "supply" in msg
+        ]
+        assert colls == [], (name, colls)
+
+    # Also prove the real rendered SVG (draw_sheet_body) tucks Q1 pins 1/3/5 below the top pin y.
+    dol = cases[0][1]
+    pwr = dol.sheet("power")
+    q1 = pwr.component("Q1")
+    svg = sheet_to_svg(pwr, dol.catalog, project=dol.project)
+    root = ET.fromstring(svg)
+    q1_top_texts = []
+    for el in root.iter():
+        if not el.tag.endswith("text"):
+            continue
+        txt = (el.text or "").strip()
+        if txt not in {"1", "3", "5"}:
+            continue
+        x = float(el.get("x") or 0.0)
+        y = float(el.get("y") or 0.0)
+        if q1.x <= x <= q1.x + 40.0 and q1.y - 6.0 <= y <= q1.y + 8.0:
+            q1_top_texts.append((txt, x, y))
+    assert len(q1_top_texts) == 3, q1_top_texts
+    for txt, _x, y in q1_top_texts:
+        assert y > q1.y + 1.0, f"Q1 pin {txt} rendered above/at pin y={q1.y} into supply cap (y={y})"
+
+
+def test_power_sheet_pin_dots_stay_solid_over_phase_undercoat(tmp_path):
+    """Phase-run white undercoats must not slice power terminal pin dots into two crescents."""
+
+    import xml.etree.ElementTree as ET
+    from pathlib import Path
+
+    from PIL import Image
+
+    from panelcad.importer.ingest import rasterize_pdf
+    from panelcad.render.svg import sheet_to_svg
+
+    repo_root = Path(__file__).resolve().parents[1]
+    session = Session.open(repo_root / "examples" / "dol_starter.pcad.yaml")
+    pwr = session.sheet("power")
+
+    # 1. SVG order: every terminal pin dot (r=0.7) is emitted after every #ffffff phase undercoat stroke.
+    svg = sheet_to_svg(pwr, session.catalog, project=session.project)
+    root = ET.fromstring(svg)
+    last_white_undercoat = -1
+    pin_dot_indices: list[tuple[int, float, float]] = []
+    for idx, el in enumerate(root.iter()):
+        tag = el.tag.rsplit("}", 1)[-1]
+        if tag == "polyline" and (el.get("stroke") or "").lower() == "#ffffff":
+            last_white_undercoat = idx
+        elif tag == "circle" and abs(float(el.get("r") or 0.0) - 0.7) < 0.05:
+            pin_dot_indices.append((idx, float(el.get("cx") or 0.0), float(el.get("cy") or 0.0)))
+    assert last_white_undercoat >= 0, "expected white phase undercoat polylines on 3-phase power sheet"
+    assert pin_dot_indices, "expected power pin dots on 3-phase power sheet"
+    sliced = [item for item in pin_dot_indices if item[0] < last_white_undercoat]
+    assert sliced == [], f"pin dots emitted before white phase undercoat (idx<{last_white_undercoat}): {sliced[:5]}"
+
+    # 2. PDF raster check: inner disk of Q1/K1/F1 power terminal dots has 0 white pixels and dark center.
+    dpi = 300
+    px_per_mm = dpi / 25.4
+    pdf = tmp_path / "power.pdf"
+    session.export_pdf(pdf, sheet_id="power")
+    pages = rasterize_pdf(pdf, tmp_path / "r", dpi=dpi)
+    im = Image.open(pages[0]).convert("RGB")
+    r_px = max(2, int(0.45 * px_per_mm))
+    for ref, pids in (("Q1", ("1", "3", "5", "2", "4", "6")), ("K1", ("L1", "L2", "L3")), ("F1", ("1", "3", "5"))):
+        comp = pwr.component(ref)
+        dev = session.catalog.get(comp.library_id)
+        for pid in pids:
+            wx, wy = pin_world(comp, dev.pin(pid))
+            cx, cy = int(round(wx * px_per_mm)), int(round(wy * px_per_mm))
+            white_px = 0
+            for dy in range(-r_px, r_px + 1):
+                for dx in range(-r_px, r_px + 1):
+                    if dx * dx + dy * dy <= r_px * r_px:
+                        r, g, b = im.getpixel((cx + dx, cy + dy))
+                        if r > 200 and g > 200 and b > 200:
+                            white_px += 1
+            center_rgb = im.getpixel((cx, cy))
+            assert white_px == 0, f"{ref}.{pid} dot sliced by white undercoat ({white_px} white px)"
+            assert max(center_rgb) < 60, f"{ref}.{pid} dot center not solid dark ink: {center_rgb}"
+
+
+def test_canvas_top_line_side_pin_captions_tuck_below_supply_caps(monkeypatch):
+    """The live Qt canvas tucks CB1 pins 1/3/5 below their pin dots, clear of the L1/L2/L3 supply caps."""
+
+    from PySide6.QtGui import QImage, QPainter
+    from PySide6.QtWidgets import QApplication, QStyleOptionGraphicsItem
+
+    import panelcad.gui.canvas as canvas_mod
+    from panelcad.gui.canvas import SchematicView, SheetPinCaptionsItem
+    from panelcad.render.phase_ink import line_side_callouts
+    from panelcad.render.sheet_labels import pin_caption_boxes
+
+    QApplication.instance() or QApplication([])
+    session = Session.create("screen supply caps")
+    session.set_title_block(standard="NEMA/ANSI")
+    result = session.insert_circuit(standard="NEMA/ANSI", kind="dol", control="local")
+    session.set_active_sheet(result["sheet"])
+    sheet = session.sheet(result["sheet"])
+    cb1 = sheet.component("CB1")
+    device = session.catalog.get(cb1.library_id)
+    top_pins = {pid: pin_world(cb1, device.pin(pid)) for pid in ("1", "3", "5")}
+
+    view = SchematicView(session)
+    item = next(child for child in view.scene.items() if isinstance(child, SheetPinCaptionsItem))
+    painted: list[tuple[str, float, float, str, float]] = []
+    original = canvas_mod.draw_world_text
+
+    def _capture(painter, x, y, text, size_mm, align="middle", *args, **kwargs):
+        painted.append((str(text), float(x), float(y), str(align), float(size_mm)))
+        return original(painter, x, y, text, size_mm, align, *args, **kwargs)
+
+    monkeypatch.setattr(canvas_mod, "draw_world_text", _capture)
+    image = QImage(8, 8, QImage.Format.Format_ARGB32)
+    painter = QPainter(image)
+    item.paint(painter, QStyleOptionGraphicsItem(), None)
+    painter.end()
+
+    print_boxes = dict(pin_caption_boxes(sheet, session.catalog, project=session.project))
+    callouts = line_side_callouts(session.project, sheet, session.catalog)
+    assert callouts
+    for pid, (wx, wy) in top_pins.items():
+        near = [
+            entry
+            for entry in painted
+            if entry[0] == pid and abs(entry[1] - (wx + 1.5)) < 0.3 and wy - 3.0 <= entry[2] <= wy + 4.0
+        ]
+        assert len(near) == 1, (pid, near, painted)
+        _txt, x, y, align, size = near[0]
+        assert y > wy + 1.0, f"canvas CB1 pin {pid} caption sits at/above its pin dot (baseline y={y}, pin y={wy})"
+        box = text_box(x, y, pid, size, align)
+        assert box is not None
+        expected = print_boxes[f"pin:CB1:{pid}"]
+        assert all(abs(a - b) < 0.05 for a, b in zip(box, expected)), (pid, box, expected)
+        for callout in callouts:
+            cbox = text_box(callout.x, callout.y, callout.text, callout.size, callout.align)
+            assert cbox is not None
+            assert not boxes_overlap(box, cbox), (pid, box, callout.text, cbox)
+            if callout.cap is not None and len(callout.cap) >= 2:
+                xs = [pt[0] for pt in callout.cap]
+                ys = [pt[1] for pt in callout.cap]
+                cap_box = (min(xs) - 0.35, min(ys) - 0.35, max(xs) + 0.35, max(ys) + 0.35)
+                assert not boxes_overlap(box, cap_box), (pid, box, callout.text, cap_box)

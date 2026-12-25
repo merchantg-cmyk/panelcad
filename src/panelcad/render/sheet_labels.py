@@ -638,6 +638,51 @@ def _tag_reads_as_earth(
     return False
 
 
+def power_tuck_pins(
+    sheet: Sheet,
+    catalog: Catalog,
+    *,
+    project: Project | None = None,
+    side_runs: list | None = None,
+) -> list[tuple[float, float]]:
+    """Pin coordinates plus incoming top supply-cap tips for ``stacked_power_tuck``.
+
+    Including top line-side supply run endpoints tucks top breaker/disconnect
+    terminal numbers (1/3/5, L1/L2/L3) below their pin dot into the open lead
+    corridor so incoming L1/L2/L3 supply callouts and cap bars never cut
+    through the pin captions.
+    """
+
+    from panelcad.render.sheet import pin_world
+
+    pins: list[tuple[float, float]] = []
+    for comp in sheet.components:
+        device = catalog.devices.get(comp.library_id)
+        if device is None:
+            continue
+        for pin in device.pins:
+            pins.append(pin_world(comp, pin))
+    if side_runs is not None or project is not None:
+        from panelcad.render.phase_ink import line_side_runs
+
+        runs = side_runs if side_runs is not None else line_side_runs(project, sheet, catalog)
+        for run in runs:
+            if len(run.points) < 2:
+                continue
+            tx, ty = run.points[0]
+            _px, py = run.points[1]
+            if ty < py - 0.4:
+                pins.append((float(tx), float(ty)))
+    else:
+        from panelcad.core.ladder import is_three_phase_power_sheet
+
+        if is_three_phase_power_sheet(sheet):
+            from panelcad.render.phase_ink import line_side_tail_tips
+
+            pins.extend(line_side_tail_tips(sheet, catalog))
+    return pins
+
+
 def pin_caption_boxes(
     sheet: Sheet,
     catalog: Catalog,
@@ -661,14 +706,7 @@ def pin_caption_boxes(
     ladder = style == "ladder"
     iec_numbers = column or str(getattr(sheet, "standard", "") or "") == "IEC"
     power_numbers = (not ladder and not column) and power_sheet
-    power_pins: list[tuple[float, float]] = []
-    if not ladder and not column:
-        for comp in sheet.components:
-            device = catalog.devices.get(comp.library_id)
-            if device is None:
-                continue
-            for pin in device.pins:
-                power_pins.append(pin_world(comp, pin))
+    power_pins = power_tuck_pins(sheet, catalog, project=project) if (not ladder and not column) else []
     wired_ends = {wire.frm for wire in sheet.wires} | {wire.to for wire in sheet.wires}
     items: list[tuple[str, tuple[float, float, float, float]]] = []
     for comp in sheet.components:
@@ -853,15 +891,33 @@ def colliding_sheet_labels(
     ladder: bool = False,
     sheet_no: int = 1,
 ) -> list[str]:
-    """Human-readable collisions: text-vs-text and text-vs-symbol-body."""
+    """Human-readable collisions: text-vs-text, text-vs-supply-cap, and text-vs-symbol-body."""
+
+    from panelcad.render.phase_ink import line_side_callouts
 
     labels = sheet_text_boxes(project, catalog, sheet, ladder=ladder, sheet_no=sheet_no)
     bodies = sheet_symbol_bodies(sheet, catalog)
+    supply_caps: list[tuple[str, tuple[float, float, float, float]]] = []
+    for callout in line_side_callouts(project, sheet, catalog):
+        if callout.cap is None or len(callout.cap) < 2:
+            continue
+        xs = [float(pt[0]) for pt in callout.cap]
+        ys = [float(pt[1]) for pt in callout.cap]
+        supply_caps.append(
+            (
+                f"supply_cap:{callout.ref}:{callout.text}",
+                (min(xs) - 0.35, min(ys) - 0.35, max(xs) + 0.35, max(ys) + 0.35),
+            )
+        )
     hits: list[str] = []
     for i, (an, ab) in enumerate(labels):
         for bn, bb in labels[i + 1 :]:
             if boxes_overlap(ab, bb):
                 hits.append(f"{sheet.id}: {an} overlaps {bn}")
+        if not an.startswith("supply:"):
+            for cn, cb in supply_caps:
+                if boxes_overlap(ab, cb):
+                    hits.append(f"{sheet.id}: {an} overlaps {cn}")
         for bn, bb in bodies:
             owner = an.split(":")[1] if an.startswith(("tag:", "caption:", "rating:", "pin:")) else ""
             if bn == f"body:{owner}" and an.startswith(("tag:", "pin:")):
