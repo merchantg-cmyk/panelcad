@@ -1430,3 +1430,134 @@ def test_resolve_symbol_timer_contacts_not_demoted_by_relay_contact_rule():
     assert res["library_id"] == "iec.contactors.aux_nc", res
     res = resolve_symbol(cat, tag="K1", type_text="relay", standard="IEC")
     assert res["library_id"] == "iec.relays.k_4co_24vdc", res
+
+
+def _seg_hits_box_exact(
+    x1: float, y1: float, x2: float, y2: float, box: tuple[float, float, float, float]
+) -> bool:
+    bx0, by0, bx1, by1 = box
+    if bx0 <= x1 <= bx1 and by0 <= y1 <= by1:
+        return True
+    if bx0 <= x2 <= bx1 and by0 <= y2 <= by1:
+        return True
+
+    def _ccw(ax: float, ay: float, bx: float, by: float, cx: float, cy: float) -> float:
+        return (bx - ax) * (cy - ay) - (by - ay) * (cx - ax)
+
+    def _on(px: float, py: float, ax: float, ay: float, bx: float, by: float) -> bool:
+        return (
+            min(ax, bx) - 1e-9 <= px <= max(ax, bx) + 1e-9
+            and min(ay, by) - 1e-9 <= py <= max(ay, by) + 1e-9
+        )
+
+    for ex1, ey1, ex2, ey2 in (
+        (bx0, by0, bx1, by0),
+        (bx1, by0, bx1, by1),
+        (bx1, by1, bx0, by1),
+        (bx0, by1, bx0, by0),
+    ):
+        if max(x1, x2) < min(ex1, ex2) or max(ex1, ex2) < min(x1, x2):
+            continue
+        if max(y1, y2) < min(ey1, ey2) or max(ey1, ey2) < min(y1, y2):
+            continue
+        d1 = _ccw(ex1, ey1, ex2, ey2, x1, y1)
+        d2 = _ccw(ex1, ey1, ex2, ey2, x2, y2)
+        d3 = _ccw(x1, y1, x2, y2, ex1, ey1)
+        d4 = _ccw(x1, y1, x2, y2, ex2, ey2)
+        if ((d1 > 0 and d2 < 0) or (d1 < 0 and d2 > 0)) and (
+            (d3 > 0 and d4 < 0) or (d3 < 0 and d4 > 0)
+        ):
+            return True
+        if abs(d1) < 1e-9 and _on(x1, y1, ex1, ey1, ex2, ey2):
+            return True
+        if abs(d2) < 1e-9 and _on(x2, y2, ex1, ey1, ex2, ey2):
+            return True
+        if abs(d3) < 1e-9 and _on(ex1, ey1, x1, y1, x2, y2):
+            return True
+        if abs(d4) < 1e-9 and _on(ex2, ey2, x1, y1, x2, y2):
+            return True
+    return False
+
+
+def test_power_symbol_pin_captions_clear_own_symbol_ink():
+    """Pin captions on contactors, breakers, protection, drives, and loads must not slash own ink."""
+
+    from panelcad.core.ink import pin_label_anchor, text_box
+    from panelcad.core.pin_geometry import pin_side_world, pin_world
+    from panelcad.core.pins import pin_already_drawn, pin_caption, shadowed_terminal_texts
+
+    cat = default_catalog()
+    families = ("contactors.", "breakers.", "protection.", "drives.", "loads.", "relays.", "operators.", "sensors.")
+    hits: list[tuple[str, str, str]] = []
+    for lid, dev in sorted(cat.devices.items()):
+        if not any(f".{fam}" in lid for fam in families):
+            continue
+        comp = Component(id="D1", library_id=lid, x=0.0, y=0.0)
+        shadowed = shadowed_terminal_texts(dev, comp)
+        segs: list[tuple[str, float, float, float, float]] = []
+        for prim in dev.primitives or []:
+            if prim.type == "line":
+                segs.append(("line", prim.x, prim.y, prim.x2, prim.y2))
+            elif prim.type == "rect":
+                rx, ry, rw, rh = prim.x, prim.y, prim.w, prim.h
+                segs.extend(
+                    [
+                        ("rect", rx, ry, rx + rw, ry),
+                        ("rect", rx + rw, ry, rx + rw, ry + rh),
+                        ("rect", rx + rw, ry + rh, rx, ry + rh),
+                        ("rect", rx, ry + rh, rx, ry),
+                    ]
+                )
+            elif prim.type == "polyline":
+                for a, b in zip(prim.points, prim.points[1:]):
+                    segs.append(("poly", a[0], a[1], b[0], b[1]))
+            elif prim.type == "arc":
+                pts = arc_polyline(prim.x, prim.y, prim.r, prim.start, prim.sweep)
+                for a, b in zip(pts, pts[1:]):
+                    segs.append(("arc", a[0], a[1], b[0], b[1]))
+            elif prim.type == "circle":
+                pts = arc_polyline(prim.x, prim.y, prim.r, 0.0, 360.0)
+                for a, b in zip(pts, pts[1:]):
+                    segs.append(("circle", a[0], a[1], b[0], b[1]))
+        for pin in dev.pins:
+            cap = pin_caption(pin, comp)
+            if not cap or pin_already_drawn(dev, pin, cap, shadowed=shadowed):
+                continue
+            wx, wy = pin_world(comp, pin)
+            side = pin_side_world(comp, pin)
+            tx, ty, align = pin_label_anchor(wx, wy, side, ladder=False, column=False, caption=cap, tuck=False)
+            box = text_box(tx, ty, cap, 1.9, align)
+            if box is None:
+                continue
+            for pkind, x1, y1, x2, y2 in segs:
+                if pkind == "line":
+                    if math.hypot(x1 - wx, y1 - wy) < 0.2 or math.hypot(x2 - wx, y2 - wy) < 0.2:
+                        if abs(x1 - x2) < 0.1 or abs(y1 - y2) < 0.1:
+                            continue
+                if _seg_hits_box_exact(x1, y1, x2, y2, box):
+                    hits.append((lid, pin.id, f"{pkind}({x1:.1f},{y1:.1f}->{x2:.1f},{y2:.1f})"))
+                    break
+    assert hits == [], hits
+
+    # Explicit skirt-wire and exterior checks for ac3_9a pin 14 and reversing_pair coils.
+    ac3 = cat.get("iec.contactors.ac3_9a")
+    p14 = ac3.pin("14")
+    tx, ty, align = pin_label_anchor(p14.x, p14.y, "right", caption="14")
+    b14 = text_box(tx, ty, "14", 1.9, align)
+    assert b14 is not None
+    assert b14[2] <= p14.x, f"pin 14 must stay inside x <= {p14.x} to clear vertical skirt wires: {b14}"
+    assert b14[1] > p14.y + 0.7, f"pin 14 must sit below its lead/dot, clear of NO blade: {b14}"
+
+    for lid in ("iec.contactors.reversing_pair", "nema.contactors.reversing_pair"):
+        rev = cat.get(lid)
+        for pid in ("F_A1", "F_A2"):
+            pin = rev.pin(pid)
+            tx, ty, align = pin_label_anchor(pin.x, pin.y, "left", caption=pid)
+            box = text_box(tx, ty, pid, 1.9, align)
+            assert box is not None and box[2] < pin.x, (lid, pid, box)
+        for pid in ("R_A1", "R_A2"):
+            pin = rev.pin(pid)
+            tx, ty, align = pin_label_anchor(pin.x, pin.y, "right", caption=pid)
+            box = text_box(tx, ty, pid, 1.9, align)
+            assert box is not None and box[0] > pin.x, (lid, pid, box)
+
