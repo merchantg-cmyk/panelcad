@@ -470,6 +470,7 @@ class PropertiesDock(QWidget):
             ("Control voltage", "" if stated is None else f"{float(stated):g}", "control_voltage"),
         ):
             edit = QLineEdit(value or "")
+            edit.setCursorPosition(0)
             edit.editingFinished.connect(lambda f=field, e=edit: self._commit(f, e.text(), e))
             self.form.addRow(label, edit)
         numbering = session.wire_numbering()
@@ -574,10 +575,12 @@ class PropertiesDock(QWidget):
         lock.toggled.connect(lambda on, r=ref: self._commit_pins_locked(r, on))
         self.form.addRow("", lock)
         ip_edit = QLineEdit(str(comp.properties.get("ip") or comp.properties.get("address") or ""))
+        ip_edit.setCursorPosition(0)
         ip_edit.setPlaceholderText("192.168.1.10")
         ip_edit.editingFinished.connect(lambda r=ref, e=ip_edit: self._commit_address(r, ip=e.text()))
         self.form.addRow("IP / address", ip_edit)
         node_edit = QLineEdit(str(comp.properties.get("node") or comp.properties.get("station") or ""))
+        node_edit.setCursorPosition(0)
         node_edit.setPlaceholderText("1")
         node_edit.editingFinished.connect(lambda r=ref, e=node_edit: self._commit_address(r, node=e.text()))
         self.form.addRow("Node / station", node_edit)
@@ -1032,6 +1035,7 @@ class PropertiesDock(QWidget):
             self.form.removeRow(0)
         for label, value, field in rows:
             edit = QLineEdit(value or "")
+            edit.setCursorPosition(0)
             if field == "rev" and not (value or "").strip():
                 edit.setPlaceholderText("A")
             edit.editingFinished.connect(lambda f=field, e=edit: self._commit(f, e.text()))

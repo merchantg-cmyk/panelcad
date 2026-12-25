@@ -37,6 +37,8 @@ if TYPE_CHECKING:
 
 NARROW_WINDOW_PX = 1280
 WIDE_LIBRARY_PX = 360
+DEFAULT_BOTTOM_DOCK_PX = 280
+NARROW_BOTTOM_DOCK_PX = 200
 
 
 class _DockSeparatorStyle(QProxyStyle):
@@ -454,7 +456,7 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
         )
         self.bom_wrap.setWidget(self.bom)
         self.addDockWidget(Qt.DockWidgetArea.BottomDockWidgetArea, self.bom_wrap)
-        self.resizeDocks([self.bom_wrap], [120], Qt.Orientation.Vertical)
+        self.resizeDocks([self.bom_wrap], [DEFAULT_BOTTOM_DOCK_PX], Qt.Orientation.Vertical)
         if self.width() >= NARROW_WINDOW_PX:
             self.resizeDocks([self.lib_wrap], [WIDE_LIBRARY_PX], Qt.Orientation.Horizontal)
         else:
@@ -640,7 +642,7 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
 
         self._unlock_tool_docks()
         if self.bom_wrap.isVisible():
-            self.resizeDocks([self.bom_wrap], [120], Qt.Orientation.Vertical)
+            self.resizeDocks([self.bom_wrap], [DEFAULT_BOTTOM_DOCK_PX], Qt.Orientation.Vertical)
 
         self._check_runner = LiveCheckRunner(self.session, self)
         self._checks_tick = 0
@@ -2158,7 +2160,11 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
         self.resizeDocks([self.prop_wrap], [260 if wide else 180], Qt.Orientation.Horizontal)
         if self.bom_wrap.isVisible():
             # One height for the shared bottom tab. Listing every tab splits them.
-            self.resizeDocks([self.bom_wrap], [120], Qt.Orientation.Vertical)
+            self.resizeDocks(
+                [self.bom_wrap],
+                [DEFAULT_BOTTOM_DOCK_PX if wide else NARROW_BOTTOM_DOCK_PX],
+                Qt.Orientation.Vertical,
+            )
             self.bom_wrap.raise_()
 
     def resizeEvent(self, event) -> None:

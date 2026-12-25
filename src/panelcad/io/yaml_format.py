@@ -255,8 +255,6 @@ def dump_project(project: Project) -> str:
     if _default_phase_colors(data.get("phase_colors")):
         data.pop("phase_colors", None)
     _prune_panels(data)
-    if not data.get("local_library"):
-        data.pop("local_library", None)
     for sheet in data.get("sheets", []):
         if not sheet.get("rails"):
             sheet.pop("rails", None)

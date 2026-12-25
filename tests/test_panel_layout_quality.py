@@ -475,4 +475,3 @@ def test_reversing_motor_enclosure_terminals_and_tray_a() -> None:
         f for f in findings if f.check == "missing_panel" and any(t in f.message for t in expected_terminals)
     ]
     _assert_sheet_quality(session, panel.id, "reversing_motor_enclosure")
-

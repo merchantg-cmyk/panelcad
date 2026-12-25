@@ -20,9 +20,12 @@ from panelcad.core.route import (
     _in_y_corridor,
     _on_page,
     _open_stub,
+    _path_cost,
     _pin_exit_ok,
     _seg_kind,
+    _segment_hits_rect,
     _snap_clear_z_midpoint,
+    _snap_outward,
     _strip_interior_collinear,
     component_aabb,
     present_route,
@@ -1138,6 +1141,247 @@ def _devs_have_category(devs: dict[str, Device], refs: set[str], prefixes: tuple
     return False
 
 
+def _simplify_ladder_rail_approach(
+    sheet: Sheet,
+    catalog: Catalog,
+    wire: Wire,
+    points: list[Point],
+    *,
+    rail_at_start: bool,
+    rail_x: float,
+    rail_top: float,
+    rail_bot: float,
+    a_side: Side,
+    b_side: Side,
+    walls: list[Rect],
+    body_walls: list[Rect],
+    obs: list[Rect],
+    base_aabbs: dict[str, Rect] | None,
+    is_power_pair: bool,
+    foreign_paths: list[list[Point]] | None,
+    foreign_pins: list[tuple[float, float]] | None,
+) -> list[Point]:
+    """Extend a ladder rail wire's final horizontal run straight onto the rail when clear."""
+
+    clean = _clean_ortho_points(points)
+    if len(clean) < 4:
+        return points
+    if rail_at_start:
+        p0, p1, p2, p3 = clean[0], clean[1], clean[2], clean[3]
+        h01 = abs(p0.y - p1.y) <= 0.1
+        v12 = abs(p1.x - p2.x) <= 0.1 and abs(p1.y - p2.y) > 0.5
+        h23 = abs(p2.y - p3.y) <= 0.1 and abs(p2.x - p3.x) > 0.5
+        if not (h01 and v12 and h23):
+            return points
+        cy = (p2.y + p3.y) * 0.5
+        if not (rail_top + 1.0 <= cy <= rail_bot - 0.5):
+            return points
+        cand = _clean_ortho_points([Point(x=rail_x, y=cy), *clean[3:]])
+        if len(cand) < 2:
+            return points
+        rail_seg = (cand[0], cand[1])
+    else:
+        p3, p2, p1, p0 = clean[-4], clean[-3], clean[-2], clean[-1]
+        h32 = abs(p3.y - p2.y) <= 0.1 and abs(p3.x - p2.x) > 0.5
+        v21 = abs(p2.x - p1.x) <= 0.1 and abs(p2.y - p1.y) > 0.5
+        h10 = abs(p1.y - p0.y) <= 0.1
+        if not (h32 and v21 and h10):
+            return points
+        cy = (p3.y + p2.y) * 0.5
+        if not (rail_top + 1.0 <= cy <= rail_bot - 0.5):
+            return points
+        cand = _clean_ortho_points([*clean[:-3], Point(x=rail_x, y=cy)])
+        if len(cand) < 2:
+            return points
+        rail_seg = (cand[-2], cand[-1])
+    if not _pin_exit_ok(cand, a_side, b_side):
+        return points
+    cand = _ensure_stub_vertices(cand, a_side, b_side, obs)
+    if any(
+        _segment_hits_rect(rail_seg[0].x, rail_seg[0].y, rail_seg[1].x, rail_seg[1].y, rect)
+        for rect in walls
+    ):
+        return points
+    if body_walls and path_hits_obstacles(cand, body_walls, skip_ends=False):
+        return points
+    if path_hits_obstacles(cand, obs, skip_ends=True):
+        return points
+    if not is_power_pair and _path_enters_own_body(sheet, catalog, wire, cand, base_aabbs=base_aabbs):
+        return points
+    if foreign_pins and _hits_foreign_pins(cand, foreign_pins, tol=1.05):
+        return points
+    if foreign_paths and (
+        _touches_foreign(cand, foreign_paths) or shared_lane_length(cand, foreign_paths) > 0.5
+    ):
+        return points
+    if _count_crossings(cand, foreign_paths) > _count_crossings(points, foreign_paths):
+        return points
+    return present_route(cand)
+
+
+def _reroute_sliding_ladder_rail(
+    sheet: Sheet,
+    catalog: Catalog,
+    wire: Wire,
+    routed: list[Point],
+    *,
+    ax: float,
+    ay: float,
+    a_side: Side,
+    bx: float,
+    by: float,
+    b_side: Side,
+    rail_at_start: bool,
+    rail_top: float,
+    rail_bot: float,
+    walls: list[Rect],
+    body_walls: list[Rect],
+    obs: list[Rect],
+    bounds: Rect,
+    lanes: list[Rect] | None,
+    foreign_paths: list[list[Point]] | None,
+    foreign_pins: list[tuple[float, float]] | None,
+    y_bounds: tuple[float, float] | None,
+    base_aabbs: dict[str, Rect] | None,
+    is_power_pair: bool,
+) -> list[Point]:
+    """Slide a vertical ladder rail landing when the default rung Y is blocked by a device box."""
+
+    rail_x = ax if rail_at_start else bx
+    r_side = a_side if rail_at_start else b_side
+    dev_y = by if rail_at_start else ay
+
+    def _score(pts: list[Point]) -> tuple[int, int, int, int, int, int, float]:
+        non_end = int(bool(body_walls and path_hits_obstacles(pts, body_walls, skip_ends=False)))
+        own = int(
+            (not is_power_pair)
+            and _path_enters_own_body(sheet, catalog, wire, pts, base_aabbs=base_aabbs)
+        )
+        mid_obs = int(path_hits_obstacles(pts, obs, skip_ends=True))
+        pins = int(bool(foreign_pins and _hits_foreign_pins(pts, foreign_pins, tol=1.05)))
+        f_bad = int(
+            bool(
+                foreign_paths
+                and (_touches_foreign(pts, foreign_paths) or shared_lane_length(pts, foreign_paths) > 0.5)
+            )
+        )
+        cross = _count_crossings(pts, foreign_paths)
+        return (non_end, own, mid_obs, pins, f_bad, cross, _path_cost(pts))
+
+    best = _simplify_ladder_rail_approach(
+        sheet,
+        catalog,
+        wire,
+        routed,
+        rail_at_start=rail_at_start,
+        rail_x=rail_x,
+        rail_top=rail_top,
+        rail_bot=rail_bot,
+        a_side=a_side,
+        b_side=b_side,
+        walls=walls,
+        body_walls=body_walls,
+        obs=obs,
+        base_aabbs=base_aabbs,
+        is_power_pair=is_power_pair,
+        foreign_paths=foreign_paths,
+        foreign_pins=foreign_pins,
+    )
+    best_score = _score(best)
+    if best_score[:5] == (0, 0, 0, 0, 0):
+        return best
+
+    y_lo = rail_top + 2.5
+    y_hi = rail_bot - 1.0
+    if y_hi <= y_lo:
+        return best
+    raw_ys: list[float] = []
+    for rx0, ry0, rx1, ry1 in obs:
+        if (rx1 - rx0) > 300.0 and (ry1 - ry0) > 150.0:
+            continue
+        if (rx1 - rx0) > 250.0:
+            for pad in (2.5, 5.0, 7.5):
+                raw_ys.append(_snap_outward(ry0 - pad, -1.0))
+        else:
+            for pad in (2.5, 5.0, 7.5, 10.0):
+                raw_ys.append(_snap_outward(ry0 - pad, -1.0))
+                raw_ys.append(_snap_outward(ry1 + pad, 1.0))
+    y_sweep = _snap_outward(y_lo, 1.0)
+    while y_sweep <= y_hi:
+        raw_ys.append(y_sweep)
+        y_sweep += 5.0
+
+    stub_dx = 2.5 if r_side == "right" else -2.5
+    seen: set[int] = set()
+    cand_ys: list[float] = []
+    for cy in raw_ys:
+        if cy < y_lo or cy > y_hi:
+            continue
+        key = int(round(cy * 10.0))
+        if key in seen:
+            continue
+        seen.add(key)
+        if any(_segment_hits_rect(rail_x, cy, rail_x + stub_dx, cy, rect) for rect in obs):
+            continue
+        if foreign_pins and any(
+            abs(px - rail_x) <= 1.5 and abs(py - cy) <= 1.5 for px, py in foreign_pins
+        ):
+            continue
+        cand_ys.append(cy)
+    cand_ys.sort(key=lambda y: (abs(y - dev_y), y))
+
+    clean_found = 0
+    for cy in cand_ys[:16]:
+        if rail_at_start:
+            c_ax, c_ay, c_bx, c_by = rail_x, cy, bx, by
+        else:
+            c_ax, c_ay, c_bx, c_by = ax, ay, rail_x, cy
+        cand = present_route(
+            route_orthogonal(
+                c_ax,
+                c_ay,
+                a_side,
+                c_bx,
+                c_by,
+                b_side,
+                obs,
+                bounds=bounds,
+                lanes=lanes,
+                foreign_paths=foreign_paths,
+                foreign_pins=foreign_pins,
+                y_bounds=y_bounds,
+            )
+        )
+        cand = _simplify_ladder_rail_approach(
+            sheet,
+            catalog,
+            wire,
+            cand,
+            rail_at_start=rail_at_start,
+            rail_x=rail_x,
+            rail_top=rail_top,
+            rail_bot=rail_bot,
+            a_side=a_side,
+            b_side=b_side,
+            walls=walls,
+            body_walls=body_walls,
+            obs=obs,
+            base_aabbs=base_aabbs,
+            is_power_pair=is_power_pair,
+            foreign_paths=foreign_paths,
+            foreign_pins=foreign_pins,
+        )
+        sc = _score(cand)
+        if sc < best_score:
+            best = cand
+            best_score = sc
+        if sc[:5] == (0, 0, 0, 0, 0):
+            clean_found += 1
+            if clean_found >= 4:
+                break
+    return best
+
+
 def route_wire(
     sheet: Sheet,
     catalog: Catalog,
@@ -1406,6 +1650,17 @@ def route_wire(
                     else (wx, wy + 4.0, wx + ww, wy + wh - 2.0)
                 )
             obs = [*walls, *own_walls]
+            ladder_rg = None
+            if is_ladder:
+                from panelcad.core.ladder import endpoint_is_rail, rail_geometry
+
+                ladder_rg = rail_geometry(sheet, project)
+                if ladder_rg is not None and ladder_rg.kind == "ladder":
+                    b_x0, b_y0, b_x1, b_y1 = bounds
+                    if min(ax, bx) >= ladder_rg.left - 0.1:
+                        obs.append((b_x0 - 40.0, b_y0 - 40.0, ladder_rg.left - 0.4, b_y1 + 40.0))
+                    if max(ax, bx) <= ladder_rg.right + 0.1:
+                        obs.append((ladder_rg.right + 0.4, b_y0 - 40.0, b_x1 + 40.0, b_y1 + 40.0))
             routed = present_route(
                 route_orthogonal(
                     ax,
@@ -1463,6 +1718,37 @@ def route_wire(
                 o_for = int(still_bad_foreign)
                 if (r_out, r_pins, r_for) < (o_out, o_pins, o_for):
                     routed = retry
+            if ladder_rg is not None and ladder_rg.kind == "ladder":
+                a_is_rail = endpoint_is_rail(sheet, wire.frm, project)
+                b_is_rail = endpoint_is_rail(sheet, wire.to, project)
+                if (a_is_rail ^ b_is_rail) and (
+                    (wire.from_at is None) if a_is_rail else (wire.to_at is None)
+                ):
+                    routed = _reroute_sliding_ladder_rail(
+                        sheet,
+                        catalog,
+                        wire,
+                        routed,
+                        ax=ax,
+                        ay=ay,
+                        a_side=a_side,
+                        bx=bx,
+                        by=by,
+                        b_side=b_side,
+                        rail_at_start=a_is_rail,
+                        rail_top=ladder_rg.top,
+                        rail_bot=ladder_rg.bottom,
+                        walls=walls,
+                        body_walls=body_walls,
+                        obs=obs,
+                        bounds=bounds,
+                        lanes=lanes,
+                        foreign_paths=foreign_paths,
+                        foreign_pins=foreign_pins,
+                        y_bounds=y_bounds,
+                        base_aabbs=base_aabbs,
+                        is_power_pair=is_power_pair,
+                    )
             if offpage_power_walk and body_walls:
                 plain_hits = sum(
                     1 for wall in body_walls if path_hits_obstacles(plain, [wall], skip_ends=False)

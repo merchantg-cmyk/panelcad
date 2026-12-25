@@ -181,6 +181,10 @@ def test_geometry_problems_passes_project_to_place_wire_marks(monkeypatch) -> No
     session.project.title_block.drawing_style = "ladder"
     sheet = session.sheet("motor-control")
     sheet.drawing_style = ""
+    # Make a short rail stub label wide enough that knowing the vertical ladder
+    # rail (from project.title_block.drawing_style) moves its mark off the rail.
+    rail_wire = next(w for w in sheet.wires if w.frm == "24V" and w.to == "ES1.1")
+    rail_wire.number = "24VDC-SUPPLY"
 
     assert sheet.drawing_style == ""
     assert session.project.title_block.drawing_style == "ladder"

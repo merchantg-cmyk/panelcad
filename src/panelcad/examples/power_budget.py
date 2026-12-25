@@ -23,11 +23,11 @@ def build_plc_hoa() -> Session:
     session.assign_part(roles["psu"]["id"], "1606-XLE120E")
     session.assign_part(roles["plc"]["id"], "C2-03CPU")
     session.assign_part(roles["pilot_run"]["id"], "800FD-P3N3R")
-    # Below the ladder, clear of the supply and the title block.
-    session.place("iec.plc.di16", ref="DI1", x=18.0, y=128.0, sheet_id=control)
-    session.place("iec.hmi.panel_7in", ref="HMI1", x=88.0, y=196.0, sheet_id=control)
-    session.place("iec.sensors.prox_24v", ref="PX1", x=168.0, y=208.0, sheet_id=control)
-    session.place("iec.loads.fan_24v", ref="FAN1", x=214.0, y=202.0, sheet_id=control)
+    # Below the ladder, clear of the supply, left rail, and title block.
+    session.place("iec.plc.di16", ref="DI1", x=37.0, y=128.0, sheet_id=control)
+    session.place("iec.hmi.panel_7in", ref="HMI1", x=104.0, y=186.0, sheet_id=control)
+    session.place("iec.sensors.prox_24v", ref="PX1", x=192.0, y=198.0, sheet_id=control)
+    session.place("iec.loads.fan_24v", ref="FAN1", x=244.0, y=194.0, sheet_id=control)
     session.assign_part("DI1", "C0-16ND3")
     for ref in ("DI1", "HMI1", "PX1", "FAN1"):
         session.wire(f"{ref}.Lplus", "24V", net="24V", sheet_id=control)

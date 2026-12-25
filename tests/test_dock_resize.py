@@ -155,3 +155,47 @@ def test_saved_layout_restores_sizes_and_stays_draggable(tmp_path, monkeypatch) 
         if shiboken6.isValid(window) and window.isVisible():
             window.close()
             app.processEvents()
+
+
+def test_bottom_docks_default_height_shows_controls_and_rows(tmp_path, monkeypatch) -> None:
+    """Problems and BOM docks open tall enough for unclipped controls and visible rows."""
+
+    from PySide6.QtWidgets import QPushButton
+
+    from panelcad.examples.field_cables import build_plc_hoa_analog_sample
+    from panelcad.gui.main_window import MainWindow
+    from panelcad.settings import invalidate
+
+    monkeypatch.setenv("PANELCAD_CONFIG", str(tmp_path))
+    invalidate()
+    app = _app()
+    window = MainWindow(build_plc_hoa_analog_sample())
+    window.resize(1600, 1000)
+    window.show()
+    app.processEvents()
+    try:
+        window.problems.set_rows(window.session.design_checks(include_suppressed=True))
+        window.problems_wrap.show()
+        window.problems_wrap.raise_()
+        app.processEvents()
+        assert window.problems_wrap.height() >= 220
+        assert window.canvas.height() >= 400
+        assert window.problems.filter.height() >= window.problems.filter.sizeHint().height()
+        assert window.problems.show_ignored.height() >= window.problems.show_ignored.sizeHint().height()
+        for button in window.problems.findChildren(QPushButton):
+            assert button.height() >= button.sizeHint().height(), button.text()
+        assert window.problems.table.rowCount() >= 1
+        assert window.problems.table.viewport().height() >= window.problems.table.rowHeight(0)
+
+        window.bom_wrap.show()
+        window.bom_wrap.raise_()
+        app.processEvents()
+        assert window.bom_wrap.height() >= 220
+        assert window.canvas.height() >= 400
+        for button in window.bom.findChildren(QPushButton):
+            assert button.height() >= button.sizeHint().height(), button.text()
+        assert window.bom.table.rowCount() >= 1
+        assert window.bom.table.viewport().height() >= window.bom.table.rowHeight(0)
+    finally:
+        window.close()
+        app.processEvents()

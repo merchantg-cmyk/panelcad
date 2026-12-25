@@ -119,3 +119,64 @@ def test_builtin_only_project_omits_local_library_in_yaml(tmp_path: Path) -> Non
     reopened = open_project(path)
     assert reopened.project.local_library == {}
     assert [c.id for c in reopened.sheet().components] == ["S1"]
+
+
+def test_import_project_file_and_import_any_install_local_library(tmp_path: Path) -> None:
+    """Replace-importing a standalone .pcad.yaml registers embedded local parts for rendering."""
+
+    from panelcad.io.exchange import import_any, import_project_file
+
+    original = build_plc_hoa_analog_sample()
+    orig_svgs = _render_all_sheets(original)
+    saved = tmp_path / "standalone" / "hoa.pcad.yaml"
+    original.save(saved)
+
+    # Copy YAML to an isolated folder with no sibling library/ directory.
+    isolated = tmp_path / "isolated" / "hoa.pcad.yaml"
+    isolated.parent.mkdir(parents=True)
+    shutil.copy2(saved, isolated)
+
+    # 1. import_project_file(replace=True)
+    sess_replace = Session.create("Replace target")
+    import_project_file(sess_replace, isolated, replace=True)
+    assert "local.instrument.transmitter_420" in sess_replace.catalog.devices
+    assert _render_all_sheets(sess_replace) == orig_svgs
+
+    # 2. import_any() on standalone .pcad.yaml
+    sess_any = Session.create("Import-any target")
+    result = import_any(sess_any, isolated)
+    assert result["kind"] == "project"
+    assert "local.instrument.transmitter_420" in sess_any.catalog.devices
+    assert _render_all_sheets(sess_any) == orig_svgs
+
+
+def test_merge_import_preserves_local_library_across_save_and_reopen(tmp_path: Path) -> None:
+    """Merge-importing a standalone .pcad.yaml installs and preserves embedded local parts."""
+
+    from panelcad.io.exchange import import_project_file
+
+    original = build_plc_hoa_analog_sample()
+    saved = tmp_path / "source" / "hoa.pcad.yaml"
+    original.save(saved)
+
+    isolated = tmp_path / "isolated" / "hoa.pcad.yaml"
+    isolated.parent.mkdir(parents=True)
+    shutil.copy2(saved, isolated)
+
+    # Target session has a differently-named sheet so imported 'main' (with TT1) merges cleanly.
+    merged = Session.create("Host job", sheet_id="host", title="Host")
+    merged.place("iec.operators.pb_no", ref="S1", x=40, y=40, snap=False)
+    import_project_file(merged, isolated, replace=False)
+
+    assert "local.instrument.transmitter_420" in merged.catalog.devices
+    assert "local.instrument.transmitter_420" in merged.project.local_library
+    merged_svgs = _render_all_sheets(merged)
+    assert "main" in merged_svgs
+
+    # Save and reopen in a clean directory: embedded local part must survive and render.
+    resaved = tmp_path / "resaved" / "merged.pcad.yaml"
+    merged.save(resaved)
+    reopened = open_project(resaved)
+    assert "local.instrument.transmitter_420" in reopened.catalog.devices
+    assert "local.instrument.transmitter_420" in reopened.project.local_library
+    assert _render_all_sheets(reopened) == merged_svgs

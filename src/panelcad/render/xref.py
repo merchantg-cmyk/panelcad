@@ -352,7 +352,7 @@ def iec_mirror_pockets(project: Project, catalog: Catalog, sheet: Sheet) -> list
     from panelcad.render.wiring import route_sheet_wires
 
     frame = _frame_box(sheet)
-    symbols = _symbol_boxes(sheet, catalog, ladder=True)
+    symbols = _symbol_boxes(sheet, catalog, ladder=True, project=project)
     try:
         routes = route_sheet_wires(sheet, catalog, project=project)
     except (KeyError, ValueError, IndexError):

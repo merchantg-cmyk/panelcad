@@ -828,3 +828,76 @@ def test_route_orthogonal_avoids_false_junction_across_tight_channel() -> None:
     ]
     assert touches == [], touches
 
+
+def _non_endpoint_box_hits(session, sheet_id: str) -> list[str]:
+    from panelcad.core.route import path_hits_obstacles
+    from panelcad.render.sheet import parse_pin_ref
+    from panelcad.render.wiring import _body_interior, component_obstacle, route_sheet_wires
+
+    sheet = session.sheet(sheet_id)
+    routes = route_sheet_wires(sheet, session.catalog, project=session.project)
+    interiors = {}
+    for comp in sheet.components:
+        dev = session.catalog.get(comp.library_id)
+        if (dev.category or "").lower().startswith("connection.notes"):
+            continue
+        interiors[comp.id] = _body_interior(
+            component_obstacle(sheet, session.catalog, comp, pad=0.0), inset=0.6
+        )
+    hits: list[str] = []
+    for wire in sheet.wires:
+        pts = routes.get(wire.id, [])
+        assert len(pts) >= 2, f"{sheet_id}:{wire.id} has no routed path"
+        for a, b in zip(pts, pts[1:]):
+            assert abs(a.x - b.x) <= 0.6 or abs(a.y - b.y) <= 0.6, (
+                f"{sheet_id}:{wire.id} non-orthogonal segment {a} -> {b}"
+            )
+        ends: set[str] = set()
+        for end in (wire.frm, wire.to):
+            try:
+                ends.add(parse_pin_ref(end)[0])
+            except ValueError:
+                pass
+        for cid, rect in interiors.items():
+            if cid in ends:
+                continue
+            if path_hits_obstacles(pts, [rect], skip_ends=False):
+                hits.append(f"{sheet_id}:{wire.id} ({wire.frm} -> {wire.to}) hits {cid}")
+    return hits
+
+
+def test_plc_hoa_motor_control_wires_avoid_non_endpoint_devices() -> None:
+    """24V/0V wires on PLC HOA and PLC HOA analog motor-control must not cut through device boxes."""
+
+    from panelcad.examples.field_cables import build_plc_hoa_analog_sample
+    from panelcad.examples.power_budget import build_plc_hoa
+    from panelcad.render.wiring import clear_route_cache
+
+    clear_route_cache()
+    hoa = build_plc_hoa()
+    assert _non_endpoint_box_hits(hoa, "motor-control") == []
+
+    clear_route_cache()
+    analog = build_plc_hoa_analog_sample()
+    assert _non_endpoint_box_hits(analog, "motor-control") == []
+
+
+def test_ladder_rail_router_detours_when_device_blocks_rail_landing() -> None:
+    """Even if a box-style device overlaps the left rail, other 24V wires route around all boxes."""
+
+    from panelcad.examples.power_budget import build_plc_hoa
+    from panelcad.render.wiring import clear_route_cache
+
+    clear_route_cache()
+    session = build_plc_hoa()
+    sheet = session.sheet("motor-control")
+    sheet.component("DI1").x = 18.0
+    sheet.component("DI1").y = 128.0
+    sheet.component("HMI1").x = 88.0
+    sheet.component("HMI1").y = 196.0
+    sheet.component("PX1").x = 168.0
+    sheet.component("PX1").y = 208.0
+    sheet.component("FAN1").x = 214.0
+    sheet.component("FAN1").y = 202.0
+    clear_route_cache()
+    assert _non_endpoint_box_hits(session, "motor-control") == []

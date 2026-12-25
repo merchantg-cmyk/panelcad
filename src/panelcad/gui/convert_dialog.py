@@ -864,6 +864,8 @@ class ConvertDialog(QDialog):
         self._imported_draft = None
         self._last_result: dict[str, Any] = {}
         self._syncing_tag_mode = False
+        self._syncing_wire_mode = False
+        self._wire_mode_overridden = False
 
         current = sheet_drawing_standard(session.project, session.sheet() if session.project.sheets else None)
         self.iec = QRadioButton("IEC")
@@ -872,8 +874,8 @@ class ConvertDialog(QDialog):
         standards = QButtonGroup(self)
         standards.addButton(self.iec)
         standards.addButton(self.nema)
-        self.iec.toggled.connect(self._refresh_path)
-        self.nema.toggled.connect(self._refresh_path)
+        self.iec.toggled.connect(self._on_target_changed)
+        self.nema.toggled.connect(self._on_target_changed)
 
         self.whole = QRadioButton("Whole project")
         self.picked = QRadioButton("Selected sheets")
@@ -904,10 +906,8 @@ class ConvertDialog(QDialog):
         self.wire_mode_combo.setObjectName("convert-wire-mode-combo")
         self.wire_mode_combo.addItem("NEMA line-reference", "line_ref")
         self.wire_mode_combo.addItem("Keep existing wire numbers", "keep")
-        self.wire_mode_combo.setToolTip(
-            "NEMA line-reference converts IEC wire numbers to rung-derived numbers (101, 102, ...). "
-            "Keep existing wire numbers preserves the original wire numbers unchanged."
-        )
+        self.wire_mode_combo.currentIndexChanged.connect(self._on_wire_mode_changed)
+        self._sync_wire_mode_for_target()
 
         self.mode_combo = QComboBox()
         self.mode_combo.setObjectName("convert-mode-combo")
@@ -1036,6 +1036,42 @@ class ConvertDialog(QDialog):
     def _target(self) -> str:
         return "iec" if self.iec.isChecked() else "nema"
 
+    def _on_target_changed(self, checked: bool = True) -> None:
+        if not checked:
+            return
+        self._refresh_path()
+        self._sync_wire_mode_for_target()
+
+    def _on_wire_mode_changed(self, _index: int) -> None:
+        if self._syncing_wire_mode:
+            return
+        self._wire_mode_overridden = True
+
+    def _sync_wire_mode_for_target(self) -> None:
+        target = self._target()
+        if target == "iec":
+            primary_label = "IEC wire numbering"
+            tooltip = (
+                "IEC wire numbering uses IEC potential/address style (1.1, 1.2, ...). "
+                "Keep existing wire numbers preserves the original wire numbers unchanged."
+            )
+        else:
+            primary_label = "NEMA line-reference"
+            tooltip = (
+                "NEMA line-reference converts IEC wire numbers to rung-derived numbers (101, 102, ...). "
+                "Keep existing wire numbers preserves the original wire numbers unchanged."
+            )
+        self.wire_mode_combo.setToolTip(tooltip)
+        if self._wire_mode_overridden and self.wire_mode_combo.currentData() != "keep":
+            return
+        self._syncing_wire_mode = True
+        try:
+            self.wire_mode_combo.setItemText(0, primary_label)
+            if not self._wire_mode_overridden:
+                self.wire_mode_combo.setCurrentIndex(0)
+        finally:
+            self._syncing_wire_mode = False
+
     def _refresh_path(self) -> None:
         if self.path.text().strip() and getattr(self, "_path_edited", False):
             return
@@ -1094,6 +1130,7 @@ class ConvertDialog(QDialog):
     def set_wire_mode(self, mode: str) -> None:
         idx = self.wire_mode_combo.findData(mode)
         if idx >= 0:
+            self._wire_mode_overridden = True
             self.wire_mode_combo.setCurrentIndex(idx)
 
     def _on_import_scan(self) -> None:

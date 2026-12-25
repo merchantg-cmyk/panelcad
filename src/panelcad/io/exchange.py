@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import csv
 import hashlib
 import json
@@ -600,6 +601,8 @@ def import_wires(session: Any, path: Path | str) -> dict[str, Any]:
 
 
 def import_project_file(session: Any, path: Path, *, replace: bool = True) -> None:
+    from panelcad.library.catalog import install_project_local_library
+
     kind = sniff(path)
     if kind == "project":
         project = load_project(path)
@@ -611,6 +614,7 @@ def import_project_file(session: Any, path: Path, *, replace: bool = True) -> No
         session.project = project
         session.active_sheet_id = project.sheets[0].id if project.sheets else ""
         session.catalog.load_defaults(path.parent)
+        install_project_local_library(project, session.catalog)
         touch = getattr(session, "_touch_drawing", None)
         if callable(touch):
             touch()
@@ -619,6 +623,13 @@ def import_project_file(session: Any, path: Path, *, replace: bool = True) -> No
             if any(s.id == sheet.id for s in session.project.sheets):
                 continue
             session.project.sheets.append(sheet)
+        if project.local_library:
+            for lid, raw in project.local_library.items():
+                session.project.local_library.setdefault(
+                    str(lid),
+                    copy.deepcopy(raw) if isinstance(raw, dict) else raw,
+                )
+            install_project_local_library(session.project, session.catalog)
         tb = project.title_block
         if not session.project.title_block.company and tb.company:
             session.project.title_block = tb

@@ -249,10 +249,38 @@ class CutoutDialog(QDialog):
             return
         self._preview_image = render_cutout_qimage(drawing, self.session.project, px_per_mm=2.0)
         self._apply_preview()
-        self.status.setText(
-            f"{surface_title(drawing.surface)}  {drawing.panel_width_mm:g} × {drawing.panel_height_mm:g} mm  "
+        self.status.setText(self._status_line(drawing))
+
+    def _status_line(self, drawing: SurfaceDrawing) -> str:
+        title = surface_title(drawing.surface)
+        if drawing.outline_set and drawing.panel_width_mm > 0 and drawing.panel_height_mm > 0:
+            size_text = f"{drawing.panel_width_mm:g} × {drawing.panel_height_mm:g} mm"
+        else:
+            fallback = self._fallback_enclosure_size(drawing.surface)
+            if fallback is not None:
+                fw, fh = fallback
+                size_text = f"{fw:g} × {fh:g} mm (from enclosure)"
+            else:
+                size_text = "dimensions not set"
+        return (
+            f"{title}  {size_text}  "
             f"scale 1:{drawing.scale_denom:g}  {len(drawing.rows)} table row(s)"
         )
+
+    def _fallback_enclosure_size(self, surface: str) -> tuple[float, float] | None:
+        if surface != "door":
+            return None
+        for sheet in self.session.project.sheets:
+            if sheet.kind not in {"door_layout", "panel_layout"}:
+                continue
+            enc = getattr(sheet, "enclosure", None)
+            if enc is None:
+                continue
+            w = float(getattr(enc, "width_mm", 0.0) or 0.0)
+            h = float(getattr(enc, "height_mm", 0.0) or 0.0)
+            if w > 0.0 and h > 0.0:
+                return w, h
+        return None
 
     def zoom_to_fit(self) -> None:
         """Scale the sheet so the whole page, including the title block, stays inside the preview."""

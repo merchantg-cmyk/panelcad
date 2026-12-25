@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QMenu,
     QPushButton,
+    QSizePolicy,
     QStyledItemDelegate,
     QTableWidget,
     QTableWidgetItem,
@@ -378,6 +379,8 @@ class ProblemsDock(QWidget):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._rows: list[dict[str, str]] = []
+        # The message column and filter bar use ui_font; set it before measuring size hints.
+        self.setFont(ui_font())
         from panelcad.theme import MARGIN_PX, SPACING_PX
 
         layout = QVBoxLayout(self)
@@ -393,10 +396,12 @@ class ProblemsDock(QWidget):
         self.filter.addItem("Warnings", "warning")
         self.filter.addItem("Info", "info")
         self.filter.currentIndexChanged.connect(self._rebuild)
+        self.filter.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
         head.addWidget(self.filter)
         self.show_ignored = QCheckBox("Show ignored")
         self.show_ignored.setChecked(False)
         self.show_ignored.toggled.connect(self._rebuild)
+        self.show_ignored.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
         head.addWidget(self.show_ignored)
         layout.addLayout(head)
         btns = QHBoxLayout()
@@ -411,11 +416,9 @@ class ProblemsDock(QWidget):
         restore.clicked.connect(self._restore_current)
         export = QPushButton("Export…")
         export.clicked.connect(self.export_requested.emit)
-        btns.addWidget(jump)
-        btns.addWidget(self.fix)
-        btns.addWidget(ignore)
-        btns.addWidget(restore)
-        btns.addWidget(export)
+        for button in (jump, self.fix, ignore, restore, export):
+            button.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
+            btns.addWidget(button)
         btns.addStretch()
         layout.addLayout(btns)
         from panelcad.gui.guidance import EmptyState
@@ -426,7 +429,6 @@ class ProblemsDock(QWidget):
         self.table = QTableWidget(0, len(COLUMNS))
         # The message column is compared to this font. A leaked application
         # face must not make the advance twice the column width.
-        self.setFont(ui_font())
         self.table.setFont(ui_font())
         self.table.setHorizontalHeaderLabels(["Sev", "Check", "Message", "Sheet", "Ref"])
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)

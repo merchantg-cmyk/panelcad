@@ -1066,4 +1066,3 @@ def test_nameplate_dialog_does_not_clip_right_edge_at_default_or_narrow_width() 
     assert dialog.width() == 796
     _assert_no_right_clip(796)
     dialog.close()
-

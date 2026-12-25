@@ -57,7 +57,7 @@ class ThermalDialog(QDialog):
         self._edited: dict[str, float] = {}
         self.setWindowTitle("Enclosure Thermal")
         self.setMinimumSize(640, 400)
-        self.resize(960, 640)
+        self.resize(1160, 660)
 
         self.summary = QLabel()
         self.summary.setWordWrap(True)
@@ -81,12 +81,18 @@ class ThermalDialog(QDialog):
         self.outdoor = QCheckBox("Outdoor")
         self.outdoor.setToolTip("Doubles the unpowered heater, per the Rittal outdoor factor.")
         self.mount = QComboBox()
+        self.mount.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.mount.setMinimumContentsLength(14)
         for value, label in _MOUNTS:
             self.mount.addItem(label, value)
         self.material = QComboBox()
+        self.material.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.material.setMinimumContentsLength(14)
         for value, label in _MATERIALS:
             self.material.addItem(label, value)
         self.nema = QComboBox()
+        self.nema.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.nema.setMinimumContentsLength(12)
         self.nema.addItem("As drawn", "")
         for value in _NEMAS[1:]:
             self.nema.addItem(f"NEMA {value}", value)
@@ -104,10 +110,15 @@ class ThermalDialog(QDialog):
         self.table = QTableWidget(0, 7)
         self.table.setHorizontalHeaderLabels(["Ref", "Catalog", "W", "Basis", "Max °C", "Margin", "Note"])
         self.table.verticalHeader().setVisible(False)
-        self.table.setWordWrap(False)
-        self.table.setTextElideMode(Qt.TextElideMode.ElideRight)
+        self.table.setWordWrap(True)
+        self.table.setTextElideMode(Qt.TextElideMode.ElideNone)
         self.table.verticalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
-        self.table.horizontalHeader().setStretchLastSection(True)
+        header = self.table.horizontalHeader()
+        header.setMinimumSectionSize(36)
+        for col in range(6):
+            header.setSectionResizeMode(col, QHeaderView.ResizeMode.Interactive)
+        header.setSectionResizeMode(6, QHeaderView.ResizeMode.Stretch)
+        header.setStretchLastSection(True)
         self.table.setMinimumHeight(240)
         self.table.cellChanged.connect(self._on_cell)
 
@@ -127,7 +138,7 @@ class ThermalDialog(QDialog):
 
         left = QWidget()
         left.setLayout(form)
-        left.setMaximumWidth(340)
+        left.setMaximumWidth(315)
         body = QHBoxLayout()
         body.addWidget(left)
         right = QVBoxLayout()
@@ -166,6 +177,9 @@ class ThermalDialog(QDialog):
             self.cold.setValue(float(stored["min_ambient_c"]))
         else:
             self.cold.setValue(self.cold.minimum())
+        for spin in (self.tmin, self.cold):
+            if spin.lineEdit() is not None:
+                spin.lineEdit().setCursorPosition(0)
         self.component_max.setValue(settings.component_max_c)
         self.altitude.setValue(settings.altitude_m)
         self.outdoor.setChecked(bool(settings.outdoor))
@@ -253,11 +267,42 @@ class ThermalDialog(QDialog):
                     item.setForeground(ui_qcolor("alert_text"))
                 item.setToolTip(str(row.get("note") or ""))
                 self.table.setItem(index, col, item)
-        for index, width in enumerate((52, 110, 64, 80, 64, 64)):
-            self.table.setColumnWidth(index, width)
-        self.table.resizeRowsToContents()
         self.table.blockSignals(False)
+        self._fit_table_columns()
         self.assumptions.setPlainText("\n".join(report.get("assumptions") or []))
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        self._fit_table_columns()
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self._fit_table_columns()
+
+    def _fit_table_columns(self) -> None:
+        """Fit fixed columns to their content/headers without clipping while keeping Note readable."""
+
+        header = self.table.horizontalHeader()
+        natural: list[int] = []
+        for col in range(6):
+            self.table.resizeColumnToContents(col)
+            needed = max(
+                self.table.sizeHintForColumn(col),
+                header.sectionSizeHint(col),
+            ) + 6
+            natural.append(needed)
+        for col, width in enumerate(natural):
+            self.table.setColumnWidth(col, width)
+        avail = self.table.viewport().width()
+        remaining = avail - sum(natural)
+        if remaining >= 140:
+            header.setSectionResizeMode(6, QHeaderView.ResizeMode.Stretch)
+            header.setStretchLastSection(True)
+        else:
+            header.setSectionResizeMode(6, QHeaderView.ResizeMode.Interactive)
+            header.setStretchLastSection(False)
+            self.table.setColumnWidth(6, max(160, remaining))
+        self.table.resizeRowsToContents()
 
     def _on_cell(self, row: int, col: int) -> None:
         if col != 2:
