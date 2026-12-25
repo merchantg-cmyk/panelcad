@@ -524,7 +524,7 @@ def _latest_cover_revision(project) -> tuple[str, str]:
         best_idx = max(range(len(items)), key=lambda i: (dates[i], -i))
         chosen = items[best_idx]
         return str(chosen.rev).strip(), str(chosen.date or "").strip()
-    chosen = items[-1]
+    chosen = items[0]
     return str(chosen.rev).strip(), str(chosen.date or "").strip()
 
 

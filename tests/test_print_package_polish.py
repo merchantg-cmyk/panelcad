@@ -302,8 +302,8 @@ def test_cover_sheet_overflow_uses_plural_sheets_without_dead_singular_branch():
     assert "... (+" in svg and "more sheets)" in svg
 
 
-def test_latest_cover_revision_parses_slash_dates_and_falls_back_to_last_unranked():
-    """_latest_cover_revision handles MM/DD/YYYY, M/D/YYYY, mixed ISO+slash, and last-unranked fallback."""
+def test_latest_cover_revision_parses_slash_dates_and_falls_back_to_first_unranked():
+    """_latest_cover_revision handles MM/DD/YYYY, M/D/YYYY, mixed ISO+slash, and first (newest) unranked fallback."""
 
     s = Session.create("Rev Parsing")
 
@@ -337,12 +337,24 @@ def test_latest_cover_revision_parses_slash_dates_and_falls_back_to_last_unranke
     ]
     assert _latest_cover_revision(s.project) == ("IFC", "2026-06-15")
 
-    # All unranked with no parseable dates -> prefer the LAST non-empty entry.
+    # All unranked with no parseable dates -> prefer the first (newest) non-empty entry.
     s.project.title_block.revisions = [
+        Revision(rev="IFC", date=""),
         Revision(rev="PRELIM", date=""),
-        Revision(rev="FOR REVIEW", date="invalid-date"),
-        Revision(rev="IFC", date="13/45/2026"),
+    ]
+    assert _latest_cover_revision(s.project) == ("IFC", "")
+
+    s.project.title_block.revisions = [
+        Revision(rev="IFC", date="see note"),
+        Revision(rev="PRELIM", date=""),
+    ]
+    assert _latest_cover_revision(s.project) == ("IFC", "see note")
+
+    s.project.title_block.revisions = [
         Revision(rev="", date=""),
+        Revision(rev="IFC", date="13/45/2026"),
+        Revision(rev="FOR REVIEW", date="invalid-date"),
+        Revision(rev="PRELIM", date=""),
     ]
     assert _latest_cover_revision(s.project) == ("IFC", "13/45/2026")
 
