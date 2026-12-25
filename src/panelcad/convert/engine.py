@@ -2151,6 +2151,21 @@ def _is_terminal_family(fam: dict[str, Any], prefix: str) -> bool:
     return False
 
 
+_ISA_TRANSMITTER_PREFIXES = frozenset(
+    {"AT", "DT", "FT", "LT", "MT", "PT", "QT", "ST", "TT", "VT", "WT", "ZT"}
+)
+
+
+def _is_isa_transmitter_prefix(prefix: str) -> bool:
+    """True for an ISA-5.1 transmitter letter pair (LT level, TT temperature, ...).
+
+    A generic IEC sensor letter such as B is not one, so it still converts to the
+    target library prefix (TT).
+    """
+
+    return prefix.upper() in _ISA_TRANSMITTER_PREFIXES
+
+
 def _target_prefix(session: Any, project: Project, fam: dict[str, Any], target: str) -> str:
     """Letter of the symbol we are switching to.
 
@@ -2179,6 +2194,7 @@ def _target_prefix(session: Any, project: Project, fam: dict[str, Any], target: 
         device = None
     if (
         src_prefix
+        and _is_isa_transmitter_prefix(src_prefix)
         and (
             "transmitter" in lib_id.lower()
             or (device is not None and str(getattr(device, "category", "") or "").lower() == "load.transmitter")
