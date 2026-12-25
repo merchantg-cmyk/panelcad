@@ -1740,6 +1740,12 @@ def route_rail_captions(session: Any, sheet_id: str | None) -> None:
     from panelcad.core.geometry import Point
     from panelcad.core.ladder import is_iec_column_sheet, rail_names, rail_point
     from panelcad.core.pin_geometry import pin_side_world, pin_world
+    from panelcad.core.route import (
+        _hits_foreign_pins,
+        component_aabb,
+        expand_rect,
+        path_hits_obstacles,
+    )
     from panelcad.render.titleblock import working_rect
     from panelcad.render.wiring import clear_route_cache
 
@@ -1758,6 +1764,54 @@ def route_rail_captions(session: Any, sheet_id: str | None) -> None:
     iec = is_iec_column_sheet(page)
     show_ids = iec or str(getattr(page, "standard", "") or "") == "IEC"
     wx, wy, ww, wh = working_rect(page)
+
+    all_pins: list[tuple[str, float, float]] = []
+    comp_aabbs: dict[str, tuple[float, float, float, float]] = {}
+    comp_libs: dict[str, str] = {}
+    for c in page.components:
+        try:
+            cdev = session.catalog.get(c.library_id)
+        except KeyError:
+            continue
+        hidden = {str(pid) for pid in (c.properties.get("hidden_pins") or [])}
+        for p in cdev.pins:
+            if p.id not in hidden:
+                pwx, pwy = pin_world(c, p)
+                all_pins.append((f"{c.id}.{p.id}", pwx, pwy))
+        if (cdev.category or "").lower().startswith("connection.notes"):
+            continue
+        if c.properties.get("ladder_card"):
+            w = float(c.properties.get("card_w") or cdev.schematic_width)
+            h = float(c.properties.get("card_h") or cdev.schematic_height)
+        else:
+            w = float(cdev.schematic_width)
+            h = float(cdev.schematic_height)
+        sc = c.visual_scale()
+        comp_aabbs[c.id] = component_aabb(c.x, c.y, w * sc, h * sc, int(c.rotation or 0), bool(c.mirror))
+        comp_libs[c.id] = str(c.library_id or "").lower()
+
+    def _cand_clear(wire_obj: Any, ax0: float, ay0: float, bx0: float, by0: float, cand: list[Point]) -> bool:
+        full = [Point(x=ax0, y=ay0), *cand, Point(x=bx0, y=by0)]
+        own_refs = {str(wire_obj.frm).strip(), str(wire_obj.to).strip()}
+        ends_ids = {ref.split(".", 1)[0] for ref in own_refs if "." in ref}
+        obs = [expand_rect(box, -0.5) for cid, box in comp_aabbs.items() if cid not in ends_ids]
+        if obs and path_hits_obstacles(full, obs, skip_ends=False):
+            return False
+        for cid in ends_ids:
+            if "offpage" in comp_libs.get(cid, ""):
+                continue
+            box = comp_aabbs.get(cid)
+            if box is None:
+                continue
+            x0, y0, x1, y1 = box
+            dx = min(0.6, max(0.0, (x1 - x0) * 0.25))
+            dy = min(0.6, max(0.0, (y1 - y0) * 0.25))
+            if path_hits_obstacles(full, [(x0 + dx, y0 + dy, x1 - dx, y1 - dy)], skip_ends=False):
+                return False
+        fpins = [(x, y) for ref, x, y in all_pins if ref not in own_refs]
+        if fpins and _hits_foreign_pins(full, fpins, tol=1.0):
+            return False
+        return True
 
     def _left_ladder_has_cap(comp: Any, pin: Any) -> bool:
         if pin_side_world(comp, pin) != "left":
@@ -1815,9 +1869,15 @@ def route_rail_captions(session: Any, sheet_id: str | None) -> None:
         jy = py + jog
         # Interior points follow frm → to. The rail is not always frm.
         if wire.frm == pin_end:
-            wire.points = [Point(x=px, y=jy), Point(x=rx, y=jy)]
+            cand = [Point(x=px, y=jy), Point(x=rx, y=jy)]
+            if not _cand_clear(wire, px, py, rx, py, cand):
+                continue
+            wire.points = cand
         else:
-            wire.points = [Point(x=rx, y=jy), Point(x=px, y=jy)]
+            cand = [Point(x=rx, y=jy), Point(x=px, y=jy)]
+            if not _cand_clear(wire, rx, py, px, py, cand):
+                continue
+            wire.points = cand
         changed = True
     # Pin-to-pin runs on one Y (a ladder series contact, or a PLC output
     # into a coil) travel through the side caption. Step off the pin, cross,
@@ -1851,7 +1911,7 @@ def route_rail_captions(session: Any, sheet_id: str | None) -> None:
             span = bx - ax
             if abs(span) > 18.0:
                 sign = 1.0 if span > 0 else -1.0
-                wire.points = [
+                cand = [
                     Point(x=ax + 8.0 * sign, y=ay),
                     Point(x=bx - 8.0 * sign, y=by),
                 ]
@@ -1859,13 +1919,19 @@ def route_rail_captions(session: Any, sheet_id: str | None) -> None:
                 # The gap is shorter than two stubs. Step above the captions;
                 # they only hang a couple of millimetres off the pin.
                 jog = -4.0 if ay - 4.0 >= wy + 3.0 else 4.0
-                wire.points = [Point(x=ax, y=ay + jog), Point(x=bx, y=by + jog)]
+                cand = [Point(x=ax, y=ay + jog), Point(x=bx, y=by + jog)]
+            if not _cand_clear(wire, ax, ay, bx, by, cand):
+                continue
+            wire.points = cand
             changed = True
             continue
         # Elbow onto a side pin: the long horizontal ends in the caption.
         if abs(ay - by) > 0.6 and abs(ax - bx) > 18.0 and b_has:
             sign = 1.0 if bx > ax else -1.0
-            wire.points = [Point(x=ax, y=by), Point(x=bx - 8.0 * sign, y=by)]
+            cand = [Point(x=ax, y=by), Point(x=bx - 8.0 * sign, y=by)]
+            if not _cand_clear(wire, ax, ay, bx, by, cand):
+                continue
+            wire.points = cand
             changed = True
     if changed:
         clear_route_cache()

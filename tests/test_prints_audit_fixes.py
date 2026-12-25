@@ -399,3 +399,254 @@ def test_l3_empty_cover_sheet_renders_title_and_sheet_index(tmp_path: Path):
     bare = Session.create("Bare")
     bare_svg = sheet_to_svg(bare.project.sheets[0], bare.catalog, bare.project)
     assert "Electrical Drawing Set" not in bare_svg
+
+
+def test_iec_horizontal_rail_routes_stay_inside_supply_rails():
+    """On IEC horizontal-rail sheets, routed wires never run above L+ or below 0V or cross rails."""
+
+    from panelcad.core.ladder import endpoint_is_rail, iec_rail_ys, rail_geometry
+    from panelcad.core.models import PinOverride
+    from panelcad.render.wiring import route_sheet_wires
+
+    s = Session.create("IEC Rail Corridor")
+    s.set_title_block(standard="IEC")
+    io = s.project.sheets[0]
+    io.id = "plc-io"
+    io.title = "PLC I/O"
+    io.drawing_style = "iec"
+    io.rail_hot = "L+"
+    io.rail_return = "0V"
+    io.standard = "IEC"
+
+    a1 = s.place(
+        "iec.plc.compact_16dio",
+        ref="A1",
+        x=139.8,
+        y=69.0,
+        sheet_id="plc-io",
+        properties={
+            "role": "plc",
+            "ladder_card": True,
+            "card_h": 80.0,
+            "pin_labels": {
+                "Lplus": "L+",
+                "I0_0": "I0.0",
+                "I0_1": "I0.1",
+                "I0_2": "I0.2",
+                "M": "M",
+                "Q0_0": "Q0.0",
+            },
+        },
+        snap=False,
+    )
+    a1.pin_overrides = {
+        "Lplus": PinOverride(x=8.0, y=0.0, side="top"),
+        "I0_0": PinOverride(x=32.0, y=0.0, side="top"),
+        "I0_1": PinOverride(x=60.0, y=0.0, side="top"),
+        "I0_2": PinOverride(x=88.0, y=0.0, side="top"),
+        "M": PinOverride(x=8.0, y=80.0, side="bottom"),
+        "Q0_0": PinOverride(x=90.0, y=33.6, side="right"),
+    }
+    k2 = s.place(
+        "iec.relays.k_4co_24vdc",
+        ref="K2",
+        x=245.8,
+        y=102.6,
+        sheet_id="plc-io",
+        properties={"role": "relay", "ladder_coil": True},
+        snap=False,
+    )
+    k2.pin_overrides = {
+        "A1": PinOverride(x=24.0, y=0.0, side="top"),
+        "A2": PinOverride(x=24.0, y=55.0, side="bottom"),
+    }
+    s.place("iec.contactors.aux_no", ref="K1-14", x=181.8, y=38.0, rotation=90, sheet_id="plc-io", snap=False)
+    s.place("iec.protection.ol_contact", ref="F1", x=215.8, y=38.0, rotation=90, sheet_id="plc-io", snap=False)
+    s.place("iec.contactors.aux_no", ref="S3-14", x=237.8, y=38.0, rotation=90, sheet_id="plc-io", snap=False)
+    s.place("iec.plc.analog_1ai_1ao", ref="PLC2", x=300.0, y=190.0, sheet_id="plc-io", snap=False)
+    s.place("iec.loads.transmitter_2wire", ref="LT1", x=60.0, y=215.0, sheet_id="plc-io", snap=False)
+    for idx in range(1, 7):
+        s.place("iec.terminals.x_2p5", ref=f"TB1-{idx}", x=350.0, y=40.0 + idx * 16.0, sheet_id="plc-io", snap=False)
+    s.place("iec.terminals.pe_4", ref="TB1-7", x=350.0, y=160.0, sheet_id="plc-io", snap=False)
+
+    s.wire("L+", "A1.Lplus", net="L+", number="L+", sheet_id="plc-io")
+    s.wire("A1.M", "0V", net="0V", number="0V", sheet_id="plc-io")
+    s.wire("A1.Q0_0", "K2.A1", net="Q0_0", number="401", sheet_id="plc-io")
+    s.wire("K2.A2", "0V", net="0V", number="0V", sheet_id="plc-io")
+    s.wire("L+", "K1-14.13", net="L+", number="L+", sheet_id="plc-io")
+    s.wire("K1-14.14", "A1.I0_0", net="RUN_FB", number="402", sheet_id="plc-io")
+    s.wire("L+", "F1.95", net="L+", number="L+", sheet_id="plc-io")
+    s.wire("F1.96", "A1.I0_1", net="OL_OK", number="403", sheet_id="plc-io")
+    s.wire("L+", "S3-14.13", net="L+", number="L+", sheet_id="plc-io")
+    s.wire("S3-14.14", "A1.I0_2", net="AUTO", number="404", sheet_id="plc-io")
+    s.wire("LT1.SIG", "PLC2.AI0", number="405", sheet_id="plc-io")
+    s.wire("PLC2.M", "0V", number="0V", sheet_id="plc-io")
+    s.wire("LT1.PLUS", "L+", number="L+", sheet_id="plc-io")
+    s.wire("PLC2.Lplus", "L+", number="L+", sheet_id="plc-io")
+    s.wire("LT1.SIG", "TB1-1.A", number="405", sheet_id="plc-io")
+    s.wire("TB1-1.B", "PLC2.AI0", number="405", sheet_id="plc-io")
+    s.wire("PLC2.AO0", "TB1-2.A", number="406", sheet_id="plc-io")
+    s.wire("TB1-3.A", "A1.I0_3", number="407", sheet_id="plc-io")
+    s.wire("TB1-4.A", "A1.Q0_1", number="408", sheet_id="plc-io")
+
+    rg = rail_geometry(io, s.project)
+    assert rg is not None and rg.kind == "iec"
+    top_rail, bot_rail = iec_rail_ys(io)
+    assert (rg.top, rg.bottom) == (top_rail, bot_rail)
+
+    routes = route_sheet_wires(io, s.catalog, s.project)
+    violations: list[str] = []
+    for w in io.wires:
+        pts = routes[w.id]
+        assert len(pts) >= 2
+        a_is_rail = endpoint_is_rail(io, w.frm, s.project)
+        b_is_rail = endpoint_is_rail(io, w.to, s.project)
+        for p in pts:
+            if p.y < top_rail - 1e-6:
+                violations.append(f"{w.id} ({w.frm}->{w.to}) goes above L+ ({p.y} < {top_rail})")
+            if p.y > bot_rail + 1e-6:
+                violations.append(f"{w.id} ({w.frm}->{w.to}) goes below 0V ({p.y} > {bot_rail})")
+        if not a_is_rail and not b_is_rail:
+            for p in pts:
+                if not (top_rail + 0.1 < p.y < bot_rail - 0.1):
+                    violations.append(
+                        f"non-rail wire {w.id} ({w.frm}->{w.to}) touches/escapes rail at y={p.y} "
+                        f"(rails {top_rail}..{bot_rail})"
+                    )
+        else:
+            for p in pts[1:-1]:
+                if not (top_rail + 0.1 < p.y < bot_rail - 0.1):
+                    violations.append(
+                        f"rail-landing wire {w.id} ({w.frm}->{w.to}) interior vertex sits on/outside rail at y={p.y}"
+                    )
+    assert violations == []
+
+    dnt = [f for f in print_sanity_findings(s.project, s.catalog, compute_routes=True) if f.check == "different_net_touch"]
+    assert dnt == []
+
+
+def test_wire_list_pe_conductors_get_green_yellow():
+    """Protective earth / PE wires resolve to GN/YE while ordinary control wires stay BU."""
+
+    s = Session.create("PE Colors")
+    s.set_title_block(standard="IEC")
+    s.place("iec.power.psu_24v_5a", ref="G1", x=60, y=40)
+    s.place("iec.connection.offpage_ref", ref="OP5", x=30, y=70, properties={"role": "supply_ref"})
+    s.place("iec.terminals.pe_4", ref="TB1-7", x=140, y=70)
+    s.place("iec.connection.ground", ref="PE1", x=180, y=70)
+    s.place("iec.operators.pilot_light", ref="H1", x=60, y=130)
+    s.place("iec.operators.pilot_light", ref="H2", x=140, y=130)
+
+    w_pe_pin = s.wire("OP5.A", "G1.PE")
+    w_pe_pin.number = ""
+    w_pe_pin.number_locked = True
+    w_pe_term = s.wire("G1.PE", "TB1-7.A", net="PE", number="PE")
+    w_pe_gnd = s.wire("TB1-7.B", "PE1.A", number="PE")
+    w_ctrl = s.wire("H1.X1", "H2.X1", net="SIG", number="401")
+    w_override = s.wire("H1.X2", "H2.X2", net="GND", color="GN")
+
+    by_id = {row["wire"]: row for row in s.wire_list_rows()}
+    assert by_id[w_pe_pin.id]["color"] == "GN/YE"
+    assert by_id[w_pe_term.id]["color"] == "GN/YE"
+    assert by_id[w_pe_gnd.id]["color"] == "GN/YE"
+    assert by_id[w_ctrl.id]["color"] == "BU"
+    assert by_id[w_override.id]["color"] == "GN"
+
+    ft_by_ends = {tuple(sorted((row["from"], row["to"]))): row for row in s.from_to_rows()}
+    pe_ft = ft_by_ends[tuple(sorted(("G1:PE", "TB1:7")))]
+    ctrl_ft = ft_by_ends[tuple(sorted(("H1:X1", "H2:X1")))]
+    assert pe_ft["color"] == "GN/YE"
+    assert ctrl_ft["color"] == "BU"
+
+
+def test_nema_to_iec_plc_io_routes_clear_analog_module_body(tmp_path: Path):
+    """NEMA->IEC conversion does not stamp obstacle-cutting wire waypoints through the A2 analog module."""
+
+    from panelcad.core.models import PinOverride
+    from panelcad.core.route import path_hits_obstacles
+    from panelcad.render.wiring import _body_interior, component_obstacle, route_sheet_wires
+
+    nema = Session.create("NEMA PLC Convert")
+    nema.set_title_block(standard="NEMA/ANSI")
+    io = nema.project.sheets[0]
+    io.id = "plc-io"
+    io.title = "PLC I/O"
+    io.drawing_style = "ladder"
+    io.rail_hot = "24V"
+    io.rail_return = "0V"
+
+    plc1 = nema.place(
+        "nema.plc.compact_16dio",
+        ref="PLC1",
+        x=151.0,
+        y=29.0,
+        sheet_id="plc-io",
+        properties={"role": "plc", "ladder_card": True, "card_h": 202.0},
+        snap=False,
+    )
+    plc1.pin_overrides = {
+        "Lplus": PinOverride(x=0.0, y=16.0, side="left"),
+        "M": PinOverride(x=90.0, y=16.0, side="right"),
+        "I0_0": PinOverride(x=0.0, y=72.0, side="left"),
+        "I0_1": PinOverride(x=0.0, y=108.0, side="left"),
+        "I0_2": PinOverride(x=0.0, y=144.0, side="left"),
+        "I0_3": PinOverride(x=0.0, y=180.0, side="left"),
+        "Q0_0": PinOverride(x=90.0, y=72.0, side="right"),
+        "Q0_1": PinOverride(x=90.0, y=108.0, side="right"),
+    }
+    cr1 = nema.place(
+        "nema.relays.k_4co_24vdc",
+        ref="CR1",
+        x=269.0,
+        y=73.5,
+        sheet_id="plc-io",
+        properties={"role": "relay", "ladder_coil": True},
+        snap=False,
+    )
+    cr1.pin_overrides = {
+        "A1": PinOverride(x=0.0, y=27.5, side="left"),
+        "A2": PinOverride(x=48.0, y=27.5, side="right"),
+    }
+    nema.place("nema.contactors.aux_no", ref="M1-14", x=37.0, y=91.0, sheet_id="plc-io", properties={"role": "run_fb"}, snap=False)
+    nema.place("nema.plc.analog_1ai_1ao", ref="PLC2", x=300.0, y=190.0, sheet_id="plc-io", snap=False)
+    nema.place("nema.loads.transmitter_2wire", ref="LT1", x=60.0, y=215.0, sheet_id="plc-io", snap=False)
+    for idx in range(1, 5):
+        nema.place("nema.terminals.x_2p5", ref=f"TB1-{idx}", x=350.0, y=40.0 + idx * 16.0, sheet_id="plc-io", snap=False)
+
+    nema.wire("24V", "PLC1.Lplus", net="24V", number="24V", sheet_id="plc-io")
+    nema.wire("PLC1.M", "0V", net="0V", number="0V", sheet_id="plc-io")
+    nema.wire("PLC1.Q0_0", "CR1.A1", net="Q0_0", number="401", sheet_id="plc-io")
+    nema.wire("CR1.A2", "0V", net="0V", number="0V", sheet_id="plc-io")
+    nema.wire("24V", "M1-14.3", net="24V", number="24V", sheet_id="plc-io")
+    nema.wire("M1-14.4", "PLC1.I0_0", net="RUN_FB", number="402", sheet_id="plc-io")
+    nema.wire("LT1.PLUS", "24V", number="24V", sheet_id="plc-io")
+    nema.wire("LT1.SIG", "PLC2.AI0", number="405", sheet_id="plc-io")
+    nema.wire("PLC2.Lplus", "24V", number="24V", sheet_id="plc-io")
+    nema.wire("PLC2.M", "0V", number="0V", sheet_id="plc-io")
+    nema.wire("LT1.SIG", "TB1-1.A", number="405", sheet_id="plc-io")
+    nema.wire("TB1-1.B", "PLC2.AI0", number="405", sheet_id="plc-io")
+    nema.wire("PLC2.AO0", "TB1-2.A", number="406", sheet_id="plc-io")
+    nema.wire("TB1-3.A", "PLC1.I0_3", number="407", sheet_id="plc-io")
+    nema.wire("TB1-4.A", "PLC1.Q0_1", number="408", sheet_id="plc-io")
+
+    out_path = tmp_path / "nema_to_iec_plc.pcad.yaml"
+    res = nema.convert_standard("iec", out=out_path)
+    assert res["done"] is True
+    assert res["same_netlist"] is True
+
+    conv = Session.open(out_path)
+    conv_io = conv.project.sheet("plc-io")
+    routes = route_sheet_wires(conv_io, conv.catalog, conv.project)
+    a2 = conv_io.component("A2")
+    a2_interior = _body_interior(component_obstacle(conv_io, conv.catalog, a2, pad=0.0))
+    for w in conv_io.wires:
+        pts = routes[w.id]
+        assert not path_hits_obstacles(pts, [a2_interior], skip_ends=False), (
+            f"converted wire {w.id} ({w.frm}->{w.to}) cuts through A2 body"
+        )
+    dnt = [
+        f
+        for f in print_sanity_findings(conv.project, conv.catalog, compute_routes=True)
+        if f.check == "different_net_touch" and f.sheet == "plc-io"
+    ]
+    assert dnt == []

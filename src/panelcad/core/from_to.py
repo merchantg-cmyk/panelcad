@@ -25,7 +25,7 @@ from pathlib import Path
 from panelcad.core.electrical import symbol_role, terminal_identity
 from panelcad.core.ladder import endpoint_is_rail, rail_names, rail_side
 from panelcad.core.models import Component, Device, Project, Sheet, Wire
-from panelcad.core.wire_numbering import is_passthrough, split_end, wire_networks
+from panelcad.core.wire_numbering import _PE_TOKENS, is_passthrough, is_pe_component, split_end, wire_networks
 from panelcad.core.xref import location_of, xref_style
 from panelcad.library.catalog import Catalog
 from panelcad.render.titleblock import working_rect
@@ -89,6 +89,7 @@ class _End:
     y: float | None
     raw: str
     link: str
+    is_pe: bool = False
 
 
 @dataclass
@@ -183,6 +184,7 @@ _UNKNOWN_GAUGE = "TBD"
 _BUILTIN_COLOR_TYPE = {
     "control": ("BU", "MTW"),
     "power": ("BK", "MTW"),
+    "pe": ("GN/YE", "MTW"),
 }
 _POWER_NETS = frozenset({"L1", "L2", "L3", "T1", "T2", "T3", "U1", "V1", "W1"})
 _POWER_PINS = frozenset(
@@ -221,6 +223,18 @@ def _named_spec(project: Project, name: str):
 
 
 def _conductor_class(number: str, net: str, ends: list[_End]) -> str:
+    if (
+        str(number or "").strip().upper() in _PE_TOKENS
+        or str(net or "").strip().upper() in _PE_TOKENS
+    ):
+        return "pe"
+    for end in ends:
+        if (
+            end.is_pe
+            or str(end.pin or "").upper() in _PE_TOKENS
+            or str(end.device or "").upper() in _PE_TOKENS
+        ):
+            return "pe"
     token = str(number or net or "").strip().upper()
     if token in _POWER_NETS:
         return "power"
@@ -403,6 +417,7 @@ def _describe(
         y=y,
         raw=text,
         link=link,
+        is_pe=is_pe_component(comp),
     )
 
 

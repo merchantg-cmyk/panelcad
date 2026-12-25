@@ -762,6 +762,22 @@ def number_wires(
     )
 
 
+_PE_TOKENS = frozenset({"PE", "GND", "GROUND", "EARTH", "EGC"})
+_PE_LIB_RE = re.compile(r"(?:^|[._-])(?:pe|ground|earth)(?:$|[._\d-])", re.IGNORECASE)
+
+
+def is_pe_component(comp: Component | None) -> bool:
+    """True for protective earth / grounding symbols and PE terminals."""
+
+    if comp is None:
+        return False
+    role = str((comp.properties or {}).get("role") or "").strip().lower()
+    if role in {"pe", "pe_bar", "ground", "earth"}:
+        return True
+    lib = str(comp.library_id or "").strip().lower()
+    return bool(lib and _PE_LIB_RE.search(lib))
+
+
 def wire_list_rows(project: Project) -> list[dict[str, str]]:
     """From/to report: device and terminal at each end, number, color, gauge."""
 
@@ -817,18 +833,29 @@ def wire_list_rows(project: Project) -> list[dict[str, str]]:
     for sheet in project.sheets:
         if sheet.kind in {"panel_layout", "door_layout"}:
             continue
+        comps_by_id = {comp.id.upper(): comp for comp in sheet.components}
         for wire in sheet.wires:
             frm_dev, frm_pin = split_end(wire.frm)
             to_dev, to_pin = split_end(wire.to)
             net_raw = str(wire.net or "").strip()
             num_raw = str(wire.number or "").strip()
             token = (num_raw or net_raw).upper()
-            is_power = (
+            is_pe = (
+                net_raw.upper() in _PE_TOKENS
+                or num_raw.upper() in _PE_TOKENS
+                or frm_pin.upper() in _PE_TOKENS
+                or to_pin.upper() in _PE_TOKENS
+                or frm_dev.upper() in _PE_TOKENS
+                or to_dev.upper() in _PE_TOKENS
+                or is_pe_component(comps_by_id.get(frm_dev.upper()))
+                or is_pe_component(comps_by_id.get(to_dev.upper()))
+            )
+            is_power = not is_pe and (
                 token in _power_nets
                 or frm_pin.upper() in _power_pins
                 or to_pin.upper() in _power_pins
             )
-            kind = "power" if is_power else "control"
+            kind = "pe" if is_pe else ("power" if is_power else "control")
             exact = _spec_for(net_raw) or (_spec_for(num_raw) if num_raw.upper() != net_raw.upper() else None)
             class_spec = _spec_for(kind)
 
@@ -843,7 +870,9 @@ def wire_list_rows(project: Project) -> list[dict[str, str]]:
                         color = str(spec.color).strip()
                         break
             if not color:
-                if kind == "power":
+                if kind == "pe":
+                    color = "GN/YE"
+                elif kind == "power":
                     pins = tuple(p for p in (frm_pin, to_pin) if p)
                     color = default_power_color(project, number=num_raw, net=net_raw, pins=pins)
                 else:
