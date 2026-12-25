@@ -239,8 +239,8 @@ def test_h4_stacked_plc_io_terminal_tags_clear_bodies_and_wires(style: str, term
     assert covered == []
 
 
-def test_m1_wire_list_and_from_to_agree_on_color_and_net_gauge():
-    """Wire list resolves COLOR matching from-to and inherits known net gauges."""
+def test_m1_wire_list_and_from_to_agree_on_color_and_no_gauge_inheritance():
+    """Wire list and from-to agree on color and never silently invent gauges from sibling wires."""
 
     s = Session.create("Wire Spec Sync")
     s.place("iec.contactors.ac3_9a", ref="K1", x=20, y=20)
@@ -248,26 +248,40 @@ def test_m1_wire_list_and_from_to_agree_on_color_and_net_gauge():
     s.place("iec.power.psu_24v_5a", ref="PS1", x=20, y=100)
     s.place("iec.operators.pilot_light", ref="H1", x=100, y=100)
     s.place("iec.operators.pilot_light", ref="H2", x=180, y=100)
-    s.wire("K1.T1", "M1.U1", net="T1", number="101", gauge="14 AWG")
-    s.wire("PS1.plus", "H1.X1", net="24V", number="24V", gauge="16 AWG")
-    s.wire("H1.X1", "H2.X1", net="24V", number="24V")  # blank gauge on same 24V net
-    s.wire("H1.X2", "H2.X2", net="SIG", number="401")  # unspecified gauge
+    w_pwr = s.wire("K1.T1", "M1.U1", net="T1", number="101", gauge="14 AWG")
+    w_24_a = s.wire("PS1.plus", "H1.X1", net="24V", number="24V", gauge="16 AWG")
+    w_24_b = s.wire("H1.X1", "H2.X1", net="24V", number="24V")  # blank gauge on same 24V net
+    w_sig = s.wire("H1.X2", "H2.X2", net="SIG", number="401")  # unspecified AC/DC & gauge
 
     wl = s.wire_list_rows()
     assert all(row["color"] for row in wl)
-    by_num_wl = {row["number"]: row for row in wl}
-    assert by_num_wl["101"]["color"] == "BK"
-    assert by_num_wl["24V"]["color"] == "BU"
-    assert by_num_wl["401"]["color"] == "BU"
-    # Sibling wire on 24V inherits 16 AWG while truly unspecified 401 remains blank in wire_list_rows / TBD in from_to.
-    twenty_four = [row for row in wl if row["number"] == "24V"]
-    assert all(row["gauge"] == "16 AWG" for row in twenty_four)
-    assert by_num_wl["401"]["gauge"] == ""
+    by_id_wl = {row["wire"]: row for row in wl}
+    assert by_id_wl[w_pwr.id]["color"] == "BK"
+    assert by_id_wl[w_24_a.id]["color"] == "BU"
+    assert by_id_wl[w_24_b.id]["color"] == "BU"
+    # Unspecified control wire (unknown AC/DC) resolves to TBD instead of BU.
+    assert by_id_wl[w_sig.id]["color"] == "TBD"
+    # Sibling wire on 24V does NOT inherit 16 AWG; only own gauge or explicit net_wire_specs fills gauge.
+    assert by_id_wl[w_24_a.id]["gauge"] == "16 AWG"
+    assert by_id_wl[w_24_b.id]["gauge"] == ""
+    assert by_id_wl[w_sig.id]["gauge"] == ""
 
-    ft = {row["wire_number"]: row for row in s.from_to_rows()}
-    assert ft["101"]["color"] == "BK" and ft["101"]["size"] == "14"
-    assert ft["24V"]["color"] == "BU" and ft["24V"]["size"] == "16"
-    assert ft["401"]["color"] == "BU" and ft["401"]["size"] == "TBD"
+    ft_by_ends = {tuple(sorted((row["from"], row["to"]))): row for row in s.from_to_rows()}
+    ft_pwr = ft_by_ends[tuple(sorted(("K1:T1", "M1:U1")))]
+    ft_24_a = ft_by_ends[tuple(sorted(("PS1:plus", "H1:X1")))]
+    ft_24_b = ft_by_ends[tuple(sorted(("H1:X1", "H2:X1")))]
+    ft_sig = ft_by_ends[tuple(sorted(("H1:X2", "H2:X2")))]
+    assert ft_pwr["color"] == "BK" and ft_pwr["size"] == "14"
+    assert ft_24_a["color"] == "BU" and ft_24_a["size"] == "16"
+    assert ft_24_b["color"] == "BU" and ft_24_b["size"] == "TBD"
+    assert ft_sig["color"] == "TBD" and ft_sig["size"] == "TBD"
+
+    # Explicit net_wire_specs entry fills the blank sibling in both reports.
+    s.set_net_wire_spec("24V", size="16")
+    by_id_wl2 = {row["wire"]: row for row in s.wire_list_rows()}
+    assert by_id_wl2[w_24_b.id]["gauge"] == "16"
+    ft_by_ends2 = {tuple(sorted((row["from"], row["to"]))): row for row in s.from_to_rows()}
+    assert ft_by_ends2[tuple(sorted(("H1:X1", "H2:X1")))]["size"] == "16"
 
 
 def test_m2_thermal_and_design_checks_agree_on_watts_and_enclosure_sizing():
@@ -526,22 +540,26 @@ def test_iec_horizontal_rail_routes_stay_inside_supply_rails():
 
 
 def test_wire_list_pe_conductors_get_green_yellow():
-    """Protective earth / PE wires resolve to GN/YE while ordinary control wires stay BU."""
+    """PE wires print GN/YE even under control/* specs, explicit wire color wins, and bare GND is not PE."""
 
     s = Session.create("PE Colors")
     s.set_title_block(standard="IEC")
+    s.set_net_wire_spec("control", color="BU")
+    s.set_net_wire_spec("*", color="BU")
     s.place("iec.power.psu_24v_5a", ref="G1", x=60, y=40)
     s.place("iec.connection.offpage_ref", ref="OP5", x=30, y=70, properties={"role": "supply_ref"})
     s.place("iec.terminals.pe_4", ref="TB1-7", x=140, y=70)
     s.place("iec.connection.ground", ref="PE1", x=180, y=70)
     s.place("iec.operators.pilot_light", ref="H1", x=60, y=130)
     s.place("iec.operators.pilot_light", ref="H2", x=140, y=130)
+    s.place("iec.operators.pilot_light", ref="H3", x=220, y=130)
 
     w_pe_pin = s.wire("OP5.A", "G1.PE")
     w_pe_pin.number = ""
     w_pe_pin.number_locked = True
     w_pe_term = s.wire("G1.PE", "TB1-7.A", net="PE", number="PE")
-    w_pe_gnd = s.wire("TB1-7.B", "PE1.A", number="PE")
+    w_pe_gnd = s.wire("TB1-7.B", "PE1.A", number="409")  # blank net, numeric wire on PE terminal + ground
+    w_pe_explicit = s.wire("H3.X1", "PE1.A", net="PE", color="BU")  # explicit wire color preserved on PE
     w_ctrl = s.wire("H1.X1", "H2.X1", net="SIG", number="401")
     w_override = s.wire("H1.X2", "H2.X2", net="GND", color="GN")
 
@@ -549,14 +567,185 @@ def test_wire_list_pe_conductors_get_green_yellow():
     assert by_id[w_pe_pin.id]["color"] == "GN/YE"
     assert by_id[w_pe_term.id]["color"] == "GN/YE"
     assert by_id[w_pe_gnd.id]["color"] == "GN/YE"
-    assert by_id[w_ctrl.id]["color"] == "BU"
+    assert by_id[w_pe_explicit.id]["color"] == "BU"
+    assert by_id[w_ctrl.id]["color"] == "BU"  # control=BU net_wire_spec applies to non-PE control
     assert by_id[w_override.id]["color"] == "GN"
 
     ft_by_ends = {tuple(sorted((row["from"], row["to"]))): row for row in s.from_to_rows()}
-    pe_ft = ft_by_ends[tuple(sorted(("G1:PE", "TB1:7")))]
-    ctrl_ft = ft_by_ends[tuple(sorted(("H1:X1", "H2:X1")))]
-    assert pe_ft["color"] == "GN/YE"
-    assert ctrl_ft["color"] == "BU"
+    assert ft_by_ends[tuple(sorted(("G1:PE", "TB1:7")))]["color"] == "GN/YE"
+    assert ft_by_ends[tuple(sorted(("TB1:7", "PE1:A")))]["color"] == "GN/YE"
+    assert ft_by_ends[tuple(sorted(("H3:X1", "PE1:A")))]["color"] == "BU"
+    assert ft_by_ends[tuple(sorted(("H1:X1", "H2:X1")))]["color"] == "BU"
+
+    # Without net_wire_specs, unspecified control and bare GND resolve to TBD (bare GND is NOT PE).
+    s.project.net_wire_specs.clear()
+    w_bare_gnd = s.wire("H2.X2", "H3.X2", net="GND", number="410")
+    by_id2 = {row["wire"]: row for row in s.wire_list_rows()}
+    assert by_id2[w_pe_term.id]["color"] == "GN/YE"
+    assert by_id2[w_pe_gnd.id]["color"] == "GN/YE"
+    assert by_id2[w_ctrl.id]["color"] == "TBD"
+    assert by_id2[w_bare_gnd.id]["color"] == "TBD"
+    ft_by_ends2 = {tuple(sorted((row["from"], row["to"]))): row for row in s.from_to_rows()}
+    assert ft_by_ends2[tuple(sorted(("H1:X1", "H2:X1")))]["color"] == "TBD"
+    assert ft_by_ends2[tuple(sorted(("H2:X2", "H3:X2")))]["color"] == "TBD"
+
+
+def test_conductor_colors_neutral_0v_120vac_and_breaker_to_fuse():
+    """Electrical-code colors for neutral N, DC 0V, 120 VAC control, and numeric-pin power vs aux contacts."""
+
+    # 1. Grounded AC neutral: WH for NEMA, BU for IEC.
+    for std, expected_n in (("NEMA/ANSI", "WH"), ("IEC", "BU")):
+        sn = Session.create(f"Neutral {std}")
+        sn.set_title_block(standard=std)
+        sn.set_net_wire_spec("control", color="RD")
+        prefix = "iec" if std == "IEC" else "nema"
+        sn.place(f"{prefix}.power.psu_24v_5a", ref="PS1", x=40, y=40)
+        sn.place(f"{prefix}.terminals.x_2p5", ref="TB1-1", x=140, y=40)
+        sn.place(f"{prefix}.terminals.x_2p5", ref="TB1-2", x=140, y=80)
+        w_n = sn.wire("TB1-1.A", "PS1.N", net="N", number="N")
+        w_neut = sn.wire("TB1-2.A", "TB1-2.B", net="NEUTRAL", number="NEUT")
+        by_id = {row["wire"]: row for row in sn.wire_list_rows()}
+        assert by_id[w_n.id]["color"] == expected_n
+        assert by_id[w_neut.id]["color"] == expected_n
+        ft = {tuple(sorted((row["from"], row["to"]))): row for row in sn.from_to_rows()}
+        assert ft[tuple(sorted(("PS1:N", "TB1:1")))]["color"] == expected_n
+
+    # 2. DC 0V: TBD when grounding status unknown; WH/BU when explicitly grounded; BU when explicitly ungrounded.
+    sdc = Session.create("DC 0V Grounding")
+    sh = sdc.project.sheets[0]
+    sh.rail_hot = "24V"
+    sh.rail_return = "0V"
+    sdc.place("nema.power.psu_24v_5a", ref="PS1", x=40, y=40)
+    sdc.place("nema.operators.pilot_light", ref="PL1", x=140, y=40)
+    w_24 = sdc.wire("PS1.plus", "PL1.X1", net="24V", number="24V")
+    w_0v = sdc.wire("PS1.minus", "PL1.X2", net="0V", number="0V")
+    wl_unknown = {row["wire"]: row for row in sdc.wire_list_rows()}
+    assert wl_unknown[w_24.id]["color"] == "BU"
+    assert wl_unknown[w_0v.id]["color"] == "TBD"
+    ft_unknown = {row["wire_number"]: row for row in sdc.from_to_rows()}
+    assert ft_unknown["24V"]["color"] == "BU"
+    assert ft_unknown["0V"]["color"] == "TBD"
+
+    # Explicitly ungrounded -> 0V is BU.
+    sdc.project.properties["dc_grounded"] = False
+    wl_ungrounded = {row["wire"]: row for row in sdc.wire_list_rows()}
+    assert wl_ungrounded[w_0v.id]["color"] == "BU"
+    ft_ungrounded = {row["wire_number"]: row for row in sdc.from_to_rows()}
+    assert ft_ungrounded["0V"]["color"] == "BU"
+
+    # Explicitly grounded via bond to connection.ground -> 0V is WH/BU, bond itself is GN/YE.
+    sdc.project.properties.pop("dc_grounded", None)
+    sdc.place("nema.connection.ground", ref="PE1", x=40, y=110)
+    w_bond = sdc.wire("PS1.minus", "PE1.A", net="0V", number="0V")
+    wl_grounded = {row["wire"]: row for row in sdc.wire_list_rows()}
+    assert wl_grounded[w_24.id]["color"] == "BU"
+    assert wl_grounded[w_0v.id]["color"] == "WH/BU"
+    assert wl_grounded[w_bond.id]["color"] == "GN/YE"
+    ft_grounded = {tuple(sorted((row["from"], row["to"]))): row for row in sdc.from_to_rows()}
+    assert ft_grounded[tuple(sorted(("PS1:minus", "PL1:X2")))]["color"] == "WH/BU"
+    assert ft_grounded[tuple(sorted(("PS1:minus", "PE1:A")))]["color"] == "GN/YE"
+
+    # 3. Ungrounded 120 VAC control: RD for hot/switched, TBD for X2 when grounding unknown.
+    sac = Session.create("120VAC Control")
+    sac.set_title_block(standard="NEMA/ANSI")
+    sac.insert_circuit(kind="dol", control="local", control_voltage=120)
+    ctrl_wl = [row for row in sac.wire_list_rows() if row["sheet"] == "motor-control"]
+    assert ctrl_wl
+    for row in ctrl_wl:
+        if row["number"] == "X2":
+            assert row["color"] == "TBD", row
+        else:
+            assert row["color"] == "RD", row
+    ctrl_ft = [row for row in sac.from_to_rows() if row["from_sheet"] == "motor-control"]
+    assert ctrl_ft
+    for row in ctrl_ft:
+        if row["wire_number"] == "X2":
+            assert row["color"] == "TBD", row
+        else:
+            assert row["color"] == "RD", row
+
+    # 4. Breaker-to-fuse numeric pins 1-6 print BK; NEMA aux contacts, pushbuttons, selectors do NOT.
+    sp = Session.create("Power Numeric Pins")
+    sp.set_title_block(standard="NEMA/ANSI")
+    sp.place("nema.breakers.mcb_3p_32a", ref="CB1", x=40, y=40)
+    sp.place("nema.protection.fuse_3p", ref="FU1", x=40, y=120)
+    sp.place("nema.contactors.contactor_4p", ref="M1", x=140, y=40)
+    sp.place("nema.contactors.reversing_pair", ref="M2", x=220, y=40)
+    sp.place("nema.contactors.aux_no", ref="M1-13", x=40, y=200)
+    sp.place("nema.operators.pb_no", ref="PB1", x=100, y=200)
+    sp.place("nema.operators.selector_3pos", ref="SEL1", x=160, y=200)
+    w_cb_fu = sp.wire("CB1.2", "FU1.1", number="101")
+    w_l4 = sp.wire("M1.L4", "M1.T4", number="102")
+    w_rev = sp.wire("M2.F_L1", "M2.R_L3", number="103")
+    w_aux_pb = sp.wire("M1-13.4", "PB1.3", number="201")
+    w_pb_sel = sp.wire("PB1.4", "SEL1.2", number="202")
+    wl_p = {row["wire"]: row for row in sp.wire_list_rows()}
+    assert wl_p[w_cb_fu.id]["color"] == "BK"
+    assert wl_p[w_l4.id]["color"] == "BK"
+    assert wl_p[w_rev.id]["color"] == "BK"
+    assert wl_p[w_aux_pb.id]["color"] == "TBD"
+    assert wl_p[w_pb_sel.id]["color"] == "TBD"
+    ft_p = {row["wire_number"]: row for row in sp.from_to_rows()}
+    assert ft_p["101"]["color"] == "BK"
+    assert ft_p["102"]["color"] == "BK"
+    assert ft_p["103"]["color"] == "BK"
+    assert ft_p["201"]["color"] == "TBD"
+    assert ft_p["202"]["color"] == "TBD"
+
+
+def test_thermal_reads_enclosure_sizing_and_parses_kw_watts():
+    """60 W in 600x800x250 steel wall box saved in enclosure_sizing (45 C / 50 C) triggers heat warning, and kW values parse in watts."""
+
+    s = Session.create("Thermal Sizing Fallback")
+    s.project.properties["enclosure_sizing"] = {
+        "ambient_c": 45.0,
+        "max_internal_c": 50.0,
+        "material": "steel",
+        "nema": "12",
+        "vfd_efficiency": 0.96,
+    }
+    s.place("iec.drives.vfd_1k5", ref="U1", x=40, y=40, properties={"watts": 60})
+    s.add_sheet("enclosure", title="Enclosure", kind="panel_layout", make_active=False)
+    s.set_enclosure(
+        width_mm=600,
+        height_mm=800,
+        depth_mm=250,
+        name="600x800x250",
+        material="steel",
+        mount="wall",
+        nema_type="12",
+        sheet_id="enclosure",
+    )
+
+    report = s.compute_heat_load()
+    assert report["ambient_c"] == pytest.approx(45.0)
+    assert report["max_internal_c"] == pytest.approx(50.0)
+    assert report["allowed_rise_k"] == pytest.approx(5.0)
+    assert report["watts_total"] == pytest.approx(60.0)
+    assert report["rise_k"] == pytest.approx(8.78, abs=0.05)
+    assert report["settings"]["vfd_efficiency"] == pytest.approx(0.96)
+
+    heat = [f for f in run_checks(s.project, s.catalog) if f.check == "heat_rise_over_limit"]
+    assert len(heat) == 1
+    assert "5 K" in heat[0].message
+    assert "45" in heat[0].message
+
+    # Explicit project.properties["thermal"] overrides enclosure_sizing where set.
+    s.set_ambient(ambient_c=35.0)
+    rep_override = s.compute_heat_load()
+    assert rep_override["ambient_c"] == pytest.approx(35.0)
+    assert rep_override["max_internal_c"] == pytest.approx(50.0)
+    assert rep_override["settings"]["vfd_efficiency"] == pytest.approx(0.96)
+    assert not [f for f in run_checks(s.project, s.catalog) if f.check == "heat_rise_over_limit"]
+
+    # parse_watts_value interprets "1.5 kW" as 1500 W, not 1.5 W.
+    skw = Session.create("Thermal kW Parse")
+    skw.place("iec.drives.vfd_1k5", ref="U1", x=40, y=40, properties={"watts": "1.5 kW"})
+    skw.add_sheet("enclosure", title="Enclosure", kind="panel_layout", make_active=False)
+    skw.set_enclosure(width_mm=600, height_mm=800, depth_mm=250, material="steel", mount="wall", sheet_id="enclosure")
+    kw_rep = skw.compute_heat_load()
+    u1_row = next(d for d in kw_rep["devices"] if d["ref"] == "U1")
+    assert u1_row["watts"] == pytest.approx(1500.0)
 
 
 def test_nema_to_iec_plc_io_routes_clear_analog_module_body(tmp_path: Path):

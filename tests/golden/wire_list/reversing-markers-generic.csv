@@ -41,10 +41,10 @@ text,end,device,pin,sheet,location,size,color,type,style
 206,to,M1-21,1,motor-control,motor-control 211,16,BU,MTW,heat-shrink
 207,from,M1-21,2,motor-control,motor-control 211,16,BU,MTW,heat-shrink
 207,to,M2,A1,motor-control,motor-control 211,16,BU,MTW,heat-shrink
-0V,from,M1,A2,motor-control,motor-control 206,16,BU,MTW,heat-shrink
-0V,to,M2,A2,motor-control,motor-control 211,16,BU,MTW,heat-shrink
-0V,from,PS1,minus,motor-control,motor-control 203,16,BU,MTW,heat-shrink
-0V,to,M1,A2,motor-control,motor-control 206,16,BU,MTW,heat-shrink
+0V,from,M1,A2,motor-control,motor-control 206,16,TBD,MTW,heat-shrink
+0V,to,M2,A2,motor-control,motor-control 211,16,TBD,MTW,heat-shrink
+0V,from,PS1,minus,motor-control,motor-control 203,16,TBD,MTW,heat-shrink
+0V,to,M1,A2,motor-control,motor-control 206,16,TBD,MTW,heat-shrink
 24V,from,PS1,plus,motor-control,motor-control 202,16,BU,MTW,heat-shrink
 24V,to,ES1,1,motor-control,motor-control 206,16,BU,MTW,heat-shrink
 L1,from,CB1,2,main,main 104,14,BK,MTW,heat-shrink

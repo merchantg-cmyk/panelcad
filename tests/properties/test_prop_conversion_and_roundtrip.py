@@ -1029,7 +1029,7 @@ def test_prop_from_to_inheritance_chain_and_tbd_gauge(
         session.place("iec.operators.pilot_light", ref="H1", x=120, y=20)
         net_name = "RUN"
         cls_name = "control"
-        builtin_color = "BU"
+        builtin_color = "TBD"
         session.wire("K1.A2", "H1.X1", net=net_name, gauge=wire_gauge, color=wire_color, wire_type=wire_type)
 
     if net_size or net_color:

@@ -501,7 +501,7 @@ def _collect_report_rows_and_note(session: Any, kind: str) -> tuple[list[dict[st
         return with_needs_info_section(counted, session.project, session.catalog), ""
     if kind == "wires":
         display: list[dict[str, str]] = []
-        for row in wire_rows(session.project):
+        for row in wire_rows(session.project, session.catalog):
             item = dict(row)
             if not str(item.get("gauge") or "").strip():
                 item["gauge"] = "TBD"

@@ -4601,7 +4601,7 @@ class Session(
     def wire_list_rows(self) -> list[dict[str, str]]:
         from panelcad.core.wire_numbering import wire_list_rows
 
-        return wire_list_rows(self.project)
+        return wire_list_rows(self.project, self.catalog)
 
     def retag(self, mode: str = "duplicates", apply_prefixes: bool = False) -> list[dict[str, str]]:
         from panelcad.core.electrical import retag

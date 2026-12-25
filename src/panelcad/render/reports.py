@@ -6,10 +6,10 @@ from pathlib import Path
 from panelcad.core.models import Project
 
 
-def wire_rows(project: Project) -> list[dict[str, str]]:
+def wire_rows(project: Project, catalog=None) -> list[dict[str, str]]:
     from panelcad.core.wire_numbering import wire_list_rows
 
-    return wire_list_rows(project)
+    return wire_list_rows(project, catalog)
 
 
 def write_csv(path: Path | str, rows: list[dict[str, str]]) -> None:
