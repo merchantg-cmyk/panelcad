@@ -163,3 +163,85 @@ def test_agent_layout_network():
     r = agent.handle({"id": 6, "op": "list_ports", "ref": "A2"})
     assert r["ok"]
     assert any(p["id"] == "ETH" for p in r["result"]["ports"])
+
+
+def test_dol_ethernet_wire_marks_clear_see_footers():
+    from panelcad.core.ink import text_box
+    from panelcad.library.ports import effective_ports
+    from panelcad.render.network import (
+        network_see_footer_boxes,
+        node_size,
+        port_layout,
+    )
+    from panelcad.render.wire_labels import (
+        boxes_overlap,
+        bundle_spec_plan,
+        mark_box,
+        place_wire_marks,
+    )
+    from panelcad.render.wiring import route_sheet_wires
+
+    session = build_dol()
+    sheet = session.sheet("ethernet")
+
+    see_boxes = network_see_footer_boxes(sheet, session.catalog, session.project)
+    assert see_boxes
+    assert network_see_footer_boxes(sheet, session.catalog, None) == []
+    assert network_see_footer_boxes(session.sheet("power"), session.catalog, session.project) == []
+
+    routes = route_sheet_wires(sheet, session.catalog, project=session.project)
+    specs = bundle_spec_plan(sheet, routes, ladder=False)
+    marks_with = place_wire_marks(
+        sheet, session.catalog, routes, ladder=False, project=session.project
+    )
+    marks_without = place_wire_marks(sheet, session.catalog, routes, ladder=False, project=None)
+
+    node_boxes: list[tuple[float, float, float, float]] = []
+    port_label_boxes: list[tuple[float, float, float, float]] = []
+    for comp in sheet.components:
+        device = session.catalog.get(comp.library_id)
+        ports = effective_ports(device, comp)
+        w, h = node_size(len(ports))
+        s = comp.visual_scale()
+        w, h = w * s, h * s
+        node_boxes.append((comp.x, comp.y, comp.x + w, comp.y + h))
+        layout = port_layout(ports, w, h)
+        for port in ports:
+            lx, ly = layout[port.id]
+            px, py = comp.x + lx, comp.y + ly
+            label = port.label or port.id
+            if port.side == "left":
+                pbox = text_box(px + 4.0, py + 1.2, label, 2.0, "start")
+            elif port.side == "right":
+                pbox = text_box(px - 4.0, py + 1.2, label, 2.0, "end")
+            else:
+                pbox = text_box(px, py - 3.5, label, 2.0, "middle")
+            if pbox is not None:
+                port_label_boxes.append(pbox)
+
+    seen_marks: set[str] = set()
+    for wire in sheet.wires:
+        at = marks_with.get(wire.id)
+        assert at is not None, wire.id
+        text = wire.drawn_mark(ladder=False)
+        seen_marks.add(text)
+        mbox = mark_box(at[0], at[1], text, align=at[2], spec=specs.get(wire.id, ""))
+        for see_box in see_boxes:
+            assert not boxes_overlap(mbox, see_box), (wire.id, text, mbox, see_box)
+        for node_box in node_boxes:
+            assert not boxes_overlap(mbox, node_box), (wire.id, text, mbox, node_box)
+        for pbox in port_label_boxes:
+            assert not boxes_overlap(mbox, pbox), (wire.id, text, mbox, pbox)
+    assert "502" in seen_marks
+
+    # Without project (so without SEE footer obstacles), wire 502 overlaps P1's SEE footer.
+    w502 = next(wire for wire in sheet.wires if wire.drawn_mark(ladder=False) == "502")
+    at_without = marks_without[w502.id]
+    mbox_without = mark_box(
+        at_without[0],
+        at_without[1],
+        "502",
+        align=at_without[2],
+        spec=specs.get(w502.id, ""),
+    )
+    assert any(boxes_overlap(mbox_without, see_box) for see_box in see_boxes)

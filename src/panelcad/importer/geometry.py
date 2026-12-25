@@ -6,6 +6,7 @@ from typing import Any
 
 from panelcad.core.checks import structural_findings
 from panelcad.core.geometry import Point
+from panelcad.core.ladder import sheet_drawing_style
 from panelcad.core.route import path_hits_obstacles
 from panelcad.render.titleblock import title_block_rect
 from panelcad.render.wire_labels import boxes_overlap, mark_box, place_wire_marks
@@ -51,7 +52,7 @@ def _sheet_problems(project: Any, sheet: Any, catalog: Any) -> list[dict[str, st
         except (KeyError, ValueError):
             continue
     try:
-        routes = route_sheet_wires(sheet, catalog)
+        routes = route_sheet_wires(sheet, catalog, project=project)
     except (KeyError, ValueError):
         routes = {}
         found.append({"sheet": sheet.id, "kind": "route", "ref": ""})
@@ -80,10 +81,9 @@ def _text_on_wire(
 ) -> list[dict[str, str]]:
     if not routes:
         return []
+    ladder = sheet_drawing_style(sheet, project) == "ladder"
     try:
-        marks = place_wire_marks(
-            sheet, catalog, routes, ladder=sheet.drawing_style == "ladder", project=project
-        )
+        marks = place_wire_marks(sheet, catalog, routes, ladder=ladder, project=project)
     except (KeyError, ValueError):
         return [{"sheet": sheet.id, "kind": "wire_over_text", "ref": ""}]
     found = []
@@ -92,7 +92,7 @@ def _text_on_wire(
         wire = by_id.get(wire_id)
         if wire is None:
             continue
-        mark = wire.drawn_mark(ladder=sheet.drawing_style == "ladder")
+        mark = wire.drawn_mark(ladder=ladder)
         box = mark_box(placed[0], placed[1], mark, align=placed[2], spec=wire.spec_text())
         pts = routes.get(wire_id) or []
         for start, end in zip(pts, pts[1:], strict=False):

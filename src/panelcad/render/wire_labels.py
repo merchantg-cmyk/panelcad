@@ -1023,6 +1023,23 @@ def _caption_obstacles(
     return [box for _name, box in pin_caption_boxes(sheet, catalog, project=project)]
 
 
+def _network_see_obstacles(
+    sheet: Sheet,
+    catalog: Catalog,
+    *,
+    project: Project | None = None,
+) -> list[tuple[float, float, float, float]]:
+    """SEE footer text boxes painted under nodes on a network sheet."""
+
+    from panelcad.core.layout import is_network_sheet
+
+    if project is None or not is_network_sheet(sheet):
+        return []
+    from panelcad.render.network import network_see_footer_boxes
+
+    return network_see_footer_boxes(sheet, catalog, project)
+
+
 def _route_parts(
     routes: dict[str, list[Point]],
 ) -> dict[str, tuple[list[tuple[Point, Point]], list[tuple[float, float]]]]:
@@ -2802,7 +2819,8 @@ def place_wire_marks(
     outline_boxes = device_outline_boxes(sheet, catalog)
     schematic_boxes = _schematic_bodies(sheet, catalog)
     io_boxes = _io_body_obstacles(sheet, catalog)
-    tag_bands = _tag_bands(sheet)
+    see_boxes = _network_see_obstacles(sheet, catalog, project=project)
+    tag_bands = _tag_bands(sheet) + see_boxes
     caption_boxes = _caption_obstacles(sheet, catalog, project=project)
     # Nearer than CLEAR only on IEC columns and generated I/O. NEMA power
     # seats (the locked 5 hp coordinates) stay on the CLEAR grid.
@@ -3110,7 +3128,15 @@ def place_wire_marks(
         obstacles.add_placed(seated)
     _separate_marks(out, sheet, routes, ladder=ladder, specs=specs, bounds=bounds, chrome=chrome)
     _seat_phase_marks(out, sheet, catalog, routes, ladder=ladder, specs=specs, bounds=bounds, chrome=chrome)
-    _nudge_off_pins(out, sheet, pin_boxes + io_boxes, routes, ladder=ladder, specs=specs, chrome=chrome)
+    _nudge_off_pins(
+        out,
+        sheet,
+        pin_boxes + io_boxes + see_boxes,
+        routes,
+        ladder=ladder,
+        specs=specs,
+        chrome=chrome,
+    )
     if io_boxes:
         _collapse_close_numbers(out, sheet, routes)
         _drop_body_marks(out, sheet, io_boxes, ladder=ladder)
