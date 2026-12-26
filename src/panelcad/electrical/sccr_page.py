@@ -39,7 +39,12 @@ def paint_sccr_report(painter, result: SccrResult, project_name: str = "") -> No
     )
     title = project_name or "Panel"
     painter.text(14, 26, title, 3.2, align="start")
-    painter.text(14, 34, f"Panel SCCR  {result.panel_text}", 4.4, align="start")
+    headline = (
+        result.panel_text
+        if result.panel_text.lower().startswith("panel sccr")
+        else f"Panel SCCR  {result.panel_text}"
+    )
+    painter.text(14, 34, headline, 4.4, align="start")
     limit = ", ".join(result.limiting_refs) if result.limiting_refs else "none"
     painter.text(14, 40, f"Limited by  {limit}", 2.8, align="start")
     voltage = "not set" if result.voltage is None else f"{format_ka(result.voltage)} V"

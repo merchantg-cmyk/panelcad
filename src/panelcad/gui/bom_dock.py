@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QMenu,
     QPushButton,
+    QSizePolicy,
     QStyle,
     QStyleFactory,
     QTableWidget,
@@ -201,7 +202,8 @@ class BomDock(QWidget):
         for index, button in enumerate(
             (btn_place, btn_imp, btn_exp, btn_grp, btn_oem, btn_all, self.lookup_all)
         ):
-            buttons.addWidget(button, index // 3, index % 3)
+            button.setSizePolicy(QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed)
+            buttons.addWidget(button, index // 4, index % 4)
         layout.addLayout(buttons)
         self.notice = QLabel("")
         self.notice.setObjectName("bomNeedsInfoNote")
@@ -235,7 +237,8 @@ class BomDock(QWidget):
         self.table.viewport().customContextMenuRequested.connect(self._table_menu)
         self.table.itemSelectionChanged.connect(self._picked)
         self.table.itemChanged.connect(self._edited)
-        layout.addWidget(self.table)
+        self.table.setMinimumHeight(48)
+        layout.addWidget(self.table, 1)
 
     def apply_theme(self) -> None:
         from panelcad.gui.theme import table_stylesheet

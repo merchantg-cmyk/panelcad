@@ -916,5 +916,3 @@ def test_nema_dol_plc_io_list_does_not_duplicate_network_sheets(tmp_path: Path) 
         for row in plc1_rows:
             if row["spare"] == "yes":
                 assert row["tag"] == f"Spare_{row['address']}", row
-
-

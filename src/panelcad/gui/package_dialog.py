@@ -142,7 +142,7 @@ class PrintPackageDialog(QDialog):
         super().__init__(parent)
         self._folder = folder
         self.setWindowTitle("Export Package" if folder else "Print Package")
-        self.setMinimumWidth(520)
+        self.setMinimumWidth(560)
         layout = QVBoxLayout(self)
         title = QLabel(
             "Export the package folder (data files, drawings, print.pdf)"
@@ -174,7 +174,7 @@ class PrintPackageDialog(QDialog):
             self.checks[key] = box
             layout.addWidget(box)
             if key == "drawings":
-                layout.addWidget(self.sheet_list)
+                layout.addWidget(self.sheet_list, 1)
 
         self._all_sheet_ids = [sid for sid, _ in (sheets or [])]
         start_sheets = initial.get("sheet_ids")
@@ -189,7 +189,16 @@ class PrintPackageDialog(QDialog):
             item.setCheckState(Qt.CheckState.Checked if checked else Qt.CheckState.Unchecked)
             self.sheet_list.addItem(item)
         self.sheet_list.setVisible(bool(sheets))
-        self.sheet_list.setMaximumHeight(140)
+        row_h = max(
+            18,
+            self.sheet_list.sizeHintForRow(0) if self.sheet_list.count() else 0,
+            self.sheet_list.fontMetrics().height() + 4,
+        )
+        visible_rows = min(max(self.sheet_list.count(), 6), 8) if self.sheet_list.count() else 6
+        frame_h = self.sheet_list.frameWidth() * 2 + 8
+        list_h = row_h * visible_rows + frame_h
+        self.sheet_list.setMinimumHeight(list_h)
+        self.sheet_list.setMaximumHeight(max(list_h, row_h * 8 + frame_h))
         self.checks["drawings"].toggled.connect(self.sheet_list.setEnabled)
         self.sheet_list.setEnabled(self.checks["drawings"].isChecked())
 
@@ -208,6 +217,7 @@ class PrintPackageDialog(QDialog):
         self.path = QLineEdit()
         default = "package" if folder else "print_package.pdf"
         self.path.setText(str(suggested or default))
+        self.path.setCursorPosition(0)
         browse = QPushButton("Browse…")
         browse.clicked.connect(self._browse)
         path_row.addWidget(self.path, 1)
@@ -221,18 +231,25 @@ class PrintPackageDialog(QDialog):
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
+        layout.activate()
+        target_w = max(560, self.minimumWidth())
+        target_h = layout.totalHeightForWidth(target_w)
+        if target_h > 0:
+            self.resize(target_w, target_h)
 
     def _browse(self) -> None:
         if self._folder:
             path = QFileDialog.getExistingDirectory(self, "Export package folder", self.path.text())
             if path:
                 self.path.setText(path)
+                self.path.setCursorPosition(0)
             return
         path, _ = QFileDialog.getSaveFileName(self, "Print package PDF", self.path.text(), "PDF (*.pdf)")
         if path:
             if not path.lower().endswith(".pdf"):
                 path += ".pdf"
             self.path.setText(path)
+            self.path.setCursorPosition(0)
 
     def selected_sheet_ids(self) -> list[str] | None:
         """None when every sheet is ticked (so new sheets print by default)."""

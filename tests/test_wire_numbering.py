@@ -254,3 +254,27 @@ def test_builtin_dol_auto_numbers_and_export():
     assert eth[0] != eth[1], eth
     serial = [w.number for w in s.sheet("serial").wires]
     assert serial and serial[0] != eth[0]
+
+
+def test_builtin_samples_do_not_span_multiple_nets_on_one_wire_number():
+    """PLC HOA motor-control wire 205 and DOL I/O wire 302 each belong to a single net."""
+
+    from collections import defaultdict
+
+    from panelcad.examples.power_budget import build_plc_hoa
+
+    hoa = build_plc_hoa()
+    hoa_nets: dict[str, set[str]] = defaultdict(set)
+    for wire in hoa.sheet("motor-control").wires:
+        if wire.number and wire.net:
+            hoa_nets[wire.number].add(wire.net)
+    assert hoa_nets["205"] == {"HAND:5"}, hoa_nets["205"]
+    assert all(len(nets) == 1 for nets in hoa_nets.values()), dict(hoa_nets)
+
+    dol = build_dol()
+    dol_io_nets: dict[str, set[str]] = defaultdict(set)
+    for wire in dol.sheet("io").wires:
+        if wire.number and wire.net:
+            dol_io_nets[wire.number].add(wire.net)
+    assert dol_io_nets["302"] == {"RUN"}, dol_io_nets["302"]
+    assert all(len(nets) == 1 for nets in dol_io_nets.values()), dict(dol_io_nets)

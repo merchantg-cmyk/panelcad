@@ -418,6 +418,9 @@ class Session(
             # Replaced as a whole by print import. In-place catalog loads share
             # this object, so identity is only enough for a replacement.
             "catalog": self.catalog,
+            # Catalog contents can change in place (replace-import rebuilds them),
+            # so keep every catalog field with the step.
+            "catalog_state": self.catalog.snapshot(),
         }
 
     def _entry_snap(self, entry: Any) -> dict[str, Any]:
@@ -786,6 +789,9 @@ class Session(
             catalog = snap.get("catalog")
             if catalog is not None:
                 self.catalog = catalog
+            catalog_state = snap.get("catalog_state")
+            if isinstance(catalog_state, dict):
+                self.catalog.restore_snapshot(catalog_state)
             self._invalidate_sheet_cache()
         finally:
             self._restoring = False

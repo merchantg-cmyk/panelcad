@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QMessageBox,
     QPushButton,
+    QSizePolicy,
     QTableWidget,
     QTableWidgetItem,
     QToolButton,
@@ -81,12 +82,12 @@ class LibraryEditor(QDialog):
         layout = QVBoxLayout(self)
 
         if self.duplicate and device is not None:
-            layout.addWidget(
-                QLabel(
-                    f"Builtin {device.library_id} is read-only. Saving writes local.<id> "
-                    "under this project's library/ folder."
-                )
+            readonly_note = QLabel(
+                f"Builtin {device.library_id} is read-only. Saving writes local.<id> "
+                "under this project's library/ folder."
             )
+            readonly_note.setWordWrap(True)
+            layout.addWidget(readonly_note)
 
         form = QFormLayout()
         default_id = ""
@@ -138,7 +139,9 @@ class LibraryEditor(QDialog):
         layout.addLayout(self.attr_row)
         self._rebuild_attribute_buttons()
 
-        layout.addWidget(QLabel("Connections — id, millimetres, side (left/right = inline on a rung)"))
+        pins_note = QLabel("Connections — id, millimetres, side (left/right = inline on a rung)")
+        pins_note.setWordWrap(True)
+        layout.addWidget(pins_note)
         self.pins = QTableWidget(0, len(PIN_COLS))
         self.pins.setHorizontalHeaderLabels(PIN_COLS)
         self.pins.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
@@ -153,17 +156,19 @@ class LibraryEditor(QDialog):
         pin_btns.addStretch()
         layout.addLayout(pin_btns)
 
-        layout.addWidget(
-            QLabel(
-                "Draw the block on the millimetre grid. Line, Box, and Circle drag. "
-                "Arc: click the start, a point on the curve, then the end. The curve stays an arc. "
-                "Points: click corners, Enter or right-click to finish. "
-                "Attribute: pick a name above, then click where it sits on the block. "
-                "Connection: click an edge. Select drags geometry, attributes, and connections. "
-                "Arrows nudge 1 mm (Shift 5 mm). Delete removes the selection. "
-                "Switch Editing to draw the panel footprint as its own block."
-            )
+        self.help_label = QLabel(
+            "Draw the block on the millimetre grid. Line, Box, and Circle drag. "
+            "Arc: click the start, a point on the curve, then the end. The curve stays an arc. "
+            "Points: click corners, Enter or right-click to finish. "
+            "Attribute: pick a name above, then click where it sits on the block. "
+            "Connection: click an edge. Select drags geometry, attributes, and connections. "
+            "Arrows nudge 1 mm (Shift 5 mm). Delete removes the selection. "
+            "Switch Editing to draw the panel footprint as its own block."
         )
+        self.help_label.setObjectName("symbolBuilderHelp")
+        self.help_label.setWordWrap(True)
+        self.help_label.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
+        layout.addWidget(self.help_label)
         self.canvas = SymbolCanvas()
         self.canvas.setMinimumSize(420, 260)
         self.canvas.set_symbol_size(self.width_spin.value(), self.height_spin.value())

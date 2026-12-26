@@ -114,12 +114,18 @@ class SccrDialog(QDialog):
         self._show(result)
 
     def _show(self, result: dict) -> None:
-        text = str(result.get("panel_text") or "Panel SCCR")
+        text = str(result.get("panel_text") or "").strip()
+        if not text:
+            headline = "Panel SCCR"
+        elif text.lower().startswith("panel sccr"):
+            headline = text
+        else:
+            headline = f"Panel SCCR  {text}"
         limiting = ", ".join(result.get("limiting_refs") or []) or "none"
         extra = ""
         if result.get("below_available"):
             extra = "  —  below the available fault current"
-        self.summary.setText(f"Panel SCCR  {text}   Limited by {limiting}{extra}")
+        self.summary.setText(f"{headline}   Limited by {limiting}{extra}")
         rows = result.get("components") or []
         self.table.setRowCount(len(rows))
         for row_index, part in enumerate(rows):

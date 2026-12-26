@@ -1048,7 +1048,7 @@ def _plc_control(
         pl = _ctrl(symbols.pilot, "pilot_run", pins.pilot_in)
         parts.append(pl)
         extra["_rungs"].append(
-            {"contacts": [seal], "output": pl, "output_pin": pins.pilot_in, "out_net": "LT_RUN"}
+            {"contacts": [seal], "tap": seal, "output": pl, "output_pin": pins.pilot_in, "out_net": "LT_RUN"}
         )
     return parts
 

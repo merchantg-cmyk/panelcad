@@ -378,6 +378,25 @@ def test_title_block_parts_are_not_listed_again_as_over_dense():
         assert "M1" not in item["message"]
 
 
+def test_iec_dol_power_sheet_clears_title_block():
+    from panelcad.examples.dol import build_dol
+
+    session = build_dol()
+    tb_findings = [
+        item
+        for item in session.design_checks()
+        if item["check"] == "symbol_on_title_block" and item.get("sheet") == "power"
+    ]
+    assert tb_findings == [], tb_findings
+
+    nema = Session.create("NEMA DOL")
+    nema.insert_circuit(kind="dol", hp=5, voltage=480)
+    nema_tb = [
+        item for item in nema.design_checks() if item["check"] == "symbol_on_title_block"
+    ]
+    assert nema_tb == [], nema_tb
+
+
 def test_cleanup_does_not_push_the_estop_into_the_supply():
     from pathlib import Path
 

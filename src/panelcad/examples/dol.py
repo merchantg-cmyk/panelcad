@@ -53,10 +53,10 @@ def build_dol(name: str = "DOL Motor Starter", *, confirm_envelopes: bool = True
         description="Motor power circuit",
     )
 
-    s.place("iec.breakers.mcb_3p_32a", ref="Q1", x=40, y=22)
-    s.place("iec.contactors.ac3_9a", ref="K1", x=38, y=82)
-    s.place("iec.protection.overload_9a", ref="F1", x=40, y=155)
-    s.place("iec.loads.motor_3ph", ref="M1", x=42, y=210)
+    s.place("iec.breakers.mcb_3p_32a", ref="Q1", x=40, y=22, snap=False)
+    s.place("iec.contactors.ac3_9a", ref="K1", x=38, y=82, snap=False)
+    s.place("iec.protection.overload_9a", ref="F1", x=40, y=154.5, snap=False)
+    s.place("iec.loads.motor_3ph", ref="M1", x=40, y=207.0, snap=False)
     s.wire("Q1.2", "K1.L1", net="L1")
     s.wire("Q1.4", "K1.L2", net="L2")
     s.wire("Q1.6", "K1.L3", net="L3")
@@ -92,7 +92,7 @@ def build_dol(name: str = "DOL Motor Starter", *, confirm_envelopes: bool = True
     s.place("adc.durapulse.gs21_20p5", ref="U1", x=330, y=40)
     s.wire("A2.Lplus", "A3.C0", net="24V")
     s.wire("A3.X0", "A2.X0", net="X0")
-    s.wire("A2.Y0", "A4.Y0", net="Y0")
+    s.wire("A2.Y0", "A4.Y0", net="RUN")
     s.wire("A4.Y0", "U1.DI1", net="RUN")
     s.wire("U1.DCM", "A2.M", net="0V")
     s.layout_io()
