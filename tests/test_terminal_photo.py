@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QColor, QFont, QImage, QPainter, QPen
+from PySide6.QtGui import QColor, QFont, QFontDatabase, QImage, QPainter, QPen, QRawFont
 from PySide6.QtWidgets import QApplication
 
 from panelcad.api.session import Session
@@ -52,8 +52,43 @@ _WIRE_LIST_KEYS = (
 )
 
 
+_FONTS_DIR = Path(__file__).resolve().parent / "fonts"
+_BUNDLED_FONT_FILES = ("DejaVuSans.ttf", "DejaVuSans-Bold.ttf")
+_BUNDLED_FONT_FAMILY: str | None = None
+
+
 def _app() -> QApplication:
     return QApplication.instance() or QApplication([])
+
+
+def _ensure_bundled_fonts() -> str:
+    """Register the bundled DejaVu Sans faces once so offscreen Qt paints real glyphs."""
+
+    global _BUNDLED_FONT_FAMILY
+    _app()
+    if _BUNDLED_FONT_FAMILY is not None and _BUNDLED_FONT_FAMILY in QFontDatabase.families():
+        return _BUNDLED_FONT_FAMILY
+    family = ""
+    for filename in _BUNDLED_FONT_FILES:
+        font_path = _FONTS_DIR / filename
+        if not font_path.is_file():
+            raise FileNotFoundError(f"bundled test font missing: {font_path}")
+        font_id = QFontDatabase.addApplicationFont(str(font_path))
+        if font_id < 0:
+            raise RuntimeError(f"failed to register bundled test font: {font_path}")
+        families = QFontDatabase.applicationFontFamilies(font_id)
+        if families and not family:
+            family = families[0]
+    if not family:
+        raise RuntimeError("bundled test fonts registered no font family")
+    _BUNDLED_FONT_FAMILY = family
+    return family
+
+
+def _font(point_size: int, *, bold: bool = True) -> QFont:
+    family = _ensure_bundled_fonts()
+    weight = QFont.Weight.Bold if bold else QFont.Weight.Normal
+    return QFont(family, point_size, weight)
 
 
 def _need_tesseract() -> None:
@@ -101,10 +136,10 @@ def _paint_cabinet(path: Path) -> dict:
     def column(x: int, *, color: str = "#f4f1e8", marker: str = "", panel: str = "", field: str = "") -> dict:
         rect = housing(x, block_w, color)
         painter.setPen(QColor("#111111"))
-        painter.setFont(QFont("DejaVu Sans", 11, QFont.Weight.Bold))
+        painter.setFont(_font(11))
         if marker:
             painter.drawText(x, y + 36, block_w, 24, Qt.AlignmentFlag.AlignCenter, marker)
-        painter.setFont(QFont("DejaVu Sans", 9, QFont.Weight.Bold))
+        painter.setFont(_font(9))
         if panel:
             painter.fillRect(x, y - 22, block_w, 16, QColor("#fff8dc"))
             painter.drawText(x, y - 22, block_w, 16, Qt.AlignmentFlag.AlignCenter, panel)
@@ -128,7 +163,7 @@ def _paint_cabinet(path: Path) -> dict:
     pe = housing(x, block_w, "#1b8f38")
     painter.fillRect(x + 12, y + 8, 8, block_h - 16, QColor("#f2de22"))
     painter.setPen(QColor("#102010"))
-    painter.setFont(QFont("DejaVu Sans", 12, QFont.Weight.Bold))
+    painter.setFont(_font(12))
     painter.drawText(x, y + 36, block_w, 24, Qt.AlignmentFlag.AlignCenter, "PE")
     painter.fillRect(x, y - 22, block_w, 16, QColor("#fff8dc"))
     painter.setPen(QColor("#111111"))
@@ -142,7 +177,7 @@ def _paint_cabinet(path: Path) -> dict:
     comb_w = first[2]["x"] + block_w - comb_x
     painter.fillRect(comb_x, y + 6, comb_w, 6, QColor("#e86a12"))
     painter.setPen(QColor("#111111"))
-    painter.setFont(QFont("DejaVu Sans", 16, QFont.Weight.Bold))
+    painter.setFont(_font(16))
     painter.fillRect(first[0]["x"], y - 70, 72, 26, QColor("#fff8dc"))
     painter.drawText(first[0]["x"], y - 68, 72, 24, Qt.AlignmentFlag.AlignCenter, "TB1")
 
@@ -162,7 +197,7 @@ def _paint_cabinet(path: Path) -> dict:
     for marker, panel, field in (("1", "21", "201"), ("2", "22", "202"), ("3", "23", "203"), ("4", "24", "204")):
         second.append(column(x, marker=marker, panel=panel, field=field))
         x += block_w + gap
-    painter.setFont(QFont("DejaVu Sans", 16, QFont.Weight.Bold))
+    painter.setFont(_font(16))
     painter.setPen(QColor("#111111"))
     painter.fillRect(second[0]["x"], y - 70, 72, 26, QColor("#fff8dc"))
     painter.drawText(second[0]["x"], y - 68, 72, 24, Qt.AlignmentFlag.AlignCenter, "TB2")
@@ -199,6 +234,42 @@ def _session(photo: Path) -> tuple[Session, str]:
 def _hits(path: Path) -> list:
     hits = detect_terminal_strips_at(path)
     return sorted(hits, key=lambda hit: (hit.y, hit.x))
+
+
+def test_cabinet_fixture_renders_bundled_dejavu_glyphs(tmp_path: Path) -> None:
+    """Offscreen Qt must render bundled DejaVu glyphs, not hollow tofu boxes."""
+
+    import cv2
+    import numpy as np
+
+    meta = _paint_cabinet(tmp_path / "cabinet.png")
+    assert "DejaVu Sans" in QFontDatabase.families()
+    assert "Bold" in QFontDatabase.styles("DejaVu Sans")
+    raw_bold = QRawFont.fromFont(QFont("DejaVu Sans", 16, QFont.Weight.Bold))
+    assert raw_bold.isValid()
+    assert raw_bold.familyName() == "DejaVu Sans"
+    assert raw_bold.styleName() == "Bold"
+    assert raw_bold.weight() >= QFont.Weight.Bold.value
+    raw_regular = QRawFont.fromFont(QFont("DejaVu Sans", 11, QFont.Weight.Normal))
+    assert raw_regular.isValid()
+    assert raw_regular.familyName() == "DejaVu Sans"
+
+    gray = cv2.imread(str(meta["path"]), cv2.IMREAD_GRAYSCALE)
+    assert gray is not None
+    label_x = meta["left_plate"]["x"] + meta["left_plate"]["w"] + 4
+    label_y = meta["left_plate"]["y"] - 70
+    ink = (gray[label_y : label_y + 26, label_x : label_x + 72] < 128).astype(np.uint8)
+    _count, _labels, stats, _centroids = cv2.connectedComponentsWithStats(ink, 8)
+    glyphs: list[tuple[int, int]] = []
+    for row in stats[1:]:
+        gx, gy, gw, gh, area = (int(v) for v in row)
+        y0, y1 = gy + 2, max(gy + 2, gy + gh - 2)
+        x0, x1 = gx + 2, max(gx + 2, gx + gw - 2)
+        glyphs.append((area, int(ink[y0:y1, x0:x1].sum())))
+    assert len(glyphs) >= 2
+    # Hollow fallback tofu boxes have zero interior ink and identical areas.
+    assert all(interior > 0 for _area, interior in glyphs)
+    assert len({area for area, _interior in glyphs}) >= 2
 
 
 def test_detection_groups_rails_blocks_pe_jumpers_and_plates(tmp_path: Path) -> None:
@@ -517,7 +588,7 @@ def test_cabinet_devices_without_terminal_evidence_are_not_strips(tmp_path: Path
     for color, word in modules:
         painter.fillRect(x, 80, 78, 120, QColor(color))
         painter.setPen(QColor("#f8fafc"))
-        painter.setFont(QFont("DejaVu Sans", 12, QFont.Weight.Bold))
+        painter.setFont(_font(12))
         painter.drawText(x + 8, 140, word)
         x += 96
     # Relay and breaker.
@@ -564,7 +635,7 @@ def test_garbled_label_does_not_become_a_strip_name(tmp_path: Path) -> None:
     for rect in rects:
         _screw(painter, rect)
     painter.setPen(QColor("#111111"))
-    painter.setFont(QFont("DejaVu Sans", 14, QFont.Weight.Bold))
+    painter.setFont(_font(14))
     painter.fillRect(30, 28, 140, 26, QColor("#fff8dc"))
     painter.drawText(30, 30, 140, 24, Qt.AlignmentFlag.AlignCenter, "PROFINET")
     painter.end()
