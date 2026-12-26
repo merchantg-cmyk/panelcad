@@ -2728,3 +2728,164 @@ def test_recovery_dialog_keeps_long_project_path_full_and_fits_screen(
     assert str(project) in dialog.details_view.toPlainText()
     assert str(recovery) in dialog.details_view.toPlainText()
     dialog.close()
+
+
+def _edge_ink_pixels(widget: QLabel, *, edge: str) -> int:
+    from PySide6.QtGui import QColor, QImage
+
+    image = QImage(widget.size(), QImage.Format.Format_ARGB32)
+    bg = widget.palette().color(widget.backgroundRole())
+    image.fill(bg)
+    widget.render(image)
+    w, h = image.width(), image.height()
+    if w <= 0 or h <= 0:
+        return 0
+    ink = 0
+    if edge == "right":
+        for y in range(h):
+            color = QColor(image.pixel(w - 1, y))
+            diff = abs(color.red() - bg.red()) + abs(color.green() - bg.green()) + abs(color.blue() - bg.blue())
+            if diff > 25:
+                ink += 1
+    elif edge == "bottom":
+        for x in range(w):
+            color = QColor(image.pixel(x, h - 1))
+            diff = abs(color.red() - bg.red()) + abs(color.green() - bg.green()) + abs(color.blue() - bg.blue())
+            if diff > 25:
+                ink += 1
+    return ink
+
+
+def test_recovery_dialog_wraps_nospace_windows_backslash_path_without_overflow(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from PySide6.QtCore import Qt
+    from PySide6.QtGui import QGuiApplication
+
+    from panelcad.gui.bug_report_dialog import _WrappingPath
+
+    monkeypatch.setattr(
+        "panelcad.gui.bug_report_dialog.screen_limit",
+        lambda widget=None: (1366, 768),
+    )
+    app = QApplication.instance() or QApplication([])
+    filename = "main_panel_final_v002a.pcad.yaml"
+    project_path = (
+        r"C:\projects\plant_04\building_west\substation_north\control_enclosure_a"
+        r"\backplate_assembly\revision_03\motor_control_center_panel_layout_sheet"
+        "\\" + filename
+    )
+    assert len(project_path) == 175
+    assert " " not in project_path
+    recovery = tmp_path / ("autosave-" + "7" * 70 + "-job.pcad.yaml")
+    recovery.write_text("format: panelcad\nname: Station\nsheets: []\n", encoding="utf-8")
+    info = UncleanExit(
+        reasons=["session"],
+        recovery_path=str(recovery),
+        project_path=project_path,
+        project_name="Station",
+        when="2026-10-08T17:04:00Z",
+    )
+    dialog = RecoveryDialog(None, Session.create("Station"), info)
+    dialog.show()
+    app.processEvents()
+    project_label = dialog.findChild(QLabel, "recoveryProjectPath")
+    copy_label = dialog.findChild(QLabel, "recoveryCopyPath")
+    assert isinstance(project_label, QLabel)
+    assert isinstance(project_label, _WrappingPath)
+    assert copy_label is not None
+    assert project_label.text() == project_path
+    assert project_label.toolTip() == project_path
+    assert bool(project_label.textInteractionFlags() & Qt.TextInteractionFlag.TextSelectableByMouse)
+    assert copy_label.text() != str(recovery)
+    assert copy_label.toolTip() == str(recovery)
+
+    lines = project_label.laid_out_lines()
+    avail_w = project_label.contentsRect().width()
+    assert 2 <= len(lines) <= 5
+    assert not project_label.is_truncated()
+    assert filename in "".join(text for text, _width in lines)
+    assert all(line_w <= avail_w + 0.01 for _text, line_w in lines)
+    assert project_label.width() <= dialog.width()
+    assert project_label.height() >= project_label.heightForWidth(project_label.width())
+    assert _edge_ink_pixels(project_label, edge="right") == 0
+    assert _edge_ink_pixels(project_label, edge="bottom") == 0
+
+    project_label.setSelection(12, 8)
+    assert project_label.hasSelectedText()
+    assert project_label.selectedText() == project_path[12:20]
+    project_label.setSelection(0, len(project_path))
+    assert project_label.selectedText() == project_path
+    project_label._copy_selection()
+    clipboard = QGuiApplication.clipboard()
+    if clipboard is not None:
+        assert clipboard.text() == project_path
+
+    assert dialog.height() <= 768 - 48
+    dialog.close()
+
+
+def test_recovery_dialog_caps_extreme_project_path_at_five_complete_lines(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from PySide6.QtGui import QGuiApplication
+
+    from panelcad.gui.bug_report_dialog import _WrappingPath
+
+    monkeypatch.setattr(
+        "panelcad.gui.bug_report_dialog.screen_limit",
+        lambda widget=None: (1366, 768),
+    )
+    app = QApplication.instance() or QApplication([])
+    project_path = (
+        r"C:\projects\industrial control systems\water treatment facility north"
+        r"\building 04 electrical room\motor control center section a\phase 2 upgrade"
+        r"\subpanel enclosure assembly drawings\engineering review package rev 04"
+        r"\draft schematics and panel layouts\control cabinet backplate mounting"
+        r"\terminal strip wiring schedule\field instrumentation loop diagrams"
+        r"\auxiliary relay rack interconnection\power distribution feeder schedule"
+        r"\emergency shutdown safety interlocks\plc rack io module allocation"
+        r"\operator interface door cutout layout\commissioning redline archive"
+        r"\final approved release bundle archive\station_04_main_control_panel_master_rev04.pcad.yaml"
+    )
+    assert len(project_path) == 650
+    recovery = tmp_path / ("autosave-" + "6" * 70 + "-job.pcad.yaml")
+    recovery.write_text("format: panelcad\nname: Station\nsheets: []\n", encoding="utf-8")
+    info = UncleanExit(
+        reasons=["session"],
+        recovery_path=str(recovery),
+        project_path=project_path,
+        project_name="Station",
+        when="2026-10-08T17:04:00Z",
+    )
+    dialog = RecoveryDialog(None, Session.create("Station"), info)
+    dialog.show()
+    app.processEvents()
+    project_label = dialog.findChild(QLabel, "recoveryProjectPath")
+    assert isinstance(project_label, QLabel)
+    assert isinstance(project_label, _WrappingPath)
+    assert project_label.text() == project_path
+    assert project_label.toolTip() == project_path
+
+    lines = project_label.laid_out_lines()
+    avail_w = project_label.contentsRect().width()
+    assert len(lines) == 5
+    assert project_label.is_truncated() is True
+    assert lines[-1][0].endswith("\u2026")
+    assert all(line_w <= avail_w + 0.01 for _text, line_w in lines)
+    assert project_label.height() >= project_label.heightForWidth(project_label.width())
+    assert _edge_ink_pixels(project_label, edge="bottom") == 0
+
+    project_label.setSelection(0, len(project_path))
+    assert project_label.selectedText() == project_path
+    project_label._copy_selection()
+    clipboard = QGuiApplication.clipboard()
+    if clipboard is not None:
+        assert clipboard.text() == project_path
+
+    assert dialog.height() <= 768 - 48
+    dialog.details.setChecked(True)
+    app.processEvents()
+    assert dialog.height() <= 768 - 48
+    assert project_path in dialog.details_view.toPlainText()
+    dialog.close()

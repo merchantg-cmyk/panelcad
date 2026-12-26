@@ -2,16 +2,17 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Any
 
 from PIL import Image
 
 from panelcad.importer.imageutil import auto_rotate, prepare_scan
+from panelcad.importer.models import CONVENTIONAL_WIRES
 from panelcad.importer.read import (
-    _in_working,
-    _meaningful_sheet_tokens,
     dxf_pages,
+    in_sheet_border,
     read_title_block,
     release_mupdf_store,
     tokens_from_page,
@@ -98,6 +99,44 @@ def pdf_page_is_scan(page: Any) -> bool:
     return True
 
 
+# Default working-area margins (left, top, right, bottom) in mm, matching read.py.
+_WORKING_INSETS_MM = (14.0, 16.0, 14.0, 54.0)
+_BORDER_GRID_RE = re.compile(r"\d{1,2}[A-Z]?")
+
+
+def _in_working_area(x: float, y: float, width_mm: float, height_mm: float) -> bool:
+    left, top, right, bottom = _WORKING_INSETS_MM
+    if x < left or x > width_mm - right:
+        return False
+    if y < top or y > height_mm - bottom:
+        return False
+    return True
+
+
+def _is_border_grid_token(tok: dict[str, Any], width_mm: float, height_mm: float) -> bool:
+    """Page-border row numbers, column letters, and OCR of those cells."""
+
+    if not in_sheet_border(float(tok["x"]), float(tok["y"]), width_mm, height_mm):
+        return False
+    text = str(tok.get("text") or "").strip().upper()
+    if _BORDER_GRID_RE.fullmatch(text):
+        return True
+    return len(text) == 1 and text.isalpha() and text not in CONVENTIONAL_WIRES
+
+
+def _meaningful_sheet_tokens(
+    tokens: list[dict[str, Any]], width_mm: float, height_mm: float
+) -> list[dict[str, Any]]:
+    """Non-border tokens that carry at least one letter or digit."""
+
+    return [
+        tok
+        for tok in tokens
+        if any(ch.isalnum() for ch in str(tok.get("text") or ""))
+        and not _is_border_grid_token(tok, width_mm, height_mm)
+    ]
+
+
 def _working_stroke_count(strokes: list[dict[str, Any]], width_mm: float, height_mm: float) -> int:
     """Non-frame vector strokes whose centre lies in the working drawing area."""
 
@@ -124,7 +163,7 @@ def _working_stroke_count(strokes: list[dict[str, Any]], width_mm: float, height
             cy = sum(float(p[1]) for p in pts) / len(pts)
         else:
             continue
-        if _in_working({"x": cx, "y": cy}, width_mm, height_mm):
+        if _in_working_area(cx, cy, width_mm, height_mm):
             count += 1
     return count
 
@@ -144,8 +183,14 @@ def _pdf_has_sparse_vector_text(
 
     if not tokens:
         return False
+    try:
+        rotation = int(getattr(page, "rotation", 0) or 0)
+    except (AttributeError, TypeError, ValueError):
+        rotation = 0
+    if rotation % 180 != 0:
+        return False
     page_area, _boxes, _largest, total_img = _pdf_image_boxes(page)
-    if page_area > 0 and total_img >= page_area * 0.15:
+    if page_area <= 0 or total_img >= page_area * 0.15:
         return False
     width_mm = float(meta.get("width_mm") or 0.0)
     height_mm = float(meta.get("height_mm") or 0.0)
@@ -156,7 +201,11 @@ def _pdf_has_sparse_vector_text(
         return False
     if _working_stroke_count(strokes, width_mm, height_mm) >= 10:
         return False
-    working_words = [tok for tok in sheet_words if _in_working(tok, width_mm, height_mm)]
+    working_words = [
+        tok
+        for tok in sheet_words
+        if _in_working_area(float(tok["x"]), float(tok["y"]), width_mm, height_mm)
+    ]
     if len(working_words) >= 2:
         return True
     if len(sheet_words) >= 4 and str(read_title_block(tokens, height_mm).get("title") or "").strip():

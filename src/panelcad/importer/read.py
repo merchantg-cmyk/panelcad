@@ -2923,29 +2923,9 @@ def classify_text(title: str, body: str, standard_hint: str = "") -> str:
     return "other"
 
 
-def _meaningful_sheet_tokens(
-    tokens: list[dict[str, Any]], width_mm: float, height_mm: float
-) -> list[dict[str, Any]]:
-    """Non-border tokens that carry at least one letter or digit."""
-
-    return [
-        tok
-        for tok in tokens
-        if any(ch.isalnum() for ch in str(tok.get("text") or ""))
-        and not _border_grid_token(tok, width_mm, height_mm)
-    ]
-
-
 def _has_drawing_text(tokens: list[dict[str, Any]], width_mm: float, height_mm: float) -> bool:
     working = [tok for tok in tokens if _in_working(tok, width_mm, height_mm)]
-    if len(working) >= 6:
-        return True
-    working_words = [
-        tok for tok in working if any(ch.isalnum() for ch in str(tok.get("text") or ""))
-    ]
-    if len(working_words) >= 2:
-        return len(_meaningful_sheet_tokens(tokens, width_mm, height_mm)) >= 6
-    return False
+    return len(working) >= 6
 
 
 def _border_grid_token(
