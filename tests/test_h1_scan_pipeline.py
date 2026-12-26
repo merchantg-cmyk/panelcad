@@ -533,7 +533,11 @@ def test_electrical_rules_catalog_loads_and_estop_2nc_pole_isolation() -> None:
     """Catalog-derived loads cover all relay/coil loads; 2-NC E-stops isolate 11/12 from 21/22."""
 
     from panelcad.core.models import Component, Sheet, Wire
-    from panelcad.importer.electrical_rules import _internal_peer_pins, _is_load_library
+    from panelcad.importer.electrical_rules import (
+        _internal_peer_pins,
+        _is_load_library,
+        _is_passthrough_library,
+    )
     from panelcad.library.catalog import default_catalog
 
     cat = default_catalog()
@@ -571,10 +575,30 @@ def test_electrical_rules_catalog_loads_and_estop_2nc_pole_isolation() -> None:
     ):
         assert _is_load_library(non_load) is False, non_load
 
-    # Every catalog device in switching.relay / switching.alternating / switching.safety must be a load.
+    # Every catalog device in switching.relay / switching.alternating / switching.safety
+    # except standalone relay contacts must be a load.
     for lid, dev in cat.devices.items():
         if dev.category in {"switching.relay", "switching.alternating", "switching.safety"}:
+            if "contact_" in lid.lower():
+                continue
             assert _is_load_library(lid) is True, (lid, dev.category)
+
+    # Standalone relay contact symbols are passive pass-through contacts, never loads.
+    for sym in (
+        "nema.relays.contact_no",
+        "nema.relays.contact_nc",
+        "nema.relays.contact_co",
+        "iec.relays.contact_no",
+        "iec.relays.contact_nc",
+        "iec.relays.contact_co",
+    ):
+        assert sym in cat.devices, sym
+        assert _is_load_library(sym) is False, sym
+        assert _is_passthrough_library(sym) is True, sym
+
+    for coil_sym in ("nema.relays.cr", "iec.relays.cr"):
+        assert coil_sym in cat.devices, coil_sym
+        assert _is_load_library(coil_sym) is True, coil_sym
 
     # 2. Dual-wired protected (X1->FU3->L1) + unprotected bypass (X1->K1.A1) flags every relay load.
     for relay_lid in (
@@ -691,3 +715,50 @@ def test_electrical_rules_catalog_loads_and_estop_2nc_pole_isolation() -> None:
 
     # 1-NC E-stop (pins 1/2) continues to connect 1 <-> 2.
     assert _internal_peer_pins("nema.operators.estop", "1", {"1", "2"}) == ["2"]
+
+    # 4. Standalone relay contacts act as pass-throughs for transformer control rules
+    #    so faults wired through a relay contact are still flagged.
+    sh_x2_via_contact = Sheet(
+        id="s1",
+        name="s1",
+        kind="schematic",
+        drawing_style="ladder",
+        rail_hot="L1",
+        rail_return="L2",
+        components=[
+            Component(id="T1", library_id="nema.power.control_transformer", x=50, y=50),
+            Component(id="FU3", library_id="nema.protection.fuse_10a", x=100, y=50),
+            Component(id="CR1", library_id="nema.relays.contact_no", x=150, y=80),
+        ],
+        wires=[
+            Wire(id="w1", frm="T1.X1", to="FU3.1", number="100"),
+            Wire(id="w2", frm="FU3.2", to="L1", number="102"),
+            Wire(id="w3", frm="T1.X2", to="CR1.3", number="104"),
+            Wire(id="w4", frm="CR1.4", to="L1", number="102"),
+        ],
+    )
+    x2_contact_codes = {v.code for v in validate_transformer_control_rules(sh_x2_via_contact)}
+    assert "transformer_x2_on_hot_rail" in x2_contact_codes, x2_contact_codes
+
+    sh_prim_via_contact = Sheet(
+        id="s1",
+        name="s1",
+        kind="schematic",
+        drawing_style="ladder",
+        rail_hot="L1",
+        rail_return="L2",
+        components=[
+            Component(id="T1", library_id="nema.power.control_transformer", x=50, y=50),
+            Component(id="FU3", library_id="nema.protection.fuse_10a", x=100, y=50),
+            Component(id="CR1", library_id="nema.relays.contact_no", x=150, y=50),
+        ],
+        wires=[
+            Wire(id="w1", frm="T1.H1", to="CR1.3", number="101"),
+            Wire(id="w2", frm="CR1.4", to="L1", number="102"),
+            Wire(id="w3", frm="T1.X1", to="FU3.1", number="100"),
+            Wire(id="w4", frm="FU3.2", to="L1", number="102"),
+            Wire(id="w5", frm="T1.X2", to="L2", number="104"),
+        ],
+    )
+    prim_contact_codes = {v.code for v in validate_transformer_control_rules(sh_prim_via_contact)}
+    assert "transformer_primary_on_control_rail" in prim_contact_codes, prim_contact_codes

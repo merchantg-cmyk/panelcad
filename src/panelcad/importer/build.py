@@ -503,7 +503,6 @@ def _wire_sheet(session: Session, sheet_id: str, sheet: dict[str, Any], report: 
     _anchor_needs_info_ends(session, sheet_id, sheet, wires, report)
     _normalize_legacy_nema_overload_wire_pins(session, sheet_id, wires)
     complete_conductor_ends(session, sheet_id, wires)
-    _normalize_legacy_nema_overload_wire_pins(session, sheet_id, wires)
     _bind_loose_labels(session, sheet_id, wires)
     # Numbered-rung gaps are a NEMA/JIC ladder. An IEC or unknown page does not invent them.
     if _import_mode(sheet, session) == "nema":
