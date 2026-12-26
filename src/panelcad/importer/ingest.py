@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import logging
+import math
 import re
 from pathlib import Path
 from typing import Any
@@ -11,6 +13,7 @@ from PIL import Image
 from panelcad.importer.imageutil import auto_rotate, prepare_scan
 from panelcad.importer.models import CONVENTIONAL_WIRES
 from panelcad.importer.read import (
+    PT_TO_MM,
     dxf_pages,
     in_sheet_border,
     read_title_block,
@@ -19,6 +22,8 @@ from panelcad.importer.read import (
 )
 from panelcad.importer.vectors import strokes_from_page
 from panelcad.importer.workspace import Workspace
+
+logger = logging.getLogger(__name__)
 
 PRINT_EXTS = {".pdf", ".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp", ".webp", ".dxf", ".svg"}
 PRINT_FILE_FILTER = (
@@ -168,6 +173,94 @@ def _working_stroke_count(strokes: list[dict[str, Any]], width_mm: float, height
     return count
 
 
+def _is_upright_text_dir(direction: Any) -> bool:
+    """True when a PyMuPDF line direction vector is upright horizontal."""
+
+    if isinstance(direction, (str, bytes)):
+        return False
+    try:
+        dx = float(direction[0])
+        dy = float(direction[1])
+    except (TypeError, ValueError, IndexError):
+        return False
+    return math.isfinite(dx) and math.isfinite(dy) and dx > 0.8 and abs(dy) < 0.2
+
+
+def _pdf_text_lines_are_upright(page: Any, width_mm: float, height_mm: float) -> bool:
+    """True when meaningful text lines on the page are predominantly upright horizontal.
+
+    Requires at least two-thirds of meaningful non-border text lines and at least
+    two-thirds of their alphanumeric characters to be upright horizontal
+    (``dx > 0.8`` and ``abs(dy) < 0.2``). That tolerates an occasional vertical
+    duct label or margin stamp on an upright drawing while keeping sideways,
+    inverted, or evenly split pages on the raster auto-rotate path.
+    """
+
+    get_text = getattr(page, "get_text", None)
+    if not callable(get_text):
+        return True
+    try:
+        text_dict = get_text("dict")
+    except Exception:
+        logger.debug("PDF text direction inspection failed", exc_info=True)
+        return False
+    if not isinstance(text_dict, dict):
+        return False
+    blocks = text_dict.get("blocks")
+    if not isinstance(blocks, list):
+        return False
+
+    total_lines = 0
+    upright_lines = 0
+    total_chars = 0
+    upright_chars = 0
+    for block in blocks:
+        if not isinstance(block, dict) or block.get("type") != 0:
+            continue
+        lines = block.get("lines")
+        if not isinstance(lines, list):
+            continue
+        for line in lines:
+            if not isinstance(line, dict):
+                continue
+            spans = line.get("spans")
+            if not isinstance(spans, list):
+                continue
+            text = "".join(
+                str(span.get("text") or "")
+                for span in spans
+                if isinstance(span, dict)
+            ).strip()
+            alnum_count = sum(1 for ch in text if ch.isalnum())
+            if alnum_count == 0:
+                continue
+            bbox = line.get("bbox")
+            if bbox is not None and not isinstance(bbox, (str, bytes)):
+                try:
+                    cx = (float(bbox[0]) + float(bbox[2])) * 0.5 * PT_TO_MM
+                    cy = (float(bbox[1]) + float(bbox[3])) * 0.5 * PT_TO_MM
+                except (TypeError, ValueError, IndexError):
+                    pass
+                else:
+                    if (
+                        math.isfinite(cx)
+                        and math.isfinite(cy)
+                        and _is_border_grid_token(
+                            {"text": text, "x": cx, "y": cy}, width_mm, height_mm
+                        )
+                    ):
+                        continue
+            total_lines += 1
+            total_chars += alnum_count
+            if _is_upright_text_dir(line.get("dir")):
+                upright_lines += 1
+                upright_chars += alnum_count
+
+    if total_lines == 0 or total_chars == 0:
+        return False
+    return upright_lines * 3 >= total_lines * 2 and upright_chars * 3 >= total_chars * 2
+
+
 def _pdf_has_sparse_vector_text(
     page: Any,
     tokens: list[dict[str, Any]],
@@ -178,7 +271,8 @@ def _pdf_has_sparse_vector_text(
 
     Cover sheets, title-only pages, and sparse schematics may have fewer than
     six tokens in the working area while still carrying a real PDF text layer
-    and no scan image or stroked-font drawing body.
+    and no scan image or stroked-font drawing body. Pages with nonzero PDF
+    ``/Rotate`` or non-upright text lines stay on the raster auto-rotate path.
     """
 
     if not tokens:
@@ -187,7 +281,7 @@ def _pdf_has_sparse_vector_text(
         rotation = int(getattr(page, "rotation", 0) or 0)
     except (AttributeError, TypeError, ValueError):
         rotation = 0
-    if rotation % 180 != 0:
+    if rotation % 360 != 0:
         return False
     page_area, _boxes, _largest, total_img = _pdf_image_boxes(page)
     if page_area <= 0 or total_img >= page_area * 0.15:
@@ -206,11 +300,13 @@ def _pdf_has_sparse_vector_text(
         for tok in sheet_words
         if _in_working_area(float(tok["x"]), float(tok["y"]), width_mm, height_mm)
     ]
-    if len(working_words) >= 2:
-        return True
-    if len(sheet_words) >= 4 and str(read_title_block(tokens, height_mm).get("title") or "").strip():
-        return True
-    return False
+    has_sparse_text = len(working_words) >= 2 or (
+        len(sheet_words) >= 4
+        and bool(str(read_title_block(tokens, height_mm).get("title") or "").strip())
+    )
+    if not has_sparse_text:
+        return False
+    return _pdf_text_lines_are_upright(page, width_mm, height_mm)
 
 
 def _words_outside_images(page: Any, boxes: list[tuple[float, float, float, float]]) -> bool:
