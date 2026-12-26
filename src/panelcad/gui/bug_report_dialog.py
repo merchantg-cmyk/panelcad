@@ -164,6 +164,20 @@ def _wrapping(text: str) -> QLabel:
     return label
 
 
+def _wrapping_path(full: str, *, object_name: str = "") -> QLabel:
+    """Full path on its own row, wrapped and selectable, capped so huge paths still fit the screen."""
+
+    text = str(full or "")
+    label = _wrapping(text)
+    if object_name:
+        label.setObjectName(object_name)
+    label.setTextFormat(Qt.TextFormat.PlainText)
+    label.setToolTip(text)
+    label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+    label.setMaximumHeight(max(48, label.fontMetrics().lineSpacing() * 5 + 8))
+    return label
+
+
 class _ElidedPath(QLabel):
     """One line, middle-elided. The full path stays in the tooltip and can be copied from Details."""
 
@@ -605,7 +619,7 @@ class RecoveryDialog(QDialog):
         if info.project_name:
             root.addWidget(_wrapping(info.project_name))
         if info.project_path:
-            root.addWidget(_ElidedPath(info.project_path, object_name="recoveryProjectPath"))
+            root.addWidget(_wrapping_path(info.project_path, object_name="recoveryProjectPath"))
         if not info.project_name and not info.project_path:
             root.addWidget(QLabel("No project was open."))
         root.addWidget(_heading("Recovery copy", "recoveryCopyHeading"))

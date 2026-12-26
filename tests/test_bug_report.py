@@ -2687,3 +2687,44 @@ def test_release_bot_token_is_embedded_only_in_the_zip(tmp_path, monkeypatch, ca
     assert "xoxp-fake-user-token-123456" not in str(refused.value)
     assert "not a Slack bot token" in str(refused.value)
     assert not checkout.exists()
+
+
+def test_recovery_dialog_keeps_long_project_path_full_and_fits_screen(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        "panelcad.gui.bug_report_dialog.screen_limit",
+        lambda widget=None: (1366, 768),
+    )
+    app = QApplication.instance() or QApplication([])
+    nested = tmp_path / "projects" / "station_01" / "panel_a" / "subpanel_control_layout"
+    nested.mkdir(parents=True)
+    project = nested / ("main_control_panel_" + "x" * 60 + ".pcad.yaml")
+    recovery = tmp_path / ("autosave-" + "9" * 80 + "-job.pcad.yaml")
+    project.write_text("format: panelcad\nname: Station\nsheets: []\n", encoding="utf-8")
+    recovery.write_text("format: panelcad\nname: Station\nsheets: []\n", encoding="utf-8")
+    info = UncleanExit(
+        reasons=["session"],
+        recovery_path=str(recovery),
+        project_path=str(project),
+        project_name="Station",
+        when="2026-10-08T17:04:00Z",
+    )
+    dialog = RecoveryDialog(None, Session.create("Station"), info)
+    dialog.show()
+    app.processEvents()
+    project_label = dialog.findChild(QLabel, "recoveryProjectPath")
+    copy_label = dialog.findChild(QLabel, "recoveryCopyPath")
+    assert project_label is not None
+    assert copy_label is not None
+    assert project_label.text() == str(project)
+    assert project_label.toolTip() == str(project)
+    assert copy_label.text() != str(recovery)
+    assert copy_label.toolTip() == str(recovery)
+    assert dialog.height() <= 768 - 48
+    dialog.details.setChecked(True)
+    app.processEvents()
+    assert dialog.height() <= 768 - 48
+    assert str(project) in dialog.details_view.toPlainText()
+    assert str(recovery) in dialog.details_view.toPlainText()
+    dialog.close()

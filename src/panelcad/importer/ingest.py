@@ -8,7 +8,14 @@ from typing import Any
 from PIL import Image
 
 from panelcad.importer.imageutil import auto_rotate, prepare_scan
-from panelcad.importer.read import dxf_pages, release_mupdf_store, tokens_from_page
+from panelcad.importer.read import (
+    _in_working,
+    _meaningful_sheet_tokens,
+    dxf_pages,
+    read_title_block,
+    release_mupdf_store,
+    tokens_from_page,
+)
 from panelcad.importer.vectors import strokes_from_page
 from panelcad.importer.workspace import Workspace
 
@@ -38,26 +45,23 @@ def plain_print_error(exc: BaseException, path: Path | str) -> str:
     return "This file could not be read as a print."
 
 
-def pdf_page_is_scan(page: Any) -> bool:
-    """A scan is an image that covers most of the page.
-
-    A title-block logo, or one compound path plus a small image, stays vector.
-    Real words in the drawing area the image does not cover keep the text layer.
-    """
+def _pdf_image_boxes(page: Any) -> tuple[float, list[tuple[float, float, float, float]], float, float]:
+    """Return ``(page_area, boxes, largest_area, total_area)`` for embedded PDF images."""
 
     try:
         rect = page.rect
         page_area = abs(float(rect.width) * float(rect.height))
     except (AttributeError, TypeError, ValueError):
-        return False
+        return 0.0, [], 0.0, 0.0
     if page_area <= 0:
-        return False
+        return 0.0, [], 0.0, 0.0
     try:
         infos = list(page.get_image_info() or [])
     except Exception:
         infos = []
     boxes: list[tuple[float, float, float, float]] = []
     largest = 0.0
+    total = 0.0
     for info in infos:
         if not isinstance(info, dict):
             continue
@@ -74,12 +78,90 @@ def pdf_page_is_scan(page: Any) -> bool:
         if area <= 0:
             continue
         largest = max(largest, area)
+        total += area
         boxes.append((left, top, right, bottom))
-    if largest < page_area * 0.60:
+    return page_area, boxes, largest, total
+
+
+def pdf_page_is_scan(page: Any) -> bool:
+    """A scan is an image that covers most of the page.
+
+    A title-block logo, or one compound path plus a small image, stays vector.
+    Real words in the drawing area the image does not cover keep the text layer.
+    """
+
+    page_area, boxes, largest, _total = _pdf_image_boxes(page)
+    if page_area <= 0 or largest < page_area * 0.60:
         return False
     if _words_outside_images(page, boxes):
         return False
     return True
+
+
+def _working_stroke_count(strokes: list[dict[str, Any]], width_mm: float, height_mm: float) -> int:
+    """Non-frame vector strokes whose centre lies in the working drawing area."""
+
+    count = 0
+    for stroke in strokes:
+        if str(stroke.get("role") or "") == "frame":
+            continue
+        kind = stroke.get("kind")
+        if kind == "line":
+            a = stroke.get("a") or ()
+            b = stroke.get("b") or ()
+            if len(a) < 2 or len(b) < 2:
+                continue
+            cx = (float(a[0]) + float(b[0])) * 0.5
+            cy = (float(a[1]) + float(b[1])) * 0.5
+        elif kind == "rect":
+            cx = float(stroke.get("x") or 0.0) + float(stroke.get("w") or 0.0) * 0.5
+            cy = float(stroke.get("y") or 0.0) + float(stroke.get("h") or 0.0) * 0.5
+        elif kind == "curve":
+            pts = stroke.get("points") or []
+            if not pts:
+                continue
+            cx = sum(float(p[0]) for p in pts) / len(pts)
+            cy = sum(float(p[1]) for p in pts) / len(pts)
+        else:
+            continue
+        if _in_working({"x": cx, "y": cy}, width_mm, height_mm):
+            count += 1
+    return count
+
+
+def _pdf_has_sparse_vector_text(
+    page: Any,
+    tokens: list[dict[str, Any]],
+    strokes: list[dict[str, Any]],
+    meta: dict[str, Any],
+) -> bool:
+    """True for a digital non-scan PDF with a sparse real text layer.
+
+    Cover sheets, title-only pages, and sparse schematics may have fewer than
+    six tokens in the working area while still carrying a real PDF text layer
+    and no scan image or stroked-font drawing body.
+    """
+
+    if not tokens:
+        return False
+    page_area, _boxes, _largest, total_img = _pdf_image_boxes(page)
+    if page_area > 0 and total_img >= page_area * 0.15:
+        return False
+    width_mm = float(meta.get("width_mm") or 0.0)
+    height_mm = float(meta.get("height_mm") or 0.0)
+    if width_mm <= 0 or height_mm <= 0:
+        return False
+    sheet_words = _meaningful_sheet_tokens(tokens, width_mm, height_mm)
+    if len(sheet_words) < 2:
+        return False
+    if _working_stroke_count(strokes, width_mm, height_mm) >= 10:
+        return False
+    working_words = [tok for tok in sheet_words if _in_working(tok, width_mm, height_mm)]
+    if len(working_words) >= 2:
+        return True
+    if len(sheet_words) >= 4 and str(read_title_block(tokens, height_mm).get("title") or "").strip():
+        return True
+    return False
 
 
 def _words_outside_images(page: Any, boxes: list[tuple[float, float, float, float]]) -> bool:
@@ -227,12 +309,19 @@ def _ingest_pdf(
                 tokens, meta = tokens_from_page(page_obj)
             except Exception as exc:
                 raise ValueError(plain_print_error(exc, path)) from None
-            if pdf_page_is_scan(doc[offset]):
+            is_scan = pdf_page_is_scan(page_obj)
+            if is_scan:
                 # A scanner text layer is not the drawing. Local OCR reads the image.
                 meta = dict(meta)
                 meta["vector"] = False
                 meta["text"] = ""
                 tokens = []
+            strokes = strokes_from_page(page_obj)
+            if not is_scan and not meta.get("vector") and _pdf_has_sparse_vector_text(
+                page_obj, tokens, strokes, meta
+            ):
+                meta = dict(meta)
+                meta["vector"] = True
             folder = workspace.page_dir(page_id)
             preview = folder / "page.png"
             raster_dpi = preview_dpi if meta.get("vector") else _native_scan_dpi(page_obj, preview_dpi)
@@ -270,7 +359,7 @@ def _ingest_pdf(
             record["dpi"] = int(raster_dpi)
             record["pdf_page"] = offset
             workspace.write_json(tokens, "pages", page_id, "words.json")
-            workspace.write_json(strokes_from_page(page_obj), "pages", page_id, "strokes.json")
+            workspace.write_json(strokes, "pages", page_id, "strokes.json")
             workspace.write_json(record, "pages", page_id, "page.json")
             pages.append(record)
     finally:

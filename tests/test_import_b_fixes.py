@@ -1117,3 +1117,50 @@ def test_wizard_does_not_say_built_without_wires(tmp_path: Path) -> None:
     assert not wizard.review_btn.isEnabled()
     wizard.job = None
     wizard.close()
+
+
+def test_sparse_vector_pdf_keeps_text_layer_and_stroked_drawing_stays_raster(
+    tmp_path: Path,
+) -> None:
+    """Sparse digital PDFs stay vector; stroked drawings with title-only text stay raster."""
+
+    import pymupdf
+
+    from panelcad.importer.ingest import ingest_paths
+    from panelcad.importer.vision_config import VisionSettings
+    from panelcad.importer.workspace import Workspace
+
+    sparse = tmp_path / "sparse-title.pdf"
+    doc = pymupdf.open()
+    page = doc.new_page(width=792, height=612)
+    page.insert_text((36, 500), "DRAWING TITLE", fontsize=9)
+    page.insert_text((36, 522), "MCC LAYOUT", fontsize=9)
+    doc.save(sparse)
+    doc.close()
+
+    job = ImportJob.start([sparse], tmp_path / "ws-sparse", vision=VisionSettings(preset="none"))
+    status_page = job.status()["pages"][0]
+    stored = job._page("page_001")
+    assert status_page["vector"] is True
+    assert status_page["rotation"] == 0
+    assert status_page["title"] == "MCC LAYOUT"
+    assert status_page["kind"] == "panel_layout"
+    assert stored["width_mm"] > stored["height_mm"]
+    assert stored["classification"]["source"] == "vector"
+
+    stroked = tmp_path / "stroked-body.pdf"
+    doc = pymupdf.open()
+    page = doc.new_page(width=792, height=612)
+    shape = page.new_shape()
+    for index in range(18):
+        y = 120 + index * 12
+        shape.draw_line((100, y), (260, y))
+    shape.finish(color=(0, 0, 0), width=0.5)
+    shape.commit()
+    page.insert_text((36, 500), "DRAWING TITLE", fontsize=9)
+    page.insert_text((36, 522), "MOTOR STARTER", fontsize=9)
+    doc.save(stroked)
+    doc.close()
+
+    pages = ingest_paths([stroked], Workspace(tmp_path / "ws-stroked"))
+    assert pages[0]["vector"] is False
