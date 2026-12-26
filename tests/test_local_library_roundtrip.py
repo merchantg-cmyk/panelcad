@@ -332,3 +332,157 @@ def test_undo_redo_replace_import_restores_host_only_local_part(tmp_path: Path) 
         assert host.redo()
         assert lid not in host.catalog.devices
         assert _render_all_sheets(host) == imp_svgs
+
+
+def _library_yaml(folder: Path, filename: str, raw: dict) -> Path:
+    lib = folder / "library"
+    lib.mkdir(parents=True, exist_ok=True)
+    path = lib / filename
+    path.write_text(
+        yaml.safe_dump({"library": "local", "version": "0.1", "devices": [raw]}, sort_keys=False),
+        encoding="utf-8",
+    )
+    return path
+
+
+def _file_part_raw(device_id: str, text: str, *, name: str, ref_prefix: str) -> dict:
+    return {
+        "id": device_id,
+        "name": name,
+        "category": "sensor.switch",
+        "ref_prefix": ref_prefix,
+        "standard": "NEMA/ANSI",
+        "schematic": {
+            "width": 24,
+            "height": 18,
+            "pins": [
+                {"id": "1", "x": 0, "y": 9, "side": "left"},
+                {"id": "2", "x": 24, "y": 9, "side": "right"},
+            ],
+            "draw": [{"rect": [4, 2, 16, 14]}, {"text": [12, 10, text, 3]}],
+        },
+        "panel": {"w": 0, "h": 0, "d": 0, "din": False, "in_panel": False, "mount": "field"},
+    }
+
+
+def _open_host_in(folder: Path) -> Session:
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / "host.pcad.yaml"
+    Session.create("Host job").save(path)
+    return open_project(path)
+
+
+def test_undo_redo_replace_import_restores_host_library_file_part(tmp_path: Path) -> None:
+    """Undo after replace-import brings back a part loaded from the host library folder."""
+
+    lid = "local.custom.file_part"
+    dir_a = tmp_path / "dir_a"
+    _library_yaml(dir_a, "file_part.yaml", _file_part_raw("custom.file_part", "FP", name="File part", ref_prefix="FP"))
+    host = _open_host_in(dir_a)
+    assert host.catalog.source_path(lid) is not None
+    host.place(lid, ref="FP1", x=100, y=60, snap=False)
+    host_svgs = _render_all_sheets(host)
+    assert ">FP<" in "".join(host_svgs.values())
+    catalog = host.catalog
+    devices = host.catalog.devices
+
+    imported = build_plc_hoa_analog_sample()
+    imp_path = tmp_path / "dir_b" / "hoa.pcad.yaml"
+    imported.save(imp_path)
+    imp_svgs = _render_all_sheets(imported)
+
+    host.import_any(imp_path, replace=True)
+    assert lid not in host.catalog.devices
+    assert _render_all_sheets(host) == imp_svgs
+
+    assert host.undo()
+    assert host.catalog is catalog
+    assert host.catalog.devices is devices
+    assert lid in host.catalog.devices
+    assert _render_all_sheets(host) == host_svgs
+
+    assert host.redo()
+    assert lid not in host.catalog.devices
+    assert _render_all_sheets(host) == imp_svgs
+
+
+def test_undo_redo_replace_import_restores_host_library_file_override(tmp_path: Path) -> None:
+    """Undo restores a host library-file override of a same-id embedded imported part."""
+
+    from panelcad.library.catalog import device_to_raw
+
+    lid = "local.instrument.transmitter_420"
+    base = build_plc_hoa_analog_sample()
+    file_dev = _with_symbol_text(base.catalog.get(lid), "FILETT", name="FILE VERSION", ref_prefix="FILETT")
+    raw = device_to_raw(file_dev)
+    raw["id"] = file_dev.id
+
+    dir_a = tmp_path / "dir_a"
+    _library_yaml(dir_a, "tt.yaml", raw)
+    saved = dir_a / "host.pcad.yaml"
+    base.save(saved)
+    host = open_project(saved)
+    assert host.catalog.get(lid).ref_prefix == "FILETT"
+    host_svg = _render_all_sheets(host)["main"]
+    assert ">FILETT<" in host_svg
+
+    imported = build_plc_hoa_analog_sample()
+    imported.catalog.devices[lid] = _with_symbol_text(
+        base.catalog.get(lid), "IMPTT", name="IMPORTED VERSION", ref_prefix="IMPTT"
+    )
+    imp_path = tmp_path / "dir_b" / "hoa.pcad.yaml"
+    imported.save(imp_path)
+    imp_svg = _render_all_sheets(imported)["main"]
+    assert ">IMPTT<" in imp_svg
+
+    host.import_any(imp_path, replace=True)
+    assert _render_all_sheets(host)["main"] == imp_svg
+
+    assert host.undo()
+    undone = _render_all_sheets(host)["main"]
+    assert undone == host_svg
+    assert ">FILETT<" in undone
+    assert ">IMPTT<" not in undone
+    assert host.catalog.get(lid).ref_prefix == "FILETT"
+
+    assert host.redo()
+    redone = _render_all_sheets(host)["main"]
+    assert redone == imp_svg
+    assert ">IMPTT<" in redone
+    assert ">FILETT<" not in redone
+
+
+def test_undo_redo_replace_import_drops_imported_folder_library_override(tmp_path: Path) -> None:
+    """Undo drops a library-folder override that came from the imported project folder."""
+
+    lid = "local.custom.file_part"
+    dir_a = tmp_path / "dir_a"
+    _library_yaml(dir_a, "file_part.yaml", _file_part_raw("custom.file_part", "FP", name="Host file part", ref_prefix="FP"))
+    host = _open_host_in(dir_a)
+    host.place(lid, ref="FP1", x=100, y=60, snap=False)
+    host_svgs = _render_all_sheets(host)
+    assert ">FP<" in "".join(host_svgs.values())
+
+    imported = build_plc_hoa_analog_sample()
+    dir_b = tmp_path / "dir_b"
+    imp_path = dir_b / "hoa.pcad.yaml"
+    imported.save(imp_path)
+    _library_yaml(
+        dir_b,
+        "override.yaml",
+        _file_part_raw("custom.file_part", "OVR", name="Imported override", ref_prefix="OVR"),
+    )
+
+    host.import_any(imp_path, replace=True)
+    assert host.catalog.get(lid).ref_prefix == "OVR"
+    imported_svgs = _render_all_sheets(host)
+
+    assert host.undo()
+    assert host.catalog.get(lid).ref_prefix == "FP"
+    undone = _render_all_sheets(host)
+    assert undone == host_svgs
+    assert ">OVR<" not in "".join(undone.values())
+
+    assert host.redo()
+    assert host.catalog.get(lid).ref_prefix == "OVR"
+    assert _render_all_sheets(host) == imported_svgs

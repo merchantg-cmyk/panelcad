@@ -618,13 +618,8 @@ def import_project_file(session: Any, path: Path, *, replace: bool = True) -> No
         # project's embedded local_library definitions. Keep the catalog object
         # so views holding it stay attached.
         fresh = default_catalog(path.parent)
-        catalog = session.catalog
-        catalog.devices = fresh.devices
-        catalog._loaded_files = fresh._loaded_files
-        catalog._device_files = fresh._device_files
-        catalog.ref_prefix_maps = fresh.ref_prefix_maps
-        catalog.io_modules = fresh.io_modules
-        install_project_local_library(project, catalog)
+        session.catalog.copy_from(fresh)
+        install_project_local_library(project, session.catalog)
         touch = getattr(session, "_touch_drawing", None)
         if callable(touch):
             touch()

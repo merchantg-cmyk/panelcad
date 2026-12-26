@@ -181,6 +181,34 @@ class Catalog:
     def categories(self) -> list[str]:
         return sorted({d.category for d in self.devices.values()})
 
+    def snapshot(self) -> dict[str, Any]:
+        """Copy of every catalog field, isolated from later in-place changes."""
+
+        return {
+            "devices": _copy_devices(self.devices),
+            "loaded_files": list(self._loaded_files),
+            "device_files": dict(self._device_files),
+            "ref_prefix_maps": {key: dict(value) for key, value in self.ref_prefix_maps.items()},
+            "io_modules": _copy_io_modules(self.io_modules),
+        }
+
+    def restore_snapshot(self, snap: dict[str, Any]) -> None:
+        """Put every catalog field back to ``snap``, keeping this catalog and its containers."""
+
+        _replace_mapping(self.devices, _copy_devices(snap["devices"]))
+        self._loaded_files[:] = list(snap["loaded_files"])
+        _replace_mapping(self._device_files, dict(snap["device_files"]))
+        _replace_mapping(
+            self.ref_prefix_maps,
+            {key: dict(value) for key, value in snap["ref_prefix_maps"].items()},
+        )
+        _replace_mapping(self.io_modules, _copy_io_modules(snap["io_modules"]))
+
+    def copy_from(self, other: "Catalog") -> None:
+        """Replace this catalog's contents with ``other``, keeping this catalog object."""
+
+        self.restore_snapshot(other.snapshot())
+
     def source_path(self, library_id: str) -> Path | None:
         return self._device_files.get(library_id)
 
@@ -498,44 +526,19 @@ def sync_project_local_library(project: Any, catalog: Catalog) -> None:
     project.local_library = embedded
 
 
-def memory_library_snapshot(catalog: Catalog) -> dict[str, dict[str, Any]]:
-    """Raw definitions of library parts registered in memory only (no source file)."""
-
-    out: dict[str, dict[str, Any]] = {}
-    for lid, device in catalog.devices.items():
-        if catalog.source_path(lid) is not None:
-            continue
-        raw = device_to_raw(device)
-        if device.panel.depth_from_generic and isinstance(raw.get("panel"), dict):
-            raw["panel"]["depth_from_generic"] = True
-        out[str(lid)] = raw
-    return out
+def _copy_devices(devices: dict[str, Any]) -> dict[str, Any]:
+    return {lid: _fast_clone_device(device) for lid, device in devices.items()}
 
 
-def restore_memory_library(catalog: Catalog, stored: dict[str, Any]) -> None:
-    """Make the in-memory library parts of ``catalog`` match ``stored``, keeping the catalog object."""
+def _copy_io_modules(modules: dict[str, Any]) -> dict[str, Any]:
+    return {mid: _fast_clone_io_module(module) for mid, module in modules.items()}
 
-    for lid in list(catalog.devices):
-        if catalog.source_path(lid) is None and lid not in stored:
-            catalog.devices.pop(lid, None)
-            catalog._device_files.pop(lid, None)
-    for lid, raw in stored.items():
-        if not isinstance(raw, dict):
-            continue
-        key = str(lid)
-        if catalog.source_path(key) is not None:
-            continue
-        device_id = str(raw.get("id") or "").strip()
-        if not device_id:
-            continue
-        lib_name = _library_namespace(key, device_id)
-        device = _device_from_raw(lib_name, raw)
-        panel_raw = raw.get("panel")
-        if isinstance(panel_raw, dict) and panel_raw.get("depth_from_generic"):
-            device.panel.depth_from_generic = True
-        if device.library_id != key:
-            device.library_id = key
-        catalog.devices[key] = device
+
+def _replace_mapping(target: dict[str, Any], source: dict[str, Any]) -> None:
+    """Replace the contents of ``target`` without replacing the mapping object."""
+
+    target.clear()
+    target.update(source)
 
 
 def install_project_local_library(project: Any, catalog: Catalog) -> None:
