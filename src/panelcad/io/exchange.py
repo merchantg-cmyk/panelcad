@@ -601,7 +601,7 @@ def import_wires(session: Any, path: Path | str) -> dict[str, Any]:
 
 
 def import_project_file(session: Any, path: Path, *, replace: bool = True) -> None:
-    from panelcad.library.catalog import install_project_local_library
+    from panelcad.library.catalog import default_catalog, install_project_local_library
 
     kind = sniff(path)
     if kind == "project":
@@ -613,8 +613,18 @@ def import_project_file(session: Any, path: Path, *, replace: bool = True) -> No
     if replace:
         session.project = project
         session.active_sheet_id = project.sheets[0].id if project.sheets else ""
-        session.catalog.load_defaults(path.parent)
-        install_project_local_library(project, session.catalog)
+        # Replace means the imported project owns the session: rebuild the catalog
+        # from defaults so host-only local parts cannot shadow the imported
+        # project's embedded local_library definitions. Keep the catalog object
+        # so views holding it stay attached.
+        fresh = default_catalog(path.parent)
+        catalog = session.catalog
+        catalog.devices = fresh.devices
+        catalog._loaded_files = fresh._loaded_files
+        catalog._device_files = fresh._device_files
+        catalog.ref_prefix_maps = fresh.ref_prefix_maps
+        catalog.io_modules = fresh.io_modules
+        install_project_local_library(project, catalog)
         touch = getattr(session, "_touch_drawing", None)
         if callable(touch):
             touch()

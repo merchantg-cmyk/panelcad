@@ -56,6 +56,23 @@ def test_convert_dialog_wire_numbering_follows_target_unless_overridden() -> Non
         dlg.iec.setChecked(True)
         app.processEvents()
         assert dlg.wire_mode() == "keep"
+
+        # Explicitly choosing the primary option is still an override of the index,
+        # but option 0's label must keep following the target standard.
+        dlg.wire_mode_combo.setCurrentIndex(0)
+        app.processEvents()
+        dlg.nema.setChecked(True)
+        app.processEvents()
+        assert dlg.wire_mode_combo.itemText(0) == "NEMA line-reference"
+        dlg.iec.setChecked(True)
+        app.processEvents()
+        assert dlg.wire_mode_combo.itemText(0) == "IEC wire numbering"
+        dlg.wire_mode_combo.setCurrentIndex(keep_idx)
+        dlg.wire_mode_combo.setCurrentIndex(0)
+        app.processEvents()
+        dlg.nema.setChecked(True)
+        app.processEvents()
+        assert dlg.wire_mode_combo.itemText(0) == "NEMA line-reference"
     finally:
         dlg.close()
         app.processEvents()

@@ -1062,8 +1062,6 @@ class ConvertDialog(QDialog):
                 "Keep existing wire numbers preserves the original wire numbers unchanged."
             )
         self.wire_mode_combo.setToolTip(tooltip)
-        if self._wire_mode_overridden and self.wire_mode_combo.currentData() != "keep":
-            return
         self._syncing_wire_mode = True
         try:
             self.wire_mode_combo.setItemText(0, primary_label)

@@ -180,3 +180,45 @@ def test_merge_import_preserves_local_library_across_save_and_reopen(tmp_path: P
     assert "local.instrument.transmitter_420" in reopened.catalog.devices
     assert "local.instrument.transmitter_420" in reopened.project.local_library
     assert _render_all_sheets(reopened) == merged_svgs
+
+
+def test_replace_import_overrides_host_local_part_with_same_id(tmp_path: Path) -> None:
+    """Replace-importing a standalone project must use its own local part, not a host part with the same id."""
+
+    from panelcad.io.exchange import import_project_file
+    from panelcad.library.catalog import device_to_raw
+
+    lid = "local.instrument.transmitter_420"
+    original = build_plc_hoa_analog_sample()
+    orig_svgs = _render_all_sheets(original)
+    imported_dev = original.catalog.get(lid)
+    saved = tmp_path / "source" / "hoa.pcad.yaml"
+    original.save(saved)
+    isolated = tmp_path / "isolated" / "hoa.pcad.yaml"
+    isolated.parent.mkdir(parents=True)
+    shutil.copy2(saved, isolated)
+
+    host = Session.create("Host job")
+    host_dev = imported_dev.model_copy(deep=True)
+    host_dev.name = "HOST VERSION"
+    host_dev.ref_prefix = "HOSTTT"
+    host.catalog.devices[lid] = host_dev
+    host.place("iec.operators.pb_no", ref="S1", x=40, y=40, snap=False)
+
+    import_project_file(host, isolated, replace=True)
+
+    assert host.catalog.get(lid) == imported_dev
+    assert host.catalog.get(lid).name != "HOST VERSION"
+    assert _render_all_sheets(host) == orig_svgs
+    assert "HOST VERSION" not in "".join(_render_all_sheets(host).values())
+
+    resaved = tmp_path / "resaved" / "hoa.pcad.yaml"
+    host.save(resaved)
+    assert host.project.local_library[lid] == device_to_raw(imported_dev) or (
+        host.project.local_library[lid].get("name") == imported_dev.name
+    )
+    assert host.project.local_library[lid].get("name") != "HOST VERSION"
+    reopened = open_project(resaved)
+    assert reopened.catalog.get(lid) == imported_dev
+    assert reopened.catalog.get(lid).name != "HOST VERSION"
+    assert _render_all_sheets(reopened) == orig_svgs
