@@ -532,6 +532,8 @@ class PropertiesDock(QWidget):
             "min_center_y_mm",
             "centers_interchangeable",
             "cutout_restore",
+            "clip_offset_mm",
+            "clip_offset",
         }
         for k, v in {**device.properties, **comp.properties}.items():
             if k in skip_props:
@@ -554,6 +556,8 @@ class PropertiesDock(QWidget):
             self.form.addRow("Source", link)
         if not on_sheet:
             return
+        if home.kind in ("panel_layout", "layout") and (fp.din_rail or fp.mount == "din_rail"):
+            self._add_clip_offset_editor(ref, device, comp)
         spin = QDoubleSpinBox()
         spin.setRange(0.15, 8.0)
         spin.setSingleStep(0.05)
@@ -996,6 +1000,119 @@ class PropertiesDock(QWidget):
         menu.addSeparator()
         menu.addAction("Delete", lambda r=ref: self.delete_requested.emit(r))
         menu.exec(self.list.viewport().mapToGlobal(pos))
+
+    def _add_clip_offset_editor(self, ref: str, device, comp) -> None:
+        """Editable DIN clip offset (true mm from body top) for panel-layout DIN devices."""
+
+        from panelcad.core.layout import (
+            default_clip_offset_mm,
+            is_terminal_rail_device,
+        )
+
+        inst_clip = comp.clip_offset_mm
+        if inst_clip is None:
+            for key in ("clip_offset_mm", "clip_offset"):
+                if key in comp.properties and comp.properties[key] not in (None, ""):
+                    try:
+                        inst_clip = float(comp.properties[key])
+                    except (TypeError, ValueError):
+                        inst_clip = None
+                    break
+        cat_clip = device.panel.clip_offset_mm
+        def_clip = default_clip_offset_mm(device, comp)
+        if cat_clip is not None:
+            placeholder = f"{cat_clip:g} (catalog)"
+        elif is_terminal_rail_device(device, comp):
+            placeholder = f"{def_clip:g} (default: center)"
+        else:
+            placeholder = f"{def_clip:g} (default)"
+
+        row = QWidget()
+        row.setMinimumWidth(0)
+        box = QHBoxLayout(row)
+        box.setContentsMargins(0, 0, 0, 0)
+        box.setSpacing(4)
+        edit = QLineEdit("" if inst_clip is None else f"{inst_clip:g}")
+        edit.setObjectName("clipOffsetEdit")
+        edit.setMinimumWidth(0)
+        edit.setPlaceholderText(placeholder)
+        edit.setToolTip(
+            "Distance in true millimetres from the top of the device body to the TS35 DIN rail "
+            "centerline. Clear to return to the catalog or default clip offset."
+        )
+        reset_btn = QPushButton("Default")
+        reset_btn.setObjectName("clipOffsetReset")
+        reset_btn.setToolTip("Clear the instance clip offset and return to the default")
+        reset_btn.setEnabled(inst_clip is not None)
+        edit.editingFinished.connect(
+            lambda r=ref, e=edit, b=reset_btn: self._commit_clip_offset(r, e.text(), e, b)
+        )
+        reset_btn.clicked.connect(
+            lambda _checked=False, r=ref, e=edit, b=reset_btn: self._clear_clip_offset(r, e, b)
+        )
+        box.addWidget(edit, 1)
+        box.addWidget(reset_btn, 0)
+        self.form.addRow("Clip offset (mm from top)", row)
+
+    def _commit_clip_offset(
+        self,
+        ref: str,
+        text: str,
+        edit: QLineEdit,
+        reset_btn: QPushButton,
+    ) -> None:
+        if self._session is None:
+            return
+        try:
+            comp = self._session.sheet().component(ref)
+        except KeyError:
+            return
+        raw = str(text or "").strip()
+        if not raw:
+            had_override = (
+                comp.clip_offset_mm is not None
+                or "clip_offset_mm" in comp.properties
+                or "clip_offset" in comp.properties
+            )
+            reset_btn.setEnabled(False)
+            if not had_override:
+                return
+            self._session.set_clip_offset(ref, None)
+            if self._on_component_change:
+                self._on_component_change()
+            return
+        cleaned = raw[:-2].strip() if raw.lower().endswith("mm") else raw
+        try:
+            val = float(cleaned)
+        except (TypeError, ValueError):
+            edit.blockSignals(True)
+            edit.setText("" if comp.clip_offset_mm is None else f"{comp.clip_offset_mm:g}")
+            edit.blockSignals(False)
+            return
+        import math
+
+        if not math.isfinite(val) or val < 0.0:
+            edit.blockSignals(True)
+            edit.setText("" if comp.clip_offset_mm is None else f"{comp.clip_offset_mm:g}")
+            edit.blockSignals(False)
+            return
+        val = round(val, 6)
+        if comp.clip_offset_mm is not None and abs(comp.clip_offset_mm - val) <= 1e-6:
+            reset_btn.setEnabled(True)
+            return
+        self._session.set_clip_offset(ref, val)
+        edit.blockSignals(True)
+        edit.setText(f"{val:g}")
+        edit.blockSignals(False)
+        reset_btn.setEnabled(True)
+        if self._on_component_change:
+            self._on_component_change()
+
+    def _clear_clip_offset(self, ref: str, edit: QLineEdit, reset_btn: QPushButton) -> None:
+        edit.blockSignals(True)
+        edit.clear()
+        edit.blockSignals(False)
+        self._commit_clip_offset(ref, "", edit, reset_btn)
 
     def _commit_scale(self, ref: str, value: float) -> None:
         if self._session is None:

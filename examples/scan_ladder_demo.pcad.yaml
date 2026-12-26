@@ -575,28 +575,28 @@ sheets:
   - id: X1-1
     library_id: iec.terminals.phoenix_ut_2p5
     x: 118.0
-    y: 404.75
+    y: 393.0
     rotation: 0
     mirror: false
     properties: {}
   - id: X1-2
     library_id: iec.terminals.phoenix_ut_2p5
     x: 129.0
-    y: 404.75
+    y: 393.0
     rotation: 0
     mirror: false
     properties: {}
   - id: X1-3
     library_id: iec.terminals.phoenix_ut_2p5
     x: 140.0
-    y: 404.75
+    y: 393.0
     rotation: 0
     mirror: false
     properties: {}
   - id: X1-4
     library_id: iec.terminals.phoenix_ut_2p5
     x: 151.0
-    y: 404.75
+    y: 393.0
     rotation: 0
     mirror: false
     properties:

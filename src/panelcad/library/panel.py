@@ -71,7 +71,16 @@ NOT_IN_PANEL_CATEGORIES = {
     "protection.disconnect",
 }
 
-_OVERRIDE_KEYS = ("width_mm", "height_mm", "depth_mm", "din_rail", "in_panel", "mount", "dim_source")
+_OVERRIDE_KEYS = (
+    "width_mm",
+    "height_mm",
+    "depth_mm",
+    "din_rail",
+    "in_panel",
+    "mount",
+    "dim_source",
+    "clip_offset_mm",
+)
 
 # Stored on the component when a person confirms an envelope instead of a SKU.
 ENVELOPE_CONFIRMED_KEY = "envelope_confirmed"
@@ -323,6 +332,15 @@ def resolve_panel(category: str, raw: dict[str, Any]) -> PanelFootprint:
         din = False
         if mount == "din_rail":
             mount = "none"
+    clip_raw = raw.get("clip_offset_mm")
+    if clip_raw is None:
+        clip_raw = raw.get("clip_offset")
+    clip_num = _num(clip_raw)
+    clip_offset_mm = (
+        float(clip_num)
+        if clip_num is not None and math.isfinite(clip_num) and clip_num >= 0.0
+        else None
+    )
     return PanelFootprint(
         width_mm=float(w or 0),
         height_mm=float(h or 0),
@@ -332,6 +350,7 @@ def resolve_panel(category: str, raw: dict[str, Any]) -> PanelFootprint:
         mount=mount,
         dim_source=source,
         depth_from_generic=depth_from_generic,
+        clip_offset_mm=clip_offset_mm,
     )
 
 
@@ -454,6 +473,16 @@ def effective_footprint(device: Device, component: Component | None = None) -> P
                 data[key] = str(val)
             elif key == "dim_source" and str(val) in ("generic", "catalog", "measured"):
                 data[key] = str(val)
+            elif key == "clip_offset_mm":
+                num = _finite_num(val)
+                if num is not None and num >= 0.0:
+                    data["clip_offset_mm"] = float(num)
+        if component.clip_offset_mm is not None:
+            data["clip_offset_mm"] = float(component.clip_offset_mm)
+        elif "clip_offset_mm" not in component.properties and "clip_offset" in component.properties:
+            num = _finite_num(component.properties.get("clip_offset"))
+            if num is not None and num >= 0.0:
+                data["clip_offset_mm"] = float(num)
         if _num(component.properties.get("depth_mm")) is not None and float(
             component.properties.get("depth_mm") or 0
         ) > 0:

@@ -79,6 +79,22 @@ MountKind = Literal["din_rail", "backplate", "door", "field", "none"]
 DimSource = Literal["generic", "catalog", "measured"]
 
 
+def _parse_nonneg_finite_mm(value: Any) -> float | None:
+    """Parse an optional non-negative finite millimetre value (e.g. DIN clip offset)."""
+
+    if value is None or value == "":
+        return None
+    if isinstance(value, bool):
+        raise ValueError("clip_offset_mm must be a non-negative number")
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError("clip_offset_mm must be a non-negative number") from exc
+    if not math.isfinite(number) or number < 0.0:
+        raise ValueError("clip_offset_mm must be a finite number >= 0")
+    return number
+
+
 class PanelFootprint(BaseModel):
     """Physical size and how (or whether) the part sits in the enclosure."""
 
@@ -91,6 +107,13 @@ class PanelFootprint(BaseModel):
     dim_source: DimSource = "generic"
     # True when depth_mm was filled from GENERIC_BY_CATEGORY, not a published D.
     depth_from_generic: bool = False
+    # Optional true-mm distance from body top to the TS35 DIN rail clip line.
+    clip_offset_mm: float | None = None
+
+    @field_validator("clip_offset_mm", mode="before")
+    @classmethod
+    def _validate_clip_offset(cls, value: Any) -> float | None:
+        return _parse_nonneg_finite_mm(value)
 
 
 class Rail(BaseModel):
@@ -190,6 +213,22 @@ class Component(BaseModel):
     picture: str = ""
     # Control panel this device belongs to (Panel.id). Empty on a single-panel file.
     panel: str = ""
+    # Optional instance DIN clip offset in true mm from the body top. Omitted when None.
+    clip_offset_mm: float | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _accept_clip_offset_alias(cls, data: Any) -> Any:
+        if isinstance(data, dict) and "clip_offset_mm" not in data and "clip_offset" in data:
+            copied = dict(data)
+            copied["clip_offset_mm"] = copied.pop("clip_offset")
+            return copied
+        return data
+
+    @field_validator("clip_offset_mm", mode="before")
+    @classmethod
+    def _validate_clip_offset(cls, value: Any) -> float | None:
+        return _parse_nonneg_finite_mm(value)
 
     def visual_scale(self) -> float:
         try:
