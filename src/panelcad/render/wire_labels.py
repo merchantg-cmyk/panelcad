@@ -134,6 +134,8 @@ def mark_box(
 KNOCKOUT_MIN_LEN = 6
 KNOCKOUT_BOX_PAD = 0.25
 KNOCKOUT_SEG_PAD = 0.45
+KNOCKOUT_SHORT_STUB_MAX_SPAN = 6.5
+KNOCKOUT_LEAD_REACH = 12.0
 
 
 @dataclass(frozen=True)
@@ -330,6 +332,33 @@ def wire_label_hits_chrome(
     )
 
 
+def _meets_short_vertical_lead_extension(
+    norm: list[Point],
+    probe: tuple[float, float, float, float],
+) -> bool:
+    """True when a centered label sits on the vertical pin-lead extension of a short stub."""
+
+    xs = [p.x for p in norm]
+    ys = [p.y for p in norm]
+    if max(ys) - min(ys) > KNOCKOUT_SHORT_STUB_MAX_SPAN or max(xs) - min(xs) > 3.0:
+        return False
+    top_end = min(norm, key=lambda p: p.y)
+    bot_end = max(norm, key=lambda p: p.y)
+    if (
+        probe[0] <= top_end.x <= probe[2]
+        and top_end.y - KNOCKOUT_LEAD_REACH <= probe[3]
+        and probe[1] <= top_end.y
+    ):
+        return True
+    if (
+        probe[0] <= bot_end.x <= probe[2]
+        and bot_end.y <= probe[3]
+        and probe[1] <= bot_end.y + KNOCKOUT_LEAD_REACH
+    ):
+        return True
+    return False
+
+
 def wire_label_knockout_box(
     x: float,
     y: float,
@@ -342,6 +371,7 @@ def wire_label_knockout_box(
     pad_y: float = 0.35,
     blocked_boxes: list[tuple[float, float, float, float]] | None = None,
     blocked_segments: list[tuple[Point, Point]] | None = None,
+    own_lead_segments: list[tuple[Point, Point]] | None = None,
 ) -> tuple[float, float, float, float] | None:
     """Return a tight knockout rect (x0, y0, x1, y1) iff a long centered label sits over its own vertical wire.
 
@@ -383,7 +413,19 @@ def wire_label_knockout_box(
         return None
     hitting = [(a, b) for a, b in zip(norm, norm[1:]) if _segment_meets_box(a, b, probe)]
     if not hitting:
-        return None
+        if own_lead_segments is not None:
+            lead_hits = [
+                (a, b)
+                for a, b in own_lead_segments
+                if abs(a.x - b.x) <= 0.4
+                and abs(b.y - a.y) >= 0.4
+                and _segment_meets_box(a, b, probe)
+            ]
+            if not lead_hits:
+                return None
+            hitting = lead_hits
+        elif not _meets_short_vertical_lead_extension(norm, probe):
+            return None
     # Never knock out across a long horizontal conductor stretch.
     if any(abs(a.y - b.y) <= 0.4 and abs(b.x - a.x) >= 8.0 for a, b in hitting):
         return None
@@ -750,6 +792,87 @@ class SheetKnockoutContext:
                 at[0], at[1], m, align=at[2], spec=self._specs.get(wid, "")
             )
 
+    def own_vertical_lead_segments(self, wire: object) -> list[tuple[Point, Point]]:
+        """Deduplicated vertical pin-lead segments belonging to this wire's endpoints."""
+
+        self._ensure_built()
+        own_refs = {
+            str(getattr(wire, "frm", "") or ""),
+            str(getattr(wire, "to", "") or ""),
+        }
+        seen: set[tuple[float, float, float, float]] = set()
+        segs: list[tuple[Point, Point]] = []
+        for ref, a, b in self._pin_lead_segments:
+            if ref not in own_refs or abs(a.x - b.x) > 0.4 or abs(b.y - a.y) < 0.4:
+                continue
+            y0, y1 = (a.y, b.y) if a.y <= b.y else (b.y, a.y)
+            key = (round(a.x, 3), round(y0, 3), round(b.x, 3), round(y1, 3))
+            if key in seen:
+                continue
+            seen.add(key)
+            segs.append((Point(x=a.x, y=y0), Point(x=b.x, y=y1)))
+        return segs
+
+    def set_mark_box(self, wire_id: str, box: tuple[float, float, float, float] | None) -> None:
+        """Keep sibling wire-mark obstacles in sync while label avoidance relocates marks."""
+
+        if not self._built:
+            return
+        key = str(wire_id)
+        if box is None:
+            self._mark_boxes.pop(key, None)
+        else:
+            self._mark_boxes[key] = box
+
+    def _obstacles_for(
+        self, wire: object
+    ) -> tuple[
+        list[tuple[float, float, float, float]],
+        list[tuple[Point, Point]],
+        list[tuple[Point, Point]],
+    ]:
+        self._ensure_built()
+        own_wid = str(getattr(wire, "id", "") or "")
+        own_refs = {
+            str(getattr(wire, "frm", "") or ""),
+            str(getattr(wire, "to", "") or ""),
+        }
+        blocked_boxes = [
+            *self._symbol_boxes,
+            *self._junction_boxes,
+            *self._caption_boxes,
+            *(dbox for ref, visible, dbox in self._pin_dots if visible or ref not in own_refs),
+            *(mbox for wid, mbox in self._mark_boxes.items() if wid != own_wid),
+        ]
+        blocked_segments = [
+            *self._always_segments,
+            *((a, b) for ref, a, b in self._pin_lead_segments if ref not in own_refs),
+            *(seg for wid, segs in self._wire_segments.items() if wid != own_wid for seg in segs),
+        ]
+        own_leads = [(a, b) for ref, a, b in self._pin_lead_segments if ref in own_refs]
+        return blocked_boxes, blocked_segments, own_leads
+
+    def clearance_margin(
+        self, wire: object, kb: tuple[float, float, float, float]
+    ) -> float:
+        """Minimum separation between *kb* and every blocking box or segment on the sheet."""
+
+        blocked_boxes, blocked_segments, _own_leads = self._obstacles_for(wire)
+        best = 1.0e9
+        for box in blocked_boxes:
+            gap = box_gap(kb, box)
+            if gap < best:
+                best = gap
+        for a, b in blocked_segments:
+            dist = (
+                _axis_box_distance(kb, a, b)
+                if (abs(a.x - b.x) <= 0.4 or abs(a.y - b.y) <= 0.4)
+                else box_route_distance(kb, [a, b])
+            )
+            if dist < best:
+                best = dist
+        return best
+
     def knockout_box(
         self,
         wire: object,
@@ -769,24 +892,7 @@ class SheetKnockoutContext:
         )
         if candidate is None:
             return None
-        self._ensure_built()
-        own_wid = str(getattr(wire, "id", "") or "")
-        own_refs = {
-            str(getattr(wire, "frm", "") or ""),
-            str(getattr(wire, "to", "") or ""),
-        }
-        blocked_boxes = [
-            *self._symbol_boxes,
-            *self._junction_boxes,
-            *self._caption_boxes,
-            *(dbox for ref, visible, dbox in self._pin_dots if visible or ref not in own_refs),
-            *(mbox for wid, mbox in self._mark_boxes.items() if wid != own_wid),
-        ]
-        blocked_segments = [
-            *self._always_segments,
-            *((a, b) for ref, a, b in self._pin_lead_segments if ref not in own_refs),
-            *(seg for wid, segs in self._wire_segments.items() if wid != own_wid for seg in segs),
-        ]
+        blocked_boxes, blocked_segments, own_leads = self._obstacles_for(wire)
         return wire_label_knockout_box(
             x,
             y,
@@ -798,6 +904,7 @@ class SheetKnockoutContext:
             pad_y=pad_y,
             blocked_boxes=blocked_boxes,
             blocked_segments=blocked_segments,
+            own_lead_segments=own_leads,
         )
 
 

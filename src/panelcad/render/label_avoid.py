@@ -28,13 +28,18 @@ from panelcad.render.titleblock import title_block_rect, working_rect
 from panelcad.render.wire_labels import (
     CHROME_RAIL_PAD,
     CHROME_RAIL_TOUCH_PAD,
+    KNOCKOUT_LEAD_REACH,
+    KNOCKOUT_MIN_LEN,
+    KNOCKOUT_SHORT_STUB_MAX_SPAN,
     MARK_SIZE,
     SheetChromeObstacles,
+    SheetKnockoutContext,
     _drawn_lead_segments,
     boxes_overlap,
     bundle_spec_plan,
     mark_box,
     sheet_chrome_obstacles,
+    spec_origin,
     wire_label_hits_chrome,
 )
 from panelcad.memory import CountLRU, sheet_cache_limit
@@ -682,6 +687,29 @@ def _avoid(
         solid_body_of.get(name.split(":", 1)[1], box)
         for name, box in plain_named
     ]
+    knockout_ctx_cache: list[SheetKnockoutContext | None] = [None]
+    extra_strokes_cache: list[dict[str, list[list[tuple[float, float]]]] | None] = [None]
+
+    def _get_knockout_ctx() -> SheetKnockoutContext:
+        if knockout_ctx_cache[0] is None:
+            if extra_strokes_cache[0] is None:
+                from panelcad.render.crossings import hop_routes
+                from panelcad.render.overlap import ink_polylines
+
+                extra_strokes_cache[0] = ink_polylines(hop_routes(routes))
+            knockout_ctx_cache[0] = SheetKnockoutContext(
+                sheet,
+                catalog,
+                routes,
+                project=project,
+                ladder=ladder,
+                marks=marks,
+                specs=specs,
+                tags=tags,
+                extra_strokes=extra_strokes_cache[0],
+            )
+        return knockout_ctx_cache[0]
+
     for _ in range(6):
         changed = False
         for cid, layout in list(tags.items()):
@@ -832,6 +860,7 @@ def _avoid(
                     ):
                         continue
                 tags[cid] = found
+                knockout_ctx_cache[0] = None
                 changed = True
         for index, (ann, x, y, align) in enumerate(list(xrefs)):
             box = annotation_box(ann, x, y, align)
@@ -931,9 +960,20 @@ def _avoid(
                     sb = sboxes[0]
                     sib_marks.append((phase_groups[swid][0], (sb[0] + sb[2]) * 0.5, (sb[1] + sb[3]) * 0.5))
                 order_swapped = not _phase_order_ok(own[0], x_own, sib_marks)
+                is_middle = x_left is not None and x_right is not None
+                long_middle = is_middle and len(mark_text.strip()) >= KNOCKOUT_MIN_LEN
+                on_own_lead_ko = False
+                blocked_knockout = False
+                if long_middle and at[2] == "middle":
+                    kctx_cur = _get_knockout_ctx()
+                    if kctx_cur.knockout_box(wire_obj, at, mark_text, pts) is None:
+                        blocked_knockout = True
+                    elif far:
+                        on_own_lead_ko = True
                 if (
-                    not far
+                    (not far or on_own_lead_ko)
                     and not chrome_hit
+                    and not blocked_knockout
                     and not _hits(own, _without(trigger, ignore))
                     and not on_end_body
                     and not out_of_corridor
@@ -947,7 +987,6 @@ def _avoid(
                     span_x = max(p.x for p in pts) - min(p.x for p in pts)
                     span_y = max(p.y for p in pts) - min(p.y for p in pts)
                     stub = span_x < 8.0 and span_y < 8.0
-                is_middle = x_left is not None and x_right is not None
                 beside = (not is_middle) and (not chrome_hit) and (not on_rail_stub) and stub and (on_end_body or far)
                 found = _search_on_wire(
                     wid,
@@ -972,6 +1011,7 @@ def _avoid(
                     chrome_hit=chrome_hit,
                     non_body_others=non_body_others,
                     solid_bodies=solid_bodies,
+                    knockout_ctx=_get_knockout_ctx() if long_middle else None,
                 )
             else:
                 # A number may graze its own terminals. Sitting on the symbol body
@@ -1015,6 +1055,9 @@ def _avoid(
                 )
             if found is not None and found != at:
                 marks[wid] = found
+                if knockout_ctx_cache[0] is not None:
+                    new_boxes = mark_boxes(wid, found)
+                    knockout_ctx_cache[0].set_mark_box(wid, new_boxes[0] if new_boxes else None)
                 changed = True
         if not changed:
             break
@@ -1853,6 +1896,77 @@ def _squeezed_seats(pts: list[Point]) -> list[tuple[float, float, str]]:
     return seats
 
 
+def _vertical_knockout_seats(
+    wire: object,
+    pts: list[Point],
+    knockout_ctx: SheetKnockoutContext,
+) -> list[tuple[float, float, str]]:
+    """Centered candidate seats along a vertical wire and its endpoint pin-lead corridors."""
+
+    if len(pts) < 2:
+        return []
+    seats: list[tuple[float, float, str]] = []
+    seen: set[tuple[float, float]] = set()
+
+    def _add(x: float, y: float) -> None:
+        key = (round(x, 2), round(y, 2))
+        if key not in seen:
+            seen.add(key)
+            seats.append((x, y, "middle"))
+
+    xs = [float(p.x) for p in pts]
+    ys = [float(p.y) for p in pts]
+    y_min, y_max = min(ys), max(ys)
+    x_span = max(xs) - min(xs)
+    y_span = y_max - y_min
+
+    # Sample merged vertical spans of the wire itself (including straight stubs split
+    # into collinear sub-segments shorter than 2 mm).
+    cols: dict[float, list[float]] = {}
+    for a, b in zip(pts, pts[1:]):
+        if abs(a.x - b.x) <= 0.4 and abs(b.y - a.y) >= 0.2:
+            key_x = round((a.x + b.x) * 0.5, 2)
+            lo, hi = (a.y, b.y) if a.y <= b.y else (b.y, a.y)
+            span = cols.get(key_x)
+            if span is None:
+                cols[key_x] = [lo, hi]
+            else:
+                span[0] = min(span[0], lo)
+                span[1] = max(span[1], hi)
+    for col_x, (lo, hi) in cols.items():
+        length = hi - lo
+        if length < 0.4:
+            continue
+        steps = max(4, min(40, int(round(length / 0.5))))
+        for idx in range(steps + 1):
+            _add(col_x, lo + length * idx / steps)
+
+    # For short vertical inter-device stubs whose gap cannot hold a knockout clear
+    # of both visible endpoint pin dots and captions, sample the wire's own
+    # vertical endpoint pin leads within reach of the pins.
+    if y_span <= KNOCKOUT_SHORT_STUB_MAX_SPAN and x_span <= 3.0:
+        top_end = min(pts, key=lambda p: p.y)
+        bot_end = max(pts, key=lambda p: p.y)
+        for a, b in knockout_ctx.own_vertical_lead_segments(wire):
+            lx = (a.x + b.x) * 0.5
+            lo, hi = (a.y, b.y) if a.y <= b.y else (b.y, a.y)
+            if abs(lx - top_end.x) <= 0.6 and lo < top_end.y:
+                seg_lo = max(lo, top_end.y - KNOCKOUT_LEAD_REACH)
+                seg_hi = min(hi, top_end.y)
+                if seg_hi > seg_lo + 0.2:
+                    steps = max(4, int(round((seg_hi - seg_lo) / 0.25)))
+                    for idx in range(steps + 1):
+                        _add(lx, seg_hi - (seg_hi - seg_lo) * idx / steps)
+            if abs(lx - bot_end.x) <= 0.6 and hi > bot_end.y:
+                seg_lo = max(lo, bot_end.y)
+                seg_hi = min(hi, bot_end.y + KNOCKOUT_LEAD_REACH)
+                if seg_hi > seg_lo + 0.2:
+                    steps = max(4, int(round((seg_hi - seg_lo) / 0.25)))
+                    for idx in range(steps + 1):
+                        _add(lx, seg_lo + (seg_hi - seg_lo) * idx / steps)
+    return seats
+
+
 def _search_on_wire(
     wid,
     at,
@@ -1881,6 +1995,7 @@ def _search_on_wire(
     chrome_hit: bool = False,
     non_body_others: list[tuple[float, float, float, float]] | None = None,
     solid_bodies: list[tuple[float, float, float, float]] | None = None,
+    knockout_ctx: SheetKnockoutContext | None = None,
 ):
     """A seat on this wire. A blocked seat still beats a number left off the run."""
 
@@ -1895,6 +2010,8 @@ def _search_on_wire(
     seats = list(_seats(pts) or _short_seats(pts))
     if corridor is not None:
         seats.extend(_tight_phase_seats(pts))
+    if knockout_ctx is not None:
+        seats.extend(_vertical_knockout_seats(wire, pts, knockout_ctx))
     seats.append((at[0], at[1], at[2]))
     if beside_stub:
         # A 1 mm stub between two fat symbols has no on-wire seat that
@@ -1907,8 +2024,11 @@ def _search_on_wire(
                 if _corridor_ok(mark_box(seat[0], seat[1], text, align=seat[2], spec=spec), corridor)
             ]
         seats.extend(extra)
+    wire_mid_y = (min(p.y for p in pts) + max(p.y for p in pts)) * 0.5
     best_clear = None
     best_rank = 10**9
+    best_knockout = None
+    best_knockout_rank: tuple[int, float, float] | None = None
     best_clear_near = None
     best_clear_near_rank = 10**9
     best_clear_on_wire = None
@@ -1934,8 +2054,28 @@ def _search_on_wire(
                 chrome_blocked = True
                 break
 
+    def _valid_knockout(
+        sx: float, sy: float, align: str
+    ) -> tuple[float, float, float, float] | None:
+        if knockout_ctx is None or align != "middle" or len(text.strip()) < KNOCKOUT_MIN_LEN:
+            return None
+        kb = knockout_ctx.knockout_box(wire, (sx, sy, align), text, pts)
+        if kb is None:
+            return None
+        if spec:
+            spx, spy, spalign, spsize = spec_origin(sx, sy, text, spec, align)
+            if (
+                len(spec.strip()) >= KNOCKOUT_MIN_LEN
+                and spalign == "middle"
+                and knockout_ctx.knockout_box(wire, (spx, spy, spalign), spec, pts, size=spsize)
+                is None
+            ):
+                return None
+        return kb
+
     def _consider(candidates: list[tuple[float, float, str]]) -> None:
-        nonlocal best_clear, best_rank, best_clear_near, best_clear_near_rank
+        nonlocal best_clear, best_rank, best_knockout, best_knockout_rank
+        nonlocal best_clear_near, best_clear_near_rank
         nonlocal best_clear_on_wire, best_clear_on_wire_rank
         nonlocal best_overlap, best_area, best_overlap_rank, chrome_blocked
         for sx, sy, align in candidates:
@@ -1944,10 +2084,14 @@ def _search_on_wire(
             in_order = _phase_order_ok(box, x_own, sibling_marks)
             gap_own, gap_nbr = _phase_edge_gaps(box, own_x_span, corridor)
             ambiguous_phase = corridor is not None and own_x_span is not None and (gap_nbr < gap_own + 0.5)
+            kb = _valid_knockout(sx, sy, align)
             on_route = (
-                _clamped_route_distance(sx, sy, pts) <= route_limit
-                if beside_stub
-                else anchor_on_route(sx, sy, pts, limit=route_limit)
+                kb is not None
+                or (
+                    _clamped_route_distance(sx, sy, pts) <= route_limit
+                    if beside_stub
+                    else anchor_on_route(sx, sy, pts, limit=route_limit)
+                )
             )
             # Keep a millimetre-scale jumper's current seat even when it sits
             # beside the bodies. A long rung's current seat still has to lie
@@ -1992,6 +2136,24 @@ def _search_on_wire(
             chrome_reject = seat_chrome_pad if chrome_blocked else seat_chrome_touch
             rank = abs(sx - at[0]) + abs(sy - at[1]) + (0.0 if seat_inside else 30.0)
             if (
+                kb is not None
+                and seat_inside
+                and not chrome_reject
+                and in_corridor
+                and in_order
+                and not ambiguous_phase
+            ):
+                assert knockout_ctx is not None
+                hits_obs = _hits([box], obstacles)
+                on_route_direct = _box_hits_own_route(box, pts, pad=0.25)
+                margin = knockout_ctx.clearance_margin(wire, kb)
+                tier = (0 if on_route_direct else 1) + (0 if not hits_obs else 2)
+                ko_rank = (tier, -round(min(margin, 1.5), 2), abs(sy - wire_mid_y))
+                if best_knockout_rank is None or ko_rank < best_knockout_rank:
+                    best_knockout = (sx, sy, align)
+                    best_knockout_rank = ko_rank
+                continue
+            if (
                 seat_inside
                 and not chrome_reject
                 and not _hits([box], obstacles)
@@ -2010,7 +2172,9 @@ def _search_on_wire(
                         best_clear_near = (sx, sy, align)
                         best_clear_near_rank = rank
                     continue
-                if on_own_wire:
+                if on_own_wire and not (
+                    knockout_ctx is not None and align == "middle" and len(text.strip()) >= KNOCKOUT_MIN_LEN
+                ):
                     if rank < best_clear_on_wire_rank:
                         best_clear_on_wire = (sx, sy, align)
                         best_clear_on_wire_rank = rank
@@ -2092,12 +2256,15 @@ def _search_on_wire(
     if (
         chrome_blocked
         and best_clear is None
+        and best_knockout is None
         and best_clear_on_wire is None
         and best_clear_near is None
     ):
         _consider(_squeezed_seats(pts))
     if best_clear is not None:
         return best_clear
+    if best_knockout is not None:
+        return best_knockout
     if best_clear_on_wire is not None:
         return best_clear_on_wire
     if best_clear_near is not None:
