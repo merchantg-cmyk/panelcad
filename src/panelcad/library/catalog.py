@@ -465,6 +465,8 @@ def device_to_raw(device: Device) -> dict[str, Any]:
             "dims": panel.dim_source,
         },
     }
+    if panel.clip_offset_mm is not None:
+        raw["panel"]["clip_offset_mm"] = float(panel.clip_offset_mm)
     if device.attributes:
         raw["schematic"]["attributes"] = [a.model_dump() for a in device.attributes]
     if device.footprint_primitives:

@@ -136,6 +136,8 @@ class SchematicView(QGraphicsView):
     new_sheet_requested = Signal()
     rename_sheet_requested = Signal()
     pack_requested = Signal()
+    center_din_requested = Signal()
+    snap_din_requested = Signal()
     view_changed = Signal()
     trace_clicked = Signal(str, str)
     hover_ref_changed = Signal(str)
@@ -1614,6 +1616,48 @@ class SchematicView(QGraphicsView):
                     return parent
         return None
 
+    def _panel_rail_at(self, view_pos) -> RailItem | None:
+        for item in self.items(self._to_point(view_pos)):
+            if isinstance(item, RailItem):
+                return item
+        return None
+
+    def selected_din_align_selection(self) -> tuple[list[str], list[str]]:
+        """Return ``(component_refs, rail_ids)`` currently selected on the scene."""
+
+        refs: list[str] = []
+        rails: list[str] = []
+        for item in self.scene.selectedItems():
+            if isinstance(item, ComponentItem):
+                if item.component_id not in refs:
+                    refs.append(item.component_id)
+            elif isinstance(item, RailItem):
+                rid = item.rail.id
+                if rid not in rails:
+                    rails.append(rid)
+        return (refs, rails)
+
+    def can_align_to_din_rail(self) -> bool:
+        """True when active sheet is a panel layout and selection qualifies for DIN alignment."""
+
+        from panelcad.core.layout import din_rail_alignment_targets
+
+        if self._read_only:
+            return False
+        sheet = self.session.sheet()
+        if sheet.kind not in ("panel_layout", "layout") or not sheet.rails:
+            return False
+        refs, rail_ids = self.selected_din_align_selection()
+        if not refs:
+            return False
+        targets, _skipped = din_rail_alignment_targets(
+            sheet,
+            lambda comp: self.session.catalog.devices.get(comp.library_id),
+            refs,
+            rail_ids,
+        )
+        return bool(targets)
+
     def _pin_at(self, view_pos) -> PinItem | None:
         pt = self._to_point(view_pos)
         scene_pos = self.mapToScene(pt)
@@ -2821,6 +2865,13 @@ class SchematicView(QGraphicsView):
             super().mousePressEvent(event)
             return
 
+        if layout_sheet and self.mode == "select":
+            panel_rail = self._panel_rail_at(event.position())
+            if panel_rail is not None:
+                self.setDragMode(QGraphicsView.DragMode.NoDrag)
+                super().mousePressEvent(event)
+                return
+
         if wire is not None:
             self.setDragMode(QGraphicsView.DragMode.NoDrag)
             if not wire.isSelected() or len(self.scene.selectedItems()) != 1:
@@ -3989,8 +4040,9 @@ class SchematicView(QGraphicsView):
             return
 
         if device is not None:
-            self.scene.clearSelection()
-            device.setSelected(True)
+            if not device.isSelected():
+                self.scene.clearSelection()
+                device.setSelected(True)
             ref = device.component_id
             locked = True
             try:
@@ -3999,6 +4051,13 @@ class SchematicView(QGraphicsView):
                 locked = True
             if pin is not None:
                 menu.addAction("Start wire here", lambda r=pin.ref(): self._start_wire_from(r))
+                menu.addSeparator()
+            if self.session.sheet().kind in ("panel_layout", "layout"):
+                can_align = self.can_align_to_din_rail()
+                center_act = menu.addAction("Center on DIN Rail", self.center_din_requested.emit)
+                center_act.setEnabled(can_align)
+                snap_act = menu.addAction("Snap to DIN Rail", self.snap_din_requested.emit)
+                snap_act.setEnabled(can_align)
                 menu.addSeparator()
             menu.addAction("Object editor…", lambda r=ref: self.object_edit_requested.emit(r))
             menu.addAction("Rename…", lambda r=ref: self.rename_requested.emit(r))
@@ -4052,6 +4111,18 @@ class SchematicView(QGraphicsView):
         menu.addAction("Select", self.set_select_mode)
         menu.addAction("Fit page", self.fit_page)
         if layout:
+            panel_rail = self._panel_rail_at(view_pos)
+            if self.session.sheet().kind in ("panel_layout", "layout") and (
+                panel_rail is not None or self.can_align_to_din_rail()
+            ):
+                if panel_rail is not None and not panel_rail.isSelected():
+                    panel_rail.setSelected(True)
+                can_align = self.can_align_to_din_rail()
+                center_act = menu.addAction("Center on DIN Rail", self.center_din_requested.emit)
+                center_act.setEnabled(can_align)
+                snap_act = menu.addAction("Snap to DIN Rail", self.snap_din_requested.emit)
+                snap_act.setEnabled(can_align)
+                menu.addSeparator()
             layout_action = menu.addAction("Build layout from schematic", self.pack_requested.emit)
             layout_action.setToolTip("Place catalog-sized devices onto the panel layout.")
         menu.addSeparator()

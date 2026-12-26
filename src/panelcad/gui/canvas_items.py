@@ -34,6 +34,7 @@ from PySide6.QtWidgets import (
 from panelcad.api.session import Session
 from panelcad.core.geometry import point_to_segment_dist
 from panelcad.core.layout import clip_offset, rail_height
+from panelcad.library.panel import effective_footprint
 from panelcad.library.ports import effective_ports, network_node_caption
 from panelcad.render.io_ladder import io_card_size, io_pin_layout
 from panelcad.render.network import node_size, port_layout
@@ -1020,9 +1021,15 @@ class ComponentItem(QGraphicsItem):
             painter.drawRect(QRectF(0, 0, self._w, self._h))
             painter.setBrush(Qt.BrushStyle.NoBrush)
             pic_path = self._layout_picture_path()
+            comp = self._sheet_component()
+            din_rail = (
+                effective_footprint(self.device, comp).din_rail
+                if comp is not None
+                else self.device.panel.din_rail
+            )
             if pic_path is not None:
                 QtPainter(painter).image(str(pic_path), 0.5, 0.5, self._w - 1.0, self._h - 1.0)
-            elif self.device.panel.din_rail and self._h >= 12:
+            elif din_rail and self._h >= 12:
                 painter.setPen(QPen(_qc("layout_tick"), 0.25))
                 tick = max(1.2, min(3.0, self._w * 0.18))
                 n = max(2, int(self._h / 8.0))
@@ -1030,15 +1037,31 @@ class ComponentItem(QGraphicsItem):
                     ty = 3.0 + i * ((self._h - 6.0) / max(n - 1, 1))
                     painter.drawLine(QPointF(0.8, ty), QPointF(tick, ty))
                     painter.drawLine(QPointF(self._w - tick, ty), QPointF(self._w - 0.8, ty))
-            if self.device.panel.din_rail:
-                cy = clip_offset(self.device) * self._scale
+            if din_rail:
+                cy = (
+                    clip_offset(self.device, comp)
+                    if comp is not None
+                    else clip_offset(self.device) * self._scale
+                )
                 painter.setPen(QPen(_qc("layout_clip"), 0.35))
                 painter.drawLine(QPointF(1, cy), QPointF(self._w - 1, cy))
             painter.setPen(QPen(_qc("ink"), 0.35))
-            draw_world_text(painter, self._w / 2.0, min(7.0, self._h * 0.32), self.component_id, 2.4, align="middle")
-            cat = str(self._catalog or "")
-            if pic_path is None and self._h >= 22 and cat:
-                draw_world_text(painter, self._w / 2.0, self._h * 0.55, cat[:16], 1.8, align="middle")
+            if self._w < 10.0 and self._h >= 18.0:
+                tag_size = min(2.2, max(1.3, self._w * 0.42))
+                draw_world_text(
+                    painter,
+                    self._w * 0.66,
+                    self._h * 0.5,
+                    self.component_id,
+                    tag_size,
+                    align="middle",
+                    rotate=-90,
+                )
+            else:
+                draw_world_text(painter, self._w / 2.0, min(7.0, self._h * 0.32), self.component_id, 2.4, align="middle")
+                cat = str(self._catalog or "")
+                if pic_path is None and self._h >= 22 and cat and self._w >= 12.0:
+                    draw_world_text(painter, self._w / 2.0, self._h * 0.55, cat[:16], 1.8, align="middle")
             return
         if self.ladder_card:
             self._paint_ladder_card(painter)
@@ -1829,11 +1852,13 @@ class RailItem(QGraphicsItem):
     def __init__(self, rail: Rail, mm_scale: float = 1.0) -> None:
         super().__init__()
         self.rail = rail
+        self.rail_id = rail.id
         self.mm_scale = mm_scale
         self._rect = self._compute_rect()
         self.setZValue(0)
-        self.setAcceptedMouseButtons(Qt.MouseButton.NoButton)
-        self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsSelectable, False)
+        self.setAcceptedMouseButtons(Qt.MouseButton.LeftButton)
+        self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsSelectable, True)
+        self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsMovable, False)
 
     def _compute_rect(self) -> QRectF:
         h = rail_height(self.rail)
@@ -1850,13 +1875,24 @@ class RailItem(QGraphicsItem):
         self.update()
 
     def boundingRect(self) -> QRectF:
-        return QRectF(self._rect)
+        return QRectF(self._rect).adjusted(-2.0, -2.0, 2.0, 2.0)
+
+    def shape(self) -> QPainterPath:
+        path = QPainterPath()
+        path.addRect(self._rect)
+        return path
 
     def paint(self, painter: QPainter, option: QStyleOptionGraphicsItem, widget: QWidget | None = None) -> None:
         from panelcad.render.layout import draw_rail
         from panelcad.render.qt_painter import QtPainter
 
         draw_rail(QtPainter(painter), self.rail, mm_scale=self.mm_scale)
+        if self.isSelected():
+            painter.save()
+            painter.setPen(QPen(_qc("highlight"), 0.7, Qt.PenStyle.DashLine))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawRect(self._rect.adjusted(-1.0, -1.0, 1.0, 1.0))
+            painter.restore()
 
 
 class SheetChromeItem(QGraphicsItem):

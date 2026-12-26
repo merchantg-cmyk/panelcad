@@ -10,7 +10,6 @@ from typing import Any, Literal
 from panelcad.core.layout import (
     DIN_CLIP_FROM_TOP,
     DOOR_HEADING_MM,
-    clip_from_body_top,
     DOOR_MARGIN_MM,
     DOOR_PITCH_Y_MM,
     MODULE_GAP_MM,
@@ -20,6 +19,7 @@ from panelcad.core.layout import (
     footprint_size,
     legend_plate_rect,
     rail_aabb,
+    resolved_clip_offset_mm,
     tray_aabb,
 )
 from panelcad.core.models import Component, Device, Enclosure, Project, Rail, Sheet, WireTray
@@ -1260,12 +1260,14 @@ def arrange_backpanel(
         if span > 0.0:
             # The rail covers the modules that clip to it. A plug-on overload
             # hangs under its contactor and does not add a module or a stub.
-            # A terminal strip is 47 mm tall, so its clip is 11.75 mm from the
-            # top, not the 15 mm line used for a full-height breaker.
+            # Terminal strips mount dead center on the TS35 rail by default
+            # (height / 2) unless a catalog or instance clip offset is set.
             clip = DIN_CLIP_FROM_TOP
             if role == "terminal":
                 clips = sorted(
-                    clip_from_body_top(part.height_mm) for part in row if part.height_mm > 0
+                    resolved_clip_offset_mm(part.device, part.component, height_mm=part.height_mm)
+                    for part in row
+                    if part.height_mm > 0
                 )
                 if clips:
                     clip = clips[len(clips) // 2]

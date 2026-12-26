@@ -713,6 +713,8 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
         self.canvas.new_sheet_requested.connect(self.new_sheet)
         self.canvas.rename_sheet_requested.connect(self.rename_sheet)
         self.canvas.pack_requested.connect(self.pack_from_schematic)
+        self.canvas.center_din_requested.connect(self.center_selected_on_din_rail)
+        self.canvas.snap_din_requested.connect(self.snap_selected_to_din_rail)
         self.sheet_bar.delete_requested.connect(self.delete_sheet_id)
         self.sheet_bar.close_requested.connect(self.close_sheet_id)
         self.sheet_bar.reopen_requested.connect(self.reopen_sheet_id)
@@ -1844,6 +1846,15 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
         tools.addAction(self._act("&Mobile Field Capture Server (Phone QR)…", None, self.open_mobile_capture_server))
         tools.addAction(self._act("Build layout from sc&hematic", None, self.pack_from_schematic))
         tools.addAction(self._act("Convert drawing standard...", None, self.convert_drawing_standard))
+
+        layout_menu = self.menuBar().addMenu("&Layout")
+        layout_menu.setObjectName("layoutMenu")
+        self._center_din_action = self._act("&Center on DIN Rail", None, self.center_selected_on_din_rail)
+        self._center_din_action.setObjectName("actionCenterOnDinRail")
+        self._snap_din_action = self._act("&Snap to DIN Rail", None, self.snap_selected_to_din_rail)
+        self._snap_din_action.setObjectName("actionSnapToDinRail")
+        layout_menu.addAction(self._center_din_action)
+        layout_menu.addAction(self._snap_din_action)
 
         strip_menu = self.menuBar().addMenu("Stri&p")
         strip_menu.addAction(self._act("&Open strip…", None, self.open_terminal_strip))
@@ -3624,6 +3635,66 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
         self.props.show_project(self.session)
         self._status("logo cleared")
 
+    def _align_selected_to_din_rail(self, mode: str) -> None:
+        if self._block_if_troubleshoot():
+            return
+        from panelcad.gui.canvas_items import ComponentItem, RailItem
+
+        sheet = self.session.sheet()
+        if sheet.kind not in ("panel_layout", "layout"):
+            self._status("DIN rail alignment is available only on panel layout sheets")
+            self._refresh_command_state()
+            return
+        self.canvas.sync_positions()
+        refs, rail_ids = self.canvas.selected_din_align_selection()
+        if not refs:
+            self._status("Select one or more devices over a DIN rail (or select devices and a rail)")
+            self._refresh_command_state()
+            return
+        if mode == "center":
+            result = self.session.center_on_din_rail(refs, rail_ids=rail_ids)
+            verb = "Centered"
+            prep = "on"
+        else:
+            result = self.session.snap_to_din_rail(refs, rail_ids=rail_ids)
+            verb = "Snapped"
+            prep = "to"
+        aligned = int(result.get("aligned_count") or 0)
+        skipped = int(result.get("skipped_count") or 0)
+        if aligned > 0:
+            self.canvas.reload()
+            wanted_refs = set(refs)
+            wanted_rails = set(rail_ids)
+            self.canvas.scene.blockSignals(True)
+            try:
+                self.canvas.scene.clearSelection()
+                for item in self.canvas.scene.items():
+                    if isinstance(item, ComponentItem) and item.component_id in wanted_refs:
+                        item.setSelected(True)
+                    elif isinstance(item, RailItem) and item.rail.id in wanted_rails:
+                        item.setSelected(True)
+            finally:
+                self.canvas.scene.blockSignals(False)
+            self._on_selection()
+            self._check_runner.schedule()
+        else:
+            self._refresh_command_state()
+        noun = "device" if aligned == 1 else "devices"
+        if aligned == 0:
+            self._status(
+                f"No devices aligned ({skipped} skipped — not over a DIN rail and no rail selected)"
+            )
+        elif skipped > 0:
+            self._status(f"{verb} {aligned} {noun} {prep} DIN rail ({skipped} skipped)")
+        else:
+            self._status(f"{verb} {aligned} {noun} {prep} DIN rail (0 skipped)")
+
+    def center_selected_on_din_rail(self) -> None:
+        self._align_selected_to_din_rail("center")
+
+    def snap_selected_to_din_rail(self) -> None:
+        self._align_selected_to_din_rail("snap")
+
     def _on_selection(self) -> None:
         from panelcad.gui.canvas import ComponentItem
 
@@ -3639,6 +3710,7 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
             self.sizing_panel.load_project(self.session)
         else:
             self.props.show_project(self.session)
+        self._refresh_command_state()
 
     def _select_power_supply(self, ref: str) -> None:
         try:
@@ -4827,6 +4899,33 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
                     redo,
                     "Redo is off: there is nothing to put back. Undo something first.",
                 )
+        center_din = getattr(self, "_center_din_action", None)
+        snap_din = getattr(self, "_snap_din_action", None)
+        if center_din is not None or snap_din is not None:
+            sheet_kind = ""
+            try:
+                sheet_kind = str(self.session.sheet().kind or "")
+            except Exception:
+                sheet_kind = ""
+            if self.mode_controller.is_read_only:
+                reason = "DIN rail alignment is off in Troubleshoot mode (read-only)."
+                can_align = False
+            elif sheet_kind not in ("panel_layout", "layout"):
+                reason = "Switch to a panel layout sheet to align devices on a DIN rail."
+                can_align = False
+            elif not self.canvas.can_align_to_din_rail():
+                reason = "Select one or more devices over a DIN rail (or select devices and a rail)."
+                can_align = False
+            else:
+                reason = ""
+                can_align = True
+            for act in (center_din, snap_din):
+                if act is None:
+                    continue
+                if can_align:
+                    enable_action(act)
+                else:
+                    explain_disabled(act, reason)
         if hasattr(self, "_closed_menu"):
             self._refresh_closed_menu()
 

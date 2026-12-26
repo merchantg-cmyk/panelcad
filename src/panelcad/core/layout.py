@@ -125,11 +125,11 @@ def place_scale(sheet: Sheet, scale: float = 1.0) -> float:
 
 
 def clip_from_body_top(height_mm: float) -> float:
-    """True millimetres from the body top to the DIN clip.
+    """True millimetres from the body top to the DIN clip for generic devices.
 
     A body under 60 mm clips at a quarter of its height, and never past the
-    15 mm DIN line. ``clip_offset`` is this distance times the draw scale.
-    A 47 mm terminal is 11.75 mm, which is 3.25 mm above a rail drawn at 15 mm.
+    15 mm DIN line. Terminal blocks override this default via
+    ``is_terminal_rail_device`` and clip dead center at ``height / 2``.
     """
 
     height = float(height_mm)
@@ -140,12 +140,207 @@ def clip_from_body_top(height_mm: float) -> float:
     return DIN_CLIP_FROM_TOP
 
 
+def _valid_clip_mm(value: Any) -> float | None:
+    if value is None or value == "" or isinstance(value, bool):
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if not math.isfinite(number) or number < 0.0:
+        return None
+    return number
+
+
+def is_terminal_rail_device(device: Device, component: Component | None = None) -> bool:
+    """True when a DIN-rail device is a terminal block or terminal-strip hardware.
+
+    Uses catalog category, block kind, terminal library namespace, and strip /
+    terminal instance properties rather than ref-tag string matching alone.
+    Terminal blocks and flanking strip hardware (end stops, end plates,
+    partitions) mount dead center on the TS35 rail by default.
+    """
+
+    cat = (device.category or "").strip().lower()
+    lid = (device.library_id or "").strip().lower()
+    block_kind = str(getattr(device, "block_kind", "") or "").strip().lower()
+    if cat.startswith("connection.terminal") or cat.startswith("terminal."):
+        return True
+    if block_kind == "terminal" or ".terminals." in lid:
+        return True
+    dev_props = device.properties or {}
+    comp_props = (component.properties or {}) if component is not None else {}
+    accessory = str(comp_props.get("accessory") or dev_props.get("accessory") or "").strip().lower()
+    if accessory in {"end_stop", "end_plate", "partition", "terminal"}:
+        return True
+    if cat.startswith("connection.accessory"):
+        fp = effective_footprint(device, component)
+        if fp.din_rail or fp.mount == "din_rail":
+            return True
+    role = str(comp_props.get("role") or dev_props.get("role") or "").strip().lower()
+    if role in {"terminal", "end_stop", "end_plate", "partition"}:
+        return True
+    if str(comp_props.get("layout_band") or "").strip().lower() == "terminal":
+        return True
+    if str(comp_props.get("strip") or "").strip():
+        fp = effective_footprint(device, component)
+        if fp.din_rail or fp.mount == "din_rail":
+            return True
+    return False
+
+
+def explicit_clip_offset_mm(device: Device, component: Component | None = None) -> float | None:
+    """Explicit DIN clip offset in true mm from body top, checking instance then catalog."""
+
+    if component is not None:
+        inst = _valid_clip_mm(getattr(component, "clip_offset_mm", None))
+        if inst is not None:
+            return inst
+        props = component.properties or {}
+        for key in ("clip_offset_mm", "clip_offset"):
+            if key in props:
+                inst = _valid_clip_mm(props.get(key))
+                if inst is not None:
+                    return inst
+    catalog_val = _valid_clip_mm(getattr(device.panel, "clip_offset_mm", None))
+    if catalog_val is not None:
+        return catalog_val
+    dev_props = device.properties or {}
+    for key in ("clip_offset_mm", "clip_offset"):
+        if key in dev_props:
+            catalog_val = _valid_clip_mm(dev_props.get(key))
+            if catalog_val is not None:
+                return catalog_val
+    return None
+
+
+def default_clip_offset_mm(
+    device: Device,
+    component: Component | None = None,
+    *,
+    height_mm: float | None = None,
+) -> float:
+    """Default true-mm DIN clip offset when neither instance nor catalog sets one."""
+
+    if height_mm is None:
+        _w, h = footprint_size(device, component)
+        scale = component.visual_scale() if component is not None else 1.0
+        true_h = (h / scale) if (h > 0 and scale > 0) else 0.0
+    else:
+        true_h = float(height_mm)
+    if true_h <= 0:
+        return 0.0
+    if is_terminal_rail_device(device, component):
+        return true_h / 2.0
+    return clip_from_body_top(true_h)
+
+
+def resolved_clip_offset_mm(
+    device: Device,
+    component: Component | None = None,
+    *,
+    height_mm: float | None = None,
+) -> float:
+    """Effective DIN clip offset in true mm: instance, then catalog, then default rule."""
+
+    explicit = explicit_clip_offset_mm(device, component)
+    if explicit is not None:
+        return explicit
+    return default_clip_offset_mm(device, component, height_mm=height_mm)
+
+
 def clip_offset(device: Device, component: Component | None = None) -> float:
+    """Effective DIN clip offset in drawn sheet millimetres."""
+
     _w, h = footprint_size(device, component)
     scale = component.visual_scale() if component is not None else 1.0
     if h <= 0 or scale <= 0:
         return 0.0
-    return clip_from_body_top(h / scale) * scale
+    return resolved_clip_offset_mm(device, component, height_mm=h / scale) * scale
+
+
+def overlapping_rails(component: Component, device: Device, rails: list[Rail]) -> list[Rail]:
+    """Rails whose TS35 body rectangle overlaps ``component``'s drawn footprint."""
+
+    w, h = footprint_size(device, component)
+    if w <= 0.0 or h <= 0.0 or not rails:
+        return []
+    cx = float(component.x)
+    cy = float(component.y)
+    hits: list[Rail] = []
+    for rail in rails:
+        if rects_overlap(cx, cy, w, h, *rail_aabb(rail), tol=0.0):
+            hits.append(rail)
+    return hits
+
+
+def _best_rail_for_component(component: Component, height: float, candidates: list[Rail]) -> Rail:
+    cy0 = float(component.y)
+    cy1 = cy0 + height
+    center_y = cy0 + height / 2.0
+
+    def _score(rail: Rail) -> tuple[float, float]:
+        _rx, ry, _rw, rh = rail_aabb(rail)
+        overlap_y = max(0.0, min(cy1, ry + rh) - max(cy0, ry))
+        return (-overlap_y, abs(float(rail.y) - center_y))
+
+    return min(candidates, key=_score)
+
+
+def din_rail_alignment_targets(
+    sheet: Sheet,
+    device_of: Callable[[Component], Device | None],
+    component_refs: list[str] | tuple[str, ...] | set[str],
+    selected_rail_ids: list[str] | tuple[str, ...] | set[str] | None = None,
+) -> tuple[list[tuple[Component, Device, Rail]], list[str]]:
+    """Resolve which selected components align to which DIN rail and which are skipped.
+
+    When one or more rails are selected alongside components, every selected
+    component with a positive footprint height targets the best selected rail.
+    Otherwise each component targets the overlapping DIN rail (or is skipped if
+    it does not overlap any rail).
+    """
+
+    ordered_refs: list[str] = []
+    seen: set[str] = set()
+    for ref in component_refs:
+        token = str(ref)
+        if token and token not in seen:
+            seen.add(token)
+            ordered_refs.append(token)
+    if sheet.kind not in ("panel_layout", "layout") or not sheet.rails or not ordered_refs:
+        return ([], ordered_refs)
+
+    by_id = {comp.id: comp for comp in sheet.components}
+    wanted_rails = {str(rid) for rid in (selected_rail_ids or ())}
+    selected_rails = [rail for rail in sheet.rails if rail.id in wanted_rails]
+
+    targets: list[tuple[Component, Device, Rail]] = []
+    skipped: list[str] = []
+    for ref in ordered_refs:
+        comp = by_id.get(ref)
+        if comp is None:
+            skipped.append(ref)
+            continue
+        device = device_of(comp)
+        if device is None:
+            skipped.append(ref)
+            continue
+        w, h = footprint_size(device, comp)
+        if w <= 0.0 or h <= 0.0:
+            skipped.append(ref)
+            continue
+        if selected_rails:
+            hits = [rail for rail in selected_rails if rects_overlap(comp.x, comp.y, w, h, *rail_aabb(rail), tol=0.0)]
+            rail = _best_rail_for_component(comp, h, hits or selected_rails)
+            targets.append((comp, device, rail))
+            continue
+        hits = overlapping_rails(comp, device, sheet.rails)
+        if not hits:
+            skipped.append(ref)
+            continue
+        targets.append((comp, device, _best_rail_for_component(comp, h, hits)))
+    return (targets, skipped)
 
 
 LEGEND_EM = 0.62

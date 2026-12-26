@@ -560,7 +560,8 @@ def _pick_clear_rail(
             rects_overlap(rx, y, max(rlen, total_w, 0.1), max_h, *box, tol=0.2)
             for box in blocked
         ) else 0
-        rank = (hits_tray, overflows, occupied, idx)
+        is_term_rail = 0 if "terminal" in str(rail.id or "").lower() else 1
+        rank = (hits_tray, overflows, occupied, is_term_rail, -float(rail.y), idx)
         if best_rank is None or rank < best_rank:
             best_rank = rank
             best_choice = (rail, cursor)
@@ -617,6 +618,11 @@ def _pack_strip_on_panel(
     if not panel.rails:
         panel.rails = [Rail(id="r1", x=40.0, y=80.0, length_mm=400.0)]
 
+    existing_clip_offsets: dict[str, float] = {
+        comp.id: comp.clip_offset_mm
+        for comp in panel.components
+        if comp.clip_offset_mm is not None
+    }
     _purge_stale_terminal_furniture(project, catalog)
     copied_acc: set[str] = {src.id for _kind, src, _home, _furn in ready if src.id in acc_ids}
     for sheet in project.sheets:
@@ -650,6 +656,8 @@ def _pack_strip_on_panel(
     for kind, src, _home, _furn in ready:
         device = catalog.get(src.library_id)
         probe = src.model_copy(deep=True)
+        if probe.clip_offset_mm is None and probe.id in existing_clip_offsets:
+            probe.clip_offset_mm = existing_clip_offsets[probe.id]
         if scale < 0.999 and abs(float(probe.scale or 1.0) - 1.0) < 0.01:
             probe.scale = scale
         w, h = footprint_size(device, probe)
@@ -665,6 +673,8 @@ def _pack_strip_on_panel(
     for kind, src, _sheet, is_furniture in ready:
         device = catalog.get(src.library_id)
         comp = src.model_copy(deep=True)
+        if comp.clip_offset_mm is None and comp.id in existing_clip_offsets:
+            comp.clip_offset_mm = existing_clip_offsets[comp.id]
         if scale < 0.999 and abs(float(comp.scale or 1.0) - 1.0) < 0.01:
             comp.scale = scale
         comp.properties["strip"] = name
@@ -768,7 +778,14 @@ def _strip_panel_is_broken(
         )
         if hits_tray:
             max_h = max((b[3] for b in boxes), default=BLOCK_H)
-            clip_h = max_h * 0.25
+            clip_h = max(
+                (
+                    clip_offset(dev, comp)
+                    for comp in strip_comps
+                    if (dev := _device(catalog, comp)) is not None
+                ),
+                default=max_h * 0.5,
+            )
             for rail in panel.rails:
                 ry = float(rail.y) - clip_h
                 if not any(

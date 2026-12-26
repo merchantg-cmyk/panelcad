@@ -199,6 +199,15 @@ ACTION_TIPS: dict[str, tuple[str, str]] = {
     "View": ("Zoom, docks, theme, and the sheet background.", "start"),
     "Insert": ("Add a sheet, a circuit, a strip, or a layout.", "devices"),
     "Tools": ("Troubleshoot, the enclosure, and photo reconstruct.", "troubleshoot"),
+    "Layout": ("Align and arrange devices on panel layout sheets.", "layout"),
+    "Center on DIN Rail": (
+        "Center selected panel devices vertically on the TS35 DIN rail and save the clip offset.",
+        "layout",
+    ),
+    "Snap to DIN Rail": (
+        "Align selected panel devices so their DIN clip offset lands on the rail centerline.",
+        "layout",
+    ),
     "Strip": ("Build and renumber the terminal strip that is open.", "devices"),
     "Sheets": ("Add, rename, or close a sheet.", "start"),
     "Reports": ("Wire lists, the BOM reports, the nameplate, and the quote.", "print"),

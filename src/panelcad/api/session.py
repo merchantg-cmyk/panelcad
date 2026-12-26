@@ -23,6 +23,7 @@ from panelcad.core.layout import (
     is_layout_sheet,
     is_network_sheet,
     clip_offset,
+    din_rail_alignment_targets,
     nearest_rail,
     pack_din,
     symbol_body_size,
@@ -1894,6 +1895,7 @@ class Session(
                 scale=place_scale(sheet, source.scale),
                 picture=source.picture,
                 pin_overrides=dict(source.pin_overrides),
+                clip_offset_mm=source.clip_offset_mm,
             )
             if is_needs_info_component(ghost) and not reconstruct_mode(self):
                 return {
@@ -2807,6 +2809,7 @@ class Session(
         dest.pins_locked = src.pins_locked
         dest.pin_overrides = {k: v.model_copy() for k, v in src.pin_overrides.items()}
         dest.picture = src.picture
+        dest.clip_offset_mm = src.clip_offset_mm
         return dest
 
     def rotate_component(self, ref: str, degrees: int = 90, sheet_id: str | None = None) -> Component:
@@ -7106,6 +7109,178 @@ class Session(
         sheet.enclosure = enc
         return enc
 
+    def set_clip_offset(
+        self,
+        ref: str,
+        clip_offset_mm: float | str | None,
+        sheet_id: str | None = None,
+    ) -> Component:
+        """Set or clear the instance DIN rail clip offset (true mm from body top)."""
+
+        import math
+
+        sheet = self.sheet(sheet_id)
+        sheet.component(ref)
+        if clip_offset_mm is None or (isinstance(clip_offset_mm, str) and not clip_offset_mm.strip()):
+            parsed: float | None = None
+        else:
+            if isinstance(clip_offset_mm, bool):
+                raise ValueError("clip_offset_mm must be a non-negative number")
+            text = str(clip_offset_mm).strip()
+            if text.lower().endswith("mm"):
+                text = text[:-2].strip()
+            try:
+                number = float(text)
+            except (TypeError, ValueError, OverflowError) as exc:
+                raise ValueError("clip_offset_mm must be a non-negative number") from exc
+            if not math.isfinite(number) or number < 0.0:
+                raise ValueError("clip_offset_mm must be a finite number >= 0")
+            parsed = round(number, 6)
+
+        def _run() -> Component:
+            comp = self.sheet(sheet.id).component(ref)
+            comp.clip_offset_mm = parsed
+            comp.properties.pop("clip_offset_mm", None)
+            comp.properties.pop("clip_offset", None)
+            return comp
+
+        label = f"clip offset {ref} default" if parsed is None else f"clip offset {ref} {parsed:g} mm"
+        return self._undoable("set_clip_offset", label, _run)
+
+    def center_on_din_rail(
+        self,
+        refs: list[str] | tuple[str, ...] | set[str],
+        *,
+        rail_id: str | None = None,
+        rail_ids: list[str] | tuple[str, ...] | set[str] | None = None,
+        sheet_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Center selected panel-layout components vertically on their DIN rail.
+
+        Moves each qualifying component so ``y = rail.y - drawn_height / 2``
+        while leaving ``x`` unchanged, and records the instance
+        ``clip_offset_mm = true_height / 2`` so alignment sticks through
+        reconciliation, save, and reload. Runs as a single undo step.
+        """
+
+        sheet = self.sheet(sheet_id)
+        chosen_rails: list[str] = []
+        if rail_id:
+            chosen_rails.append(str(rail_id))
+        if rail_ids:
+            chosen_rails.extend(str(rid) for rid in rail_ids)
+
+        def _device_of(comp: Component) -> Device | None:
+            return self.catalog.devices.get(comp.library_id)
+
+        targets, skipped = din_rail_alignment_targets(sheet, _device_of, refs, chosen_rails)
+        if not targets:
+            return {
+                "aligned": [],
+                "skipped": skipped,
+                "aligned_count": 0,
+                "skipped_count": len(skipped),
+                "rails": {},
+            }
+
+        def _run() -> dict[str, Any]:
+            live_sheet = self.sheet(sheet.id)
+            live_targets, live_skipped = din_rail_alignment_targets(
+                live_sheet, _device_of, refs, chosen_rails
+            )
+            aligned: list[str] = []
+            rail_map: dict[str, str] = {}
+            for comp, device, rail in live_targets:
+                _w, h = footprint_size(device, comp)
+                scale = comp.visual_scale()
+                if h <= 0.0 or scale <= 0.0:
+                    live_skipped.append(comp.id)
+                    continue
+                true_h = h / scale
+                comp.y = round(float(rail.y) - h / 2.0, 6)
+                comp.clip_offset_mm = round(true_h / 2.0, 6)
+                comp.properties.pop("clip_offset_mm", None)
+                comp.properties.pop("clip_offset", None)
+                aligned.append(comp.id)
+                rail_map[comp.id] = rail.id
+            return {
+                "aligned": aligned,
+                "skipped": live_skipped,
+                "aligned_count": len(aligned),
+                "skipped_count": len(live_skipped),
+                "rails": rail_map,
+            }
+
+        return self._undoable(
+            "center_on_din_rail",
+            f"center {len(targets)} device(s) on DIN rail",
+            _run,
+        )
+
+    def snap_to_din_rail(
+        self,
+        refs: list[str] | tuple[str, ...] | set[str],
+        *,
+        rail_id: str | None = None,
+        rail_ids: list[str] | tuple[str, ...] | set[str] | None = None,
+        sheet_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Snap selected panel-layout components to their DIN rail by clip offset.
+
+        Moves each qualifying component so ``y = rail.y - clip_offset`` while
+        leaving ``x`` and any stored instance ``clip_offset_mm`` unchanged.
+        Runs as a single undo step.
+        """
+
+        sheet = self.sheet(sheet_id)
+        chosen_rails: list[str] = []
+        if rail_id:
+            chosen_rails.append(str(rail_id))
+        if rail_ids:
+            chosen_rails.extend(str(rid) for rid in rail_ids)
+
+        def _device_of(comp: Component) -> Device | None:
+            return self.catalog.devices.get(comp.library_id)
+
+        targets, skipped = din_rail_alignment_targets(sheet, _device_of, refs, chosen_rails)
+        if not targets:
+            return {
+                "aligned": [],
+                "skipped": skipped,
+                "aligned_count": 0,
+                "skipped_count": len(skipped),
+                "rails": {},
+            }
+
+        def _run() -> dict[str, Any]:
+            live_sheet = self.sheet(sheet.id)
+            live_targets, live_skipped = din_rail_alignment_targets(
+                live_sheet, _device_of, refs, chosen_rails
+            )
+            aligned: list[str] = []
+            rail_map: dict[str, str] = {}
+            for comp, device, rail in live_targets:
+                _w, h = footprint_size(device, comp)
+                if h <= 0.0:
+                    live_skipped.append(comp.id)
+                    continue
+                comp.y = round(float(rail.y) - clip_offset(device, comp), 6)
+                aligned.append(comp.id)
+                rail_map[comp.id] = rail.id
+            return {
+                "aligned": aligned,
+                "skipped": live_skipped,
+                "aligned_count": len(aligned),
+                "skipped_count": len(live_skipped),
+                "rails": rail_map,
+            }
+
+        return self._undoable(
+            "snap_to_din_rail",
+            f"snap {len(targets)} device(s) to DIN rail",
+            _run,
+        )
+
     def snap_layout_positions(
         self,
         sheet_id: str | None = None,
@@ -7231,8 +7406,21 @@ class Session(
         din_strip = [item for item in din if _strip_hardware(item[1], item[2])]
         din = din_body + din_strip
 
+        existing_clip_offsets = {
+            comp.id: comp.clip_offset_mm
+            for comp in dest.components
+            if comp.clip_offset_mm is not None
+        }
         ghosts_din = [
-            Component(id=ref, library_id=lib, x=0.0, y=0.0, scale=1.0, properties=props)
+            Component(
+                id=ref,
+                library_id=lib,
+                x=0.0,
+                y=0.0,
+                scale=1.0,
+                properties=props,
+                clip_offset_mm=existing_clip_offsets.get(ref),
+            )
             for ref, _d, props, lib in din
         ]
         ghosts_field = [
@@ -7329,7 +7517,15 @@ class Session(
         for ref, x, y in placed_din:
             props, lib, _dev = by_ref[ref]
             dest.components.append(
-                Component(id=ref, library_id=lib, x=ox + x * sc, y=oy + y * sc, scale=sc, properties=props)
+                Component(
+                    id=ref,
+                    library_id=lib,
+                    x=ox + x * sc,
+                    y=oy + y * sc,
+                    scale=sc,
+                    properties=props,
+                    clip_offset_mm=existing_clip_offsets.get(ref),
+                )
             )
         for ref, x, y, scale in field_places:
             props, lib, _d = by_field[ref]
@@ -7873,6 +8069,7 @@ class Session(
                         y=oy + float(item["y"]) * scale,
                         scale=scale,
                         properties=dict(src.properties),
+                        clip_offset_mm=src.clip_offset_mm,
                     )
                 )
             dest.components = placed
