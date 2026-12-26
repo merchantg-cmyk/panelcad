@@ -1035,3 +1035,39 @@ def test_rail_right_click_preserves_selection_on_dismiss_and_targets_rail_on_act
         assert win.canvas.selected_din_align_selection() == (["Q1"], ["r2"])
     finally:
         win.close()
+
+
+def test_din_rail_command_state_fallback_on_missing_or_empty_sheet() -> None:
+    """_refresh_command_state disables DIN rail actions cleanly when Session.sheet raises KeyError or ValueError."""
+
+    app = _qt_app()
+    s, panel_id = _panel_session_with_devices()
+    win = MainWindow(s)
+    try:
+        win.session.set_active_sheet(panel_id)
+        win.canvas.reload()
+        app.processEvents()
+        center_act, snap_act = _layout_menu_actions(win)
+
+        # Missing active_sheet_id -> Project.sheet raises KeyError.
+        saved_id = win.session.active_sheet_id
+        saved_sheets = list(win.session.project.sheets)
+        try:
+            win.session.active_sheet_id = "nonexistent-sheet"
+            win._refresh_command_state()
+            for act in (center_act, snap_act):
+                assert act.isEnabled() is False
+                assert "panel layout sheet" in str(act.toolTip()).lower()
+
+            # Empty sheets list -> Project.default_sheet raises ValueError.
+            win.session.active_sheet_id = ""
+            win.session.project.sheets = []
+            win._refresh_command_state()
+            for act in (center_act, snap_act):
+                assert act.isEnabled() is False
+                assert "panel layout sheet" in str(act.toolTip()).lower()
+        finally:
+            win.session.project.sheets = saved_sheets
+            win.session.active_sheet_id = saved_id
+    finally:
+        win.close()

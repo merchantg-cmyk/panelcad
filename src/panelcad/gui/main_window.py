@@ -4906,10 +4906,11 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
         snap_din = getattr(self, "_snap_din_action", None)
         if center_din is not None or snap_din is not None:
             sheet_kind = ""
-            try:
-                sheet_kind = str(self.session.sheet().kind or "")
-            except Exception:
-                sheet_kind = ""
+            if session is not None:
+                try:
+                    sheet_kind = str(session.sheet().kind or "")
+                except (KeyError, ValueError):
+                    sheet_kind = ""
             if self.mode_controller.is_read_only:
                 reason = "DIN rail alignment is off in Troubleshoot mode (read-only)."
                 can_align = False
