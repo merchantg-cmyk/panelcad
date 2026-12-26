@@ -187,13 +187,14 @@ def _is_upright_text_dir(direction: Any) -> bool:
 
 
 def _pdf_text_lines_are_upright(page: Any, width_mm: float, height_mm: float) -> bool:
-    """True when meaningful text lines on the page are predominantly upright horizontal.
+    """True when meaningful text on the page is predominantly upright horizontal.
 
-    Requires at least two-thirds of meaningful non-border text lines and at least
-    two-thirds of their alphanumeric characters to be upright horizontal
-    (``dx > 0.8`` and ``abs(dy) < 0.2``). That tolerates an occasional vertical
-    duct label or margin stamp on an upright drawing while keeping sideways,
-    inverted, or evenly split pages on the raster auto-rotate path.
+    Requires at least one upright horizontal meaningful non-border text line
+    (``dx > 0.8`` and ``abs(dy) < 0.2``) and at least two-thirds of meaningful
+    non-border alphanumeric characters to be upright horizontal. That keeps an
+    upright sparse drawing with a few short vertical duct or wireway labels on
+    the vector path while leaving sideways, inverted, or evenly split pages on
+    the raster auto-rotate path.
     """
 
     get_text = getattr(page, "get_text", None)
@@ -258,7 +259,7 @@ def _pdf_text_lines_are_upright(page: Any, width_mm: float, height_mm: float) ->
 
     if total_lines == 0 or total_chars == 0:
         return False
-    return upright_lines * 3 >= total_lines * 2 and upright_chars * 3 >= total_chars * 2
+    return upright_lines > 0 and upright_chars * 3 >= total_chars * 2
 
 
 def _pdf_has_sparse_vector_text(

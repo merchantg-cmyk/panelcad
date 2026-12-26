@@ -1470,3 +1470,72 @@ def test_rotated_text_on_zero_rotate_sparse_pdf_auto_rotates_upright(
             opened.close()
         ingested = ingest_paths([n1_fixture], Workspace(tmp_path / "ws-n1"))
         assert ingested[1]["vector"] is True
+
+
+def test_upright_landscape_sparse_pdf_with_two_vertical_labels_stays_vector(
+    tmp_path: Path,
+) -> None:
+    """An upright landscape sparse PDF with a 2-line title block and 2 short vertical labels stays vector."""
+
+    import pymupdf
+    from PIL import Image
+
+    from panelcad.importer.ingest import _pdf_has_sparse_vector_text, ingest_paths
+    from panelcad.importer.read import read_title_block, tokens_from_page
+    from panelcad.importer.vectors import strokes_from_page
+    from panelcad.importer.vision_config import VisionSettings
+    from panelcad.importer.workspace import Workspace
+
+    pdf_path = tmp_path / "upright-two-vertical-labels.pdf"
+    doc = pymupdf.open()
+    page = doc.new_page(width=792, height=612)
+    shape = page.new_shape()
+    shape.draw_line((20, 545), (772, 545))
+    shape.finish(color=(0, 0, 0), width=2.5)
+    shape.commit()
+    page.insert_text((36, 568), "DESCRIPTION", fontsize=11)
+    page.insert_text((36, 588), "GENERAL ARRANGEMENT ENCLOSURE", fontsize=11)
+    page.insert_text((100, 320), "WT1", fontsize=11, rotate=90)
+    page.insert_text((240, 320), "DUCT 2", fontsize=11, rotate=90)
+    doc.save(pdf_path)
+    doc.close()
+
+    opened = pymupdf.open(pdf_path)
+    try:
+        p0 = opened[0]
+        assert p0.rotation == 0
+        toks, meta = tokens_from_page(p0)
+        stks = strokes_from_page(p0)
+        assert meta["vector"] is False
+        assert _pdf_has_sparse_vector_text(p0, toks, stks, meta) is True
+    finally:
+        opened.close()
+
+    ws_ingest = Workspace(tmp_path / "ws-ingest")
+    ingested = ingest_paths([pdf_path], ws_ingest)[0]
+    assert ingested["vector"] is True
+    assert ingested["rotation"] == 0
+    assert ingested["width_mm"] > ingested["height_mm"]
+    with Image.open(ingested["image"]) as preview_img:
+        assert preview_img.width > preview_img.height
+    saved_words = json.loads(
+        (tmp_path / "ws-ingest" / "pages" / "page_001" / "words.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    assert (
+        read_title_block(saved_words, float(ingested["height_mm"]))["title"]
+        == "GENERAL ARRANGEMENT ENCLOSURE"
+    )
+
+    job = ImportJob.start(
+        [pdf_path], tmp_path / "ws-job", vision=VisionSettings(preset="none")
+    )
+    status_page = job.status()["pages"][0]
+    stored = job._page("page_001")
+    assert status_page["vector"] is True
+    assert status_page["rotation"] == 0
+    assert stored["width_mm"] > stored["height_mm"]
+    assert status_page["title"] == "GENERAL ARRANGEMENT ENCLOSURE"
+    assert status_page["kind"] == "panel_layout"
+    assert stored["classification"]["source"] == "vector"
