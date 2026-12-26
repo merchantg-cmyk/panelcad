@@ -86,7 +86,12 @@ from panelcad.library.ports import (
     effective_ports,
     network_address,
 )
-from panelcad.library.catalog import Catalog, default_catalog
+from panelcad.library.catalog import (
+    Catalog,
+    default_catalog,
+    memory_library_snapshot,
+    restore_memory_library,
+)
 from panelcad.library.parts import PartsCatalog, default_parts_catalog
 from panelcad.api.session_camera_check import SessionCameraCheckMixin
 from panelcad.api.session_ports import SessionPortsMixin
@@ -418,6 +423,9 @@ class Session(
             # Replaced as a whole by print import. In-place catalog loads share
             # this object, so identity is only enough for a replacement.
             "catalog": self.catalog,
+            # Library parts registered in memory only (project-local parts) can
+            # change in place, so keep their definitions with the step.
+            "memory_library": memory_library_snapshot(self.catalog),
         }
 
     def _entry_snap(self, entry: Any) -> dict[str, Any]:
@@ -786,6 +794,9 @@ class Session(
             catalog = snap.get("catalog")
             if catalog is not None:
                 self.catalog = catalog
+            memory_library = snap.get("memory_library")
+            if isinstance(memory_library, dict):
+                restore_memory_library(self.catalog, memory_library)
             self._invalidate_sheet_cache()
         finally:
             self._restoring = False

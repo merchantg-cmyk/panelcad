@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import shutil
+
+import yaml
 from pathlib import Path
 
 from panelcad.api.session import Session, open_project
@@ -186,7 +188,6 @@ def test_replace_import_overrides_host_local_part_with_same_id(tmp_path: Path) -
     """Replace-importing a standalone project must use its own local part, not a host part with the same id."""
 
     from panelcad.io.exchange import import_project_file
-    from panelcad.library.catalog import device_to_raw
 
     lid = "local.instrument.transmitter_420"
     original = build_plc_hoa_analog_sample()
@@ -214,11 +215,120 @@ def test_replace_import_overrides_host_local_part_with_same_id(tmp_path: Path) -
 
     resaved = tmp_path / "resaved" / "hoa.pcad.yaml"
     host.save(resaved)
-    assert host.project.local_library[lid] == device_to_raw(imported_dev) or (
-        host.project.local_library[lid].get("name") == imported_dev.name
-    )
+    assert host.project.local_library[lid] == yaml.safe_load(isolated.read_text(encoding="utf-8"))["local_library"][lid]
     assert host.project.local_library[lid].get("name") != "HOST VERSION"
     reopened = open_project(resaved)
     assert reopened.catalog.get(lid) == imported_dev
     assert reopened.catalog.get(lid).name != "HOST VERSION"
     assert _render_all_sheets(reopened) == orig_svgs
+
+
+def _with_symbol_text(device, text: str, *, name: str, ref_prefix: str):
+    """Copy of a local part whose drawn symbol text, name, and ref prefix differ."""
+
+    dev = device.model_copy(deep=True)
+    dev.name = name
+    dev.ref_prefix = ref_prefix
+    for prim in dev.primitives:
+        if prim.type == "text":
+            prim.text = text
+    return dev
+
+
+def _isolated_copy(src: Path, folder: Path) -> Path:
+    folder.mkdir(parents=True, exist_ok=True)
+    dest = folder / "hoa.pcad.yaml"
+    shutil.copy2(src, dest)
+    return dest
+
+
+def test_undo_redo_replace_import_restores_same_id_local_symbol(tmp_path: Path) -> None:
+    """Undo after replace-import renders the host symbol; redo renders the imported one."""
+
+    lid = "local.instrument.transmitter_420"
+    base = build_plc_hoa_analog_sample()
+    base_dev = base.catalog.get(lid)
+
+    imported = build_plc_hoa_analog_sample()
+    imported.catalog.devices[lid] = _with_symbol_text(
+        base_dev, "IMPTT", name="IMPORTED VERSION", ref_prefix="IMPTT"
+    )
+    imp_path = tmp_path / "imp" / "hoa.pcad.yaml"
+    imported.save(imp_path)
+    imp_iso = _isolated_copy(imp_path, tmp_path / "imp_iso")
+    imp_svg = _render_all_sheets(imported)["main"]
+
+    host = build_plc_hoa_analog_sample()
+    host.catalog.devices[lid] = _with_symbol_text(base_dev, "TT", name="HOST VERSION", ref_prefix="TT")
+    host_svg = _render_all_sheets(host)["main"]
+    assert ">TT<" in host_svg and ">IMPTT<" not in host_svg
+    assert ">IMPTT<" in imp_svg
+
+    host.import_any(imp_iso, replace=True)
+    assert _render_all_sheets(host)["main"] == imp_svg
+
+    assert host.undo()
+    assert host.catalog.get(lid).ref_prefix == "TT"
+    undone = _render_all_sheets(host)["main"]
+    assert undone == host_svg
+    assert ">IMPTT<" not in undone
+
+    assert host.redo()
+    assert host.catalog.get(lid).ref_prefix == "IMPTT"
+    redone = _render_all_sheets(host)["main"]
+    assert redone == imp_svg
+    assert ">IMPTT<" in redone
+
+
+def _host_only_session():
+    raw = {
+        "id": "custom.host_only",
+        "name": "Host only sensor",
+        "category": "sensor.switch",
+        "ref_prefix": "HS",
+        "standard": "NEMA/ANSI",
+        "schematic": {
+            "width": 24,
+            "height": 18,
+            "pins": [
+                {"id": "1", "x": 0, "y": 9, "side": "left"},
+                {"id": "2", "x": 24, "y": 9, "side": "right"},
+            ],
+            "draw": [{"rect": [4, 2, 16, 14]}, {"text": [12, 10, "HS", 3]}],
+        },
+        "panel": {"w": 0, "h": 0, "d": 0, "din": False, "in_panel": False, "mount": "field"},
+    }
+    host = Session.create("Host job")
+    dev = _device_from_raw("local", raw)
+    host.catalog.devices[dev.library_id] = dev
+    host.place(dev.library_id, ref="HS1", x=100, y=60, snap=False)
+    return host, dev.library_id
+
+
+def test_undo_redo_replace_import_restores_host_only_local_part(tmp_path: Path) -> None:
+    """Undo after replace-import brings back a host-only local part, saved or not."""
+
+    imported = build_plc_hoa_analog_sample()
+    imp_path = tmp_path / "imp" / "hoa.pcad.yaml"
+    imported.save(imp_path)
+    imp_iso = _isolated_copy(imp_path, tmp_path / "imp_iso")
+    imp_svgs = _render_all_sheets(imported)
+
+    for saved in (False, True):
+        host, lid = _host_only_session()
+        if saved:
+            host.save(tmp_path / "host_saved" / "host.pcad.yaml")
+        host_svgs = _render_all_sheets(host)
+        assert ">HS<" in "".join(host_svgs.values())
+
+        host.import_any(imp_iso, replace=True)
+        assert lid not in host.catalog.devices
+        assert _render_all_sheets(host) == imp_svgs
+
+        assert host.undo()
+        assert lid in host.catalog.devices
+        assert _render_all_sheets(host) == host_svgs
+
+        assert host.redo()
+        assert lid not in host.catalog.devices
+        assert _render_all_sheets(host) == imp_svgs
