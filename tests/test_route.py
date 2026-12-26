@@ -901,3 +901,39 @@ def test_ladder_rail_router_detours_when_device_blocks_rail_landing() -> None:
     sheet.component("FAN1").y = 202.0
     clear_route_cache()
     assert _non_endpoint_box_hits(session, "motor-control") == []
+
+
+def test_ladder_rail_router_keeps_shared_rung_landing_when_unblocked() -> None:
+    """Detouring around a mid-rung device keeps the natural rail landing unless the landing itself is blocked."""
+
+    from panelcad.core.ladder import rail_geometry
+    from panelcad.render.sheet import iter_wire_points, pin_world
+    from panelcad.render.wiring import clear_route_cache
+
+    session = Session.create("SharedRailLanding")
+    session.set_title_block(drawing_style="ladder", rails="L1/L2")
+    session.place("nema.operators.pb_no", ref="PB1", x=90, y=70)
+    session.place("nema.operators.pb_no", ref="PB2", x=150, y=70)
+    w1 = session.wire("L1", "PB1.3", number="100")
+    w2 = session.wire("L1", "PB2.3", number="100")
+    sheet = session.sheet()
+    geom = rail_geometry(sheet, session.project)
+    assert geom is not None
+    _px, pb2_y = pin_world(sheet.component("PB2"), session.catalog.get("nema.operators.pb_no").pin("3"))
+
+    clear_route_cache()
+    pts1 = iter_wire_points(sheet, session.catalog, w1, project=session.project)
+    pts2 = iter_wire_points(sheet, session.catalog, w2, project=session.project)
+    assert abs(pts1[0].x - geom.left) < 0.2
+    assert abs(pts2[0].x - geom.left) < 0.2
+    assert abs(pts1[0].y - pb2_y) < 0.2
+    assert abs(pts2[0].y - pts1[0].y) < 0.2
+    assert _non_endpoint_box_hits(session, sheet.id) == []
+
+    # When PB1 actually overlaps the left rail at the natural landing, w2 slides clear along L1.
+    sheet.component("PB1").x = geom.left - 5.0
+    clear_route_cache()
+    slid_pts2 = iter_wire_points(sheet, session.catalog, w2, project=session.project)
+    assert abs(slid_pts2[0].x - geom.left) < 0.2
+    assert abs(slid_pts2[0].y - pb2_y) > 2.0
+    assert _non_endpoint_box_hits(session, sheet.id) == []

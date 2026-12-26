@@ -1251,12 +1251,21 @@ def _reroute_sliding_ladder_rail(
     r_side = a_side if rail_at_start else b_side
     dev_y = by if rail_at_start else ay
 
-    def _score(pts: list[Point]) -> tuple[int, int, int, int, int, int, float]:
+    def _rail_exit_blocked(pts: list[Point]) -> bool:
+        if len(pts) < 2 or not walls:
+            return False
+        rs0, rs1 = (pts[0], pts[1]) if rail_at_start else (pts[-2], pts[-1])
+        return any(
+            _segment_hits_rect(rs0.x, rs0.y, rs1.x, rs1.y, rect) for rect in walls
+        )
+
+    def _score(pts: list[Point]) -> tuple[int, int, int, int, int, int, int, float]:
         non_end = int(bool(body_walls and path_hits_obstacles(pts, body_walls, skip_ends=False)))
         own = int(
             (not is_power_pair)
             and _path_enters_own_body(sheet, catalog, wire, pts, base_aabbs=base_aabbs)
         )
+        rail_hit = int(_rail_exit_blocked(pts))
         mid_obs = int(path_hits_obstacles(pts, obs, skip_ends=True))
         pins = int(bool(foreign_pins and _hits_foreign_pins(pts, foreign_pins, tol=1.05)))
         f_bad = int(
@@ -1266,9 +1275,17 @@ def _reroute_sliding_ladder_rail(
             )
         )
         cross = _count_crossings(pts, foreign_paths)
-        return (non_end, own, mid_obs, pins, f_bad, cross, _path_cost(pts))
+        return (non_end, own, rail_hit, mid_obs, pins, f_bad, cross, _path_cost(pts))
 
-    best = _simplify_ladder_rail_approach(
+    # Keep the wire's natural rung landing whenever that route is unobstructed so
+    # sibling wires targeting the same rail Y still meet at one junction dot.
+    best = routed
+    default_score = _score(best)
+    best_score = default_score
+    if default_score[:6] == (0, 0, 0, 0, 0, 0):
+        return best
+
+    simplified = _simplify_ladder_rail_approach(
         sheet,
         catalog,
         wire,
@@ -1287,9 +1304,12 @@ def _reroute_sliding_ladder_rail(
         foreign_paths=foreign_paths,
         foreign_pins=foreign_pins,
     )
-    best_score = _score(best)
-    if best_score[:5] == (0, 0, 0, 0, 0):
-        return best
+    simplified_score = _score(simplified)
+    if simplified_score[:6] < default_score[:6] and simplified_score < best_score:
+        best = simplified
+        best_score = simplified_score
+        if best_score[:6] == (0, 0, 0, 0, 0, 0):
+            return best
 
     y_lo = rail_top + 2.5
     y_hi = rail_bot - 1.0
@@ -1372,10 +1392,10 @@ def _reroute_sliding_ladder_rail(
             foreign_pins=foreign_pins,
         )
         sc = _score(cand)
-        if sc < best_score:
+        if sc[:6] < default_score[:6] and sc < best_score:
             best = cand
             best_score = sc
-        if sc[:5] == (0, 0, 0, 0, 0):
+        if sc[:6] == (0, 0, 0, 0, 0, 0):
             clean_found += 1
             if clean_found >= 4:
                 break
