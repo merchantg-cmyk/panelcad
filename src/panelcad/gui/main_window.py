@@ -38,7 +38,7 @@ if TYPE_CHECKING:
 NARROW_WINDOW_PX = 1280
 WIDE_LIBRARY_PX = 360
 DEFAULT_BOTTOM_DOCK_PX = 280
-NARROW_BOTTOM_DOCK_PX = 200
+NARROW_BOTTOM_DOCK_PX = 185
 
 
 class _DockSeparatorStyle(QProxyStyle):
@@ -359,6 +359,7 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
 
         self.review_layers_bar = ReviewLayersBar(self)
         self.review_layers_bar.layer_toggled.connect(self.set_review_layer)
+        self.review_layers_bar.setVisible(self.width() >= NARROW_WINDOW_PX)
         self.canvas.review_layers_changed.connect(self._on_review_layers_changed)
         central = QWidget()
         layout = QVBoxLayout(central)
@@ -1191,6 +1192,8 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
         self.toolbar.hide()
         if hasattr(self, "build_toolbar"):
             self.build_toolbar.hide()
+        if hasattr(self, "review_layers_bar"):
+            self.review_layers_bar.hide()
         for dock in self._tool_docks():
             dock.hide()
 
@@ -1205,6 +1208,8 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
         if hasattr(self, "mode_toolbar"):
             self.mode_toolbar.show()
         self.toolbar.show()
+        if hasattr(self, "review_layers_bar"):
+            self.review_layers_bar.setVisible(self.width() >= NARROW_WINDOW_PX)
         mode = self.mode_controller.mode
         if mode is WorkspaceMode.BUILD:
             if hasattr(self, "build_toolbar"):
@@ -2209,6 +2214,8 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
                 self._use_wide_library()
                 if hasattr(self, "build_toolbar"):
                     self.build_toolbar.setVisible(self.mode_controller.mode is WorkspaceMode.BUILD)
+                if hasattr(self, "review_layers_bar"):
+                    self.review_layers_bar.show()
             return
         self._applying_docks = True
         try:
@@ -2234,6 +2241,8 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
 
         if hasattr(self, "build_toolbar"):
             self.build_toolbar.hide()
+        if hasattr(self, "review_layers_bar"):
+            self.review_layers_bar.hide()
         # Library stays on the left. The tour card sits to its right.
         # Inspector and AI already share the right-hand tab column.
         # Do not show a dock the saved layout hid.
@@ -2251,9 +2260,10 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
         # makes Qt split them into a stack and eat the sheet.
         if self.bom_wrap.isVisible():
             # resizeDocks asks for the area. The dock widget comes out about
-            # 30 px shorter, so 200 lands near 170: tall enough for the Fix
-            # button and the next-steps list, short enough that the sheet stays.
-            self.resizeDocks([self.bom_wrap], [200], Qt.Orientation.Vertical)
+            # 30 px shorter, so NARROW_BOTTOM_DOCK_PX lands near 155: tall enough
+            # for the Fix button and the next-steps list, short enough that the
+            # sheet canvas keeps at least 300 px at 1024x700.
+            self.resizeDocks([self.bom_wrap], [NARROW_BOTTOM_DOCK_PX], Qt.Orientation.Vertical)
             self.bom_wrap.raise_()
         self._fit_narrow_canvas()
         self._hide_duplicate_dock_tabs()
@@ -2294,6 +2304,8 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
             and not self._on_start_page()
         ):
             self.build_toolbar.show()
+        if hasattr(self, "review_layers_bar") and not self._on_start_page():
+            self.review_layers_bar.show()
         # Remember what the user left open. Moving a dock can show it again.
         side_open = {
             self.lib_wrap: self.lib_wrap.isVisible(),

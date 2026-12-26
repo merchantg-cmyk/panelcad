@@ -6,6 +6,7 @@ import math
 
 import pytest
 
+from panelcad.core.geometry import point_to_segment_dist
 from panelcad.core.ink import device_ref_layout
 from panelcad.core.models import Component
 from panelcad.core.primitives import arc_polyline
@@ -58,21 +59,12 @@ ALL_NEW_LIBRARY_IDS = (
 )
 
 
-def _point_seg_dist(px: float, py: float, x1: float, y1: float, x2: float, y2: float) -> float:
-    dx, dy = x2 - x1, y2 - y1
-    length_sq = dx * dx + dy * dy
-    if length_sq <= 1e-12:
-        return math.hypot(px - x1, py - y1)
-    t = max(0.0, min(1.0, ((px - x1) * dx + (py - y1) * dy) / length_sq))
-    return math.hypot(px - (x1 + t * dx), py - (y1 + t * dy))
-
-
 def _pin_gap(device, pin) -> float:
     px, py = float(pin.x), float(pin.y)
     best = float("inf")
     for prim in device.primitives:
         if prim.type == "line":
-            best = min(best, _point_seg_dist(px, py, prim.x, prim.y, prim.x2, prim.y2))
+            best = min(best, point_to_segment_dist(px, py, prim.x, prim.y, prim.x2, prim.y2))
         elif prim.type == "rect":
             rx, ry, rw, rh = prim.x, prim.y, prim.w, prim.h
             for a, b in (
@@ -81,16 +73,16 @@ def _pin_gap(device, pin) -> float:
                 ((rx + rw, ry + rh), (rx, ry + rh)),
                 ((rx, ry + rh), (rx, ry)),
             ):
-                best = min(best, _point_seg_dist(px, py, a[0], a[1], b[0], b[1]))
+                best = min(best, point_to_segment_dist(px, py, a[0], a[1], b[0], b[1]))
         elif prim.type == "circle":
             best = min(best, abs(math.hypot(px - prim.x, py - prim.y) - prim.r))
         elif prim.type == "arc":
             pts = arc_polyline(prim.x, prim.y, prim.r, prim.start, prim.sweep)
             for a, b in zip(pts, pts[1:]):
-                best = min(best, _point_seg_dist(px, py, a[0], a[1], b[0], b[1]))
+                best = min(best, point_to_segment_dist(px, py, a[0], a[1], b[0], b[1]))
         elif prim.type == "polyline":
             for a, b in zip(prim.points, prim.points[1:]):
-                best = min(best, _point_seg_dist(px, py, a[0], a[1], b[0], b[1]))
+                best = min(best, point_to_segment_dist(px, py, a[0], a[1], b[0], b[1]))
     return best
 
 

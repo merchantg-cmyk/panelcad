@@ -75,7 +75,8 @@ def _derive_catalog_sets(catalog: Any) -> tuple[frozenset[str], frozenset[str]]:
         has_3ph_poles = ({"L1", "L2", "L3"} <= pin_ids and {"T1", "T2", "T3"} <= pin_ids) or (
             {"1", "3", "5"} <= pin_ids and {"2", "4", "6"} <= pin_ids
         )
-        if (
+        is_contact = "aux_" in low or "ol_contact" in low or "contact_" in low
+        if not is_contact and (
             cat_low.startswith("load.")
             or cat_low in _CATALOG_LOAD_CATEGORIES
             or (cat_low == "switching.contactor" and {"A1", "A2"} <= pin_ids and not has_3ph_poles)
