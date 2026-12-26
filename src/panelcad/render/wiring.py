@@ -1219,12 +1219,122 @@ def _simplify_ladder_rail_approach(
     return present_route(cand)
 
 
+def _has_shared_ladder_rail_landing(
+    sheet: Sheet,
+    catalog: Catalog,
+    wire: Wire,
+    *,
+    project: Project | None,
+    rail_x: float,
+    rail_y: float,
+    foreign_pins: list[tuple[float, float]] | None = None,
+    ctx: _SheetRouteCtx | None = None,
+) -> bool:
+    """True when another wire on *sheet* is anchored to this ladder rail at *rail_y*.
+
+    An anchored landing is a manual orthogonal route, a stored rail override, a
+    rail-to-rail wire, or an unobstructed straight rung landing at *(rail_x, rail_y)*.
+    Detouring wires whose straight rung is blocked do not anchor *rail_y*, so they
+    still simplify away rail-side hooks and vertical bypass runs.
+    """
+
+    from panelcad.core.ladder import endpoint_is_rail, ladder_route
+
+    tol = 0.45
+    blocks = ctx.supply_interiors if ctx is not None else _supply_interiors(sheet, catalog)
+    base_aabbs = ctx.base_aabbs if ctx is not None else None
+    for other in sheet.wires:
+        if other.id == wire.id:
+            continue
+        o_a_rail = endpoint_is_rail(sheet, other.frm, project)
+        o_b_rail = endpoint_is_rail(sheet, other.to, project)
+        if not (o_a_rail or o_b_rail):
+            continue
+        try:
+            o_ax, o_ay, _o_as, o_bx, o_by, _o_bs = wire_ends(sheet, catalog, other, project)
+        except (KeyError, ValueError):
+            continue
+        if o_a_rail and abs(o_ax - rail_x) <= tol and abs(o_ay - rail_y) <= tol:
+            stored_rail = other.from_at
+            dev_x, dev_y = o_bx, o_by
+        elif o_b_rail and abs(o_bx - rail_x) <= tol and abs(o_by - rail_y) <= tol:
+            stored_rail = other.to_at
+            dev_x, dev_y = o_ax, o_ay
+        else:
+            continue
+        if other.points:
+            stored_pts = [Point(x=o_ax, y=o_ay), *list(other.points), Point(x=o_bx, y=o_by)]
+            if _orthogonal(stored_pts):
+                return True
+        if stored_rail is not None or (o_a_rail and o_b_rail):
+            return True
+        plain = ladder_route(o_ax, o_ay, o_bx, o_by)
+        if blocks and path_hits_obstacles(plain, blocks, skip_ends=True):
+            continue
+        if foreign_pins:
+            o_foreign_pins = [
+                pt for pt in foreign_pins if abs(pt[0] - dev_x) + abs(pt[1] - dev_y) > 1.5
+            ]
+            if o_foreign_pins and _hits_foreign_pins(plain, o_foreign_pins, tol=1.05):
+                continue
+        o_ends: set[str] = set()
+        for end in (other.frm, other.to):
+            try:
+                ref, _pin = parse_pin_ref(end)
+            except ValueError:
+                ref = str(end).split(".")[0]
+            if ref:
+                o_ends.add(ref)
+        if ctx is not None:
+            o_is_terminal = _devs_have_category(ctx.devs, o_ends, ("terminal",))
+            o_is_power_pair = _devs_have_category(
+                ctx.devs, o_ends, ("protection.fuse", "power.transformer")
+            )
+            o_is_power_lane = _devs_have_category(
+                ctx.devs,
+                o_ends,
+                ("load.motor", "protection.overload", "switching.contactor", "connection.offpage"),
+            )
+        else:
+            o_is_terminal = _terminal_end(sheet, catalog, o_ends)
+            o_is_power_pair = _any_category(
+                sheet, catalog, o_ends, ("protection.fuse", "power.transformer")
+            )
+            o_is_power_lane = _power_lane(sheet, catalog, o_ends)
+        if o_is_terminal:
+            if ctx is not None:
+                o_walls = [r for cid, r in ctx.walls_08.items() if cid not in o_ends]
+                o_walls.append(ctx.title_rect)
+            else:
+                o_walls = sheet_obstacles(sheet, catalog, skip=o_ends)
+            if path_hits_obstacles(plain, o_walls, skip_ends=False) or _path_enters_own_body(
+                sheet, catalog, other, plain, base_aabbs=base_aabbs
+            ):
+                continue
+            return True
+        if not o_is_power_lane:
+            if ctx is not None:
+                o_body_walls = [r for cid, r in ctx.walls_neg05.items() if cid not in o_ends]
+                o_body_walls.append(ctx.title_rect)
+            else:
+                o_body_walls = sheet_obstacles(sheet, catalog, skip=o_ends, pad=-0.5)
+            if o_body_walls and path_hits_obstacles(plain, o_body_walls, skip_ends=True):
+                continue
+            if not o_is_power_pair and _path_enters_own_body(
+                sheet, catalog, other, plain, base_aabbs=base_aabbs
+            ):
+                continue
+        return True
+    return False
+
+
 def _reroute_sliding_ladder_rail(
     sheet: Sheet,
     catalog: Catalog,
     wire: Wire,
     routed: list[Point],
     *,
+    project: Project | None = None,
     ax: float,
     ay: float,
     a_side: Side,
@@ -1244,10 +1354,12 @@ def _reroute_sliding_ladder_rail(
     y_bounds: tuple[float, float] | None,
     base_aabbs: dict[str, Rect] | None,
     is_power_pair: bool,
+    ctx: _SheetRouteCtx | None = None,
 ) -> list[Point]:
     """Slide a vertical ladder rail landing when the default rung Y is blocked by a device box."""
 
     rail_x = ax if rail_at_start else bx
+    rail_y = ay if rail_at_start else by
     r_side = a_side if rail_at_start else b_side
     dev_y = by if rail_at_start else ay
 
@@ -1277,14 +1389,9 @@ def _reroute_sliding_ladder_rail(
         cross = _count_crossings(pts, foreign_paths)
         return (non_end, own, rail_hit, mid_obs, pins, f_bad, cross, _path_cost(pts))
 
-    # Keep the wire's natural rung landing whenever that route is unobstructed so
-    # sibling wires targeting the same rail Y still meet at one junction dot.
     best = routed
     default_score = _score(best)
     best_score = default_score
-    if default_score[:6] == (0, 0, 0, 0, 0, 0):
-        return best
-
     simplified = _simplify_ladder_rail_approach(
         sheet,
         catalog,
@@ -1305,7 +1412,34 @@ def _reroute_sliding_ladder_rail(
         foreign_pins=foreign_pins,
     )
     simplified_score = _score(simplified)
-    if simplified_score[:6] < default_score[:6] and simplified_score < best_score:
+    if default_score[:6] == (0, 0, 0, 0, 0, 0):
+        # Preserve an unobstructed natural rung landing when another wire is anchored
+        # at this rail Y so sibling wires share one junction dot; otherwise straighten
+        # the rail approach to eliminate rail-side hooks and vertical bypass runs.
+        moved_landing = bool(simplified) and abs(
+            (simplified[0].y if rail_at_start else simplified[-1].y) - rail_y
+        ) > 0.2
+        if (
+            simplified_score[:6] == (0, 0, 0, 0, 0, 0)
+            and simplified_score < default_score
+            and not (
+                moved_landing
+                and _has_shared_ladder_rail_landing(
+                    sheet,
+                    catalog,
+                    wire,
+                    project=project,
+                    rail_x=rail_x,
+                    rail_y=rail_y,
+                    foreign_pins=foreign_pins,
+                    ctx=ctx,
+                )
+            )
+        ):
+            return simplified
+        return best
+
+    if simplified_score[:6] < default_score[:6]:
         best = simplified
         best_score = simplified_score
         if best_score[:6] == (0, 0, 0, 0, 0, 0):
@@ -1749,6 +1883,7 @@ def route_wire(
                         catalog,
                         wire,
                         routed,
+                        project=project,
                         ax=ax,
                         ay=ay,
                         a_side=a_side,
@@ -1768,6 +1903,7 @@ def route_wire(
                         y_bounds=y_bounds,
                         base_aabbs=base_aabbs,
                         is_power_pair=is_power_pair,
+                        ctx=_ctx,
                     )
             if offpage_power_walk and body_walls:
                 plain_hits = sum(

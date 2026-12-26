@@ -937,3 +937,98 @@ def test_ladder_rail_router_keeps_shared_rung_landing_when_unblocked() -> None:
     assert abs(slid_pts2[0].x - geom.left) < 0.2
     assert abs(slid_pts2[0].y - pb2_y) > 2.0
     assert _non_endpoint_box_hits(session, sheet.id) == []
+
+
+def test_ladder_rail_router_shared_rung_landing_is_order_independent() -> None:
+    """Shared rung rail landings stay pinned together regardless of wire creation order."""
+
+    from panelcad.core.ladder import rail_geometry
+    from panelcad.render.sheet import iter_wire_points, pin_world
+    from panelcad.render.wiring import clear_route_cache
+
+    session = Session.create("SharedRailOrder")
+    session.set_title_block(drawing_style="ladder", rails="L1/L2")
+    session.place("nema.operators.pb_no", ref="PB1", x=90, y=70)
+    session.place("nema.operators.pb_no", ref="PB2", x=150, y=70)
+    session.place("nema.operators.pb_no", ref="PB3", x=210, y=70)
+    # Create the detoured far wires before the direct near wire.
+    w3 = session.wire("L1", "PB3.3", number="100")
+    w2 = session.wire("L1", "PB2.3", number="100")
+    w1 = session.wire("L1", "PB1.3", number="100")
+    sheet = session.sheet()
+    geom = rail_geometry(sheet, session.project)
+    assert geom is not None
+    _px, rung_y = pin_world(sheet.component("PB1"), session.catalog.get("nema.operators.pb_no").pin("3"))
+
+    clear_route_cache()
+    for w in (w1, w2, w3):
+        pts = iter_wire_points(sheet, session.catalog, w, project=session.project)
+        assert abs(pts[0].x - geom.left) < 0.2
+        assert abs(pts[0].y - rung_y) < 0.2
+    assert _non_endpoint_box_hits(session, sheet.id) == []
+
+
+def test_plc_hoa_motor_control_rail_approaches_stay_straight() -> None:
+    """Detouring non-shared ladder rail wires (PLC HOA w36..w42) land straight on the rail with no rail-side jog."""
+
+    from panelcad.core.ladder import rail_geometry
+    from panelcad.core.route import _clean_ortho_points
+    from panelcad.examples.power_budget import build_plc_hoa
+    from panelcad.render.wiring import clear_route_cache, route_sheet_wires
+
+    expected_normal = {
+        ("DI1.M", "0V"): ("right", 150.0),
+        ("HMI1.Lplus", "24V"): ("left", 242.5),
+        ("HMI1.M", "0V"): ("right", 240.0),
+        ("PX1.Lplus", "24V"): ("left", 242.5),
+        ("PX1.M", "0V"): ("right", 235.0),
+        ("FAN1.Lplus", "24V"): ("left", 242.5),
+        ("FAN1.M", "0V"): ("right", 235.0),
+    }
+
+    clear_route_cache()
+    session = build_plc_hoa()
+    sheet = session.sheet("motor-control")
+    geom = rail_geometry(sheet, session.project)
+    assert geom is not None
+    routes = route_sheet_wires(sheet, session.catalog, project=session.project)
+    by_ends = {(w.frm, w.to): w for w in sheet.wires}
+
+    for ends, (side, expected_y) in expected_normal.items():
+        wire = by_ends[ends]
+        clean = _clean_ortho_points(routes[wire.id])
+        assert len(clean) >= 4, (wire.id, ends, clean)
+        rail_x = geom.left if side == "left" else geom.right
+        # Final approach segment is horizontal straight into the rail, with no rail-side vertical hook.
+        assert abs(clean[-1].x - rail_x) < 0.2, (wire.id, ends, clean)
+        assert abs(clean[-1].y - expected_y) < 0.2, (wire.id, ends, clean)
+        assert abs(clean[-2].y - clean[-1].y) < 0.05, (wire.id, ends, clean)
+        assert abs(clean[-1].x - clean[-2].x) > 50.0, (wire.id, ends, clean)
+    assert _non_endpoint_box_hits(session, "motor-control") == []
+
+    # Blocked variant: DI1 overlaps the left rail, while 0V approaches stay straight with no rail-side jog.
+    sheet.component("DI1").x = 18.0
+    sheet.component("DI1").y = 128.0
+    sheet.component("HMI1").x = 88.0
+    sheet.component("HMI1").y = 196.0
+    sheet.component("PX1").x = 168.0
+    sheet.component("PX1").y = 208.0
+    sheet.component("FAN1").x = 214.0
+    sheet.component("FAN1").y = 202.0
+    clear_route_cache()
+    blocked_routes = route_sheet_wires(sheet, session.catalog, project=session.project)
+    expected_blocked = {
+        ("DI1.M", "0V"): ("right", 150.0),
+        ("PX1.M", "0V"): ("right", 242.5),
+        ("FAN1.M", "0V"): ("right", 242.5),
+    }
+    for ends, (side, expected_y) in expected_blocked.items():
+        wire = by_ends[ends]
+        clean = _clean_ortho_points(blocked_routes[wire.id])
+        assert len(clean) >= 4, (wire.id, ends, clean)
+        rail_x = geom.left if side == "left" else geom.right
+        assert abs(clean[-1].x - rail_x) < 0.2, (wire.id, ends, clean)
+        assert abs(clean[-1].y - expected_y) < 0.2, (wire.id, ends, clean)
+        assert abs(clean[-2].y - clean[-1].y) < 0.05, (wire.id, ends, clean)
+        assert abs(clean[-1].x - clean[-2].x) > 50.0, (wire.id, ends, clean)
+    assert _non_endpoint_box_hits(session, "motor-control") == []
