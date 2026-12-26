@@ -1117,3 +1117,425 @@ def test_wizard_does_not_say_built_without_wires(tmp_path: Path) -> None:
     assert not wizard.review_btn.isEnabled()
     wizard.job = None
     wizard.close()
+
+
+def test_sparse_vector_pdf_keeps_text_layer_and_stroked_drawing_stays_raster(
+    tmp_path: Path,
+) -> None:
+    """Sparse digital PDFs stay vector; stroked drawings with title-only text stay raster."""
+
+    import pymupdf
+
+    from panelcad.importer.ingest import ingest_paths
+    from panelcad.importer.vision_config import VisionSettings
+    from panelcad.importer.workspace import Workspace
+
+    sparse = tmp_path / "sparse-title.pdf"
+    doc = pymupdf.open()
+    page = doc.new_page(width=792, height=612)
+    page.insert_text((36, 500), "DRAWING TITLE", fontsize=9)
+    page.insert_text((36, 522), "MCC LAYOUT", fontsize=9)
+    doc.save(sparse)
+    doc.close()
+
+    job = ImportJob.start([sparse], tmp_path / "ws-sparse", vision=VisionSettings(preset="none"))
+    status_page = job.status()["pages"][0]
+    stored = job._page("page_001")
+    assert status_page["vector"] is True
+    assert status_page["rotation"] == 0
+    assert status_page["title"] == "MCC LAYOUT"
+    assert status_page["kind"] == "panel_layout"
+    assert stored["width_mm"] > stored["height_mm"]
+    assert stored["classification"]["source"] == "vector"
+
+    stroked = tmp_path / "stroked-body.pdf"
+    doc = pymupdf.open()
+    page = doc.new_page(width=792, height=612)
+    shape = page.new_shape()
+    for index in range(18):
+        y = 120 + index * 12
+        shape.draw_line((100, y), (260, y))
+    shape.finish(color=(0, 0, 0), width=0.5)
+    shape.commit()
+    page.insert_text((36, 500), "DRAWING TITLE", fontsize=9)
+    page.insert_text((36, 522), "MOTOR STARTER", fontsize=9)
+    doc.save(stroked)
+    doc.close()
+
+    pages = ingest_paths([stroked], Workspace(tmp_path / "ws-stroked"))
+    assert pages[0]["vector"] is False
+
+
+def test_partial_page_scan_pdf_with_sparse_text_stays_raster(tmp_path: Path) -> None:
+    """Partial-page scans (20% and 50% image area) with sparse text stay raster."""
+
+    import pymupdf
+
+    from panelcad.importer.ingest import ingest_paths, pdf_page_is_scan
+    from panelcad.importer.read import tokens_from_page
+    from panelcad.importer.workspace import Workspace
+
+    page_w, page_h = 792.0, 612.0
+    for coverage in (0.20, 0.50):
+        pdf_path = tmp_path / f"partial-scan-{int(coverage * 100)}.pdf"
+        img_w = page_w * 0.8
+        img_h = (page_w * page_h * coverage) / img_w
+        img_rect = pymupdf.Rect(80.0, 60.0, 80.0 + img_w, 60.0 + img_h)
+
+        pix = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 200, 150), False)
+        pix.set_rect(pix.irect, (240, 240, 240))
+
+        doc = pymupdf.open()
+        page = doc.new_page(width=page_w, height=page_h)
+        page.insert_image(img_rect, pixmap=pix, keep_proportion=False)
+        page.insert_text((100, 200), "PUMP MOTOR STARTER", fontsize=10)
+        page.insert_text((36, 500), "DRAWING TITLE", fontsize=9)
+        page.insert_text((36, 522), "MCC LAYOUT PANEL", fontsize=9)
+        doc.save(pdf_path)
+        doc.close()
+
+        opened = pymupdf.open(pdf_path)
+        try:
+            opened_page = opened[0]
+            assert pdf_page_is_scan(opened_page) is False
+            _tokens, meta = tokens_from_page(opened_page)
+            assert meta["vector"] is False
+        finally:
+            opened.close()
+
+        pages = ingest_paths([pdf_path], Workspace(tmp_path / f"ws-scan-{int(coverage * 100)}"))
+        assert pages[0]["vector"] is False
+
+
+def test_quarter_turn_rotated_sparse_vector_pdf_auto_rotates_and_reads_title(
+    tmp_path: Path,
+) -> None:
+    """/Rotate 90, 180, and 270 sparse PDFs stay on auto-rotate; /Rotate 0 stays vector."""
+
+    import numpy as np
+    import pymupdf
+    from PIL import Image
+
+    from panelcad.importer.ingest import _pdf_has_sparse_vector_text
+    from panelcad.importer.raster import find_tesseract
+    from panelcad.importer.read import tokens_from_page
+    from panelcad.importer.vectors import strokes_from_page
+    from panelcad.importer.vision_config import VisionSettings
+    from panelcad.ocr.weights import weights_ready
+
+    def build_sparse_pdf(dest: Path, rotation: int) -> Path:
+        doc = pymupdf.open()
+        page = doc.new_page(width=792, height=612)
+        shape = page.new_shape()
+        shape.draw_line((20, 545), (772, 545))
+        shape.finish(color=(0, 0, 0), width=2.5)
+        shape.commit()
+        page.insert_text((36, 568), "DESCRIPTION", fontsize=11)
+        page.insert_text((36, 588), "GENERAL ARRANGEMENT ENCLOSURE", fontsize=11)
+        if rotation:
+            page.set_rotation(rotation)
+        doc.save(dest)
+        doc.close()
+        return dest
+
+    class _NoRotationPage:
+        def __init__(self, wrapped: object) -> None:
+            self._wrapped = wrapped
+
+        @property
+        def rect(self) -> object:
+            return self._wrapped.rect  # type: ignore[attr-defined]
+
+        def get_image_info(self) -> object:
+            return self._wrapped.get_image_info()  # type: ignore[attr-defined]
+
+    upright = build_sparse_pdf(tmp_path / "sparse-rot-0.pdf", 0)
+    opened = pymupdf.open(upright)
+    try:
+        p0 = opened[0]
+        tokens0, meta0 = tokens_from_page(p0)
+        strokes0 = strokes_from_page(p0)
+        assert meta0["vector"] is False
+        assert _pdf_has_sparse_vector_text(p0, tokens0, strokes0, meta0) is True
+        assert _pdf_has_sparse_vector_text(_NoRotationPage(p0), tokens0, strokes0, meta0) is True
+    finally:
+        opened.close()
+
+    job0 = ImportJob.start(
+        [upright], tmp_path / "ws-rot-0", vision=VisionSettings(preset="none")
+    )
+    status0 = job0.status()["pages"][0]
+    stored0 = job0._page("page_001")
+    assert status0["vector"] is True
+    assert status0["rotation"] == 0
+    assert stored0["width_mm"] > stored0["height_mm"]
+    assert status0["title"] == "GENERAL ARRANGEMENT ENCLOSURE"
+    assert status0["kind"] == "panel_layout"
+    assert stored0["classification"]["source"] == "vector"
+
+    has_ocr = weights_ready() or bool(find_tesseract())
+    for rot, expected_applied in ((90, 270), (180, 180), (270, 90)):
+        rotated = build_sparse_pdf(tmp_path / f"sparse-rot-{rot}.pdf", rot)
+        opened = pymupdf.open(rotated)
+        try:
+            page_obj = opened[0]
+            toks, meta = tokens_from_page(page_obj)
+            stks = strokes_from_page(page_obj)
+            assert meta["vector"] is False
+            assert _pdf_has_sparse_vector_text(page_obj, toks, stks, meta) is False
+        finally:
+            opened.close()
+
+        job = ImportJob.start(
+            [rotated], tmp_path / f"ws-rot-{rot}", vision=VisionSettings(preset="none")
+        )
+        status_page = job.status()["pages"][0]
+        stored = job._page("page_001")
+        assert status_page["vector"] is False
+        assert stored["width_mm"] > stored["height_mm"]
+        with Image.open(stored["image"]) as preview_img:
+            assert preview_img.width > preview_img.height
+            gray = np.asarray(preview_img.convert("L"))
+            ink_ys, _ink_xs = np.where(gray < 200)
+            assert ink_ys.size > 0
+            assert float(ink_ys.mean()) > gray.shape[0] * 0.5
+        if has_ocr:
+            assert status_page["rotation"] == expected_applied
+            assert status_page["title"] == "GENERAL ARRANGEMENT ENCLOSURE"
+            assert status_page["kind"] == "panel_layout"
+
+
+def test_rotated_text_on_zero_rotate_sparse_pdf_auto_rotates_upright(
+    tmp_path: Path,
+) -> None:
+    """/Rotate 0 sparse PDFs with rotated text stay off vector promotion and auto-rotate."""
+
+    import numpy as np
+    import pymupdf
+    from PIL import Image
+
+    from panelcad.importer.ingest import _pdf_has_sparse_vector_text, ingest_paths
+    from panelcad.importer.raster import find_tesseract
+    from panelcad.importer.read import tokens_from_page
+    from panelcad.importer.vectors import strokes_from_page
+    from panelcad.importer.vision_config import VisionSettings
+    from panelcad.importer.workspace import Workspace
+    from panelcad.ocr.weights import weights_ready
+
+    sideways = tmp_path / "portrait-sideways-text.pdf"
+    doc = pymupdf.open()
+    page = doc.new_page(width=612, height=792)
+    shape = page.new_shape()
+    shape.draw_line((545, 20), (545, 772))
+    shape.finish(color=(0, 0, 0), width=2.5)
+    shape.commit()
+    page.insert_text((568, 756), "DESCRIPTION", fontsize=11, rotate=90)
+    page.insert_text((588, 756), "GENERAL ARRANGEMENT ENCLOSURE", fontsize=11, rotate=90)
+    doc.save(sideways)
+    doc.close()
+
+    opened = pymupdf.open(sideways)
+    try:
+        p0 = opened[0]
+        assert p0.rotation == 0
+        toks, meta = tokens_from_page(p0)
+        stks = strokes_from_page(p0)
+        assert meta["vector"] is False
+        assert _pdf_has_sparse_vector_text(p0, toks, stks, meta) is False
+    finally:
+        opened.close()
+
+    job = ImportJob.start(
+        [sideways], tmp_path / "ws-sideways", vision=VisionSettings(preset="none")
+    )
+    status_page = job.status()["pages"][0]
+    stored = job._page("page_001")
+    assert status_page["vector"] is False
+    assert stored["width_mm"] > stored["height_mm"]
+    with Image.open(stored["image"]) as preview_img:
+        assert preview_img.width > preview_img.height
+        gray = np.asarray(preview_img.convert("L"))
+        ink_ys, _ink_xs = np.where(gray < 200)
+        assert ink_ys.size > 0
+        assert float(ink_ys.mean()) > gray.shape[0] * 0.5
+    if weights_ready() or bool(find_tesseract()):
+        assert status_page["rotation"] == 90
+        assert status_page["title"] == "GENERAL ARRANGEMENT ENCLOSURE"
+        assert status_page["kind"] == "panel_layout"
+
+    for text_rot in (90, 180, 270):
+        rot_pdf = tmp_path / f"portrait-working-rot-{text_rot}.pdf"
+        doc = pymupdf.open()
+        page = doc.new_page(width=612, height=792)
+        page.insert_text((300, 400), "DRAWING TITLE", fontsize=11, rotate=text_rot)
+        page.insert_text((340, 400), "MCC LAYOUT", fontsize=11, rotate=text_rot)
+        doc.save(rot_pdf)
+        doc.close()
+        opened = pymupdf.open(rot_pdf)
+        try:
+            page_obj = opened[0]
+            assert page_obj.rotation == 0
+            toks, meta = tokens_from_page(page_obj)
+            stks = strokes_from_page(page_obj)
+            assert meta["vector"] is False
+            assert _pdf_has_sparse_vector_text(page_obj, toks, stks, meta) is False
+        finally:
+            opened.close()
+
+    mostly_upright = tmp_path / "mostly-upright.pdf"
+    doc = pymupdf.open()
+    page = doc.new_page(width=792, height=612)
+    page.insert_text((36, 500), "DRAWING TITLE", fontsize=9)
+    page.insert_text((36, 522), "MCC LAYOUT", fontsize=9)
+    page.insert_text((100, 200), "L1 L2 L3", fontsize=9)
+    page.insert_text((60, 300), "WT1", fontsize=8, rotate=90)
+    doc.save(mostly_upright)
+    doc.close()
+    opened = pymupdf.open(mostly_upright)
+    try:
+        page_obj = opened[0]
+        toks, meta = tokens_from_page(page_obj)
+        stks = strokes_from_page(page_obj)
+        assert _pdf_has_sparse_vector_text(page_obj, toks, stks, meta) is True
+    finally:
+        opened.close()
+
+    mostly_rotated = tmp_path / "mostly-rotated.pdf"
+    doc = pymupdf.open()
+    page = doc.new_page(width=612, height=792)
+    page.insert_text((300, 500), "DRAWING TITLE", fontsize=11, rotate=90)
+    page.insert_text((330, 500), "MCC LAYOUT", fontsize=11, rotate=90)
+    page.insert_text((100, 120), "REV A", fontsize=9)
+    doc.save(mostly_rotated)
+    doc.close()
+    opened = pymupdf.open(mostly_rotated)
+    try:
+        page_obj = opened[0]
+        toks, meta = tokens_from_page(page_obj)
+        stks = strokes_from_page(page_obj)
+        assert _pdf_has_sparse_vector_text(page_obj, toks, stks, meta) is False
+    finally:
+        opened.close()
+
+    split_half = tmp_path / "split-half.pdf"
+    doc = pymupdf.open()
+    page = doc.new_page(width=792, height=612)
+    page.insert_text((100, 200), "MCC LAYOUT", fontsize=10)
+    page.insert_text((300, 350), "MCC LAYOUT", fontsize=10, rotate=90)
+    doc.save(split_half)
+    doc.close()
+    opened = pymupdf.open(split_half)
+    try:
+        page_obj = opened[0]
+        toks, meta = tokens_from_page(page_obj)
+        stks = strokes_from_page(page_obj)
+        assert _pdf_has_sparse_vector_text(page_obj, toks, stks, meta) is False
+    finally:
+        opened.close()
+
+    class _FailingGetTextPage:
+        def __init__(self, wrapped: object) -> None:
+            self._wrapped = wrapped
+            self.rotation = 0
+
+        @property
+        def rect(self) -> object:
+            return self._wrapped.rect  # type: ignore[attr-defined]
+
+        def get_image_info(self) -> object:
+            return self._wrapped.get_image_info()  # type: ignore[attr-defined]
+
+        def get_text(self, *_args: object, **_kwargs: object) -> object:
+            raise RuntimeError("dict extraction failed")
+
+    opened = pymupdf.open(mostly_upright)
+    try:
+        page_obj = opened[0]
+        toks, meta = tokens_from_page(page_obj)
+        stks = strokes_from_page(page_obj)
+        assert _pdf_has_sparse_vector_text(_FailingGetTextPage(page_obj), toks, stks, meta) is False
+    finally:
+        opened.close()
+
+    n1_fixture = Path("tests/fixtures/n1/N1_booster.pdf")
+    if n1_fixture.is_file():
+        opened = pymupdf.open(n1_fixture)
+        try:
+            page2 = opened[1]
+            toks2, meta2 = tokens_from_page(page2)
+            stks2 = strokes_from_page(page2)
+            assert meta2["vector"] is False
+            assert _pdf_has_sparse_vector_text(page2, toks2, stks2, meta2) is True
+        finally:
+            opened.close()
+        ingested = ingest_paths([n1_fixture], Workspace(tmp_path / "ws-n1"))
+        assert ingested[1]["vector"] is True
+
+
+def test_upright_landscape_sparse_pdf_with_two_vertical_labels_stays_vector(
+    tmp_path: Path,
+) -> None:
+    """An upright landscape sparse PDF with a 2-line title block and 2 short vertical labels stays vector."""
+
+    import pymupdf
+    from PIL import Image
+
+    from panelcad.importer.ingest import _pdf_has_sparse_vector_text, ingest_paths
+    from panelcad.importer.read import read_title_block, tokens_from_page
+    from panelcad.importer.vectors import strokes_from_page
+    from panelcad.importer.vision_config import VisionSettings
+    from panelcad.importer.workspace import Workspace
+
+    pdf_path = tmp_path / "upright-two-vertical-labels.pdf"
+    doc = pymupdf.open()
+    page = doc.new_page(width=792, height=612)
+    shape = page.new_shape()
+    shape.draw_line((20, 545), (772, 545))
+    shape.finish(color=(0, 0, 0), width=2.5)
+    shape.commit()
+    page.insert_text((36, 568), "DESCRIPTION", fontsize=11)
+    page.insert_text((36, 588), "GENERAL ARRANGEMENT ENCLOSURE", fontsize=11)
+    page.insert_text((100, 320), "WT1", fontsize=11, rotate=90)
+    page.insert_text((240, 320), "DUCT 2", fontsize=11, rotate=90)
+    doc.save(pdf_path)
+    doc.close()
+
+    opened = pymupdf.open(pdf_path)
+    try:
+        p0 = opened[0]
+        assert p0.rotation == 0
+        toks, meta = tokens_from_page(p0)
+        stks = strokes_from_page(p0)
+        assert meta["vector"] is False
+        assert _pdf_has_sparse_vector_text(p0, toks, stks, meta) is True
+    finally:
+        opened.close()
+
+    ws_ingest = Workspace(tmp_path / "ws-ingest")
+    ingested = ingest_paths([pdf_path], ws_ingest)[0]
+    assert ingested["vector"] is True
+    assert ingested["rotation"] == 0
+    assert ingested["width_mm"] > ingested["height_mm"]
+    with Image.open(ingested["image"]) as preview_img:
+        assert preview_img.width > preview_img.height
+    saved_words = json.loads(
+        (tmp_path / "ws-ingest" / "pages" / "page_001" / "words.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    assert (
+        read_title_block(saved_words, float(ingested["height_mm"]))["title"]
+        == "GENERAL ARRANGEMENT ENCLOSURE"
+    )
+
+    job = ImportJob.start(
+        [pdf_path], tmp_path / "ws-job", vision=VisionSettings(preset="none")
+    )
+    status_page = job.status()["pages"][0]
+    stored = job._page("page_001")
+    assert status_page["vector"] is True
+    assert status_page["rotation"] == 0
+    assert stored["width_mm"] > stored["height_mm"]
+    assert status_page["title"] == "GENERAL ARRANGEMENT ENCLOSURE"
+    assert status_page["kind"] == "panel_layout"
+    assert stored["classification"]["source"] == "vector"

@@ -2,10 +2,23 @@
 
 from __future__ import annotations
 
+import bisect
+import math
 from pathlib import Path
 
-from PySide6.QtCore import QBuffer, QIODevice, QRect, Qt, QTimer, QUrl
-from PySide6.QtGui import QDesktopServices, QGuiApplication
+from PySide6.QtCore import QBuffer, QEvent, QIODevice, QPointF, QRect, QSize, Qt, QTimer, QUrl
+from PySide6.QtGui import (
+    QDesktopServices,
+    QFont,
+    QFontMetricsF,
+    QGuiApplication,
+    QKeySequence,
+    QPainter,
+    QPalette,
+    QTextCharFormat,
+    QTextLayout,
+    QTextOption,
+)
 from PySide6.QtWidgets import (
     QCheckBox,
     QDialog,
@@ -16,6 +29,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QLayout,
     QLineEdit,
+    QMenu,
     QMessageBox,
     QPlainTextEdit,
     QPushButton,
@@ -162,6 +176,438 @@ def _wrapping(text: str) -> QLabel:
     label.setWordWrap(True)
     label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
     return label
+
+
+_ELLIPSIS = "\u2026"
+_LINE_SEP = "\u2028"
+
+
+def _fits_single_line(text: str, font: QFont, option: QTextOption, avail_w: float) -> bool:
+    probe = QTextLayout(text, font)
+    probe.setTextOption(option)
+    probe.beginLayout()
+    first = probe.createLine()
+    if not first.isValid():
+        probe.endLayout()
+        return True
+    first.setLineWidth(avail_w)
+    second = probe.createLine()
+    probe.endLayout()
+    return (not second.isValid()) and first.naturalTextWidth() <= max(1.0, avail_w - 0.5)
+
+
+def _layout_text_lines(
+    text: str, font: QFont, option: QTextOption, avail_w: float, line_step: float
+) -> tuple[QTextLayout, list[tuple[int, int]], int]:
+    layout = QTextLayout(text, font)
+    layout.setTextOption(option)
+    layout.beginLayout()
+    spans: list[tuple[int, int]] = []
+    y = 0.0
+    bottom = 0.0
+    while True:
+        line = layout.createLine()
+        if not line.isValid():
+            break
+        line.setLineWidth(avail_w)
+        line.setPosition(QPointF(0.0, y))
+        spans.append((line.textStart(), line.textLength()))
+        bottom = y + line.height()
+        y += max(line.height(), line_step)
+    layout.endLayout()
+    return layout, spans, math.ceil(bottom) + 2
+
+
+class _WrappingPath(QLabel):
+    """Multi-line path label using QTextLayout wrap-anywhere, capped cleanly at 5 lines."""
+
+    def __init__(
+        self,
+        full: str,
+        parent: QWidget | None = None,
+        *,
+        object_name: str = "",
+        max_lines: int = 5,
+    ) -> None:
+        super().__init__(parent)
+        self._max_lines = max(1, int(max_lines))
+        self._sel_anchor = 0
+        self._sel_cursor = 0
+        self._selecting = False
+        self._cache_key: tuple[str, str, int, int] | None = None
+        self._cache_layout: QTextLayout | None = None
+        self._cache_display = ""
+        self._cache_disp_to_raw: list[int] = [0]
+        self._cache_truncated = False
+        self._cache_height = 0
+        if object_name:
+            self.setObjectName(object_name)
+        self.setTextFormat(Qt.TextFormat.PlainText)
+        self.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.setCursor(Qt.CursorShape.IBeamCursor)
+        self.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
+        self.setWordWrap(True)
+        self.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
+        policy = QSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        policy.setHeightForWidth(True)
+        self.setSizePolicy(policy)
+        text = str(full or "")
+        self.setToolTip(text)
+        self.setText(text)
+
+    def _margins(self) -> tuple[int, int, int, int]:
+        cm = self.contentsMargins()
+        margin = self.margin()
+        return cm.left() + margin, cm.top() + margin, cm.right() + margin, cm.bottom() + margin
+
+    def _invalidate_layout(self) -> None:
+        self._cache_key = None
+        self._cache_layout = None
+
+    def setText(self, text: str) -> None:
+        super().setText(str(text or ""))
+        self._sel_anchor = 0
+        self._sel_cursor = 0
+        self._selecting = False
+        self._invalidate_layout()
+        self.updateGeometry()
+        self.update()
+
+    def hasSelectedText(self) -> bool:
+        return self._sel_anchor != self._sel_cursor
+
+    def selectionStart(self) -> int:
+        if not self.hasSelectedText():
+            return -1
+        return min(self._sel_anchor, self._sel_cursor)
+
+    def selectedText(self) -> str:
+        if not self.hasSelectedText():
+            return ""
+        lo, hi = sorted((self._sel_anchor, self._sel_cursor))
+        return self.text()[lo:hi]
+
+    def setSelection(self, start: int, length: int) -> None:
+        total = len(self.text())
+        lo = max(0, min(int(start), total))
+        hi = max(0, min(lo + max(0, int(length)), total))
+        self._sel_anchor = lo
+        self._sel_cursor = hi
+        self.update()
+
+    def _copy_selection(self) -> None:
+        selected = self.selectedText()
+        if selected:
+            clipboard = QGuiApplication.clipboard()
+            if clipboard is not None:
+                clipboard.setText(selected)
+
+    def _build_layout(self, avail_w: int) -> tuple[QTextLayout, str, list[int], bool, int]:
+        raw = self.text()
+        font = self.font()
+        width_px = max(1, int(avail_w))
+        key = (raw, font.key(), width_px, self._max_lines)
+        if self._cache_key == key and self._cache_layout is not None:
+            return (
+                self._cache_layout,
+                self._cache_display,
+                self._cache_disp_to_raw,
+                self._cache_truncated,
+                self._cache_height,
+            )
+
+        fm = QFontMetricsF(font)
+        line_step = max(1.0, float(fm.lineSpacing()))
+        option = QTextOption()
+        option.setWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
+        width_f = float(width_px)
+
+        if not raw:
+            layout = QTextLayout("", font)
+            layout.setTextOption(option)
+            layout.beginLayout()
+            layout.endLayout()
+            display_text = ""
+            disp_to_raw = [0]
+            truncated = False
+            text_h = math.ceil(fm.height())
+        else:
+            prepared = raw.replace("\n", _LINE_SEP)
+            full_layout, spans, full_h = _layout_text_lines(
+                prepared, font, option, width_f, line_step
+            )
+            if len(spans) <= self._max_lines:
+                layout = full_layout
+                display_text = prepared
+                disp_to_raw = list(range(len(raw) + 1))
+                truncated = False
+                text_h = max(full_h, math.ceil(fm.height()))
+            else:
+                kept_slices = [
+                    (start, start + length) for start, length in spans[: self._max_lines - 1]
+                ]
+                tail_start = spans[self._max_lines - 1][0]
+                tail_seg = prepared[tail_start:].split(_LINE_SEP, 1)[0]
+                elided = fm.elidedText(tail_seg, Qt.TextElideMode.ElideRight, width_f)
+                prefix = elided[:-1] if elided.endswith(_ELLIPSIS) else tail_seg
+                prefix = prefix.rstrip(" ")
+                candidate = prefix + _ELLIPSIS
+                while prefix and not _fits_single_line(candidate, font, option, width_f):
+                    prefix = prefix[:-1].rstrip(" ")
+                    candidate = prefix + _ELLIPSIS
+
+                parts: list[str] = []
+                disp_to_raw = []
+                for seg_start, seg_end in kept_slices:
+                    seg_text = prepared[seg_start:seg_end]
+                    if seg_text.endswith(_LINE_SEP):
+                        seg_text = seg_text[:-1]
+                        seg_end -= 1
+                    parts.append(seg_text)
+                    disp_to_raw.extend(range(seg_start, seg_end))
+                    disp_to_raw.append(seg_end)
+                parts.append(candidate)
+                disp_to_raw.extend(range(tail_start, tail_start + len(prefix)))
+                disp_to_raw.append(tail_start + len(prefix))
+                disp_to_raw.append(len(raw))
+                display_text = _LINE_SEP.join(parts)
+
+                layout, _disp_spans, text_h = _layout_text_lines(
+                    display_text, font, option, width_f, line_step
+                )
+                truncated = True
+                text_h = max(text_h, math.ceil(fm.height()))
+
+        self._cache_key = key
+        self._cache_layout = layout
+        self._cache_display = display_text
+        self._cache_disp_to_raw = disp_to_raw
+        self._cache_truncated = truncated
+        self._cache_height = text_h
+        return layout, display_text, disp_to_raw, truncated, text_h
+
+    def laid_out_lines(self, width: int | None = None) -> list[tuple[str, float]]:
+        """Displayed line strings and their painted widths for the given widget width."""
+
+        left_m, _top_m, right_m, _bottom_m = self._margins()
+        target_w = self.width() if width is None else int(width)
+        avail_w = max(1, target_w - left_m - right_m)
+        layout, display_text, _d2r, _trunc, _height = self._build_layout(avail_w)
+        lines: list[tuple[str, float]] = []
+        for idx in range(layout.lineCount()):
+            line = layout.lineAt(idx)
+            seg = display_text[line.textStart() : line.textStart() + line.textLength()]
+            lines.append((seg.rstrip(_LINE_SEP), float(line.naturalTextWidth())))
+        return lines
+
+    def is_truncated(self, width: int | None = None) -> bool:
+        left_m, _top_m, right_m, _bottom_m = self._margins()
+        target_w = self.width() if width is None else int(width)
+        avail_w = max(1, target_w - left_m - right_m)
+        _layout, _disp, _d2r, truncated, _height = self._build_layout(avail_w)
+        return truncated
+
+    def hasHeightForWidth(self) -> bool:
+        return True
+
+    def heightForWidth(self, width: int) -> int:
+        left_m, top_m, right_m, bottom_m = self._margins()
+        avail_w = max(1, int(width) - left_m - right_m)
+        _layout, _disp, _d2r, _trunc, text_h = self._build_layout(avail_w)
+        return text_h + top_m + bottom_m
+
+    def sizeHint(self) -> QSize:
+        left_m, _top_m, right_m, _bottom_m = self._margins()
+        raw = self.text()
+        current_w = self.width()
+        if current_w > 40:
+            hint_w = current_w
+        else:
+            fm = QFontMetricsF(self.font())
+            natural_w = math.ceil(fm.horizontalAdvance(raw)) + left_m + right_m if raw else 1
+            hint_w = min(max(natural_w, 1), 580)
+        return QSize(hint_w, self.heightForWidth(hint_w))
+
+    def minimumSizeHint(self) -> QSize:
+        _left_m, top_m, _right_m, bottom_m = self._margins()
+        fm = QFontMetricsF(self.font())
+        return QSize(0, math.ceil(fm.height()) + top_m + bottom_m)
+
+    def _hit_test(self, pos: QPointF) -> int:
+        left_m, top_m, right_m, _bottom_m = self._margins()
+        avail_w = max(1, self.width() - left_m - right_m)
+        layout, display_text, disp_to_raw, _trunc, _height = self._build_layout(avail_w)
+        count = layout.lineCount()
+        if count <= 0:
+            return 0
+        rel_x = float(pos.x()) - float(left_m)
+        rel_y = float(pos.y()) - float(top_m)
+        chosen = layout.lineAt(count - 1)
+        if rel_y <= 0.0:
+            chosen = layout.lineAt(0)
+        else:
+            for idx in range(count):
+                line = layout.lineAt(idx)
+                next_top = (
+                    layout.lineAt(idx + 1).y() if idx + 1 < count else line.y() + line.height()
+                )
+                if rel_y < next_top:
+                    chosen = line
+                    break
+        disp_pos = chosen.xToCursor(rel_x)
+        disp_pos = max(0, min(int(disp_pos), len(display_text)))
+        return disp_to_raw[disp_pos]
+
+    def _raw_range_to_disp(
+        self, raw_lo: int, raw_hi: int, disp_to_raw: list[int], truncated: bool
+    ) -> tuple[int, int]:
+        last_idx = len(disp_to_raw) - 1
+        if truncated and last_idx >= 1 and raw_lo > disp_to_raw[last_idx - 1]:
+            disp_lo = last_idx - 1
+        else:
+            disp_lo = bisect.bisect_left(disp_to_raw, raw_lo)
+        if truncated and last_idx >= 1 and raw_hi > disp_to_raw[last_idx - 1]:
+            disp_hi = last_idx
+        else:
+            disp_hi = bisect.bisect_left(disp_to_raw, raw_hi)
+        disp_lo = max(0, min(disp_lo, last_idx))
+        disp_hi = max(disp_lo, min(disp_hi, last_idx))
+        return disp_lo, disp_hi
+
+    def paintEvent(self, event) -> None:  # type: ignore[no-untyped-def]
+        del event
+        painter = QPainter(self)
+        self.drawFrame(painter)
+        left_m, top_m, right_m, bottom_m = self._margins()
+        avail_w = max(1, self.width() - left_m - right_m)
+        avail_h = max(1, self.height() - top_m - bottom_m)
+        clip = QRect(left_m, top_m, avail_w, avail_h)
+        painter.setClipRect(clip)
+        painter.setPen(self.palette().color(self.foregroundRole()))
+
+        layout, _disp, disp_to_raw, truncated, _height = self._build_layout(avail_w)
+        selections: list[QTextLayout.FormatRange] = []
+        if self.hasSelectedText():
+            raw_lo, raw_hi = sorted((self._sel_anchor, self._sel_cursor))
+            disp_lo, disp_hi = self._raw_range_to_disp(raw_lo, raw_hi, disp_to_raw, truncated)
+            if disp_hi > disp_lo:
+                group = (
+                    QPalette.ColorGroup.Active if self.hasFocus() else QPalette.ColorGroup.Inactive
+                )
+                fmt = QTextCharFormat()
+                fmt.setBackground(self.palette().brush(group, QPalette.ColorRole.Highlight))
+                fmt.setForeground(self.palette().brush(group, QPalette.ColorRole.HighlightedText))
+                sel_range = QTextLayout.FormatRange()
+                sel_range.start = disp_lo
+                sel_range.length = disp_hi - disp_lo
+                sel_range.format = fmt
+                selections.append(sel_range)
+        layout.draw(painter, QPointF(float(left_m), float(top_m)), selections)
+        painter.end()
+
+    def resizeEvent(self, event) -> None:  # type: ignore[no-untyped-def]
+        super().resizeEvent(event)
+        if event.oldSize().width() != event.size().width():
+            self._invalidate_layout()
+            self.updateGeometry()
+        self.update()
+
+    def changeEvent(self, event) -> None:  # type: ignore[no-untyped-def]
+        super().changeEvent(event)
+        if event.type() in {
+            QEvent.Type.FontChange,
+            QEvent.Type.PaletteChange,
+            QEvent.Type.StyleChange,
+            QEvent.Type.ContentsRectChange,
+            QEvent.Type.LayoutDirectionChange,
+        }:
+            self._invalidate_layout()
+            self.updateGeometry()
+            self.update()
+
+    def mousePressEvent(self, event) -> None:  # type: ignore[no-untyped-def]
+        if event.button() == Qt.MouseButton.LeftButton:
+            idx = self._hit_test(event.position())
+            self._sel_anchor = idx
+            self._sel_cursor = idx
+            self._selecting = True
+            self.setFocus(Qt.FocusReason.MouseFocusReason)
+            self.update()
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event) -> None:  # type: ignore[no-untyped-def]
+        if self._selecting:
+            self._sel_cursor = self._hit_test(event.position())
+            self.update()
+            event.accept()
+            return
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event) -> None:  # type: ignore[no-untyped-def]
+        if event.button() == Qt.MouseButton.LeftButton and self._selecting:
+            self._sel_cursor = self._hit_test(event.position())
+            self._selecting = False
+            self.update()
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
+
+    def mouseDoubleClickEvent(self, event) -> None:  # type: ignore[no-untyped-def]
+        if event.button() == Qt.MouseButton.LeftButton:
+            raw = self.text()
+            if not raw:
+                event.accept()
+                return
+            idx = min(self._hit_test(event.position()), len(raw) - 1)
+            seps = {"\\", "/", " ", "\t", "\n"}
+            lo = idx
+            hi = idx + 1
+            if raw[idx] not in seps:
+                while lo > 0 and raw[lo - 1] not in seps:
+                    lo -= 1
+                while hi < len(raw) and raw[hi] not in seps:
+                    hi += 1
+            self._sel_anchor = lo
+            self._sel_cursor = hi
+            self._selecting = False
+            self.update()
+            event.accept()
+            return
+        super().mouseDoubleClickEvent(event)
+
+    def keyPressEvent(self, event) -> None:  # type: ignore[no-untyped-def]
+        if event.matches(QKeySequence.StandardKey.Copy):
+            self._copy_selection()
+            event.accept()
+            return
+        if event.matches(QKeySequence.StandardKey.SelectAll):
+            self.setSelection(0, len(self.text()))
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+    def contextMenuEvent(self, event) -> None:  # type: ignore[no-untyped-def]
+        menu = QMenu(self)
+        copy_action = menu.addAction("Copy")
+        copy_action.setEnabled(self.hasSelectedText())
+        copy_action.triggered.connect(self._copy_selection)
+        select_all = menu.addAction("Select All")
+        select_all.setEnabled(bool(self.text()))
+        select_all.triggered.connect(lambda: self.setSelection(0, len(self.text())))
+        menu.exec(event.globalPos())
+        event.accept()
+
+    def focusOutEvent(self, event) -> None:  # type: ignore[no-untyped-def]
+        super().focusOutEvent(event)
+        self.update()
+
+
+def _wrapping_path(full: str, *, object_name: str = "") -> QLabel:
+    """Full path on its own row, wrapped and selectable, capped cleanly at 5 lines."""
+
+    return _WrappingPath(full, object_name=object_name, max_lines=5)
 
 
 class _ElidedPath(QLabel):
@@ -605,7 +1051,7 @@ class RecoveryDialog(QDialog):
         if info.project_name:
             root.addWidget(_wrapping(info.project_name))
         if info.project_path:
-            root.addWidget(_ElidedPath(info.project_path, object_name="recoveryProjectPath"))
+            root.addWidget(_wrapping_path(info.project_path, object_name="recoveryProjectPath"))
         if not info.project_name and not info.project_path:
             root.addWidget(QLabel("No project was open."))
         root.addWidget(_heading("Recovery copy", "recoveryCopyHeading"))
