@@ -10,6 +10,7 @@ from typing import Any
 
 from panelcad.api.session import Session
 from panelcad.core.geometry import match_page_size, rotate_point
+from panelcad.core.migrations import LEGACY_NEMA_OL_LINE_PIN_MAP, NEMA_OVERLOAD_LIBRARY_ID
 from panelcad.importer.models import LAYOUT_KINDS, LOW_CONFIDENCE
 from panelcad.importer.symbols import print_tag_placeable, resolve_symbol
 
@@ -472,10 +473,37 @@ def stacked_tag_ids(points: list[tuple[str, float, float]], limit: float = 3.0) 
     return stacked
 
 
+def _normalize_legacy_nema_overload_wire_pins(
+    session: Session,
+    sheet_id: str,
+    wires: list[dict[str, Any]],
+) -> None:
+    """Map legacy T1/T2/T3 line pins on placed ``nema.protection.overload`` devices to 1/3/5."""
+
+    sheet = session.project.sheet(sheet_id)
+    for wire in wires:
+        for tag_key, pin_key in (("from_tag", "from_pin"), ("to_tag", "to_pin")):
+            tag = str(wire.get(tag_key) or "").strip()
+            pin = str(wire.get(pin_key) or "").strip()
+            if not tag or not pin:
+                continue
+            try:
+                comp = sheet.component(tag)
+            except KeyError:
+                continue
+            if comp.library_id != NEMA_OVERLOAD_LIBRARY_ID:
+                continue
+            mapped = LEGACY_NEMA_OL_LINE_PIN_MAP.get(pin.upper())
+            if mapped is not None:
+                wire[pin_key] = mapped
+
+
 def _wire_sheet(session: Session, sheet_id: str, sheet: dict[str, Any], report: dict[str, Any]) -> None:
     wires = [dict(item) for item in (sheet.get("wires") or []) if isinstance(item, dict)]
     _anchor_needs_info_ends(session, sheet_id, sheet, wires, report)
+    _normalize_legacy_nema_overload_wire_pins(session, sheet_id, wires)
     complete_conductor_ends(session, sheet_id, wires)
+    _normalize_legacy_nema_overload_wire_pins(session, sheet_id, wires)
     _bind_loose_labels(session, sheet_id, wires)
     # Numbered-rung gaps are a NEMA/JIC ladder. An IEC or unknown page does not invent them.
     if _import_mode(sheet, session) == "nema":

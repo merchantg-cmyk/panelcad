@@ -131,11 +131,13 @@ def is_offpage_library(library_id: str | None) -> bool:
 
 def _is_load_library(library_id: str | None) -> bool:
     low = str(library_id or "").strip().lower()
-    if not low or "aux_" in low or "ol_contact" in low or "contact_" in low:
+    if not low:
         return False
     catalog_loads, _ = _default_catalog_sets()
     if low in catalog_loads:
         return True
+    if "aux_" in low or "ol_contact" in low or "contact_" in low:
+        return False
     return any(
         tok in low
         for tok in (

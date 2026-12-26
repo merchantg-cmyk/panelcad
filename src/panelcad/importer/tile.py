@@ -8,6 +8,7 @@ from typing import Any
 import numpy as np
 from PIL import Image, ImageDraw
 
+from panelcad.core.migrations import LEGACY_NEMA_OL_LINE_PIN_MAP, NEMA_OVERLOAD_LIBRARY_ID
 from panelcad.importer.symbols import symbol_rank
 
 TILE_MM = 130.0
@@ -429,11 +430,13 @@ def _traced_pins(wires: list[dict[str, Any]] | None, tag: str) -> set[str]:
     """Library pin ids a traced conductor already named on this tag."""
 
     found: set[str] = set()
+    target = device_tag_key(tag) or tag
     for wire in wires or []:
         if not isinstance(wire, dict):
             continue
         for tag_key, pin_key in (("from_tag", "from_pin"), ("to_tag", "to_pin")):
-            if str(wire.get(tag_key) or "") != tag:
+            raw_tag = str(wire.get(tag_key) or "")
+            if (device_tag_key(raw_tag) or raw_tag) != target:
                 continue
             pin = str(wire.get(pin_key) or "").strip()
             if pin and pin not in _SIDE_PINS:
@@ -449,7 +452,10 @@ def _library_pin_ids(device: dict[str, Any], catalog: Any) -> set[str]:
         part = catalog.get(lib)
     except KeyError:
         return set()
-    return {str(pin.id) for pin in part.pins}
+    pins = {str(pin.id) for pin in part.pins}
+    if lib == NEMA_OVERLOAD_LIBRARY_ID:
+        pins.update(LEGACY_NEMA_OL_LINE_PIN_MAP)
+    return pins
 
 
 def _prefer_occurrence(
