@@ -486,3 +486,124 @@ def test_undo_redo_replace_import_drops_imported_folder_library_override(tmp_pat
     assert host.redo()
     assert host.catalog.get(lid).ref_prefix == "OVR"
     assert _render_all_sheets(host) == imported_svgs
+
+
+def test_catalog_snapshot_caching_and_version_tracking(tmp_path: Path) -> None:
+    """Consecutive edits reuse cached catalog snapshots; every catalog mutation invalidates it."""
+
+    from panelcad.library.catalog import Catalog
+
+    s = build_plc_hoa_analog_sample()
+    devices_container = s.catalog.devices
+    v_start = s.catalog.version
+
+    # Two consecutive undoable edits with no catalog change reuse the exact same snapshot object.
+    s.place("iec.operators.pb_no", ref="CACHE1", x=40, y=40, snap=False)
+    snap1 = s._undo_tip["catalog_state"]
+    s.place("iec.operators.pb_no", ref="CACHE2", x=70, y=40, snap=False)
+    snap2 = s._undo_tip["catalog_state"]
+    assert s.catalog.version == v_start
+    assert snap1 is snap2
+
+    # Plain reads of lazy entries do not bump version or break snapshot reuse.
+    _ = s.catalog.get("iec.contactors.ac3_9a")
+    _ = s.catalog.devices.get("iec.breakers.mcb_3p_32a")
+    _ = s.catalog.search("breaker")
+    if s.catalog.io_modules:
+        _ = s.catalog.io_modules[next(iter(s.catalog.io_modules))]
+    assert s.catalog.version == v_start
+    assert s._history_snapshot()["catalog_state"] is snap1
+
+    # 1. Direct write to catalog.devices bumps version and produces a distinct snapshot.
+    raw = _file_part_raw("custom.cache_probe", "CP", name="Cache Probe", ref_prefix="CP")
+    dev = _device_from_raw("local", raw)
+    s.catalog.devices[dev.library_id] = dev
+    v1 = s.catalog.version
+    assert v1 > v_start
+    snap_write = s._history_snapshot()["catalog_state"]
+    assert snap_write is not snap1
+    assert dev.library_id in snap_write["devices"]
+    assert dev.library_id not in snap1["devices"]
+
+    # 2. load_file bumps version and produces a distinct snapshot.
+    lib_path = _library_yaml(
+        tmp_path / "extra",
+        "probe.yaml",
+        _file_part_raw("custom.loaded_probe", "LP", name="Loaded Probe", ref_prefix="LP"),
+    )
+    s.catalog.load_file(lib_path)
+    v2 = s.catalog.version
+    assert v2 > v1
+    snap_load = s._history_snapshot()["catalog_state"]
+    assert snap_load is not snap_write
+    assert "local.custom.loaded_probe" in snap_load["devices"]
+    assert lib_path in snap_load["loaded_files"]
+
+    # 3. Direct mutation of _loaded_files, _device_files, ref_prefix_maps, and io_modules bumps version.
+    s.catalog._loaded_files.append(tmp_path / "sentinel.yaml")
+    v3 = s.catalog.version
+    assert v3 > v2
+    snap_files = s._history_snapshot()["catalog_state"]
+    assert snap_files is not snap_load
+
+    s.catalog._device_files["local.custom.cache_probe"] = tmp_path / "source.yaml"
+    v4 = s.catalog.version
+    assert v4 > v3
+    snap_devfiles = s._history_snapshot()["catalog_state"]
+    assert snap_devfiles is not snap_files
+
+    s.catalog.ref_prefix_maps.setdefault("NEMA/ANSI", {})["probe.category"] = "PR"
+    v5 = s.catalog.version
+    assert v5 > v4
+    snap_prefix_inner = s._history_snapshot()["catalog_state"]
+    assert snap_prefix_inner is not snap_devfiles
+
+    s.catalog.ref_prefix_maps = {"NEMA/ANSI": {"probe.category": "PR2"}}
+    v6 = s.catalog.version
+    assert v6 > v5
+    snap_prefix_replace = s._history_snapshot()["catalog_state"]
+    assert snap_prefix_replace is not snap_prefix_inner
+
+    s.catalog.io_modules["probe_io_mod"] = {"id": "probe_io_mod"}
+    v7 = s.catalog.version
+    assert v7 > v6
+    snap_io = s._history_snapshot()["catalog_state"]
+    assert snap_io is not snap_prefix_replace
+
+    # 4. copy_from bumps version, produces a distinct snapshot, and preserves container identity.
+    fresh = Catalog.load_builtin()
+    s.catalog.copy_from(fresh)
+    v8 = s.catalog.version
+    assert v8 > v7
+    assert s.catalog.devices is devices_container
+    snap_copy = s._history_snapshot()["catalog_state"]
+    assert snap_copy is not snap_io
+    assert "local.custom.cache_probe" not in snap_copy["devices"]
+
+    # 5. restore_snapshot bumps version, produces a distinct snapshot, and preserves container identity.
+    s.catalog.restore_snapshot(snap1)
+    v9 = s.catalog.version
+    assert v9 > v8
+    assert s.catalog.devices is devices_container
+    snap_restored = s._history_snapshot()["catalog_state"]
+    assert snap_restored is not snap_copy
+    assert snap_restored is not snap1
+
+    # 6. Mutating the catalog after a snapshot never alters the earlier cached snapshot.
+    orig_device_count = len(snap1["devices"])
+    orig_k_name = snap1["devices"]["iec.contactors.ac3_9a"].name
+    orig_loaded_len = len(snap1["loaded_files"])
+    orig_prefix_copy = {k: dict(v) for k, v in snap1["ref_prefix_maps"].items()}
+
+    s.catalog.devices["local.after_snap"] = dev
+    renamed = s.catalog.get("iec.contactors.ac3_9a").model_copy(deep=True)
+    renamed.name = "MUTATED AFTER SNAPSHOT"
+    s.catalog.devices["iec.contactors.ac3_9a"] = renamed
+    s.catalog._loaded_files.append(tmp_path / "after.yaml")
+    s.catalog.ref_prefix_maps["NEMA/ANSI"] = {"mutated": "M"}
+
+    assert len(snap1["devices"]) == orig_device_count
+    assert "local.after_snap" not in snap1["devices"]
+    assert snap1["devices"]["iec.contactors.ac3_9a"].name == orig_k_name
+    assert len(snap1["loaded_files"]) == orig_loaded_len
+    assert snap1["ref_prefix_maps"] == orig_prefix_copy

@@ -158,6 +158,7 @@ class SchematicView(QGraphicsView):
         self._zip_tie_origin: QPointF | None = None
         self._zip_tie_preview: QGraphicsPathItem | None = None
         self._slide_pin: PinItem | None = None
+        self._pending_din_rail_ids: list[str] = []
         self._slide_moved = False
         self._pull_wire: WireItem | None = None
         self._pull_pts: list[Point] | None = None
@@ -1637,7 +1638,21 @@ class SchematicView(QGraphicsView):
                     rails.append(rid)
         return (refs, rails)
 
-    def can_align_to_din_rail(self) -> bool:
+    def _request_din_align(self, mode: str, rail_id: str | None = None) -> None:
+        self._pending_din_rail_ids = [rail_id] if rail_id else []
+        try:
+            if mode == "center":
+                self.center_din_requested.emit()
+            else:
+                self.snap_din_requested.emit()
+        finally:
+            self._pending_din_rail_ids = []
+
+    def can_align_to_din_rail(
+        self,
+        *,
+        rail_ids: list[str] | tuple[str, ...] | None = None,
+    ) -> bool:
         """True when active sheet is a panel layout and selection qualifies for DIN alignment."""
 
         from panelcad.core.layout import din_rail_alignment_targets
@@ -1647,14 +1662,15 @@ class SchematicView(QGraphicsView):
         sheet = self.session.sheet()
         if sheet.kind not in ("panel_layout", "layout") or not sheet.rails:
             return False
-        refs, rail_ids = self.selected_din_align_selection()
+        refs, selected_rails = self.selected_din_align_selection()
         if not refs:
             return False
+        target_rails = list(rail_ids) if rail_ids is not None else selected_rails
         targets, _skipped = din_rail_alignment_targets(
             sheet,
             lambda comp: self.session.catalog.devices.get(comp.library_id),
             refs,
-            rail_ids,
+            target_rails,
         )
         return bool(targets)
 
@@ -4115,12 +4131,29 @@ class SchematicView(QGraphicsView):
             if self.session.sheet().kind in ("panel_layout", "layout") and (
                 panel_rail is not None or self.can_align_to_din_rail()
             ):
-                if panel_rail is not None and not panel_rail.isSelected():
-                    panel_rail.setSelected(True)
-                can_align = self.can_align_to_din_rail()
-                center_act = menu.addAction("Center on DIN Rail", self.center_din_requested.emit)
+                target_rail_id: str | None = None
+                override_rail_id: str | None = None
+                if panel_rail is not None:
+                    target_rail_id = panel_rail.rail.id
+                    menu.setProperty("din_rail_id", target_rail_id)
+                    if panel_rail.isSelected():
+                        can_align = self.can_align_to_din_rail()
+                    else:
+                        override_rail_id = target_rail_id
+                        can_align = self.can_align_to_din_rail(rail_ids=[target_rail_id])
+                else:
+                    can_align = self.can_align_to_din_rail()
+                center_act = menu.addAction(
+                    "Center on DIN Rail",
+                    lambda _checked=False, rid=override_rail_id: self._request_din_align("center", rid),
+                )
+                center_act.setData(target_rail_id)
                 center_act.setEnabled(can_align)
-                snap_act = menu.addAction("Snap to DIN Rail", self.snap_din_requested.emit)
+                snap_act = menu.addAction(
+                    "Snap to DIN Rail",
+                    lambda _checked=False, rid=override_rail_id: self._request_din_align("snap", rid),
+                )
+                snap_act.setData(target_rail_id)
                 snap_act.setEnabled(can_align)
                 menu.addSeparator()
             layout_action = menu.addAction("Build layout from schematic", self.pack_requested.emit)

@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import copy as _copy
 import os
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -28,13 +30,277 @@ from panelcad.library.ports import parse_port
 _LazyDeviceDict = _LazyCloneDict
 
 
+class _TrackedDict(dict):
+    """``dict`` subclass that notifies its owner whenever entries are mutated."""
+
+    def __init__(self, initial: Any = (), on_change: Callable[[], None] | None = None) -> None:
+        super().__init__(initial)
+        self._on_change = on_change
+
+    def _notify(self) -> None:
+        if self._on_change is not None:
+            self._on_change()
+
+    def __setitem__(self, key: Any, value: Any) -> None:
+        super().__setitem__(key, value)
+        self._notify()
+
+    def __delitem__(self, key: Any) -> None:
+        super().__delitem__(key)
+        self._notify()
+
+    def pop(self, key: Any, *args: Any) -> Any:
+        if len(args) > 1:
+            raise TypeError(f"pop expected at most 2 arguments, got {1 + len(args)}")
+        if key in self:
+            val = super().pop(key)
+            self._notify()
+            return val
+        if args:
+            return args[0]
+        raise KeyError(key)
+
+    def popitem(self) -> tuple[Any, Any]:
+        item = super().popitem()
+        self._notify()
+        return item
+
+    def clear(self) -> None:
+        if self:
+            super().clear()
+            self._notify()
+
+    def update(self, *args: Any, **kwargs: Any) -> None:
+        tmp = dict(*args, **kwargs)
+        if tmp:
+            super().update(tmp)
+            self._notify()
+
+    def setdefault(self, key: Any, default: Any = None) -> Any:
+        if key in self:
+            return super().__getitem__(key)
+        super().__setitem__(key, default)
+        self._notify()
+        return default
+
+    def __ior__(self, other: Any) -> "_TrackedDict":
+        self.update(other)
+        return self
+
+    def copy(self) -> dict[Any, Any]:
+        return dict(self)
+
+    def __copy__(self) -> dict[Any, Any]:
+        return dict(self)
+
+    def __deepcopy__(self, memo: dict[int, Any]) -> dict[Any, Any]:
+        return {_copy.deepcopy(k, memo): _copy.deepcopy(v, memo) for k, v in self.items()}
+
+
+class _TrackedPrefixMap(_TrackedDict):
+    """Nested ``dict[str, dict[str, str]]`` whose inner dicts also bump catalog version."""
+
+    def __init__(self, initial: Any = (), on_change: Callable[[], None] | None = None) -> None:
+        dict.__init__(self)
+        self._on_change = on_change
+        if initial:
+            for key, val in dict(initial).items():
+                dict.__setitem__(self, key, self._wrap(val))
+
+    def _wrap(self, value: Any) -> Any:
+        if isinstance(value, _TrackedDict) and value._on_change == self._on_change:
+            return value
+        if isinstance(value, dict):
+            return _TrackedDict(value, self._on_change)
+        return value
+
+    def __setitem__(self, key: Any, value: Any) -> None:
+        dict.__setitem__(self, key, self._wrap(value))
+        self._notify()
+
+    def setdefault(self, key: Any, default: Any = None) -> Any:
+        if key in self:
+            return dict.__getitem__(self, key)
+        wrapped = self._wrap(default)
+        dict.__setitem__(self, key, wrapped)
+        self._notify()
+        return wrapped
+
+    def update(self, *args: Any, **kwargs: Any) -> None:
+        tmp = dict(*args, **kwargs)
+        if tmp:
+            for key, val in tmp.items():
+                dict.__setitem__(self, key, self._wrap(val))
+            self._notify()
+
+    def copy(self) -> dict[Any, Any]:
+        return {k: dict(v) if isinstance(v, dict) else v for k, v in self.items()}
+
+    def __copy__(self) -> dict[Any, Any]:
+        return self.copy()
+
+
+class _TrackedList(list):
+    """``list`` subclass that notifies its owner whenever elements are mutated."""
+
+    def __init__(self, initial: Any = (), on_change: Callable[[], None] | None = None) -> None:
+        super().__init__(initial)
+        self._on_change = on_change
+
+    def _notify(self) -> None:
+        if self._on_change is not None:
+            self._on_change()
+
+    def __setitem__(self, index: Any, value: Any) -> None:
+        super().__setitem__(index, value)
+        self._notify()
+
+    def __delitem__(self, index: Any) -> None:
+        super().__delitem__(index)
+        self._notify()
+
+    def append(self, value: Any) -> None:
+        super().append(value)
+        self._notify()
+
+    def extend(self, values: Any) -> None:
+        items = list(values)
+        if items:
+            super().extend(items)
+            self._notify()
+
+    def insert(self, index: Any, value: Any) -> None:
+        super().insert(index, value)
+        self._notify()
+
+    def pop(self, index: Any = -1) -> Any:
+        val = super().pop(index)
+        self._notify()
+        return val
+
+    def remove(self, value: Any) -> None:
+        super().remove(value)
+        self._notify()
+
+    def clear(self) -> None:
+        if self:
+            super().clear()
+            self._notify()
+
+    def reverse(self) -> None:
+        if len(self) > 1:
+            super().reverse()
+            self._notify()
+
+    def sort(self, *, key: Any = None, reverse: bool = False) -> None:
+        if len(self) > 1:
+            super().sort(key=key, reverse=reverse)
+            self._notify()
+
+    def __iadd__(self, values: Any) -> "_TrackedList":
+        self.extend(values)
+        return self
+
+    def __imul__(self, count: Any) -> "_TrackedList":
+        before = len(self)
+        super().__imul__(count)
+        if len(self) != before:
+            self._notify()
+        return self
+
+    def copy(self) -> list[Any]:
+        return list(self)
+
+    def __copy__(self) -> list[Any]:
+        return list(self)
+
+    def __deepcopy__(self, memo: dict[int, Any]) -> list[Any]:
+        return [_copy.deepcopy(v, memo) for v in self]
+
+
 class Catalog:
     def __init__(self) -> None:
-        self.devices: dict[str, Device] = {}
-        self._loaded_files: list[Path] = []
-        self._device_files: dict[str, Path] = {}
-        self.ref_prefix_maps: dict[str, dict[str, str]] = {}
-        self.io_modules: dict[str, Any] = {}
+        self._version: int = 0
+        self._devices: Any = _TrackedDict({}, self._bump_version)
+        self._loaded_files_data: _TrackedList = _TrackedList([], self._bump_version)
+        self._device_files_data: _TrackedDict = _TrackedDict({}, self._bump_version)
+        self._ref_prefix_maps: _TrackedPrefixMap = _TrackedPrefixMap({}, self._bump_version)
+        self._io_modules: Any = _TrackedDict({}, self._bump_version)
+
+    @property
+    def version(self) -> int:
+        """Monotonic counter incremented whenever catalog contents are mutated."""
+
+        return self._version
+
+    def _bump_version(self) -> None:
+        self._version += 1
+
+    @property
+    def devices(self) -> dict[str, Device]:
+        return self._devices
+
+    @devices.setter
+    def devices(self, value: Any) -> None:
+        if isinstance(value, _LazyCloneDict):
+            value._on_change = self._bump_version
+            self._devices = value
+        elif isinstance(value, _TrackedDict) and value._on_change == self._bump_version:
+            self._devices = value
+        else:
+            self._devices = _TrackedDict(value, self._bump_version)
+        self._bump_version()
+
+    @property
+    def _loaded_files(self) -> list[Path]:
+        return self._loaded_files_data
+
+    @_loaded_files.setter
+    def _loaded_files(self, value: Any) -> None:
+        if isinstance(value, _TrackedList) and value._on_change == self._bump_version:
+            self._loaded_files_data = value
+        else:
+            self._loaded_files_data = _TrackedList(value, self._bump_version)
+        self._bump_version()
+
+    @property
+    def _device_files(self) -> dict[str, Path]:
+        return self._device_files_data
+
+    @_device_files.setter
+    def _device_files(self, value: Any) -> None:
+        if isinstance(value, _TrackedDict) and value._on_change == self._bump_version:
+            self._device_files_data = value
+        else:
+            self._device_files_data = _TrackedDict(value, self._bump_version)
+        self._bump_version()
+
+    @property
+    def ref_prefix_maps(self) -> dict[str, dict[str, str]]:
+        return self._ref_prefix_maps
+
+    @ref_prefix_maps.setter
+    def ref_prefix_maps(self, value: Any) -> None:
+        if isinstance(value, _TrackedPrefixMap) and value._on_change == self._bump_version:
+            self._ref_prefix_maps = value
+        else:
+            self._ref_prefix_maps = _TrackedPrefixMap(value, self._bump_version)
+        self._bump_version()
+
+    @property
+    def io_modules(self) -> dict[str, Any]:
+        return self._io_modules
+
+    @io_modules.setter
+    def io_modules(self, value: Any) -> None:
+        if isinstance(value, _LazyCloneDict):
+            value._on_change = self._bump_version
+            self._io_modules = value
+        elif isinstance(value, _TrackedDict) and value._on_change == self._bump_version:
+            self._io_modules = value
+        else:
+            self._io_modules = _TrackedDict(value, self._bump_version)
+        self._bump_version()
 
     @classmethod
     def load_builtin(cls, project_dir: Path | None = None) -> "Catalog":
@@ -87,7 +353,8 @@ class Catalog:
                 if mapped:
                     maps[std] = mapped
             _merge_prefix_maps(merged, maps)
-        self.ref_prefix_maps = merged
+        _replace_mapping(self.ref_prefix_maps, merged)
+        self._bump_version()
 
     def load_dir(
         self,
@@ -203,6 +470,7 @@ class Catalog:
             {key: dict(value) for key, value in snap["ref_prefix_maps"].items()},
         )
         _replace_mapping(self.io_modules, _copy_io_modules(snap["io_modules"]))
+        self._bump_version()
 
     def copy_from(self, other: "Catalog") -> None:
         """Replace this catalog's contents with ``other``, keeping this catalog object."""
@@ -528,11 +796,15 @@ def sync_project_local_library(project: Any, catalog: Catalog) -> None:
     project.local_library = embedded
 
 
-def _copy_devices(devices: dict[str, Any]) -> dict[str, Any]:
+def _copy_devices(devices: Any) -> dict[str, Any]:
+    if isinstance(devices, _LazyCloneDict):
+        return {lid: _fast_clone_device(device) for lid, device in devices._data.items()}
     return {lid: _fast_clone_device(device) for lid, device in devices.items()}
 
 
-def _copy_io_modules(modules: dict[str, Any]) -> dict[str, Any]:
+def _copy_io_modules(modules: Any) -> dict[str, Any]:
+    if isinstance(modules, _LazyCloneDict):
+        return {mid: _fast_clone_io_module(module) for mid, module in modules._data.items()}
     return {mid: _fast_clone_io_module(module) for mid, module in modules.items()}
 
 
@@ -693,11 +965,15 @@ def _detach_catalog(source: Catalog) -> Catalog:
     """A new device dict. Editing one session does not change the next."""
 
     copy = Catalog()
-    copy.devices = _LazyDeviceDict(source.devices, _fast_clone_device)
-    copy._loaded_files = list(source._loaded_files)
-    copy._device_files = dict(source._device_files)
-    copy.ref_prefix_maps = {key: dict(value) for key, value in source.ref_prefix_maps.items()}
-    copy.io_modules = _LazyDeviceDict(source.io_modules, _fast_clone_io_module)
+    copy._devices = _LazyDeviceDict(
+        source.devices, _fast_clone_device, on_change=copy._bump_version
+    )
+    copy._loaded_files_data = _TrackedList(source._loaded_files, copy._bump_version)
+    copy._device_files_data = _TrackedDict(source._device_files, copy._bump_version)
+    copy._ref_prefix_maps = _TrackedPrefixMap(source.ref_prefix_maps, copy._bump_version)
+    copy._io_modules = _LazyDeviceDict(
+        source.io_modules, _fast_clone_io_module, on_change=copy._bump_version
+    )
     return copy
 
 

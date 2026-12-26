@@ -352,6 +352,7 @@ class PropertiesDock(QWidget):
     delete_requested = Signal(str)
     catalog_requested = Signal(str)
     envelope_requested = Signal(str)
+    status_message = Signal(str)
 
     def __init__(
         self,
@@ -557,7 +558,9 @@ class PropertiesDock(QWidget):
             self.form.addRow("Source", link)
         if not on_sheet:
             return
-        if home.kind in ("panel_layout", "layout") and (fp.din_rail or fp.mount == "din_rail"):
+        from panelcad.core.layout import is_din_rail_device
+
+        if home.kind in ("panel_layout", "layout") and is_din_rail_device(device, comp):
             self._add_clip_offset_editor(ref, device, comp)
         spin = QDoubleSpinBox()
         spin.setRange(0.15, 8.0)
@@ -1004,6 +1007,36 @@ class PropertiesDock(QWidget):
         menu.addAction("Delete", lambda r=ref: self.delete_requested.emit(r))
         menu.exec(self.list.viewport().mapToGlobal(pos))
 
+    @staticmethod
+    def _instance_clip_offset_mm(comp) -> float | None:
+        """Instance-stored DIN clip offset in true mm: field first, then properties."""
+
+        from panelcad.core.layout import _valid_clip_mm
+
+        inst = _valid_clip_mm(getattr(comp, "clip_offset_mm", None))
+        if inst is not None:
+            return inst
+        props = getattr(comp, "properties", None) or {}
+        for key in ("clip_offset_mm", "clip_offset"):
+            if key in props and props[key] not in (None, ""):
+                inst = _valid_clip_mm(props[key])
+                if inst is not None:
+                    return inst
+        return None
+
+    def _clip_offset_error_message(self, comp) -> str:
+        limit = self._session._clip_offset_limit_mm(comp) if self._session is not None else None
+        if limit is not None:
+            return f"Clip offset must be a number from 0 to {limit:g} mm."
+        return "Clip offset must be a finite number >= 0 mm."
+
+    def _reset_clip_edit(self, comp, edit: QLineEdit, reset_btn: QPushButton) -> None:
+        current = self._instance_clip_offset_mm(comp)
+        edit.blockSignals(True)
+        edit.setText("" if current is None else f"{current:g}")
+        edit.blockSignals(False)
+        reset_btn.setEnabled(current is not None)
+
     def _add_clip_offset_editor(self, ref: str, device, comp) -> None:
         """Editable DIN clip offset (true mm from body top) for panel-layout DIN devices."""
 
@@ -1012,15 +1045,7 @@ class PropertiesDock(QWidget):
             is_terminal_rail_device,
         )
 
-        inst_clip = comp.clip_offset_mm
-        if inst_clip is None:
-            for key in ("clip_offset_mm", "clip_offset"):
-                if key in comp.properties and comp.properties[key] not in (None, ""):
-                    try:
-                        inst_clip = float(comp.properties[key])
-                    except (TypeError, ValueError):
-                        inst_clip = None
-                    break
+        inst_clip = self._instance_clip_offset_mm(comp)
         cat_clip = device.panel.clip_offset_mm
         def_clip = default_clip_offset_mm(device, comp)
         if cat_clip is not None:
@@ -1077,33 +1102,45 @@ class PropertiesDock(QWidget):
                 or "clip_offset_mm" in comp.properties
                 or "clip_offset" in comp.properties
             )
-            reset_btn.setEnabled(False)
             if not had_override:
+                reset_btn.setEnabled(False)
                 return
-            self._session.set_clip_offset(ref, None)
+            try:
+                self._session.set_clip_offset(ref, None)
+            except ValueError as exc:
+                self._reset_clip_edit(comp, edit, reset_btn)
+                self.status_message.emit(str(exc))
+                return
+            reset_btn.setEnabled(False)
             if self._on_component_change:
                 self._on_component_change()
             return
         cleaned = raw[:-2].strip() if raw.lower().endswith("mm") else raw
         try:
             val = float(cleaned)
-        except (TypeError, ValueError):
-            edit.blockSignals(True)
-            edit.setText("" if comp.clip_offset_mm is None else f"{comp.clip_offset_mm:g}")
-            edit.blockSignals(False)
+        except (TypeError, ValueError, OverflowError):
+            self._reset_clip_edit(comp, edit, reset_btn)
+            self.status_message.emit(self._clip_offset_error_message(comp))
             return
         import math
 
         if not math.isfinite(val) or val < 0.0:
-            edit.blockSignals(True)
-            edit.setText("" if comp.clip_offset_mm is None else f"{comp.clip_offset_mm:g}")
-            edit.blockSignals(False)
+            self._reset_clip_edit(comp, edit, reset_btn)
+            self.status_message.emit(self._clip_offset_error_message(comp))
             return
         val = round(val, 6)
-        if comp.clip_offset_mm is not None and abs(comp.clip_offset_mm - val) <= 1e-6:
+        current = self._instance_clip_offset_mm(comp)
+        limit = self._session._clip_offset_limit_mm(comp)
+        within_limit = limit is None or val <= round(limit, 6)
+        if within_limit and current is not None and abs(current - val) <= 1e-6:
             reset_btn.setEnabled(True)
             return
-        self._session.set_clip_offset(ref, val)
+        try:
+            self._session.set_clip_offset(ref, val)
+        except ValueError as exc:
+            self._reset_clip_edit(comp, edit, reset_btn)
+            self.status_message.emit(str(exc))
+            return
         edit.blockSignals(True)
         edit.setText(f"{val:g}")
         edit.blockSignals(False)
