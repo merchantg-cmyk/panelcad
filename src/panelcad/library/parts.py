@@ -849,11 +849,22 @@ class _LazyCloneDict(MutableMapping[Any, Any]):
     values from an underlying ``dict`` table.
     """
 
-    def __init__(self, source: Mapping[Any, Any], clone_fn: Callable[[Any], Any]) -> None:
+    def __init__(
+        self,
+        source: Mapping[Any, Any],
+        clone_fn: Callable[[Any], Any],
+        on_change: Callable[[], None] | None = None,
+    ) -> None:
         self._data: dict[Any, Any] = dict(source)
         self._shared: set[Any] = set(self._data.keys())
         self._clone_fn = clone_fn
         self._version = 0
+        self._on_change = on_change
+
+    def _bump(self) -> None:
+        self._version += 1
+        if self._on_change is not None:
+            self._on_change()
 
     def __getitem__(self, key: Any) -> Any:
         val = self._data[key]
@@ -881,18 +892,18 @@ class _LazyCloneDict(MutableMapping[Any, Any]):
         if key in self._data:
             return self[key]
         self._data[key] = default
-        self._version += 1
+        self._bump()
         return default
 
     def __setitem__(self, key: Any, value: Any) -> None:
         self._shared.discard(key)
         self._data[key] = value
-        self._version += 1
+        self._bump()
 
     def __delitem__(self, key: Any) -> None:
         del self._data[key]
         self._shared.discard(key)
-        self._version += 1
+        self._bump()
 
     def pop(self, key: Any, *args: Any) -> Any:
         if len(args) > 1:
@@ -902,7 +913,7 @@ class _LazyCloneDict(MutableMapping[Any, Any]):
             if key in self._shared:
                 self._shared.discard(key)
                 val = self._clone_fn(val)
-            self._version += 1
+            self._bump()
             return val
         if args:
             return args[0]
@@ -913,21 +924,22 @@ class _LazyCloneDict(MutableMapping[Any, Any]):
         if key in self._shared:
             self._shared.discard(key)
             val = self._clone_fn(val)
-        self._version += 1
+        self._bump()
         return key, val
 
     def clear(self) -> None:
-        if self._data:
-            self._version += 1
+        had_items = bool(self._data)
         self._shared.clear()
         self._data.clear()
+        if had_items:
+            self._bump()
 
     def update(self, *args: Any, **kwargs: Any) -> None:
         tmp = dict(*args, **kwargs)
         if tmp:
             self._shared.difference_update(tmp.keys())
             self._data.update(tmp)
-            self._version += 1
+            self._bump()
 
     def _materialize_all(self) -> None:
         if self._shared:

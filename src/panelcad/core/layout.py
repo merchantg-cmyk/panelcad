@@ -152,6 +152,86 @@ def _valid_clip_mm(value: Any) -> float | None:
     return number
 
 
+_DIN_MOUNT_VALUES = frozenset({"din", "din_rail"})
+_NON_DIN_MOUNT_VALUES = frozenset(
+    {
+        "backplate",
+        "panel",
+        "panel_mount",
+        "door",
+        "door_mount",
+        "field",
+        "none",
+        "plug_on",
+        "plugon",
+    }
+)
+
+
+def _norm_mount(value: Any) -> str:
+    return str(value or "").strip().lower().replace("-", "_").replace(" ", "_")
+
+
+def _parse_bool_flag(value: Any) -> bool | None:
+    if value is None or value == "":
+        return None
+    if isinstance(value, bool):
+        return value
+    token = str(value).strip().lower()
+    if token in {"1", "true", "yes", "y"}:
+        return True
+    if token in {"0", "false", "no", "n"}:
+        return False
+    return None
+
+
+def device_body_height_mm(device: Device, component: Component | None = None) -> float:
+    """True-mm device body height used as the basis for DIN clip offsets."""
+
+    from panelcad.library.panel import is_info_needed_placeholder
+
+    if is_info_needed_placeholder(component, device):
+        return 0.0
+    fp = effective_footprint(device, component)
+    return max(0.0, float(fp.height_mm))
+
+
+def is_din_rail_device(device: Device, component: Component | None = None) -> bool:
+    """True when a component is eligible for DIN-rail alignment and clip offsets.
+
+    Uses instance and catalog mount metadata (``effective_footprint``,
+    instance ``mount``/``mounting``/``din_rail`` properties, and
+    ``is_terminal_rail_device``). Backplate, panel-mount, door-mount, field,
+    plug-on, and none-mount devices are ineligible.
+    """
+
+    fp = effective_footprint(device, component)
+    if not fp.in_panel:
+        return False
+
+    props = (component.properties or {}) if component is not None else {}
+    raw_mount = _norm_mount(props.get("mount"))
+    raw_mounting = _norm_mount(props.get("mounting"))
+    raw_din = _parse_bool_flag(props.get("din_rail"))
+
+    if raw_mount in _NON_DIN_MOUNT_VALUES:
+        return False
+    if raw_mount in _DIN_MOUNT_VALUES:
+        return raw_din is not False
+    if not raw_mount and raw_mounting in _NON_DIN_MOUNT_VALUES:
+        return False
+    if raw_din is False:
+        return False
+    if raw_din is True:
+        return True
+
+    if _norm_mount(fp.mount) in _NON_DIN_MOUNT_VALUES:
+        return False
+    if fp.din_rail:
+        return True
+    return is_terminal_rail_device(device, component)
+
+
 def is_terminal_rail_device(device: Device, component: Component | None = None) -> bool:
     """True when a DIN-rail device is a terminal block or terminal-strip hardware.
 
@@ -295,10 +375,13 @@ def din_rail_alignment_targets(
 ) -> tuple[list[tuple[Component, Device, Rail]], list[str]]:
     """Resolve which selected components align to which DIN rail and which are skipped.
 
-    When one or more rails are selected alongside components, every selected
-    component with a positive footprint height targets the best selected rail.
-    Otherwise each component targets the overlapping DIN rail (or is skipped if
-    it does not overlap any rail).
+    Only DIN-rail-mounted components (terminal blocks, terminal-strip
+    accessories, and DIN-rail devices) are eligible; backplate, panel-mount,
+    door-mount, field, plug-on, and none-mount devices are always skipped.
+    When one or more rails are selected alongside components, every eligible
+    selected component with a positive footprint height targets the best
+    selected rail. Otherwise each eligible component targets the overlapping
+    DIN rail (or is skipped if it does not overlap any rail).
     """
 
     ordered_refs: list[str] = []
@@ -324,6 +407,9 @@ def din_rail_alignment_targets(
             continue
         device = device_of(comp)
         if device is None:
+            skipped.append(ref)
+            continue
+        if not is_din_rail_device(device, comp):
             skipped.append(ref)
             continue
         w, h = footprint_size(device, comp)

@@ -15,8 +15,10 @@ from panelcad.core.layout import (
     clip_from_body_top,
     clip_offset,
     default_clip_offset_mm,
+    din_rail_alignment_targets,
     finish_rails,
     footprint_size,
+    is_din_rail_device,
     is_terminal_rail_device,
     rail_aabb,
     rects_overlap,
@@ -685,5 +687,351 @@ def test_reversing_live_canvas_and_svg_parity() -> None:
             # Rail bounds appear cleanly in rail_aabb
             _rx, ry, _rw, rh = rail_aabb(r2)
             assert ry + rh / 2.0 == pytest.approx(r2.y, abs=0.01)
+    finally:
+        win.close()
+
+
+def test_non_din_devices_skipped_by_alignment_targets_actions_and_gui() -> None:
+    """Backplate, panel-mount, door, field, and none-mount devices never align to DIN rails."""
+
+    app = _qt_app()
+    s = Session.create("DIN Mount Guard Test")
+    panel = s.add_sheet("panel", title="Panel", kind="panel_layout")
+    panel.rails = [
+        Rail(id="r1", x=20.0, y=90.0, length_mm=340.0, height_mm=35.0),
+        Rail(id="r2", x=20.0, y=220.0, length_mm=340.0, height_mm=35.0),
+    ]
+    panel.trays = []
+
+    # Every device below overlaps rail r1 (y=90, spans 72.5..107.5).
+    vfd = Component(id="U1", library_id="iec.drives.ga500", x=30.0, y=50.0, scale=1.0)
+    panel_mnt = Component(
+        id="P1",
+        library_id="iec.contactors.ac3_9a",
+        x=110.0,
+        y=75.0,
+        scale=1.0,
+        properties={"mount": "panel"},
+    )
+    door_hmi = Component(id="H1", library_id="iec.hmi.panel_7in", x=160.0, y=40.0, scale=1.0)
+    field_beacon = Component(id="B1", library_id="iec.operators.beacon", x=220.0, y=70.0, scale=1.0)
+    jumper = Component(id="J1", library_id="iec.jumpers.generic_2p_5p2", x=280.0, y=88.0, scale=1.0)
+    # Eligible DIN devices: contactor (no explicit mount in YAML), terminal block, and end stop.
+    k1 = Component(id="K1", library_id="iec.contactors.ac3_9a", x=30.0, y=80.0, scale=1.0)
+    tb1 = Component(id="TB1-1", library_id="iec.terminals.phoenix_ut_2p5", x=90.0, y=80.0, scale=1.0)
+    xs1 = Component(id="XS1", library_id="iec.accessories.end_stop", x=100.0, y=80.0, scale=1.0)
+    panel.components.extend([vfd, panel_mnt, door_hmi, field_beacon, jumper, k1, tb1, xs1])
+
+    def _dev_of(comp: Component) -> Device | None:
+        return s.catalog.devices.get(comp.library_id)
+
+    for non_din in (vfd, panel_mnt, door_hmi, field_beacon, jumper):
+        assert is_din_rail_device(_dev_of(non_din), non_din) is False
+    for din_comp in (k1, tb1, xs1):
+        assert is_din_rail_device(_dev_of(din_comp), din_comp) is True
+
+    all_refs = ["U1", "P1", "H1", "B1", "J1", "K1", "TB1-1", "XS1"]
+    non_din_refs = ["U1", "P1", "H1", "B1", "J1"]
+    din_refs = ["K1", "TB1-1", "XS1"]
+
+    # Overlap mode and selected-rail mode both skip all non-DIN devices.
+    targets_ov, skipped_ov = din_rail_alignment_targets(panel, _dev_of, all_refs)
+    assert [c.id for c, _d, _r in targets_ov] == din_refs
+    assert skipped_ov == non_din_refs
+
+    targets_sel, skipped_sel = din_rail_alignment_targets(panel, _dev_of, all_refs, ["r2"])
+    assert [c.id for c, _d, _r in targets_sel] == din_refs
+    assert all(r.id == "r2" for _c, _d, r in targets_sel)
+    assert skipped_sel == non_din_refs
+
+    orig_pos = {ref: (panel.component(ref).x, panel.component(ref).y) for ref in non_din_refs}
+
+    # Session center_on_din_rail aligns DIN devices and leaves non-DIN untouched with no clip_offset_mm.
+    res_center = s.center_on_din_rail(all_refs, sheet_id=panel.id)
+    assert res_center["aligned"] == din_refs
+    assert res_center["skipped"] == non_din_refs
+    assert res_center["aligned_count"] == 3
+    assert res_center["skipped_count"] == 5
+    for ref in non_din_refs:
+        comp = panel.component(ref)
+        assert (comp.x, comp.y) == orig_pos[ref]
+        assert comp.clip_offset_mm is None
+
+    # Session snap_to_din_rail with explicit rail_id still skips the backplate VFD.
+    res_snap = s.snap_to_din_rail(["U1", "K1"], rail_id="r2", sheet_id=panel.id)
+    assert res_snap["aligned"] == ["K1"]
+    assert res_snap["skipped"] == ["U1"]
+    assert (panel.component("U1").x, panel.component("U1").y) == orig_pos["U1"]
+    assert panel.component("U1").clip_offset_mm is None
+    assert panel.component("K1").y == pytest.approx(220.0 - clip_offset(s.catalog.get("iec.contactors.ac3_9a"), panel.component("K1")), abs=0.05)
+
+    # GUI enablement: selecting only U1 (alone or with r2) disables both actions.
+    win = MainWindow(s)
+    try:
+        win.session.set_active_sheet(panel.id)
+        win.canvas.reload()
+        app.processEvents()
+        center_act, snap_act = _layout_menu_actions(win)
+        u1_item = _scene_item_for_ref(win, "U1")
+        r2_item = _scene_rail_for_id(win, "r2")
+
+        win.canvas.scene.clearSelection()
+        u1_item.setSelected(True)
+        app.processEvents()
+        assert win.canvas.can_align_to_din_rail() is False
+        assert center_act.isEnabled() is False
+        assert snap_act.isEnabled() is False
+
+        r2_item.setSelected(True)
+        app.processEvents()
+        assert win.canvas.can_align_to_din_rail() is False
+        assert center_act.isEnabled() is False
+        assert snap_act.isEnabled() is False
+
+        # Mixed selection (U1 + K1) enables alignment and counts U1 in status bar skipped count.
+        k1_item = _scene_item_for_ref(win, "K1")
+        win.canvas.scene.clearSelection()
+        u1_item.setSelected(True)
+        k1_item.setSelected(True)
+        r2_item.setSelected(True)
+        app.processEvents()
+        assert win.canvas.can_align_to_din_rail() is True
+        center_act.trigger()
+        app.processEvents()
+        assert "1" in win.statusBar().currentMessage()
+        assert "1 skipped" in win.statusBar().currentMessage()
+        assert win.session.sheet(panel.id).component("U1").clip_offset_mm is None
+        assert (
+            win.session.sheet(panel.id).component("U1").x,
+            win.session.sheet(panel.id).component("U1").y,
+        ) == orig_pos["U1"]
+    finally:
+        win.close()
+
+
+def test_set_clip_offset_height_cap_zero_and_save_reload(tmp_path: Path) -> None:
+    """set_clip_offset caps at device true height, accepts 0.0 and height, and preserves 0.0 on reload."""
+
+    s, panel_id = _panel_session_with_devices()
+    panel = s.sheet(panel_id)
+    # Add a scaled DIN device (true height 80 mm, visual scale 0.5 -> drawn height 40 mm).
+    k2 = Component(
+        id="K2",
+        library_id="iec.contactors.ac3_9a",
+        x=110.0,
+        y=75.0,
+        scale=0.5,
+        properties={"width_mm": 45.0, "height_mm": 80.0, "depth_mm": 85.0, "din_rail": True, "mount": "din_rail"},
+    )
+    panel.components.append(k2)
+    undo_before = list(s.undo_command_names())
+
+    # Rejecting a value larger than the 80 mm body height raises ValueError naming the limit,
+    # leaves the component unchanged, and pushes no undo step.
+    for too_large in (500.0, 80.01, "81 mm"):
+        with pytest.raises(ValueError, match="80"):
+            s.set_clip_offset("K1", too_large, sheet_id=panel_id)
+        assert panel.component("K1").clip_offset_mm is None
+        assert s.undo_command_names() == undo_before
+
+    # Scaled device uses true body height (80 mm), not drawn height (40 mm).
+    s.set_clip_offset("K2", 80.0, sheet_id=panel_id)
+    assert panel.component("K2").clip_offset_mm == pytest.approx(80.0)
+    assert clip_offset(s.catalog.get("iec.contactors.ac3_9a"), panel.component("K2")) == pytest.approx(40.0)
+    with pytest.raises(ValueError, match="80"):
+        s.set_clip_offset("K2", 80.1, sheet_id=panel_id)
+    assert panel.component("K2").clip_offset_mm == pytest.approx(80.0)
+
+    # Boundary values: equal to height and exact 0.0 (non-falsy).
+    s.set_clip_offset("K1", 80.0, sheet_id=panel_id)
+    assert panel.component("K1").clip_offset_mm == pytest.approx(80.0)
+
+    s.set_clip_offset("K1", 0.0, sheet_id=panel_id)
+    k1 = panel.component("K1")
+    dev_k1 = s.catalog.get(k1.library_id)
+    assert k1.clip_offset_mm == 0.0
+    assert k1.clip_offset_mm is not None
+    assert resolved_clip_offset_mm(dev_k1, k1) == 0.0
+    assert clip_offset(dev_k1, k1) == 0.0
+
+    # Save and reload preserves 0.0 as an explicit non-falsy value (not None / default 15 mm).
+    dest = tmp_path / "clip_zero.pcad.yaml"
+    s.save(dest)
+    yaml_text = dest.read_text(encoding="utf-8")
+    assert "clip_offset_mm: 0.0" in yaml_text
+    reopened = Session.open(dest)
+    reopened_k1 = reopened.sheet(panel_id).component("K1")
+    assert reopened_k1.clip_offset_mm == 0.0
+    assert reopened_k1.clip_offset_mm is not None
+    assert clip_offset(reopened.catalog.get(reopened_k1.library_id), reopened_k1) == 0.0
+
+    # Clearing still returns to None.
+    reopened.set_clip_offset("K1", None, sheet_id=panel_id)
+    assert reopened.sheet(panel_id).component("K1").clip_offset_mm is None
+
+    # Legacy project YAML with an out-of-range clip_offset_mm still loads without failing.
+    legacy_path = tmp_path / "legacy_large_clip.pcad.yaml"
+    legacy_path.write_text(yaml_text.replace("clip_offset_mm: 0.0", "clip_offset_mm: 250.0", 1), encoding="utf-8")
+    legacy_proj = load_project(legacy_path)
+    assert legacy_proj.sheet(panel_id).component("K1").clip_offset_mm == pytest.approx(250.0)
+
+
+def test_inspector_invalid_clip_offset_resets_to_properties_and_reports_status() -> None:
+    """Invalid Inspector clip-offset input restores properties-stored offset and emits status message."""
+
+    app = _qt_app()
+    s, panel_id = _panel_session_with_devices()
+    k1 = s.sheet(panel_id).component("K1")
+    k1.clip_offset_mm = None
+    k1.properties["clip_offset_mm"] = 24.5
+
+    q1 = s.sheet(panel_id).component("Q1")
+    q1.clip_offset_mm = None
+    q1.properties["clip_offset"] = 19.0
+
+    win = MainWindow(s)
+    emitted: list[str] = []
+    win.props.status_message.connect(emitted.append)
+    try:
+        win.session.set_active_sheet(panel_id)
+        win.canvas.reload()
+        app.processEvents()
+
+        win.props.show_component(win.session, "K1")
+        edit = win.props.findChild(QLineEdit, "clipOffsetEdit")
+        reset_btn = win.props.findChild(QPushButton, "clipOffsetReset")
+        assert edit is not None and reset_btn is not None
+        assert edit.text() == "24.5"
+        assert reset_btn.isEnabled() is True
+
+        for bad in ("not-a-number", "-5", "nan", "inf", "500"):
+            emitted.clear()
+            win.statusBar().clearMessage()
+            undo_before = len(win.session.undo_command_names())
+
+            edit.setText(bad)
+            edit.editingFinished.emit()
+            app.processEvents()
+
+            assert edit.text() == "24.5", f"input {bad!r} wiped field to {edit.text()!r}"
+            assert reset_btn.isEnabled() is True
+            live_k1 = win.session.sheet(panel_id).component("K1")
+            assert live_k1.clip_offset_mm is None
+            assert live_k1.properties["clip_offset_mm"] == pytest.approx(24.5)
+            assert len(win.session.undo_command_names()) == undo_before
+            assert len(emitted) == 1, f"expected status_message for {bad!r}"
+            assert "80" in emitted[0]
+            assert win.statusBar().currentMessage() == emitted[0]
+
+        # Also verify fallback to legacy comp.properties["clip_offset"] alias.
+        win.props.show_component(win.session, "Q1")
+        edit_q = win.props.findChild(QLineEdit, "clipOffsetEdit")
+        assert edit_q is not None and edit_q.text() == "19"
+        emitted.clear()
+        edit_q.setText("999")
+        edit_q.editingFinished.emit()
+        app.processEvents()
+        assert edit_q.text() == "19"
+        assert win.session.sheet(panel_id).component("Q1").clip_offset_mm is None
+        assert win.session.sheet(panel_id).component("Q1").properties["clip_offset"] == pytest.approx(19.0)
+        assert len(emitted) == 1 and win.statusBar().currentMessage() == emitted[0]
+    finally:
+        win.close()
+
+
+def test_rail_right_click_preserves_selection_on_dismiss_and_targets_rail_on_action() -> None:
+    """Right-clicking an unselected rail does not alter selection on dismiss, yet targets it on action."""
+
+    app = _qt_app()
+    s, panel_id = _panel_session_with_devices()
+    win = MainWindow(s)
+    try:
+        win.session.set_active_sheet(panel_id)
+        win.canvas.reload()
+        app.processEvents()
+
+        k1_item = _scene_item_for_ref(win, "K1")
+        q1_item = _scene_item_for_ref(win, "Q1")
+        r1_item = _scene_rail_for_id(win, "r1")
+        r2_item = _scene_rail_for_id(win, "r2")
+        r1 = win.session.sheet(panel_id).rail("r1")
+        r2 = win.session.sheet(panel_id).rail("r2")
+
+        orig_k1_y = win.session.sheet(panel_id).component("K1").y
+        orig_q1_y = win.session.sheet(panel_id).component("Q1").y
+
+        # Multi-select K1 and Q1; neither rail is selected.
+        win.canvas.scene.clearSelection()
+        k1_item.setSelected(True)
+        q1_item.setSelected(True)
+        app.processEvents()
+        assert r1_item.isSelected() is False
+        assert r2_item.isSelected() is False
+
+        # Open context menu on unselected rail r2 and dismiss without triggering an action.
+        dismiss_menu = QMenu()
+        win.canvas.fill_context_menu(dismiss_menu, _view_center_of(win, r2_item))
+        dismiss_acts = {a.text(): a for a in dismiss_menu.actions() if not a.isSeparator()}
+        assert dismiss_menu.property("din_rail_id") == "r2"
+        assert dismiss_acts["Center on DIN Rail"].data() == "r2"
+        assert dismiss_acts["Snap to DIN Rail"].data() == "r2"
+        assert dismiss_acts["Center on DIN Rail"].isEnabled() is True
+        assert dismiss_acts["Snap to DIN Rail"].isEnabled() is True
+        dismiss_menu.close()
+        app.processEvents()
+
+        # Selection and positions are completely unchanged after dismissing the menu.
+        refs_after, rails_after = win.canvas.selected_din_align_selection()
+        assert set(refs_after) == {"K1", "Q1"}
+        assert rails_after == []
+        assert r2_item.isSelected() is False
+        assert win.session.sheet(panel_id).component("K1").y == pytest.approx(orig_k1_y)
+        assert win.session.sheet(panel_id).component("Q1").y == pytest.approx(orig_q1_y)
+
+        # Open context menu on unselected rail r2 and run Center on DIN Rail -> targets r2!
+        run_menu = QMenu()
+        win.canvas.fill_context_menu(run_menu, _view_center_of(win, r2_item))
+        run_acts = {a.text(): a for a in run_menu.actions() if not a.isSeparator()}
+        run_acts["Center on DIN Rail"].trigger()
+        app.processEvents()
+
+        assert win.session.sheet(panel_id).component("K1").y == pytest.approx(r2.y - 40.0, abs=0.05)
+        assert win.session.sheet(panel_id).component("Q1").y == pytest.approx(r2.y - 40.0, abs=0.05)
+        # Multi-selection of K1 and Q1 stays intact; r2 stays unselected.
+        refs_post, rails_post = win.canvas.selected_din_align_selection()
+        assert set(refs_post) == {"K1", "Q1"}
+        assert rails_post == []
+
+        # Snap to DIN Rail from unselected rail r1 menu targets r1 with custom clip offset.
+        win.session.set_clip_offset("Q1", 22.0, sheet_id=panel_id)
+        win.canvas.reload()
+        app.processEvents()
+        q1_item = _scene_item_for_ref(win, "Q1")
+        r1_item = _scene_rail_for_id(win, "r1")
+        win.canvas.scene.clearSelection()
+        q1_item.setSelected(True)
+        app.processEvents()
+
+        snap_menu = QMenu()
+        win.canvas.fill_context_menu(snap_menu, _view_center_of(win, r1_item))
+        snap_acts = {a.text(): a for a in snap_menu.actions() if not a.isSeparator()}
+        assert snap_acts["Snap to DIN Rail"].data() == "r1"
+        snap_acts["Snap to DIN Rail"].trigger()
+        app.processEvents()
+        assert win.session.sheet(panel_id).component("Q1").y == pytest.approx(r1.y - 22.0, abs=0.05)
+        assert win.canvas.selected_din_align_selection() == (["Q1"], [])
+
+        # Existing behavior preserved when the rail was already selected.
+        q1_item = _scene_item_for_ref(win, "Q1")
+        r2_item = _scene_rail_for_id(win, "r2")
+        win.canvas.scene.clearSelection()
+        q1_item.setSelected(True)
+        r2_item.setSelected(True)
+        app.processEvents()
+        sel_menu = QMenu()
+        win.canvas.fill_context_menu(sel_menu, _view_center_of(win, r2_item))
+        sel_menu.close()
+        app.processEvents()
+        assert win.canvas.selected_din_align_selection() == (["Q1"], ["r2"])
     finally:
         win.close()

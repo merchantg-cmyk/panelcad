@@ -367,6 +367,9 @@ def finalize_io_modules(catalog: Any) -> None:
             f"{module.catalog or module.id} is missing terminals {', '.join(missing)} "
             f"on {module.library_id}. PanelCAD will not auto-draw it."
         )
+        bump = getattr(catalog, "_bump_version", None)
+        if callable(bump):
+            bump()
 
 
 def _missing_pins(catalog: Any, module: IoModule) -> list[str]:

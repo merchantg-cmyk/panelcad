@@ -23,6 +23,7 @@ from panelcad.core.layout import (
     is_layout_sheet,
     is_network_sheet,
     clip_offset,
+    device_body_height_mm,
     din_rail_alignment_targets,
     nearest_rail,
     pack_din,
@@ -345,6 +346,10 @@ class Session(
         # Latest full snapshot for each stack. Older steps keep only the diff.
         self._undo_tip: dict[str, Any] | None = None
         self._redo_tip: dict[str, Any] | None = None
+        # Cached catalog snapshot reused while ``self.catalog`` and its version match.
+        self._catalog_snap_catalog: Catalog | None = None
+        self._catalog_snap_version: int = -1
+        self._catalog_snap_cache: dict[str, Any] | None = None
         # Bumped when the drawing changes so a sheet scene is not reused stale.
         self._drawing_generation = 0
         self._convert_workspace: Path | None = None
@@ -410,6 +415,29 @@ class Session(
             except Exception:
                 continue
 
+    def _catalog_snapshot_cached(self) -> dict[str, Any]:
+        """Cached catalog snapshot reused while ``self.catalog`` and its version match."""
+
+        catalog = self.catalog
+        version = getattr(catalog, "version", None)
+        if (
+            version is not None
+            and self._catalog_snap_cache is not None
+            and self._catalog_snap_catalog is catalog
+            and self._catalog_snap_version == version
+        ):
+            return self._catalog_snap_cache
+        snap = catalog.snapshot()
+        if version is not None:
+            self._catalog_snap_catalog = catalog
+            self._catalog_snap_version = version
+            self._catalog_snap_cache = snap
+        else:
+            self._catalog_snap_catalog = None
+            self._catalog_snap_version = -1
+            self._catalog_snap_cache = None
+        return snap
+
     def _history_snapshot(self) -> dict[str, Any]:
         return {
             "project": self.project.model_dump(mode="python"),
@@ -420,8 +448,9 @@ class Session(
             # this object, so identity is only enough for a replacement.
             "catalog": self.catalog,
             # Catalog contents can change in place (replace-import rebuilds them),
-            # so keep every catalog field with the step.
-            "catalog_state": self.catalog.snapshot(),
+            # so keep every catalog field with the step. Reused across edits
+            # while ``self.catalog.version`` is unchanged.
+            "catalog_state": self._catalog_snapshot_cached(),
         }
 
     def _entry_snap(self, entry: Any) -> dict[str, Any]:
@@ -791,7 +820,11 @@ class Session(
             if catalog is not None:
                 self.catalog = catalog
             catalog_state = snap.get("catalog_state")
-            if isinstance(catalog_state, dict):
+            if isinstance(catalog_state, dict) and not (
+                catalog_state is self._catalog_snap_cache
+                and self.catalog is self._catalog_snap_catalog
+                and getattr(self.catalog, "version", None) == self._catalog_snap_version
+            ):
                 self.catalog.restore_snapshot(catalog_state)
             self._invalidate_sheet_cache()
         finally:
@@ -7109,6 +7142,24 @@ class Session(
         sheet.enclosure = enc
         return enc
 
+    def _clip_offset_limit_mm(self, comp: Component) -> float | None:
+        """Maximum valid DIN clip offset in true mm (the device's true body height)."""
+
+        device = self.catalog.devices.get(comp.library_id)
+        if device is not None:
+            return device_body_height_mm(device, comp)
+        raw_h = (comp.properties or {}).get("height_mm")
+        if raw_h not in (None, ""):
+            import math
+
+            try:
+                num = float(raw_h)
+            except (TypeError, ValueError):
+                return None
+            if math.isfinite(num) and num >= 0.0:
+                return num
+        return None
+
     def set_clip_offset(
         self,
         ref: str,
@@ -7120,7 +7171,7 @@ class Session(
         import math
 
         sheet = self.sheet(sheet_id)
-        sheet.component(ref)
+        comp = sheet.component(ref)
         if clip_offset_mm is None or (isinstance(clip_offset_mm, str) and not clip_offset_mm.strip()):
             parsed: float | None = None
         else:
@@ -7136,13 +7187,18 @@ class Session(
             if not math.isfinite(number) or number < 0.0:
                 raise ValueError("clip_offset_mm must be a finite number >= 0")
             parsed = round(number, 6)
+            max_height = self._clip_offset_limit_mm(comp)
+            if max_height is not None and parsed > round(max_height, 6):
+                raise ValueError(
+                    f"clip_offset_mm ({parsed:g} mm) cannot exceed device body height ({max_height:g} mm)"
+                )
 
         def _run() -> Component:
-            comp = self.sheet(sheet.id).component(ref)
-            comp.clip_offset_mm = parsed
-            comp.properties.pop("clip_offset_mm", None)
-            comp.properties.pop("clip_offset", None)
-            return comp
+            live = self.sheet(sheet.id).component(ref)
+            live.clip_offset_mm = parsed
+            live.properties.pop("clip_offset_mm", None)
+            live.properties.pop("clip_offset", None)
+            return live
 
         label = f"clip offset {ref} default" if parsed is None else f"clip offset {ref} {parsed:g} mm"
         return self._undoable("set_clip_offset", label, _run)
@@ -7193,12 +7249,12 @@ class Session(
             for comp, device, rail in live_targets:
                 _w, h = footprint_size(device, comp)
                 scale = comp.visual_scale()
-                if h <= 0.0 or scale <= 0.0:
+                true_h = device_body_height_mm(device, comp)
+                if h <= 0.0 or scale <= 0.0 or true_h <= 0.0:
                     live_skipped.append(comp.id)
                     continue
-                true_h = h / scale
                 comp.y = round(float(rail.y) - h / 2.0, 6)
-                comp.clip_offset_mm = round(true_h / 2.0, 6)
+                comp.clip_offset_mm = min(round(true_h / 2.0, 6), round(true_h, 6))
                 comp.properties.pop("clip_offset_mm", None)
                 comp.properties.pop("clip_offset", None)
                 aligned.append(comp.id)

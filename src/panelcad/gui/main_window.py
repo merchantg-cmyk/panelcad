@@ -686,6 +686,7 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
         self.props.envelope_requested.connect(self.confirm_part_envelope)
         self.props.address_requested.connect(self.edit_address)
         self.props.delete_requested.connect(self._delete_ref)
+        self.props.status_message.connect(self._status)
         self.bom.select_requested.connect(self.canvas.select_ref)
         self.bom.place_on_sheet_requested.connect(self._place_from_bom)
         self.bom.edit_requested.connect(self.edit_object)
@@ -3646,17 +3647,19 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
             self._refresh_command_state()
             return
         self.canvas.sync_positions()
-        refs, rail_ids = self.canvas.selected_din_align_selection()
+        refs, selected_rails = self.canvas.selected_din_align_selection()
+        pending_rails = list(getattr(self.canvas, "_pending_din_rail_ids", ()) or ())
+        target_rails = pending_rails if pending_rails else selected_rails
         if not refs:
             self._status("Select one or more devices over a DIN rail (or select devices and a rail)")
             self._refresh_command_state()
             return
         if mode == "center":
-            result = self.session.center_on_din_rail(refs, rail_ids=rail_ids)
+            result = self.session.center_on_din_rail(refs, rail_ids=target_rails)
             verb = "Centered"
             prep = "on"
         else:
-            result = self.session.snap_to_din_rail(refs, rail_ids=rail_ids)
+            result = self.session.snap_to_din_rail(refs, rail_ids=target_rails)
             verb = "Snapped"
             prep = "to"
         aligned = int(result.get("aligned_count") or 0)
@@ -3664,7 +3667,7 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
         if aligned > 0:
             self.canvas.reload()
             wanted_refs = set(refs)
-            wanted_rails = set(rail_ids)
+            wanted_rails = set(selected_rails)
             self.canvas.scene.blockSignals(True)
             try:
                 self.canvas.scene.clearSelection()
