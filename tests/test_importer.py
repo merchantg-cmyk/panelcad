@@ -4045,7 +4045,8 @@ def test_fine_tag_reads_skip_subword_corners_and_single_digit_wires(monkeypatch:
     for x0 in (680, 688, 696, 704):
         read_canvas[360:372, x0 : x0 + 6] = 0
 
-    def fake_read_crop(crop: np.ndarray) -> list[OcrSpan]:
+    def fake_read_crop(crop: np.ndarray, *, upright: bool = False) -> list[OcrSpan]:
+        _ = upright
         width = int(crop.shape[1])
         if width < 22:
             label = "7"

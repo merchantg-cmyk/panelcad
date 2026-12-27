@@ -388,6 +388,8 @@ def _place_sheet(session: Session, sheet_id: str, sheet: dict[str, Any], report:
                 snap=snap,
                 scale=float(device.get("scale") or 1.0),
             )
+            if device.get("mirror"):
+                comp.mirror = True
         except LayoutNotReadyError as exc:
             _hold_unready_layout(session, sheet_id, tag, library_id, x, y, report, str(exc))
             continue
@@ -420,6 +422,8 @@ def _place_sheet(session: Session, sheet_id: str, sheet: dict[str, Any], report:
                                     snap=snap,
                                     scale=float(device.get("scale") or 1.0),
                                 )
+                                if device.get("mirror"):
+                                    comp.mirror = True
                             except Exception as retry_exc:
                                 report["skipped"].append(
                                     {

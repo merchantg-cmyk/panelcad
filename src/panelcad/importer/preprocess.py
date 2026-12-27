@@ -301,6 +301,11 @@ def _detect_border_frame_quad(gray: np.ndarray) -> tuple[np.ndarray, dict[str, f
         # (pure 2D rotations on white background have parallel opposite edges and are handled by deskew).
         if metrics["keystone"] >= 0.015 or metrics["convergence_deg"] >= 0.85:
             return quad, metrics
+        # An intact full-sheet border contour with parallel opposite edges proves
+        # there is no perspective keystone; do not fall through to 1-degree quantized
+        # Hough lines that can hallucinate convergence on a plain skewed scan.
+        if metrics["area_ratio"] >= 0.55:
+            return None
 
     # 2. Fallback to outer extremal Hough lines (top, bottom, left, right border segments)
     lines = cv2.HoughLinesP(

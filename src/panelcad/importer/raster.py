@@ -2232,7 +2232,7 @@ def _match_symbol(
     base_y = float(token["y"])
     best: tuple[float, Any, float, float] | None = None
     scores: list[tuple[float, Any]] = []
-    for device in candidates[:12]:
+    for device in candidates[:28]:
         score, ox, oy = _search_template(
             binary, device, ppm, shape, left, base_y, score_cache=score_cache
         )
@@ -2394,7 +2394,12 @@ def _search_template(
     if not cover_origin and x_span == (-8.0, 14.0) and y_span == (-6.0, 18.0):
         body_w = float(getattr(device, "schematic_width", 0) or 0)
         body_h = float(getattr(device, "schematic_height", 0) or 0)
-        x_span = (-(body_w * 0.55 + 6.0), 14.0)
+        # Schematic tags placed above-left of a multi-pole symbol slide left
+        # past incoming vertical conductors and wire numbers; open the right
+        # search bound with body width (capped at 20 mm) so wide power symbols
+        # stay inside the window without reaching a neighboring column.
+        x_right = max(14.0, min(20.0, body_w * 0.25 + 9.0))
+        x_span = (-(body_w * 0.55 + 6.0), x_right)
         y_span = (-(body_h + 10.0), 16.0)
     templates = [_render_template(device, ppm)]
     from panelcad.render.painter import is_control_coil
