@@ -36,9 +36,11 @@ from panelcad.core.focus_view import (
     expand_device_tags,
     normalize_focus_mode,
 )
+from panelcad.core.ink import device_ref_layout, symbol_ink_box, text_box
 from panelcad.core.layout import backplate_sheet_bounds, footprint_size, is_layout_sheet
 from panelcad.core.models import Project, Sheet
 from panelcad.core.panel_wiring import route_panel_wires
+from panelcad.core.pin_geometry import pin_world, resolve_pin
 from panelcad.library.catalog import Catalog
 from panelcad.library.panel import display_footprint_size
 from panelcad.qt_app import ensure_qt_app
@@ -46,8 +48,12 @@ from panelcad.render.contents import draw_sheet_body
 from panelcad.render.layout import draw_panel_device
 from panelcad.render.painter import draw_device
 from panelcad.render.qt_painter import QtPainter, _font_family
-from panelcad.render.sheet import pin_world
-from panelcad.render.titleblock import draw_sheet_chrome, draw_sheet_frame, draw_title_block_only
+from panelcad.render.titleblock import (
+    draw_sheet_chrome,
+    draw_sheet_frame,
+    draw_title_block_only,
+    title_block_rect,
+)
 from panelcad.render.wiring import route_sheet_wires
 
 _BANNER_BG = QColor("#0f172a")
@@ -265,34 +271,103 @@ def _component_sheet_rect(sheet: Sheet, catalog: Catalog, comp) -> QRectF:
         if w <= 0 or h <= 0:
             w, h = footprint_size(dev, comp)
         return QRectF(comp.x, comp.y, max(w, 2.0), max(h, 2.0))
-    xs: list[float] = []
-    ys: list[float] = []
-    for prim in dev.primitives:
-        if prim.type == "rect":
-            xs.extend([prim.x, prim.x + prim.w])
-            ys.extend([prim.y, prim.y + prim.h])
-        elif prim.type == "line":
-            xs.extend([prim.x, prim.x2])
-            ys.extend([prim.y, prim.y2])
-        elif prim.type in {"circle", "arc"}:
-            xs.extend([prim.x - prim.r, prim.x + prim.r])
-            ys.extend([prim.y - prim.r, prim.y + prim.r])
-        elif prim.type == "polyline":
-            for pt in prim.points or []:
-                px, py = _pt_xy(pt)
-                xs.append(px)
-                ys.append(py)
+    minx, miny, maxx, maxy = symbol_ink_box(comp, dev)
+    hidden_pins = {str(pid) for pid in ((comp.properties or {}).get("hidden_pins") or [])}
     for pin in dev.pins:
-        xs.append(pin.x)
-        ys.append(pin.y)
-    if not xs or not ys:
-        return QRectF(comp.x - 4.0, comp.y - 4.0, 8.0, 8.0)
-    return QRectF(
-        comp.x + min(xs),
-        comp.y + min(ys),
-        max(max(xs) - min(xs), 4.0),
-        max(max(ys) - min(ys), 4.0),
+        if str(pin.id) in hidden_pins:
+            continue
+        px, py = pin_world(comp, pin)
+        minx = min(minx, px)
+        miny = min(miny, py)
+        maxx = max(maxx, px)
+        maxy = max(maxy, py)
+    w = maxx - minx
+    h = maxy - miny
+    if w < 4.0:
+        minx -= (4.0 - w) * 0.5
+        w = 4.0
+    if h < 4.0:
+        miny -= (4.0 - h) * 0.5
+        h = 4.0
+    return QRectF(minx, miny, w, h)
+
+
+def _component_ref_label_rect(catalog: Catalog, comp) -> QRectF | None:
+    dev = catalog.get(comp.library_id)
+    ref_loc = device_ref_layout(dev, comp, ref_align="start")
+    if ref_loc is None:
+        return None
+    rx, ry, ralign, rsize = ref_loc
+    tbox = text_box(rx, ry, comp.id, rsize, ralign)
+    if tbox is None:
+        return None
+    return QRectF(tbox[0], tbox[1], tbox[2] - tbox[0], tbox[3] - tbox[1])
+
+
+def _place_sheet_focus_pills(
+    sheet: Sheet,
+    catalog: Catalog,
+    focused_boxes_px: list[tuple[str, QRectF, bool]],
+    *,
+    sheet_w_px: int,
+    sheet_h_px: int,
+    scale_px_mm: float,
+    pill_font: QFont,
+) -> list[tuple[str, QRectF, QRectF, bool, str]]:
+    layout_mode = is_layout_sheet(sheet)
+    fm_p = QFontMetricsF(pill_font)
+    occupied: list[QRectF] = []
+    sheet_bounds_px = QRectF(8.0, 8.0, sheet_w_px - 16.0, sheet_h_px - 16.0)
+    # Keep pills off the title block, every component symbol, focused halo, and ref label.
+    tb_x, tb_y, tb_w, tb_h = title_block_rect(sheet)
+    occupied.append(
+        QRectF(
+            tb_x * scale_px_mm,
+            tb_y * scale_px_mm,
+            tb_w * scale_px_mm,
+            tb_h * scale_px_mm,
+        ).adjusted(-4.0, -4.0, 4.0, 4.0)
     )
+    for _tag, rpx, _is_fault in focused_boxes_px:
+        occupied.append(rpx.adjusted(-4.0, -4.0, 4.0, 4.0))
+    for comp in sheet.components:
+        rmm = _component_sheet_rect(sheet, catalog, comp)
+        occupied.append(
+            QRectF(
+                rmm.left() * scale_px_mm,
+                rmm.top() * scale_px_mm,
+                rmm.width() * scale_px_mm,
+                rmm.height() * scale_px_mm,
+            ).adjusted(-2.0, -2.0, 2.0, 2.0)
+        )
+        if not layout_mode:
+            ref_mm = _component_ref_label_rect(catalog, comp)
+            if ref_mm is not None:
+                occupied.append(
+                    QRectF(
+                        ref_mm.left() * scale_px_mm,
+                        ref_mm.top() * scale_px_mm,
+                        ref_mm.width() * scale_px_mm,
+                        ref_mm.height() * scale_px_mm,
+                    ).adjusted(-6.0, -6.0, 6.0, 6.0)
+                )
+    # Place fault pills first so they claim optimal positions.
+    ordered = sorted(focused_boxes_px, key=lambda row: (0 if row[2] else 1, row[0]))
+    placed: list[tuple[str, QRectF, QRectF, bool, str]] = []
+    for tag, rpx, is_fault in ordered:
+        label = f"{tag} · SUSPECT" if is_fault else f"{tag} · FOCUS"
+        pw_px = fm_p.horizontalAdvance(label) + 18.0
+        ph_px = fm_p.height() + 8.0
+        pill_rect = _place_pill_rect(
+            rpx.center().x() - pw_px / 2.0,
+            rpx.top() - ph_px - (18.0 if not layout_mode else 10.0),
+            pw_px,
+            ph_px,
+            sheet_bounds_px,
+            occupied,
+        )
+        placed.append((tag, rpx, pill_rect, is_fault, label))
+    return placed
 
 
 def _render_sheet_base(
@@ -598,10 +673,8 @@ def _paint_sheet_focus_content(
                 continue
             try:
                 dev = catalog.get(comp.library_id)
+                pin_obj = resolve_pin(dev, comp, pin_id)
             except KeyError:
-                continue
-            pin_obj = next((p for p in dev.pins if p.id.casefold() == pin_id.casefold()), None)
-            if pin_obj is None:
                 continue
             seen_dots.add(key)
             px, py = pin_world(comp, pin_obj)
@@ -617,39 +690,17 @@ def _paint_sheet_focus_content(
 
     # Non-overlapping status pills for suspect/focused devices
     pill_font = _make_font(max(13, int(round(sheet_w_px * 0.0082))), bold=True)
-    fm_p = QFontMetricsF(pill_font)
-    occupied: list[QRectF] = []
-    sheet_bounds_px = QRectF(8.0, 8.0, sheet_w_px - 16.0, sheet_h_px - 16.0)
     if mode is not FocusMode.NORMAL:
-        # Keep pills clear of every component symbol, focused halo, and schematic ref label.
-        for _tag, rpx, _is_fault in focused_boxes_px:
-            occupied.append(rpx.adjusted(-4.0, -4.0, 4.0, 4.0))
-            if not layout_mode:
-                occupied.append(QRectF(rpx.left() - 6.0, rpx.top() - 48.0, max(78.0, rpx.width() * 0.8), 48.0))
-        for comp in sheet.components:
-            rmm = _component_sheet_rect(sheet, catalog, comp)
-            occupied.append(
-                QRectF(
-                    rmm.left() * scale_px_mm,
-                    rmm.top() * scale_px_mm,
-                    rmm.width() * scale_px_mm,
-                    rmm.height() * scale_px_mm,
-                )
-            )
-        # Place fault pills first so they claim optimal positions.
-        ordered = sorted(focused_boxes_px, key=lambda row: (0 if row[2] else 1, row[0]))
-        for tag, rpx, is_fault in ordered:
-            label = f"{tag} · SUSPECT" if is_fault else f"{tag} · FOCUS"
-            pw_px = fm_p.horizontalAdvance(label) + 18.0
-            ph_px = fm_p.height() + 8.0
-            pill_rect = _place_pill_rect(
-                rpx.center().x() - pw_px / 2.0,
-                rpx.top() - ph_px - (34.0 if not layout_mode else 10.0),
-                pw_px,
-                ph_px,
-                sheet_bounds_px,
-                occupied,
-            )
+        placed_pills = _place_sheet_focus_pills(
+            sheet,
+            catalog,
+            focused_boxes_px,
+            sheet_w_px=sheet_w_px,
+            sheet_h_px=sheet_h_px,
+            scale_px_mm=scale_px_mm,
+            pill_font=pill_font,
+        )
+        for _tag, rpx, pill_rect, is_fault, label in placed_pills:
             col = _COLOR_FAULT if is_fault else _COLOR_FOCUS
             # Draw a subtle leader tick if the pill was pushed clear of the halo.
             pc = pill_rect.center()

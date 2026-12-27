@@ -3753,16 +3753,99 @@
       ]
     },
     {
-      "id": "A1:plc_input_not_seen",
-      "ref": "A1",
+      "id": "A2:plc_input_not_seen",
+      "ref": "A2",
       "symptom": "plc_input_not_seen",
       "symptom_title": "PLC input not seen",
-      "normal_logic": "Connected endpoints: PE1:A, X1:1, X1:1, G1:PE, G1:plus, X1:1 (+11 more). Supply voltage: 24 VDC.",
-      "likely_fault": "?",
-      "suspect_devices": [],
-      "fault_callout": "FAULT PATH: PLC input not seen",
-      "path": "",
-      "checks": []
+      "normal_logic": "Control path: A2 -> X3-1 -> A2 -> X3-2 -> A2 -> X3-3 -> A2 -> X3-4. Supply voltage: ?.",
+      "likely_fault": "PLC input A2 terminal I0 (S4) is not seeing the field device. Confirm the field device and the conductor. PLC input A2 terminal I1 (S5) is not seeing the field device. Confirm the field device and the conductor. PLC input A2 terminal I2 (S6) is not seeing the field device. Confirm the field device and the conductor.",
+      "suspect_devices": [
+        "A2"
+      ],
+      "fault_callout": "FAULT PATH: PLC input not seen \u2014 Check A2",
+      "path": "A2 I0 (wire 302) \u2192 X3-1 B (wire 302) \u2192 A2 I1 (wire 304) \u2192 X3-2 B (wire 304) \u2192 A2 I2 (wire 306) \u2192 X3-3 B (wire 306) \u2192 A2 I3 (wire 308) \u2192 X3-4 B (wire 308)",
+      "checks": [
+        {
+          "order": 1,
+          "energized": "LIVE",
+          "device": "A2",
+          "terminal": "I0",
+          "wire": "302",
+          "page_zone": "3-C4",
+          "meter_leads": "wire 302 to 0VDC",
+          "expected": "?"
+        },
+        {
+          "order": 2,
+          "energized": "LIVE",
+          "device": "X3-1",
+          "terminal": "B",
+          "wire": "302",
+          "page_zone": "3-D3",
+          "meter_leads": "wire 302 to 0VDC",
+          "expected": "?"
+        },
+        {
+          "order": 3,
+          "energized": "LIVE",
+          "device": "A2",
+          "terminal": "I1",
+          "wire": "304",
+          "page_zone": "3-C4",
+          "meter_leads": "wire 304 to 0VDC",
+          "expected": "?"
+        },
+        {
+          "order": 4,
+          "energized": "LIVE",
+          "device": "X3-2",
+          "terminal": "B",
+          "wire": "304",
+          "page_zone": "3-E3",
+          "meter_leads": "wire 304 to 0VDC",
+          "expected": "?"
+        },
+        {
+          "order": 5,
+          "energized": "LIVE",
+          "device": "A2",
+          "terminal": "I2",
+          "wire": "306",
+          "page_zone": "3-C4",
+          "meter_leads": "wire 306 to 0VDC",
+          "expected": "?"
+        },
+        {
+          "order": 6,
+          "energized": "LIVE",
+          "device": "X3-3",
+          "terminal": "B",
+          "wire": "306",
+          "page_zone": "3-F3",
+          "meter_leads": "wire 306 to 0VDC",
+          "expected": "?"
+        },
+        {
+          "order": 7,
+          "energized": "LIVE",
+          "device": "A2",
+          "terminal": "I3",
+          "wire": "308",
+          "page_zone": "3-C4",
+          "meter_leads": "wire 308 to 0VDC",
+          "expected": "?"
+        },
+        {
+          "order": 8,
+          "energized": "LIVE",
+          "device": "X3-4",
+          "terminal": "B",
+          "wire": "308",
+          "page_zone": "3-G3",
+          "meter_leads": "wire 308 to 0VDC",
+          "expected": "?"
+        }
+      ]
     }
   ]
 }

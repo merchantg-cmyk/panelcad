@@ -518,13 +518,12 @@ def _resolve_complete_control_path(
                     nbr_comp = comp_by_cf.get(nbr_cf)
                     if nbr_comp is None:
                         continue
-                    # Only include series control wires going forward to another control device/coil
-                    if cur_cf in visited:
-                        wire_ids.append(w.id)
-                        path_wire_ids.add(w.id)
-                        refs.append(nbr_comp.id)
-                        if nbr_cf not in visited:
-                            queue.append(nbr_comp.id)
+                    # Include series control wires going forward to another control device/coil
+                    wire_ids.append(w.id)
+                    path_wire_ids.add(w.id)
+                    refs.append(nbr_comp.id)
+                    if nbr_cf not in visited:
+                        queue.append(nbr_comp.id)
             if found_load:
                 load_ref = found_load
 

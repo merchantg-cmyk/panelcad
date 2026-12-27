@@ -16,7 +16,7 @@ Every command below is executed verbatim by automated verification against a scr
 
 ## Walkthrough 1: DOL Motor Starter (480V / 24VDC)
 
-Project: `examples/panels/01_dol_motor_starter.pcad.yaml`  
+Project: `examples/panels/01_dol_motor_starter.pcad.yaml`
 Pre-built manifest: `examples/panels/01_dol_motor_starter.twin.json`
 
 ### 1. Build — copy, validate, check, and export print package
@@ -50,7 +50,7 @@ python -m panelcad.cli.main focus-view out/ex01_dol.pcad.yaml --device K1 --faul
 
 ## Walkthrough 2: VFD + PLC Conveyor Panel (480V / 24VDC)
 
-Project: `examples/panels/02_vfd_plc_conveyor_panel.pcad.yaml`  
+Project: `examples/panels/02_vfd_plc_conveyor_panel.pcad.yaml`
 Pre-built manifest: `examples/panels/02_vfd_plc_conveyor_panel.twin.json`
 
 ### 1. Build — copy, validate, check, and export multi-sheet package
@@ -83,7 +83,7 @@ python -m panelcad.cli.main focus-view out/ex02_vfd_plc.pcad.yaml --device A1 --
 
 ## Walkthrough 3: Dual Booster Pump Control Panel (480V / 24VDC)
 
-Project: `examples/panels/03_booster_pump_control_panel.pcad.yaml`  
+Project: `examples/panels/03_booster_pump_control_panel.pcad.yaml`
 Pre-built manifest: `examples/panels/03_booster_pump_control_panel.twin.json`
 
 ### 1. Build — copy, validate, check, and export package

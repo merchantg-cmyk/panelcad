@@ -65,6 +65,8 @@ def _default_fault_scenarios(project: Project, catalog: Catalog) -> list[tuple[s
             seen.add(key)
             scenarios.append((ref, symptom))
 
+    plc_candidates: list[str] = []
+    plc_seen: set[str] = set()
     for sheet in project.sheets:
         if sheet.kind not in SCHEMATIC_KINDS:
             continue
@@ -81,8 +83,31 @@ def _default_fault_scenarios(project: Project, catalog: Catalog) -> list[tuple[s
                 _add(comp.id, "vfd_faulted")
             elif cat.startswith("power.supply") or cat.startswith("power.transformer"):
                 _add(comp.id, "no_control_power")
-            elif cat.startswith("control.plc") and not any(s[1] == "plc_input_not_seen" for s in scenarios):
-                _add(comp.id, "plc_input_not_seen")
+            elif cat.startswith("control.plc"):
+                cid_cf = comp.id.casefold()
+                if cid_cf not in plc_seen:
+                    plc_seen.add(cid_cf)
+                    plc_candidates.append(comp.id)
+
+    if plc_candidates:
+        chosen_plc = plc_candidates[0]
+        first_nonempty: str | None = None
+        for ref in plc_candidates:
+            try:
+                checks = list(guide(project, catalog, ref, "plc_input_not_seen").get("checks") or [])
+            except QueryError:
+                continue
+            if not checks:
+                continue
+            if first_nonempty is None:
+                first_nonempty = ref
+            if any(c.get("kind") == "plc_input" for c in checks):
+                chosen_plc = ref
+                break
+        else:
+            if first_nonempty is not None:
+                chosen_plc = first_nonempty
+        _add(chosen_plc, "plc_input_not_seen")
     return scenarios
 
 

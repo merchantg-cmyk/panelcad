@@ -3683,7 +3683,10 @@ class SchematicView(QGraphicsView):
 
         # Terminal landing rings on schematic sheets for focused endpoints.
         if not is_layout_sheet(sheet):
-            from panelcad.render.sheet import pin_world as _pin_world
+            from panelcad.core.pin_geometry import (
+                pin_world as _pin_world,
+                resolve_pin as _resolve_pin,
+            )
 
             seen_dots: set[tuple[str, str]] = set()
             comp_by_cf = {comp.id.casefold(): comp for comp in sheet.components}
@@ -3704,10 +3707,8 @@ class SchematicView(QGraphicsView):
                     continue
                 try:
                     dev = self.session.catalog.get(comp.library_id)
+                    pin_obj = _resolve_pin(dev, comp, pin_id)
                 except KeyError:
-                    continue
-                pin_obj = next((p for p in dev.pins if p.id.casefold() == pin_id.casefold()), None)
-                if pin_obj is None:
                     continue
                 px, py = _pin_world(comp, pin_obj)
                 seen_dots.add(key)
