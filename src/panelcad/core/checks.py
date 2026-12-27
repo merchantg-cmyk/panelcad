@@ -90,6 +90,7 @@ CHECK_IDS: tuple[str, ...] = (
     "missing_schematic",
     "terminal_missing",
     "terminal_not_on_strip",
+    "empty_terminal_sheet",
     "missing_part_number",
     "unverified_part",
     "catalog_missing_dimensions",
@@ -918,7 +919,7 @@ def _label_covered(project: Project, catalog: Catalog, *, compute: bool = True) 
 
     out: list[Finding] = []
     for sheet_no, sheet in enumerate(project.sheets, start=1):
-        if sheet.kind not in ("schematic", "io"):
+        if sheet.kind not in ("schematic", "io", "network"):
             continue
         # Same choice draw_sheet_body makes, so the seats checked are the seats drawn.
         style = sheet_drawing_style(sheet, project)
@@ -2093,6 +2094,42 @@ def _terminal_findings(
                         y=y,
                     )
                 )
+    from panelcad.core.terminal_strip import layout_terminal_strip, list_terminal_strips
+
+    known_strips = [
+        str(row.get("strip") or "")
+        for row in list_terminal_strips(project, catalog)
+        if int(row.get("terminals") or 0) > 0 and str(row.get("strip") or "").strip()
+    ]
+    for sheet in project.sheets:
+        if sheet.kind != "terminal":
+            continue
+        non_acc = [
+            comp
+            for comp in sheet.components
+            if not str(comp.properties.get("accessory") or "").strip()
+        ]
+        strip_name = str(sheet.strip or "").strip()
+        if not non_acc and not strip_name:
+            continue
+        if strip_name:
+            drawn = layout_terminal_strip(project, catalog, strip_name).get("items") or []
+        else:
+            drawn = [
+                item
+                for name in known_strips
+                for item in (layout_terminal_strip(project, catalog, name).get("items") or [])
+            ]
+        if not drawn:
+            findings.append(
+                Finding(
+                    "empty_terminal_sheet",
+                    "error",
+                    f"{sheet.id}: terminal sheet draws no terminal strip blocks",
+                    sheet=sheet.id,
+                    ref=strip_name or sheet.id,
+                )
+            )
     return findings
 
 

@@ -1026,3 +1026,47 @@ def test_caption_obstacles_uses_project_drawing_style_for_unstamped_ladder_sheet
         mbox = mark_box(at[0], at[1], wire.drawn_mark(ladder=True), align=at[2])
         for cbox in expected_with_project:
             assert not boxes_overlap(mbox, cbox), (wire.id, mbox, cbox)
+
+
+def test_network_see_and_wire_labels_do_not_overlap_and_checker_catches_overlap(monkeypatch):
+    """DOL ethernet and serial SEE pointers and wire marks stay clear of labels, wires, and nodes."""
+
+    from pathlib import Path
+
+    from panelcad.core.checks import run_checks
+    from panelcad.render.sheet_labels import colliding_sheet_labels
+
+    root = Path(__file__).resolve().parents[1]
+    for sess in (Session.open(root / "examples" / "dol_starter.pcad.yaml"), build_dol()):
+        for sheet_id in ("ethernet", "serial"):
+            sheet = sess.sheet(sheet_id)
+            assert colliding_sheet_labels(sess.project, sess.catalog, sheet) == []
+        covered = [
+            f
+            for f in run_checks(sess.project, sess.catalog)
+            if f.check == "label_covered_by_wire" and f.sheet in ("ethernet", "serial")
+        ]
+        assert covered == []
+
+    # Regression guard: forcing the old naive SEE placement directly under P1 trips both checkers.
+    dol = Session.open(root / "examples" / "dol_starter.pcad.yaml")
+    eth = dol.sheet("ethernet")
+
+    def _naive_see(project, catalog, sheet, routes=None):
+        del project, catalog, sheet, routes
+        return {"P1": (162.0, 91.5, "middle", 2.0, "SEE /2.9")}
+
+    def _naive_marks(sheet, catalog, routes, *, ladder=False, project=None):
+        del sheet, catalog, routes, ladder, project
+        return {"w23": (162.5, 92.2, "middle")}
+
+    monkeypatch.setattr("panelcad.render.network.place_network_see_marks", _naive_see)
+    monkeypatch.setattr("panelcad.render.wire_labels.place_wire_marks", _naive_marks)
+    hits = colliding_sheet_labels(dol.project, dol.catalog, eth)
+    assert any("SEE /2.9" in hit and "HMI" in hit for hit in hits), hits
+    covered_bad = [
+        f
+        for f in run_checks(dol.project, dol.catalog)
+        if f.check == "label_covered_by_wire" and f.sheet == "ethernet"
+    ]
+    assert any("SEE /2.9" in f.message or "HMI" in f.message for f in covered_bad), covered_bad

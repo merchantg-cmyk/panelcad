@@ -390,9 +390,17 @@ def read_pixels(
         if existing is not None:
             # Keep strip OCR marks on the already-detected symbol so leftovers
             # can ask B→L2 with the printed number (not invent a daisy chain).
-            for key in ("wire_top", "wire_bottom", "ground", "strip_index"):
+            for key in ("ground", "strip_index", "scanned_terminal", "wire_top_ink", "wire_bottom_ink"):
                 value = device.get(key)
-                if value in (None, "", "?"):
+                if value is None:
+                    continue
+                if existing.get(key) in (None, ""):
+                    existing[key] = value
+            for key in ("wire_top", "wire_bottom"):
+                value = device.get(key)
+                if value in (None, ""):
+                    continue
+                if value == "?" and not device.get(f"{key}_ink"):
                     continue
                 if existing.get(key) in (None, "", "?"):
                     existing[key] = value

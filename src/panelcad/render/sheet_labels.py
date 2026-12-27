@@ -26,9 +26,13 @@ def symbol_body_box(comp, device) -> tuple[float, float, float, float]:
 
 
 def sheet_symbol_bodies(sheet: Sheet, catalog: Catalog) -> list[tuple[str, tuple[float, float, float, float]]]:
-    from panelcad.core.layout import is_generated_io_sheet, is_io_sheet
+    from panelcad.core.layout import is_generated_io_sheet, is_io_sheet, is_network_sheet
     from panelcad.render.io_ladder import io_card_size, is_io_module
 
+    if is_network_sheet(sheet):
+        from panelcad.render.network import network_node_bodies
+
+        return network_node_bodies(sheet, catalog)
     hand_io = is_io_sheet(sheet) and not is_generated_io_sheet(sheet)
     out: list[tuple[str, tuple[float, float, float, float]]] = []
     for comp in sheet.components:
@@ -762,10 +766,43 @@ def sheet_text_boxes(
 ) -> list[tuple[str, tuple[float, float, float, float]]]:
     """Tags, wire numbers, xrefs/mirrors, and rung line numbers as drawn."""
 
+    from panelcad.core.layout import is_network_sheet
     from panelcad.core.pins import rating_caption_positions, terminal_status_caption
     from panelcad.render.label_avoid import resolve_labels
 
-    items: list[tuple[str, tuple[float, float, float, float]]] = []
+    if is_network_sheet(sheet):
+        from panelcad.render.network import place_network_see_marks
+        from panelcad.render.wire_labels import bundle_spec_plan, mark_box, place_wire_marks
+
+        items: list[tuple[str, tuple[float, float, float, float]]] = []
+        try:
+            routes = route_sheet_wires(sheet, catalog, project=project)
+        except (KeyError, ValueError, IndexError):
+            routes = {}
+        for cid, (x, y, align, size, text) in place_network_see_marks(
+            project, catalog, sheet, routes
+        ).items():
+            box = text_box(x, y, text, size, align)
+            if box is not None:
+                items.append((f"ref:{cid}:{text}", box))
+        marks = place_wire_marks(sheet, catalog, routes, ladder=False, project=project)
+        specs = bundle_spec_plan(sheet, routes, ladder=False)
+        for wire in sheet.wires:
+            at = marks.get(wire.id)
+            mark = wire.drawn_mark(ladder=False)
+            if not at or not mark:
+                continue
+            spec = specs.get(wire.id, "")
+            box = (
+                mark_box(at[0], at[1], mark, align=at[2], spec=spec)
+                if spec
+                else text_box(at[0], at[1], mark, 2.3, at[2])
+            )
+            if box is not None:
+                items.append((f"wire:{wire.id}:{mark}", box))
+        return items
+
+    items = []
     resolved = resolve_labels(project, catalog, sheet, ladder=ladder, sheet_no=sheet_no)
     from panelcad.core.panels import schematic_tag_text
 
@@ -891,8 +928,9 @@ def colliding_sheet_labels(
     ladder: bool = False,
     sheet_no: int = 1,
 ) -> list[str]:
-    """Human-readable collisions: text-vs-text, text-vs-supply-cap, and text-vs-symbol-body."""
+    """Human-readable collisions: text-vs-text, text-vs-supply-cap, text-vs-body, and network conductors."""
 
+    from panelcad.core.layout import is_network_sheet
     from panelcad.render.phase_ink import line_side_callouts
 
     labels = sheet_text_boxes(project, catalog, sheet, ladder=ladder, sheet_no=sheet_no)
@@ -909,6 +947,7 @@ def colliding_sheet_labels(
                 (min(xs) - 0.35, min(ys) - 0.35, max(xs) + 0.35, max(ys) + 0.35),
             )
         )
+    conductors = sheet_conductor_boxes(sheet, catalog, project) if is_network_sheet(sheet) else []
     hits: list[str] = []
     for i, (an, ab) in enumerate(labels):
         for bn, bb in labels[i + 1 :]:
@@ -924,4 +963,7 @@ def colliding_sheet_labels(
                 continue
             if boxes_overlap(ab, bb):
                 hits.append(f"{sheet.id}: {an} overlaps {bn}")
+        for cn, cb in conductors:
+            if boxes_overlap(ab, cb):
+                hits.append(f"{sheet.id}: {an} overlaps {cn}")
     return hits

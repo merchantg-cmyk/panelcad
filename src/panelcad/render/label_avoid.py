@@ -2573,6 +2573,65 @@ def _segment_crosses_box(a: Point, b: Point, box, inset: float = 0.15) -> bool:
     return not (max(a.x, b.x) < x1 or min(a.x, b.x) > x2 or max(a.y, b.y) < y1 or min(a.y, b.y) > y2)
 
 
+def _network_covered_labels(
+    project: Project,
+    catalog: Catalog,
+    sheet: Sheet,
+) -> list[CoveredLabel]:
+    """Network labels ('SEE ...' and wire marks) overlapping labels, wires, or nodes."""
+
+    from panelcad.render.network import network_node_bodies, place_network_see_marks
+    from panelcad.render.wire_labels import place_wire_marks
+    from panelcad.render.wiring import route_sheet_wires
+
+    try:
+        routes = route_sheet_wires(sheet, catalog, project=project)
+    except (KeyError, ValueError, IndexError):
+        routes = {}
+    bodies = network_node_bodies(sheet, catalog)
+    see_marks = place_network_see_marks(project, catalog, sheet, routes)
+    wire_marks = place_wire_marks(sheet, catalog, routes, ladder=False, project=project)
+    specs = bundle_spec_plan(sheet, routes, ladder=False)
+
+    placed: list[tuple[str, str, str, float, float, tuple[float, float, float, float]]] = []
+    for cid, (x, y, align, size, text) in see_marks.items():
+        box = text_box(x, y, text, size, align)
+        if box is not None:
+            placed.append(("tag", cid, text, x, y, box))
+    for wire in sheet.wires:
+        at = wire_marks.get(wire.id)
+        text = wire.drawn_mark(ladder=False)
+        if not at or not text:
+            continue
+        spec = specs.get(wire.id, "")
+        box = (
+            mark_box(at[0], at[1], text, align=at[2], spec=spec)
+            if spec
+            else text_box(at[0], at[1], text, 2.3, at[2])
+        )
+        if box is not None:
+            placed.append(("mark", wire.id, text, at[0], at[1], box))
+
+    out: list[CoveredLabel] = []
+    for idx, (kind, owner, text, x, y, box) in enumerate(placed):
+        hits: list[str] = []
+        for jdx, (_okind, _oowner, otext, _ox, _oy, obox) in enumerate(placed):
+            if jdx == idx:
+                continue
+            if boxes_overlap(box, obox):
+                hits.append(f"label '{otext}'")
+        for wid, pts in routes.items():
+            if any(_segment_crosses_box(a, b, box) for a, b in zip(pts, pts[1:])):
+                hits.append(f"wire {wid}")
+        inset = (box[0] + 0.1, box[1] + 0.1, box[2] - 0.1, box[3] - 0.1)
+        for bname, body in bodies:
+            if boxes_overlap(inset, body):
+                hits.append(bname.replace(":", " "))
+        if hits:
+            out.append(CoveredLabel(kind, owner, text, x, y, tuple(hits)))
+    return out
+
+
 def covered_labels(
     project: Project,
     catalog: Catalog,
@@ -2589,6 +2648,8 @@ def covered_labels(
     and is a drawing problem for a person to fix (move a device, open a gap).
     """
 
+    if sheet.kind == "network":
+        return _network_covered_labels(project, catalog, sheet)
     resolved = resolve_labels(project, catalog, sheet, ladder=ladder, sheet_no=sheet_no, captions=captions, peek=peek)
     if resolved is None:
         return None

@@ -1135,6 +1135,7 @@ def _network_see_obstacles(
     catalog: Catalog,
     *,
     project: Project | None = None,
+    routes: dict[str, list[Point]] | None = None,
 ) -> list[tuple[float, float, float, float]]:
     """SEE footer text boxes painted under nodes on a network sheet."""
 
@@ -1144,7 +1145,7 @@ def _network_see_obstacles(
         return []
     from panelcad.render.network import network_see_footer_boxes
 
-    return network_see_footer_boxes(sheet, catalog, project)
+    return network_see_footer_boxes(sheet, catalog, project, routes=routes)
 
 
 def _route_parts(
@@ -2911,6 +2912,7 @@ def place_wire_marks(
             return dict(cache[key])
     _PLACE_COMPUTES += 1
 
+    from panelcad.core.layout import is_network_sheet
     from panelcad.render.titleblock import working_rect
 
     pin_boxes = (
@@ -2918,6 +2920,15 @@ def place_wire_marks(
         + _ref_obstacles(sheet, catalog, ladder=ladder)
         + _body_obstacles(sheet, catalog)
     )
+    see_boxes = _network_see_obstacles(sheet, catalog, project=project, routes=routes)
+    if is_network_sheet(sheet) and project is not None:
+        from panelcad.render.network import network_node_bodies
+
+        pin_boxes = (
+            pin_boxes
+            + [box for _name, box in network_node_bodies(sheet, catalog)]
+            + see_boxes
+        )
     iec = str(getattr(sheet, "drawing_style", "") or "") == "iec"
     if project is not None and iec:
         from panelcad.render.xref import iec_mirror_pockets
@@ -2928,7 +2939,6 @@ def place_wire_marks(
     outline_boxes = device_outline_boxes(sheet, catalog)
     schematic_boxes = _schematic_bodies(sheet, catalog)
     io_boxes = _io_body_obstacles(sheet, catalog)
-    see_boxes = _network_see_obstacles(sheet, catalog, project=project)
     tag_bands = _tag_bands(sheet) + see_boxes
     caption_boxes = _caption_obstacles(sheet, catalog, project=project)
     # Nearer than CLEAR only on IEC columns and generated I/O. NEMA power

@@ -173,6 +173,8 @@ def build_session(
             continue
         _place_sheet(session, created.id, sheet, report)
         _wire_sheet(session, created.id, sheet, report)
+        if kind == "terminal":
+            _assign_imported_terminal_strip(session, created)
     for sheet_id, sheet in pending_layout:
         _place_sheet(session, sheet_id, sheet, report)
     if "import-hold" in {s.id for s in session.project.sheets} and len(session.project.sheets) > 1:
@@ -1123,19 +1125,50 @@ def _anchor_needs_info_ends(
             wire[tag_key] = comp.id
 
 
+def _assign_imported_terminal_strip(session: Session, sheet: Any) -> None:
+    """Bind a standalone scanned terminal sheet to its strip when unambiguous."""
+
+    if sheet.kind != "terminal" or str(sheet.strip or "").strip():
+        return
+    from panelcad.core.electrical import _device, terminal_identity
+
+    strips: list[str] = []
+    for comp in sheet.components:
+        ident = terminal_identity(comp, _device(session.catalog, comp))
+        if ident is None:
+            continue
+        name = str(ident[0] or "").strip()
+        if name and name not in strips:
+            strips.append(name)
+    if len(strips) == 1:
+        sheet.strip = strips[0]
+        sheet.strip_part = int(sheet.strip_part or 1)
+
+
 def _strip_mark(device: dict[str, Any]) -> dict[str, str]:
     """Ground and the wire numbers read above and below a terminal block.
 
-    An unreadable number is ``?``. It is not replaced with a nearby value.
+    An unreadable number stays ``?`` when ink was present. Blank slots stay empty
+    and are never given a guessed value.
     """
 
     marks: dict[str, str] = {}
     if device.get("ground"):
         marks["ground"] = "yes"
+    if device.get("strip_index") is not None:
+        try:
+            marks["strip_index"] = str(int(device["strip_index"]))
+        except (TypeError, ValueError):
+            pass
+    if device.get("scanned_terminal") or "strip_index" in marks:
+        marks["scanned_terminal"] = "yes"
     for key in ("wire_top", "wire_bottom"):
-        value = str(device.get(key) or "")
-        if value:
-            marks[key] = value
+        value = str(device.get(key) or "").strip()
+        if not value:
+            continue
+        if value == "?" and device.get(f"{key}_ink") is False:
+            continue
+        marks[key] = value
     return marks
 
 
@@ -1146,6 +1179,7 @@ def _place_needs_info_anchor(
     ref: str,
     device: dict[str, Any],
 ) -> Any | None:
+    from panelcad.core.electrical import _TERM_RE
     from panelcad.reconstruct.placeholder import NEEDS_INFO_LIBRARY_ID
 
     try:
@@ -1153,6 +1187,17 @@ def _place_needs_info_anchor(
         y = float(device.get("y") or 40.0)
     except (TypeError, ValueError):
         x, y = 40.0, 40.0
+    extra = _strip_mark(device)
+    try:
+        target_sheet = session.project.sheet(sheet_id)
+    except KeyError:
+        target_sheet = None
+    if target_sheet is not None and target_sheet.kind == "terminal":
+        match = _TERM_RE.match(ref) or _TERM_RE.match(tag)
+        if match:
+            extra.setdefault("strip", match.group(1))
+            extra.setdefault("terminal", match.group(2))
+            extra.setdefault("scanned_terminal", "yes")
     try:
         return session.place(
             NEEDS_INFO_LIBRARY_ID,
@@ -1172,7 +1217,7 @@ def _place_needs_info_anchor(
                 "print_import_anchor": "yes",
                 "print_import_needs_info": "yes",
                 "print_tag": tag,
-                **_strip_mark(device),
+                **extra,
             },
             snap=False,
             allow_needs_info=True,
