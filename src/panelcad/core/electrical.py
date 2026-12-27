@@ -526,8 +526,26 @@ def wire_number_conflicts(project: Project, catalog: Any | None = None) -> list[
     return errors
 
 
+def _is_scanned_terminal(comp: Component) -> bool:
+    """True when an imported terminal-strip placeholder stands in for a scanned block."""
+
+    if str(comp.library_id or "") != "reconstruct.needs_info":
+        return False
+    props = comp.properties or {}
+    if str(props.get("accessory") or "").strip():
+        return False
+    has_strip_mark = (
+        str(props.get("scanned_terminal") or "").strip().lower() in {"1", "true", "yes"}
+        or props.get("strip_index") not in (None, "")
+        or bool(str(props.get("strip") or "").strip())
+    )
+    if not has_strip_mark:
+        return False
+    return bool(str(props.get("strip") or "").strip() or _TERM_RE.match(comp.id))
+
+
 def terminal_identity(comp: Component, device: Device | None) -> tuple[str, str] | None:
-    if symbol_role(device) != "terminal":
+    if symbol_role(device) != "terminal" and not _is_scanned_terminal(comp):
         return None
     strip = str(comp.properties.get("strip") or "").strip()
     terminal = str(comp.properties.get("terminal") or "").strip()
@@ -566,10 +584,12 @@ _SPARE_OFF = {"0", "false", "no", "n", "off", "none"}
 
 
 def is_pe_terminal(comp: Component, device: Device | None) -> bool:
-    """PE/ground terminal by type property, tags, or library id word."""
+    """PE/ground terminal by type/ground property, tags, or library id word."""
     props = {**(device.properties if device is not None else {}), **comp.properties}
     kind = str(props.get("type") or "").strip().upper()
     if kind in {"PE", "GND", "GROUND", "EARTH"}:
+        return True
+    if str(props.get("ground") or "").strip().lower() in {"1", "true", "yes", "y"}:
         return True
     tags = {str(tag).lower() for tag in (device.tags if device is not None else [])}
     if tags & {"pe", "ground", "earth"}:

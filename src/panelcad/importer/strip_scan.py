@@ -111,8 +111,8 @@ def _devices_from_blocks(
         if tag in seen:
             continue
         seen.add(tag)
-        top = _number_in(gray, block, ppm, "top", paper=paper, dark=dark)
-        bottom = _number_in(gray, block, ppm, "bottom", paper=paper, dark=dark)
+        top, top_ink = _number_slot_in(gray, block, ppm, "top", paper=paper, dark=dark)
+        bottom, bottom_ink = _number_slot_in(gray, block, ppm, "bottom", paper=paper, dark=dark)
         devices.append(
             {
                 "tag": tag,
@@ -133,7 +133,10 @@ def _devices_from_blocks(
                 "ground": bool(block.get("ground")),
                 "wire_top": top,
                 "wire_bottom": bottom,
+                "wire_top_ink": top_ink,
+                "wire_bottom_ink": bottom_ink,
                 "strip_index": index,
+                "scanned_terminal": True,
             }
         )
     return devices
@@ -686,6 +689,25 @@ def _number_crop(
     return tight
 
 
+def _number_slot_in(
+    gray: np.ndarray,
+    block: dict[str, Any],
+    ppm: float,
+    side: str,
+    *,
+    paper: float | None = None,
+    dark: float | None = None,
+) -> tuple[str, bool]:
+    """Return ``(number_or_qmark, saw_ink)`` for one side of a terminal block."""
+
+    if paper is None or dark is None:
+        paper, dark, _thr = _ink_levels(gray)
+    crop = _number_crop(gray, block, ppm, side, paper, dark)
+    if crop is None:
+        return "?", False
+    return _number_in(gray, block, ppm, side, paper=paper, dark=dark, crop=crop), True
+
+
 def _number_in(
     gray: np.ndarray,
     block: dict[str, Any],
@@ -694,6 +716,7 @@ def _number_in(
     *,
     paper: float | None = None,
     dark: float | None = None,
+    crop: np.ndarray | None = None,
 ) -> str:
     """The wire number above the block or below it. ``?`` when it is not a number.
 
@@ -703,7 +726,8 @@ def _number_in(
 
     if paper is None or dark is None:
         paper, dark, _thr = _ink_levels(gray)
-    crop = _number_crop(gray, block, ppm, side, paper, dark)
+    if crop is None:
+        crop = _number_crop(gray, block, ppm, side, paper, dark)
     if crop is None:
         return "?"
 

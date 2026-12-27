@@ -504,3 +504,119 @@ def test_every_model_block_is_drawn_across_sheets(tmp_path: Path):
     grown.save(path)
     again = Session.open(path)
     _assert_drawn_matches_model(again)
+
+
+def test_scanned_terminal_sheet_draws_physical_strip_and_flags_blank():
+    """Standalone scanned terminal blocks render on the physical strip and keep '?' unread."""
+
+    from panelcad.core.checks import run_checks
+    from panelcad.importer.build import build_session
+
+    stitched = {
+        "standard": "NEMA/ANSI",
+        "drawing_style": "ladder",
+        "title_block": {"title": "Terminal strip X1", "project": "Demo", "standard": "NEMA/ANSI"},
+        "sheets": [
+            {
+                "id": "terminal-strip-x1",
+                "title": "Terminal strip X1",
+                "kind": "terminal",
+                "page_kind": "terminal_plan",
+                "standard": "NEMA/ANSI",
+                "width_mm": 431.8,
+                "height_mm": 279.4,
+                "devices": [
+                    {
+                        "tag": "X1-1",
+                        "x": 27.0,
+                        "y": 45.01,
+                        "guess": True,
+                        "source": "ocr",
+                        "unconfirmed": True,
+                        "wire_top": "201",
+                        "wire_bottom": "301",
+                        "wire_top_ink": True,
+                        "wire_bottom_ink": True,
+                        "ground": False,
+                        "strip_index": 0,
+                        "scanned_terminal": True,
+                    },
+                    {
+                        "tag": "X1-2",
+                        "x": 35.7,
+                        "y": 44.89,
+                        "guess": True,
+                        "source": "ocr",
+                        "unconfirmed": True,
+                        "wire_top": "?",
+                        "wire_bottom": "?",
+                        "wire_top_ink": True,
+                        "wire_bottom_ink": False,
+                        "ground": False,
+                        "strip_index": 1,
+                        "scanned_terminal": True,
+                    },
+                    {
+                        "tag": "X1-3",
+                        "x": 44.1,
+                        "y": 44.85,
+                        "guess": True,
+                        "source": "ocr",
+                        "unconfirmed": True,
+                        "wire_top": "?",
+                        "wire_bottom": "?",
+                        "wire_top_ink": False,
+                        "wire_bottom_ink": False,
+                        "ground": False,
+                        "strip_index": 2,
+                        "scanned_terminal": True,
+                    },
+                    {
+                        "tag": "X1-4",
+                        "x": 53.1,
+                        "y": 45.01,
+                        "guess": True,
+                        "source": "ocr",
+                        "unconfirmed": True,
+                        "wire_top": "?",
+                        "wire_bottom": "?",
+                        "wire_top_ink": False,
+                        "wire_bottom_ink": False,
+                        "ground": True,
+                        "strip_index": 3,
+                        "scanned_terminal": True,
+                    },
+                ],
+                "wires": [],
+            }
+        ],
+    }
+    session, _report = build_session(stitched, layout_mode="preserve", target_standard="NEMA/ANSI")
+    sheet = session.project.sheet("terminal-strip-x1")
+    assert sheet.strip == "X1"
+    scene = physical_scene_for_sheet(session.project, session.catalog, sheet)
+    assert [b["ref"] for b in scene["blocks"]] == ["X1-1", "X1-2", "X1-3", "X1-4"]
+    assert scene["groups"][0]["title"] == "Terminal strip X1"
+    by_ref = {b["ref"]: b for b in scene["blocks"]}
+    assert (by_ref["X1-1"]["internal"], by_ref["X1-1"]["external"]) == ("201", "301")
+    # Unread ink stays '?'; blank slots stay empty and are never guessed.
+    assert (by_ref["X1-2"]["internal"], by_ref["X1-2"]["external"]) == ("?", "")
+    assert (by_ref["X1-3"]["internal"], by_ref["X1-3"]["external"]) == ("", "")
+    assert by_ref["X1-4"]["pe"] is True
+    assert not any(f.check == "empty_terminal_sheet" for f in run_checks(session.project, session.catalog))
+
+    # Regression guard: a kind="terminal" sheet with unrecognized placeholders fails empty_terminal_sheet.
+    broken = Session.create("Broken")
+    tsh = broken.add_sheet("strip", title="Terminal strip X1", kind="terminal")
+    broken.place(
+        "reconstruct.needs_info",
+        ref="UNPARSED",
+        x=20.0,
+        y=40.0,
+        sheet_id=tsh.id,
+        properties={"reconstruct_needs_info": "yes"},
+        allow_needs_info=True,
+    )
+    hits = [f for f in run_checks(broken.project, broken.catalog) if f.check == "empty_terminal_sheet"]
+    assert len(hits) == 1
+    assert hits[0].sheet == "strip"

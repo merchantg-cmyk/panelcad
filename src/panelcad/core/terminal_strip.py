@@ -92,7 +92,7 @@ def _next_id(project: Project, prefix: str) -> str:
 
 
 def _schematic_terminals(project: Project, catalog: Catalog, strip: str) -> list[tuple[Sheet, Component]]:
-    found: list[tuple[int, float, float, str, Sheet, Component]] = []
+    found: list[tuple[int, int, int, float, float, str, Sheet, Component]] = []
     for index, sheet in enumerate(project.sheets):
         if sheet.kind in LAYOUT_KINDS:
             continue
@@ -102,9 +102,19 @@ def _schematic_terminals(project: Project, catalog: Catalog, strip: str) -> list
             ident = terminal_identity(comp, _device(catalog, comp))
             if ident is None or ident[0] != strip:
                 continue
-            found.append((index, float(comp.y), float(comp.x), comp.id, sheet, comp))
-    found.sort(key=lambda row: (row[0], row[1], row[2], row[3]))
-    return [(sheet, comp) for _index, _y, _x, _ref, sheet, comp in found]
+            raw_idx = comp.properties.get("strip_index")
+            if raw_idx not in (None, ""):
+                try:
+                    found.append((index, 0, int(raw_idx), float(comp.x), float(comp.y), comp.id, sheet, comp))
+                    continue
+                except (TypeError, ValueError):
+                    pass
+            if sheet.kind == "terminal":
+                found.append((index, 1, 0, float(comp.x), float(comp.y), comp.id, sheet, comp))
+            else:
+                found.append((index, 2, 0, float(comp.y), float(comp.x), comp.id, sheet, comp))
+    found.sort(key=lambda row: (row[0], row[1], row[2], row[3], row[4], row[5]))
+    return [(sheet, comp) for _index, _mode, _sidx, _a, _b, _ref, sheet, comp in found]
 
 
 def _accessories(project: Project, strip: str) -> list[tuple[Sheet, Component]]:
@@ -1082,12 +1092,18 @@ def layout_terminal_strip(project: Project, catalog: Catalog, strip: str) -> dic
             device = _device(catalog, comp)
             ident = terminal_identity(comp, device)
             internal, external = terminal_lands(sheet, comp, device)
+            internal_text = _caption(internal) or str(comp.properties.get("wire_top") or "").strip()
+            external_text = _caption(external) or str(comp.properties.get("wire_bottom") or "").strip()
             item["level"] = ident[1] if ident else ""
             item["jumper"] = str(comp.properties.get("jumper") or "")
-            item["spare"] = _is_spare(comp, internal, external, device) == "yes"
-            item["internal"] = _caption(internal)
-            item["external"] = _caption(external)
             item["pe"] = is_pe_terminal(comp, device)
+            item["internal"] = internal_text
+            item["external"] = external_text
+            if internal_text or external_text:
+                raw_spare = str(comp.properties.get("spare") or "").strip().lower()
+                item["spare"] = raw_spare in {"1", "true", "yes", "y", "spare"}
+            else:
+                item["spare"] = _is_spare(comp, internal, external, device) == "yes"
         raw.append(item)
 
     rows: list[list[dict[str, Any]]] = []

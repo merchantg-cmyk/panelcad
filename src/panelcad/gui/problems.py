@@ -253,6 +253,7 @@ _CHECK_LABELS = {
     "missing_schematic": "No schematic",
     "terminal_missing": "Terminal missing",
     "terminal_not_on_strip": "Terminal not on a strip",
+    "empty_terminal_sheet": "Terminal sheet is blank",
     "missing_part_number": "No part number",
     "unverified_part": "Part not verified",
     "catalog_missing_dimensions": "Catalog part has no size",

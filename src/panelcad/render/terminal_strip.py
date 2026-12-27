@@ -270,9 +270,17 @@ def _description(project: Project, catalog: Catalog, name: str) -> str:
     for _page, comp in strip_terminals(project, catalog, name):
         text = ""
         for key in ("description", "function", "function_label"):
-            text = str(comp.properties.get(key) or "").strip()
-            if text:
-                break
+            candidate = str(comp.properties.get(key) or "").strip()
+            if not candidate:
+                continue
+            if (
+                key == "description"
+                and str(comp.library_id or "") == "reconstruct.needs_info"
+                and candidate.upper() == "INFO NEEDED"
+            ):
+                continue
+            text = candidate
+            break
         if text:
             found.append(text)
     if found and len(set(found)) == 1:
