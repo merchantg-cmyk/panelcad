@@ -581,17 +581,19 @@ def occupies_panel_layout(device: Device, component: Component | None = None) ->
             return False
     fp = effective_footprint(device, component)
     cat = (device.category or "").lower()
-    if fp.mount == "door" or cat.startswith("operator") or cat.startswith("control.hmi"):
-        return True
-    if cat in NOT_IN_PANEL_CATEGORIES:
-        return False
     if component is not None:
         for key in ("incabinet", "in_panel"):
             if key in component.properties:
                 flag = _truthy(component.properties.get(key))
                 if flag is False:
                     return False
-    if fp.mount in {"none", "field"} and not fp.in_panel:
+    if fp.mount == "field" and not fp.in_panel:
+        return False
+    if fp.mount == "door" or cat.startswith("operator") or cat.startswith("control.hmi"):
+        return True
+    if cat in NOT_IN_PANEL_CATEGORIES:
+        return False
+    if fp.mount == "none" and not fp.in_panel:
         return False
     return bool(fp.in_panel)
 

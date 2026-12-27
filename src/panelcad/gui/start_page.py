@@ -35,6 +35,7 @@ class StartPage(QWidget):
     troubleshoot_open = Signal()
     open_sample = Signal()
     open_sample_troubleshoot = Signal()
+    example_panel_opened = Signal(str)
     tour_requested = Signal()
     recent_opened = Signal(str)
 
@@ -146,6 +147,57 @@ class StartPage(QWidget):
         tour.setToolTip("Walk the Library, the sheet, Wire, the BOM, print, and Troubleshoot.")
         tour.clicked.connect(self.tour_requested.emit)
         column_layout.addWidget(tour)
+
+        from panelcad.examples.panels import EXAMPLE_PANELS
+
+        gallery_frame = QFrame()
+        gallery_frame.setObjectName("startExamplePanels")
+        gallery_frame.setFrameShape(QFrame.Shape.StyledPanel)
+        gallery_lay = QVBoxLayout(gallery_frame)
+        gallery_lay.setContentsMargins(MARGIN_PX, MARGIN_PX, MARGIN_PX, MARGIN_PX)
+        gallery_lay.setSpacing(SPACING_PX)
+        gal_title = QLabel("Example Panels")
+        gal_font = gal_title.font()
+        gal_font.setPointSize(12)
+        gal_font.setBold(True)
+        gal_title.setFont(gal_font)
+        gal_sub = QLabel(
+            "Complete industrial panels with verified catalog footprints, layouts, wire schedules, "
+            "and fault scenarios. Opens a fresh copy — the shipped file is never edited."
+        )
+        gal_sub.setObjectName("muted")
+        gal_sub.setWordWrap(True)
+        gallery_lay.addWidget(gal_title)
+        gallery_lay.addWidget(gal_sub)
+
+        cards_row = QHBoxLayout()
+        cards_row.setSpacing(SPACING_PX)
+        for spec in EXAMPLE_PANELS:
+            card = QFrame()
+            card.setObjectName(f"exampleCard_{spec.id}")
+            card.setFrameShape(QFrame.Shape.StyledPanel)
+            clay = QVBoxLayout(card)
+            clay.setContentsMargins(MARGIN_PX, MARGIN_PX, MARGIN_PX, MARGIN_PX)
+            clay.setSpacing(4)
+            ctitle = QLabel(spec.title)
+            ctfont = ctitle.font()
+            ctfont.setBold(True)
+            ctitle.setFont(ctfont)
+            ctitle.setWordWrap(True)
+            cdesc = QLabel(spec.subtitle)
+            cdesc.setObjectName("muted")
+            cdesc.setWordWrap(True)
+            cbtn = QPushButton("Open example")
+            cbtn.setObjectName(f"openExample_{spec.id}")
+            cbtn.clicked.connect(
+                lambda _checked=False, ex_id=spec.id: self.example_panel_opened.emit(ex_id)
+            )
+            clay.addWidget(ctitle)
+            clay.addWidget(cdesc, 1)
+            clay.addWidget(cbtn)
+            cards_row.addWidget(card, 1)
+        gallery_lay.addLayout(cards_row)
+        column_layout.addWidget(gallery_frame)
 
         column_layout.addSpacing(MARGIN_PX)
         recent_label = QLabel("Recent projects")

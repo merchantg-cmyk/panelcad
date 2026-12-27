@@ -481,6 +481,31 @@ def test_different_net_touch_flags_false_junction_and_foreign_pin_and_allows_cle
     assert ok_hits == [], ok_hits
 
 
+def test_different_net_touch_ignores_colocated_alias_pins_on_same_component():
+    """Co-located pin aliases (e.g. iec.power.control_transformer 1/H1) are one physical terminal."""
+    cat = _catalog()
+    sheet = Sheet(
+        id="power",
+        title="Power",
+        kind="schematic",
+        components=[
+            Component(id="FU1", library_id="iec.breakers.mcb_1p_16a", x=80.0, y=42.0, rotation=270),
+            Component(id="FU2", library_id="iec.breakers.mcb_1p_16a", x=80.0, y=68.0, rotation=270),
+            Component(id="T1", library_id="iec.power.control_transformer", x=160.0, y=26.0),
+            Component(id="G1", library_id="iec.power.psu_24v_5a", x=240.0, y=26.0),
+        ],
+        wires=[
+            Wire(id="w1", frm="FU1.2", to="T1.H1", net="PRI1"),
+            Wire(id="w2", frm="FU2.2", to="T1.H2", net="PRI2"),
+            Wire(id="w3", frm="T1.X1", to="G1.L", net="SEC1"),
+            Wire(id="w4", frm="T1.X2", to="G1.N", net="SEC2"),
+        ],
+    )
+    proj = Project(name="AliasPins", title_block=TitleBlock(standard="IEC"), sheets=[sheet])
+    hits = [f for f in print_sanity_findings(proj, cat, compute_routes=True) if f.check == "different_net_touch"]
+    assert hits == [], hits
+
+
 def test_converted_layout_gate_flags_wire_cutting_through_own_endpoint_symbol():
     """A wire exiting backward through its own endpoint body must fail check_converted_sheet_layout."""
     from panelcad.convert import check_converted_sheet_layout

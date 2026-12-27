@@ -1,0 +1,2366 @@
+format: panelcad
+version: '0.1'
+name: Dual Booster Pump Control Panel
+properties:
+  enclosure_sizing:
+    spare_pct: 0.25
+    fill_target: 0.65
+    fill_min: 0.6
+    fill_max: 0.7
+    duct_face_in: 2.0
+    duct_depth_in: 3.0
+    rail_to_duct_in: 1.0
+    wall_gutter_in: 0.5
+    airflow_gap_in: 1.0
+    side_ducts: true
+    ambient_c: 40.0
+    max_internal_c: 50.0
+    vfd_efficiency: 0.97
+    psu_efficiency: 0.88
+    transformer_efficiency: 0.95
+    nema: '12'
+    material: steel
+    mount: any
+    separate_control_rail: false
+  nameplate:
+    overrides:
+      voltage: 480 VAC
+      phases: '3'
+      frequency: 60 Hz
+      fla: 15.2 A
+      largest_load: M1 5 HP (7.6 A)
+      sccr: 5 kA @ 480 VAC
+      max_ocpd: 16 A
+      catalog_model: EX-PMP-003
+      job_number: EX-PMP-003
+title_block:
+  company: PanelCAD Examples
+  address: ''
+  logo: ''
+  customer: Booster Pump Station
+  location: BP-01 / Pumps 1 & 2
+  drawing_number: EX-PMP-003
+  drawn_by: PanelCAD
+  checked_by: ''
+  approved_by: ''
+  scale: NTS
+  standard: IEC
+  drawing_style: ''
+  coil_style: circle
+  rail_hot: L1
+  rail_return: L2
+  revisions:
+  - rev: A
+    date: '2026-12-23'
+    description: Initial release
+    drawn: PanelCAD
+    checked: ''
+    approved: ''
+sheets:
+- id: power
+  title: Power (480V Pumps 1 & 2)
+  description: 480V 3-phase power for Pump 1 (M1), Pump 2 (M2), T1, and 24VDC PSU
+  kind: schematic
+  page:
+    size: A3
+    orientation: landscape
+  components:
+  - id: Q1
+    library_id: iec.breakers.mcb_3p_32a
+    x: 18.0
+    y: 22.0
+    rotation: 0
+    mirror: false
+    properties:
+      manufacturer: Allen-Bradley
+      part_number: 1489-M3C160
+      catalog: 1489-M3C160
+      description: Bulletin 1489-M thermal-magnetic MCB, 3 pole, 16 A, C-curve
+      catalog_verified: full
+      catalog_source: https://literature.rockwellautomation.com/idc/groups/literature/documents/sg/1492-sg122_-en-p.pdf
+      catalog_key: Allen-Bradley|1489-m3c160
+      amps: 16.0
+      In: 16A
+      poles: 3
+      ka: 10.0
+      Icu: 10kA
+      heat_w: 7.5
+      width_mm: 52.5
+      height_mm: 111.0
+      depth_mm: 69.0
+      dim_source: catalog
+      mounting: din
+      mount: din_rail
+      din_rail: true
+  - id: K1
+    library_id: iec.contactors.ac3_9a
+    x: 16.0
+    y: 81.0
+    rotation: 0
+    mirror: false
+    properties:
+      manufacturer: Allen-Bradley
+      part_number: 100-C12EJ10
+      catalog: 100-C12EJ10
+      description: Bulletin 100-C IEC contactor, 12 A AC-3, 24 V DC electronic coil,
+        1 NO auxiliary
+      catalog_verified: full
+      catalog_source: https://literature.rockwellautomation.com/idc/groups/literature/documents/td/100-td013_-en-p.pdf
+      catalog_key: Allen-Bradley|100-c12ej10
+      amps: 12.0
+      Ie: 12A
+      poles: 3
+      coil_voltage: 24VDC
+      coil: 24VDC
+      contact_config: 1NO
+      heat_w: 2.9
+      width_mm: 45.0
+      height_mm: 81.0
+      depth_mm: 80.5
+      dim_source: catalog
+      mounting: din
+      mount: din_rail
+      din_rail: true
+  - id: F1
+    library_id: iec.protection.overload_9a
+    x: 18.0
+    y: 154.0
+    rotation: 0
+    mirror: false
+    properties:
+      manufacturer: LS Electric
+      part_number: MT-32/3K7.5
+      catalog: MT-32/3K7.5
+      description: Metasol MT-32 differential overload, screw, IP20, 6-9 A
+      catalog_verified: full
+      catalog_source: https://tbs.ls-electric.com/tbsdata/FileRepository/CTLG/%5BMetasol_MS%5D_EN_C04002-32-202304.pdf
+      catalog_key: LS Electric|mt-32/3k7.5
+      amps_min: 6.0
+      amps_max: 9.0
+      range: 6-9A
+      amps: 9.0
+      poles: 3
+      width_mm: 45.0
+      height_mm: 74.55
+      depth_mm: 86.3
+      dim_source: catalog
+      mounting: plug_on
+      mount: din_rail
+      din_rail: true
+  - id: M1
+    library_id: iec.loads.motor_3ph
+    x: 18.0
+    y: 207.0
+    rotation: 0
+    mirror: false
+    properties: {}
+  - id: Q2
+    library_id: iec.breakers.mcb_3p_32a
+    x: 82.0
+    y: 22.0
+    rotation: 0
+    mirror: false
+    properties:
+      manufacturer: Allen-Bradley
+      part_number: 1489-M3C160
+      catalog: 1489-M3C160
+      description: Bulletin 1489-M thermal-magnetic MCB, 3 pole, 16 A, C-curve
+      catalog_verified: full
+      catalog_source: https://literature.rockwellautomation.com/idc/groups/literature/documents/sg/1492-sg122_-en-p.pdf
+      catalog_key: Allen-Bradley|1489-m3c160
+      amps: 16.0
+      In: 16A
+      poles: 3
+      ka: 10.0
+      Icu: 10kA
+      heat_w: 7.5
+      width_mm: 52.5
+      height_mm: 111.0
+      depth_mm: 69.0
+      dim_source: catalog
+      mounting: din
+      mount: din_rail
+      din_rail: true
+  - id: K2
+    library_id: iec.contactors.ac3_9a
+    x: 80.0
+    y: 81.0
+    rotation: 0
+    mirror: false
+    properties:
+      manufacturer: Allen-Bradley
+      part_number: 100-C12EJ10
+      catalog: 100-C12EJ10
+      description: Bulletin 100-C IEC contactor, 12 A AC-3, 24 V DC electronic coil,
+        1 NO auxiliary
+      catalog_verified: full
+      catalog_source: https://literature.rockwellautomation.com/idc/groups/literature/documents/td/100-td013_-en-p.pdf
+      catalog_key: Allen-Bradley|100-c12ej10
+      amps: 12.0
+      Ie: 12A
+      poles: 3
+      coil_voltage: 24VDC
+      coil: 24VDC
+      contact_config: 1NO
+      heat_w: 2.9
+      width_mm: 45.0
+      height_mm: 81.0
+      depth_mm: 80.5
+      dim_source: catalog
+      mounting: din
+      mount: din_rail
+      din_rail: true
+  - id: F2
+    library_id: iec.protection.overload_9a
+    x: 82.0
+    y: 154.0
+    rotation: 0
+    mirror: false
+    properties:
+      manufacturer: LS Electric
+      part_number: MT-32/3K7.5
+      catalog: MT-32/3K7.5
+      description: Metasol MT-32 differential overload, screw, IP20, 6-9 A
+      catalog_verified: full
+      catalog_source: https://tbs.ls-electric.com/tbsdata/FileRepository/CTLG/%5BMetasol_MS%5D_EN_C04002-32-202304.pdf
+      catalog_key: LS Electric|mt-32/3k7.5
+      amps_min: 6.0
+      amps_max: 9.0
+      range: 6-9A
+      amps: 9.0
+      poles: 3
+      width_mm: 45.0
+      height_mm: 74.55
+      depth_mm: 86.3
+      dim_source: catalog
+      mounting: plug_on
+      mount: din_rail
+      din_rail: true
+  - id: M2
+    library_id: iec.loads.motor_3ph
+    x: 82.0
+    y: 207.0
+    rotation: 0
+    mirror: false
+    properties: {}
+  - id: X0-1
+    library_id: iec.terminals.x_2p5
+    x: 132.0
+    y: 24.0
+    rotation: 0
+    mirror: false
+    properties:
+      width_mm: 5.2
+      height_mm: 48.5
+      depth_mm: 32.9
+      mount: din_rail
+      dim_source: measured
+      din_rail: true
+      in_panel: true
+      incabinet: true
+      envelope_confirmed: true
+      envelope_confirmed_by: wago_datasheet
+      envelope_confirmed_at: '2026-12-23T09:06:59+00:00'
+      envelope_confirmed_width_mm: 5.2
+      envelope_confirmed_height_mm: 48.5
+      envelope_confirmed_depth_mm: 32.9
+      envelope_confirmed_mount: din_rail
+      manufacturer: WAGO
+      part_number: 2002-1201
+      catalog: 2002-1201
+      description: TOPJOB S 2-conductor through terminal block, 2.5 mm2
+      datasheet_source: https://www.wago.com/global/rail-mount-terminal-blocks/2-conductor-through-terminal-block/p/2002-1201
+      strip: X0
+  - id: X0-2
+    library_id: iec.terminals.x_2p5
+    x: 132.0
+    y: 52.0
+    rotation: 0
+    mirror: false
+    properties:
+      width_mm: 5.2
+      height_mm: 48.5
+      depth_mm: 32.9
+      mount: din_rail
+      dim_source: measured
+      din_rail: true
+      in_panel: true
+      incabinet: true
+      envelope_confirmed: true
+      envelope_confirmed_by: wago_datasheet
+      envelope_confirmed_at: '2026-12-23T09:06:59+00:00'
+      envelope_confirmed_width_mm: 5.2
+      envelope_confirmed_height_mm: 48.5
+      envelope_confirmed_depth_mm: 32.9
+      envelope_confirmed_mount: din_rail
+      manufacturer: WAGO
+      part_number: 2002-1201
+      catalog: 2002-1201
+      description: TOPJOB S 2-conductor through terminal block, 2.5 mm2
+      datasheet_source: https://www.wago.com/global/rail-mount-terminal-blocks/2-conductor-through-terminal-block/p/2002-1201
+      strip: X0
+  - id: FU1
+    library_id: iec.breakers.mcb_1p_16a
+    x: 160.0
+    y: 46.0
+    rotation: 270
+    mirror: false
+    properties:
+      manufacturer: Allen-Bradley
+      part_number: 1489-M1C010
+      catalog: 1489-M1C010
+      description: Bulletin 1489-M thermal-magnetic MCB, 1 pole, 1 A, C-curve
+      catalog_verified: full
+      catalog_source: https://literature.rockwellautomation.com/idc/groups/literature/documents/sg/1492-sg122_-en-p.pdf
+      catalog_key: Allen-Bradley|1489-m1c010
+      amps: 1.0
+      In: 1A
+      poles: 1
+      ka: 10.0
+      Icu: 10kA
+      heat_w: 1.4
+      width_mm: 17.5
+      height_mm: 111.0
+      depth_mm: 69.0
+      dim_source: catalog
+      mounting: din
+      mount: din_rail
+      din_rail: true
+  - id: FU2
+    library_id: iec.breakers.mcb_1p_16a
+    x: 160.0
+    y: 74.0
+    rotation: 270
+    mirror: false
+    properties:
+      manufacturer: Allen-Bradley
+      part_number: 1489-M1C010
+      catalog: 1489-M1C010
+      description: Bulletin 1489-M thermal-magnetic MCB, 1 pole, 1 A, C-curve
+      catalog_verified: full
+      catalog_source: https://literature.rockwellautomation.com/idc/groups/literature/documents/sg/1492-sg122_-en-p.pdf
+      catalog_key: Allen-Bradley|1489-m1c010
+      amps: 1.0
+      In: 1A
+      poles: 1
+      ka: 10.0
+      Icu: 10kA
+      heat_w: 1.4
+      width_mm: 17.5
+      height_mm: 111.0
+      depth_mm: 69.0
+      dim_source: catalog
+      mounting: din
+      mount: din_rail
+      din_rail: true
+  - id: T1
+    library_id: iec.power.control_transformer
+    x: 220.0
+    y: 26.0
+    rotation: 0
+    mirror: false
+    properties:
+      width_mm: 83.0
+      height_mm: 106.0
+      depth_mm: 89.0
+      mount: backplate
+      dim_source: measured
+      din_rail: false
+      in_panel: true
+      incabinet: true
+      envelope_confirmed: true
+      envelope_confirmed_by: verified_dimensions_112
+      envelope_confirmed_at: '2026-12-23T09:06:59+00:00'
+      envelope_confirmed_width_mm: 83.0
+      envelope_confirmed_height_mm: 106.0
+      envelope_confirmed_depth_mm: 89.0
+      envelope_confirmed_mount: backplate
+      manufacturer: Hammond
+      part_number: PH100MQMJ
+      catalog: PH100MQMJ
+      description: 100 VA control power transformer, 240/480V-120VAC
+      primary: 480/240V
+      primary_voltage: 480V
+      secondary: 120V
+      VA: 100
+  - id: Q3
+    library_id: iec.breakers.mcb_1p_16a
+    x: 270.0
+    y: 48.0
+    rotation: 270
+    mirror: false
+    properties:
+      manufacturer: Allen-Bradley
+      part_number: 1489-M1C010
+      catalog: 1489-M1C010
+      description: Bulletin 1489-M thermal-magnetic MCB, 1 pole, 1 A, C-curve
+      catalog_verified: full
+      catalog_source: https://literature.rockwellautomation.com/idc/groups/literature/documents/sg/1492-sg122_-en-p.pdf
+      catalog_key: Allen-Bradley|1489-m1c010
+      amps: 1.0
+      In: 1A
+      poles: 1
+      ka: 10.0
+      Icu: 10kA
+      heat_w: 1.4
+      width_mm: 17.5
+      height_mm: 111.0
+      depth_mm: 69.0
+      dim_source: catalog
+      mounting: din
+      mount: din_rail
+      din_rail: true
+  - id: G1
+    library_id: iec.power.psu_24v_5a
+    x: 328.0
+    y: 38.0
+    rotation: 0
+    mirror: false
+    properties:
+      manufacturer: Allen-Bradley
+      part_number: 1606-XLE120E
+      catalog: 1606-XLE120E
+      description: 1606-XLE essential power supply, 24 V DC 5 A / 120 W, single-phase
+      catalog_verified: full
+      catalog_source: https://www.rockwellautomation.com/en-us/products/details.1606-XLE120E.html
+      catalog_key: Allen-Bradley|1606-xle120e
+      amps: 5.0
+      heat_w: 7.3
+      power_w: 120.0
+      current_a: 5.0
+      power_origin: catalog
+      power_source: https://www.rockwellautomation.com/en-us/products/details.1606-XLE120E.html
+      watt_loss: 7.3
+      watt_loss_source: https://www.rockwellautomation.com/en-us/products/details.1606-XLE120E.html
+      watt_loss_note: Typical power losses 7.3 W from the Rockwell product page.
+      width_mm: 32.0
+      height_mm: 124.0
+      depth_mm: 102.0
+      dim_source: catalog
+      mounting: din
+      mount: din_rail
+      din_rail: true
+  - id: X1-1
+    library_id: iec.terminals.x_2p5
+    x: 384.0
+    y: 42.0
+    rotation: 0
+    mirror: false
+    properties:
+      width_mm: 5.2
+      height_mm: 48.5
+      depth_mm: 32.9
+      mount: din_rail
+      dim_source: measured
+      din_rail: true
+      in_panel: true
+      incabinet: true
+      envelope_confirmed: true
+      envelope_confirmed_by: wago_datasheet
+      envelope_confirmed_at: '2026-12-23T09:06:59+00:00'
+      envelope_confirmed_width_mm: 5.2
+      envelope_confirmed_height_mm: 48.5
+      envelope_confirmed_depth_mm: 32.9
+      envelope_confirmed_mount: din_rail
+      manufacturer: WAGO
+      part_number: 2002-1201
+      catalog: 2002-1201
+      description: TOPJOB S 2-conductor through terminal block, 2.5 mm2
+      datasheet_source: https://www.wago.com/global/rail-mount-terminal-blocks/2-conductor-through-terminal-block/p/2002-1201
+      strip: X1
+  - id: X1-2
+    library_id: iec.terminals.x_2p5
+    x: 384.0
+    y: 72.0
+    rotation: 0
+    mirror: false
+    properties:
+      width_mm: 5.2
+      height_mm: 48.5
+      depth_mm: 32.9
+      mount: din_rail
+      dim_source: measured
+      din_rail: true
+      in_panel: true
+      incabinet: true
+      envelope_confirmed: true
+      envelope_confirmed_by: wago_datasheet
+      envelope_confirmed_at: '2026-12-23T09:06:59+00:00'
+      envelope_confirmed_width_mm: 5.2
+      envelope_confirmed_height_mm: 48.5
+      envelope_confirmed_depth_mm: 32.9
+      envelope_confirmed_mount: din_rail
+      manufacturer: WAGO
+      part_number: 2002-1201
+      catalog: 2002-1201
+      description: TOPJOB S 2-conductor through terminal block, 2.5 mm2
+      datasheet_source: https://www.wago.com/global/rail-mount-terminal-blocks/2-conductor-through-terminal-block/p/2002-1201
+      strip: X1
+  - id: X1-3
+    library_id: iec.terminals.x_2p5
+    x: 284.0
+    y: 104.0
+    rotation: 0
+    mirror: false
+    properties:
+      width_mm: 5.2
+      height_mm: 48.5
+      depth_mm: 32.9
+      mount: din_rail
+      dim_source: measured
+      din_rail: true
+      in_panel: true
+      incabinet: true
+      envelope_confirmed: true
+      envelope_confirmed_by: wago_datasheet
+      envelope_confirmed_at: '2026-12-23T09:06:59+00:00'
+      envelope_confirmed_width_mm: 5.2
+      envelope_confirmed_height_mm: 48.5
+      envelope_confirmed_depth_mm: 32.9
+      envelope_confirmed_mount: din_rail
+      manufacturer: WAGO
+      part_number: 2002-1201
+      catalog: 2002-1201
+      description: TOPJOB S 2-conductor through terminal block, 2.5 mm2
+      datasheet_source: https://www.wago.com/global/rail-mount-terminal-blocks/2-conductor-through-terminal-block/p/2002-1201
+      strip: X1
+  - id: X1-PE
+    library_id: iec.terminals.pe_4
+    x: 284.0
+    y: 140.0
+    rotation: 0
+    mirror: false
+    properties:
+      width_mm: 6.2
+      height_mm: 52.3
+      depth_mm: 32.9
+      mount: din_rail
+      dim_source: measured
+      din_rail: true
+      in_panel: true
+      incabinet: true
+      envelope_confirmed: true
+      envelope_confirmed_by: wago_datasheet
+      envelope_confirmed_at: '2026-12-23T09:06:59+00:00'
+      envelope_confirmed_width_mm: 6.2
+      envelope_confirmed_height_mm: 52.3
+      envelope_confirmed_depth_mm: 32.9
+      envelope_confirmed_mount: din_rail
+      manufacturer: WAGO
+      part_number: 2004-1207
+      catalog: 2004-1207
+      description: TOPJOB S 2-conductor ground terminal block, 4 mm2
+      datasheet_source: https://www.wago.com/us/rail-chassis-terminal-blocks/topjobs-ground-terminal-block/p/2004-1207
+      strip: X1
+  - id: PE1
+    library_id: iec.connection.ground
+    x: 244.0
+    y: 166.0
+    rotation: 0
+    mirror: false
+    properties: {}
+  wires:
+  - id: w1
+    from: Q1.2
+    to: K1.L1
+    net: 480V_P1_L1
+    label: 480V_P1_L1
+    number: '11'
+    number_locked: true
+    points: []
+  - id: w2
+    from: Q1.4
+    to: K1.L2
+    net: 480V_P1_L2
+    label: 480V_P1_L2
+    number: '12'
+    number_locked: true
+    points: []
+  - id: w3
+    from: Q1.6
+    to: K1.L3
+    net: 480V_P1_L3
+    label: 480V_P1_L3
+    number: '13'
+    number_locked: true
+    points: []
+  - id: w4
+    from: K1.T1
+    to: F1.1
+    net: 480V_P1_T1
+    label: 480V_P1_T1
+    number: '14'
+    number_locked: true
+    points: []
+  - id: w5
+    from: K1.T2
+    to: F1.3
+    net: 480V_P1_T2
+    label: 480V_P1_T2
+    number: '15'
+    number_locked: true
+    points: []
+  - id: w6
+    from: K1.T3
+    to: F1.5
+    net: 480V_P1_T3
+    label: 480V_P1_T3
+    number: '16'
+    number_locked: true
+    points: []
+  - id: w7
+    from: F1.2
+    to: M1.U1
+    net: 480V_P1_U1
+    label: 480V_P1_U1
+    number: '17'
+    number_locked: true
+    points: []
+  - id: w8
+    from: F1.4
+    to: M1.V1
+    net: 480V_P1_V1
+    label: 480V_P1_V1
+    number: '18'
+    number_locked: true
+    points: []
+  - id: w9
+    from: F1.6
+    to: M1.W1
+    net: 480V_P1_W1
+    label: 480V_P1_W1
+    number: '19'
+    number_locked: true
+    points: []
+  - id: w10
+    from: Q2.2
+    to: K2.L1
+    net: 480V_P2_L1
+    label: 480V_P2_L1
+    number: '21'
+    number_locked: true
+    points: []
+  - id: w11
+    from: Q2.4
+    to: K2.L2
+    net: 480V_P2_L2
+    label: 480V_P2_L2
+    number: '22'
+    number_locked: true
+    points: []
+  - id: w12
+    from: Q2.6
+    to: K2.L3
+    net: 480V_P2_L3
+    label: 480V_P2_L3
+    number: '23'
+    number_locked: true
+    points: []
+  - id: w13
+    from: K2.T1
+    to: F2.1
+    net: 480V_P2_T1
+    label: 480V_P2_T1
+    number: '24'
+    number_locked: true
+    points: []
+  - id: w14
+    from: K2.T2
+    to: F2.3
+    net: 480V_P2_T2
+    label: 480V_P2_T2
+    number: '25'
+    number_locked: true
+    points: []
+  - id: w15
+    from: K2.T3
+    to: F2.5
+    net: 480V_P2_T3
+    label: 480V_P2_T3
+    number: '26'
+    number_locked: true
+    points: []
+  - id: w16
+    from: F2.2
+    to: M2.U1
+    net: 480V_P2_U1
+    label: 480V_P2_U1
+    number: '27'
+    number_locked: true
+    points: []
+  - id: w17
+    from: F2.4
+    to: M2.V1
+    net: 480V_P2_V1
+    label: 480V_P2_V1
+    number: '28'
+    number_locked: true
+    points: []
+  - id: w18
+    from: F2.6
+    to: M2.W1
+    net: 480V_P2_W1
+    label: 480V_P2_W1
+    number: '29'
+    number_locked: true
+    points: []
+  - id: w19
+    from: X0-1.B
+    to: FU1.1
+    net: 480V_PRI_L2
+    label: 480V_PRI_L2
+    number: '32'
+    number_locked: true
+    points: []
+  - id: w20
+    from: X0-2.B
+    to: FU2.1
+    net: 480V_PRI_L3
+    label: 480V_PRI_L3
+    number: '33'
+    number_locked: true
+    points: []
+  - id: w21
+    from: FU1.2
+    to: T1.H1
+    net: 480V_H1
+    label: 480V_H1
+    number: '30'
+    number_locked: true
+    points: []
+  - id: w22
+    from: FU2.2
+    to: T1.H2
+    net: 480V_H2
+    label: 480V_H2
+    number: '31'
+    number_locked: true
+    points: []
+  - id: w23
+    from: T1.X1
+    to: Q3.1
+    net: 120VAC_X1
+    label: 120VAC_X1
+    number: '100'
+    number_locked: true
+    points: []
+  - id: w24
+    from: Q3.2
+    to: G1.L
+    net: 120VAC_L
+    label: 120VAC_L
+    number: '101'
+    number_locked: true
+    points: []
+  - id: w25
+    from: T1.X2
+    to: X1-3.A
+    net: 120VAC_N
+    label: 120VAC_N
+    number: 100N
+    number_locked: true
+    points: []
+  - id: w26
+    from: X1-3.B
+    to: G1.N
+    net: 120VAC_N
+    label: 120VAC_N
+    number: 100N
+    number_locked: true
+    points: []
+  - id: w27
+    from: PE1.A
+    to: X1-PE.A
+    net: PE
+    label: PE
+    number: PE
+    number_locked: true
+    points: []
+  - id: w28
+    from: X1-PE.B
+    to: G1.PE
+    net: PE
+    label: PE
+    number: PE
+    number_locked: true
+    points: []
+  - id: w29
+    from: G1.plus
+    to: X1-1.A
+    net: 24VDC
+    label: 24VDC
+    number: '201'
+    number_locked: true
+    points: []
+  - id: w30
+    from: G1.minus
+    to: X1-2.A
+    net: 0VDC
+    label: 0VDC
+    number: '200'
+    number_locked: true
+    points: []
+- id: control
+  title: Control & Alarms (24VDC)
+  description: 24VDC E-stop, HOA selectors, pressure switches, alternator, OL contacts,
+    pilots
+  kind: schematic
+  page:
+    size: A3
+    orientation: landscape
+  components:
+  - id: X2-1
+    library_id: iec.terminals.x_2p5
+    x: 18.0
+    y: 28.0
+    rotation: 0
+    mirror: false
+    properties:
+      width_mm: 5.2
+      height_mm: 48.5
+      depth_mm: 32.9
+      mount: din_rail
+      dim_source: measured
+      din_rail: true
+      in_panel: true
+      incabinet: true
+      envelope_confirmed: true
+      envelope_confirmed_by: wago_datasheet
+      envelope_confirmed_at: '2026-12-23T09:06:59+00:00'
+      envelope_confirmed_width_mm: 5.2
+      envelope_confirmed_height_mm: 48.5
+      envelope_confirmed_depth_mm: 32.9
+      envelope_confirmed_mount: din_rail
+      manufacturer: WAGO
+      part_number: 2002-1201
+      catalog: 2002-1201
+      description: TOPJOB S 2-conductor through terminal block, 2.5 mm2
+      datasheet_source: https://www.wago.com/global/rail-mount-terminal-blocks/2-conductor-through-terminal-block/p/2002-1201
+      strip: X2
+  - id: X3-1
+    library_id: iec.terminals.x_2p5
+    x: 18.0
+    y: 184.0
+    rotation: 0
+    mirror: false
+    properties:
+      width_mm: 5.2
+      height_mm: 48.5
+      depth_mm: 32.9
+      mount: din_rail
+      dim_source: measured
+      din_rail: true
+      in_panel: true
+      incabinet: true
+      envelope_confirmed: true
+      envelope_confirmed_by: wago_datasheet
+      envelope_confirmed_at: '2026-12-23T09:06:59+00:00'
+      envelope_confirmed_width_mm: 5.2
+      envelope_confirmed_height_mm: 48.5
+      envelope_confirmed_depth_mm: 32.9
+      envelope_confirmed_mount: din_rail
+      manufacturer: WAGO
+      part_number: 2002-1201
+      catalog: 2002-1201
+      description: TOPJOB S 2-conductor through terminal block, 2.5 mm2
+      datasheet_source: https://www.wago.com/global/rail-mount-terminal-blocks/2-conductor-through-terminal-block/p/2002-1201
+      strip: X3
+  - id: X2-2
+    library_id: iec.terminals.x_2p5
+    x: 376.0
+    y: 82.0
+    rotation: 0
+    mirror: false
+    properties:
+      width_mm: 5.2
+      height_mm: 48.5
+      depth_mm: 32.9
+      mount: din_rail
+      dim_source: measured
+      din_rail: true
+      in_panel: true
+      incabinet: true
+      envelope_confirmed: true
+      envelope_confirmed_by: wago_datasheet
+      envelope_confirmed_at: '2026-12-23T09:06:59+00:00'
+      envelope_confirmed_width_mm: 5.2
+      envelope_confirmed_height_mm: 48.5
+      envelope_confirmed_depth_mm: 32.9
+      envelope_confirmed_mount: din_rail
+      manufacturer: WAGO
+      part_number: 2002-1201
+      catalog: 2002-1201
+      description: TOPJOB S 2-conductor through terminal block, 2.5 mm2
+      datasheet_source: https://www.wago.com/global/rail-mount-terminal-blocks/2-conductor-through-terminal-block/p/2002-1201
+      strip: X2
+  - id: X3-2
+    library_id: iec.terminals.x_2p5
+    x: 376.0
+    y: 184.0
+    rotation: 0
+    mirror: false
+    properties:
+      width_mm: 5.2
+      height_mm: 48.5
+      depth_mm: 32.9
+      mount: din_rail
+      dim_source: measured
+      din_rail: true
+      in_panel: true
+      incabinet: true
+      envelope_confirmed: true
+      envelope_confirmed_by: wago_datasheet
+      envelope_confirmed_at: '2026-12-23T09:06:59+00:00'
+      envelope_confirmed_width_mm: 5.2
+      envelope_confirmed_height_mm: 48.5
+      envelope_confirmed_depth_mm: 32.9
+      envelope_confirmed_mount: din_rail
+      manufacturer: WAGO
+      part_number: 2002-1201
+      catalog: 2002-1201
+      description: TOPJOB S 2-conductor through terminal block, 2.5 mm2
+      datasheet_source: https://www.wago.com/global/rail-mount-terminal-blocks/2-conductor-through-terminal-block/p/2002-1201
+      strip: X3
+  - id: S0
+    library_id: iec.operators.estop
+    x: 54.0
+    y: 20.0
+    rotation: 0
+    mirror: false
+    properties:
+      width_mm: 40.0
+      height_mm: 40.0
+      depth_mm: 51.0
+      mount: door
+      dim_source: measured
+      din_rail: false
+      in_panel: true
+      incabinet: false
+      envelope_confirmed: true
+      envelope_confirmed_by: gcx_series_datasheet
+      envelope_confirmed_at: '2026-12-23T09:06:59+00:00'
+      envelope_confirmed_width_mm: 40.0
+      envelope_confirmed_height_mm: 40.0
+      envelope_confirmed_depth_mm: 51.0
+      envelope_confirmed_mount: door
+      manufacturer: AutomationDirect
+      part_number: GCX1101
+      catalog: GCX1101
+      description: 22mm E-Stop pushbutton, red mushroom, 2NC, IP65
+      datasheet_source: https://cdn.automationdirect.com/static/specs/cents22mmpb.pdf
+  - id: SS1
+    library_id: iec.operators.selector_3pos
+    x: 106.0
+    y: 26.0
+    rotation: 0
+    mirror: false
+    properties:
+      width_mm: 40.0
+      height_mm: 29.8
+      depth_mm: 51.0
+      mount: door
+      dim_source: measured
+      din_rail: false
+      in_panel: true
+      incabinet: false
+      envelope_confirmed: true
+      envelope_confirmed_by: gcx_series_datasheet
+      envelope_confirmed_at: '2026-12-23T09:06:59+00:00'
+      envelope_confirmed_width_mm: 40.0
+      envelope_confirmed_height_mm: 29.8
+      envelope_confirmed_depth_mm: 51.0
+      envelope_confirmed_mount: door
+      manufacturer: AutomationDirect
+      part_number: GCX3300
+      catalog: GCX3300
+      description: 22mm HOA 3-pos selector switch, Pump 1, IP65
+      datasheet_source: https://cdn.automationdirect.com/static/specs/cents22mmpb.pdf
+  - id: PS1
+    library_id: iec.operators.pressure_no
+    x: 162.0
+    y: 22.0
+    rotation: 0
+    mirror: false
+    properties:
+      in_panel: false
+      incabinet: false
+      mount: field
+  - id: F1-95
+    library_id: iec.protection.ol_contact
+    x: 216.0
+    y: 26.0
+    rotation: 0
+    mirror: false
+    properties: {}
+  - id: K1
+    library_id: iec.contactors.coil
+    x: 272.0
+    y: 28.0
+    rotation: 0
+    mirror: false
+    properties:
+      manufacturer: Allen-Bradley
+      part_number: 100-C12EJ10
+      catalog: 100-C12EJ10
+      description: Bulletin 100-C IEC contactor, 12 A AC-3, 24 V DC electronic coil,
+        1 NO auxiliary
+      catalog_verified: full
+      catalog_source: https://literature.rockwellautomation.com/idc/groups/literature/documents/td/100-td013_-en-p.pdf
+      catalog_key: Allen-Bradley|100-c12ej10
+      amps: 12.0
+      Ie: 12A
+      poles: 3
+      coil_voltage: 24VDC
+      coil: 24VDC
+      contact_config: 1NO
+      heat_w: 2.9
+      width_mm: 45.0
+      height_mm: 81.0
+      depth_mm: 80.5
+      dim_source: catalog
+      mounting: din
+      mount: din_rail
+      din_rail: true
+  - id: H1
+    library_id: iec.operators.pilot_light
+    x: 326.0
+    y: 30.0
+    rotation: 0
+    mirror: false
+    properties:
+      manufacturer: AutomationDirect
+      part_number: GCX1232-24L
+      catalog: GCX1232-24L
+      description: GCX 22 mm metal LED indicating light, green, 24 VAC/VDC, full voltage,
+        IP65
+      catalog_verified: partial
+      catalog_source: https://cdn.automationdirect.com/static/specs/cutsheet/GCX1232-24L_cutsheet.pdf
+      catalog_key: AutomationDirect|gcx1232-24l
+      width_mm: 40.0
+      height_mm: 29.8
+      depth_mm: 38.8
+      dim_source: catalog
+      mounting: door
+      mount: door
+      din_rail: false
+  - id: SS2
+    library_id: iec.operators.selector_3pos
+    x: 106.0
+    y: 82.0
+    rotation: 0
+    mirror: false
+    properties:
+      width_mm: 40.0
+      height_mm: 29.8
+      depth_mm: 51.0
+      mount: door
+      dim_source: measured
+      din_rail: false
+      in_panel: true
+      incabinet: false
+      envelope_confirmed: true
+      envelope_confirmed_by: gcx_series_datasheet
+      envelope_confirmed_at: '2026-12-23T09:06:59+00:00'
+      envelope_confirmed_width_mm: 40.0
+      envelope_confirmed_height_mm: 29.8
+      envelope_confirmed_depth_mm: 51.0
+      envelope_confirmed_mount: door
+      manufacturer: AutomationDirect
+      part_number: GCX3300
+      catalog: GCX3300
+      description: 22mm HOA 3-pos selector switch, Pump 2, IP65
+      datasheet_source: https://cdn.automationdirect.com/static/specs/cents22mmpb.pdf
+  - id: PS2
+    library_id: iec.operators.pressure_no
+    x: 162.0
+    y: 78.0
+    rotation: 0
+    mirror: false
+    properties:
+      in_panel: false
+      incabinet: false
+      mount: field
+  - id: F2-95
+    library_id: iec.protection.ol_contact
+    x: 216.0
+    y: 82.0
+    rotation: 0
+    mirror: false
+    properties: {}
+  - id: K2
+    library_id: iec.contactors.coil
+    x: 272.0
+    y: 84.0
+    rotation: 0
+    mirror: false
+    properties:
+      manufacturer: Allen-Bradley
+      part_number: 100-C12EJ10
+      catalog: 100-C12EJ10
+      description: Bulletin 100-C IEC contactor, 12 A AC-3, 24 V DC electronic coil,
+        1 NO auxiliary
+      catalog_verified: full
+      catalog_source: https://literature.rockwellautomation.com/idc/groups/literature/documents/td/100-td013_-en-p.pdf
+      catalog_key: Allen-Bradley|100-c12ej10
+      amps: 12.0
+      Ie: 12A
+      poles: 3
+      coil_voltage: 24VDC
+      coil: 24VDC
+      contact_config: 1NO
+      heat_w: 2.9
+      width_mm: 45.0
+      height_mm: 81.0
+      depth_mm: 80.5
+      dim_source: catalog
+      mounting: din
+      mount: din_rail
+      din_rail: true
+  - id: H2
+    library_id: iec.operators.pilot_light
+    x: 326.0
+    y: 86.0
+    rotation: 0
+    mirror: false
+    properties:
+      manufacturer: AutomationDirect
+      part_number: GCX1232-24L
+      catalog: GCX1232-24L
+      description: GCX 22 mm metal LED indicating light, green, 24 VAC/VDC, full voltage,
+        IP65
+      catalog_verified: partial
+      catalog_source: https://cdn.automationdirect.com/static/specs/cutsheet/GCX1232-24L_cutsheet.pdf
+      catalog_key: AutomationDirect|gcx1232-24l
+      width_mm: 40.0
+      height_mm: 29.8
+      depth_mm: 38.8
+      dim_source: catalog
+      mounting: door
+      mount: door
+      din_rail: false
+  - id: AR1
+    library_id: iec.relays.alternating
+    x: 156.0
+    y: 132.0
+    rotation: 0
+    mirror: false
+    properties:
+      width_mm: 24.4
+      height_mm: 79.2
+      depth_mm: 29.2
+      mount: din_rail
+      dim_source: measured
+      din_rail: true
+      in_panel: true
+      incabinet: true
+      envelope_confirmed: true
+      envelope_confirmed_by: verified_dimensions_112
+      envelope_confirmed_at: '2026-12-23T09:06:59+00:00'
+      envelope_confirmed_width_mm: 24.4
+      envelope_confirmed_height_mm: 79.2
+      envelope_confirmed_depth_mm: 29.2
+      envelope_confirmed_mount: din_rail
+      manufacturer: AutomationDirect
+      part_number: 782-2C-SKT
+      catalog: 782-2C-SKT
+      description: Alternating / DPDT relay socket
+  - id: H4
+    library_id: iec.operators.pilot_light
+    x: 326.0
+    y: 134.0
+    rotation: 0
+    mirror: false
+    properties:
+      manufacturer: AutomationDirect
+      part_number: GCX1232-24L
+      catalog: GCX1232-24L
+      description: GCX 22 mm metal LED indicating light, green, 24 VAC/VDC, full voltage,
+        IP65
+      catalog_verified: partial
+      catalog_source: https://cdn.automationdirect.com/static/specs/cutsheet/GCX1232-24L_cutsheet.pdf
+      catalog_key: AutomationDirect|gcx1232-24l
+      width_mm: 40.0
+      height_mm: 29.8
+      depth_mm: 38.8
+      dim_source: catalog
+      mounting: door
+      mount: door
+      din_rail: false
+  - id: PT1
+    library_id: iec.loads.transmitter_2wire
+    x: 110.0
+    y: 182.0
+    rotation: 0
+    mirror: false
+    properties: {}
+  - id: CR1
+    library_id: iec.relays.cr
+    x: 216.0
+    y: 182.0
+    rotation: 0
+    mirror: false
+    properties:
+      width_mm: 17.0
+      height_mm: 67.6
+      depth_mm: 28.4
+      mount: din_rail
+      dim_source: measured
+      din_rail: true
+      in_panel: true
+      incabinet: true
+      envelope_confirmed: true
+      envelope_confirmed_by: verified_dimensions_112
+      envelope_confirmed_at: '2026-12-23T09:06:59+00:00'
+      envelope_confirmed_width_mm: 17.0
+      envelope_confirmed_height_mm: 67.6
+      envelope_confirmed_depth_mm: 28.4
+      envelope_confirmed_mount: din_rail
+      manufacturer: AutomationDirect
+      part_number: 781-1C-SKT
+      catalog: 781-1C-SKT
+      description: SPDT ice-cube alarm relay socket
+  - id: H3
+    library_id: iec.operators.pilot_light
+    x: 326.0
+    y: 184.0
+    rotation: 0
+    mirror: false
+    properties:
+      manufacturer: AutomationDirect
+      part_number: GCX1232-24L
+      catalog: GCX1232-24L
+      description: GCX 22 mm metal LED indicating light, green, 24 VAC/VDC, full voltage,
+        IP65
+      catalog_verified: partial
+      catalog_source: https://cdn.automationdirect.com/static/specs/cutsheet/GCX1232-24L_cutsheet.pdf
+      catalog_key: AutomationDirect|gcx1232-24l
+      width_mm: 40.0
+      height_mm: 29.8
+      depth_mm: 38.8
+      dim_source: catalog
+      mounting: door
+      mount: door
+      din_rail: false
+  wires:
+  - id: w31
+    from: X2-1.B
+    to: S0.11
+    net: 24VDC
+    label: 24VDC
+    number: '201'
+    number_locked: true
+    points: []
+  - id: w32
+    from: S0.12
+    to: SS1.11
+    net: 24VDC_ES
+    label: 24VDC_ES
+    number: '102'
+    number_locked: true
+    points: []
+  - id: w33
+    from: S0.12
+    to: SS2.11
+    net: 24VDC_ES
+    label: 24VDC_ES
+    number: '102'
+    number_locked: true
+    points: []
+  - id: w34
+    from: X2-1.B
+    to: S0.21
+    net: 24VDC
+    label: 24VDC
+    number: '201'
+    number_locked: true
+    points: []
+  - id: w35
+    from: S0.22
+    to: AR1.A1
+    net: 24VDC_ES2
+    label: 24VDC_ES2
+    number: '103'
+    number_locked: true
+    points: []
+  - id: w36
+    from: AR1.A2
+    to: H4.X1
+    net: 24VDC_ALT
+    label: 24VDC_ALT
+    number: '104'
+    number_locked: true
+    points: []
+  - id: w37
+    from: H4.X2
+    to: X2-2.A
+    net: 0VDC
+    label: 0VDC
+    number: '200'
+    number_locked: true
+    points: []
+  - id: w38
+    from: SS1.12
+    to: PS1.13
+    net: 24VDC_P1_A
+    label: 24VDC_P1_A
+    number: '111'
+    number_locked: true
+    points: []
+  - id: w39
+    from: SS1.14
+    to: F1-95.95
+    net: 24VDC_P1_H
+    label: 24VDC_P1_H
+    number: '112'
+    number_locked: true
+    points: []
+  - id: w40
+    from: PS1.14
+    to: F1-95.95
+    net: 24VDC_P1_H
+    label: 24VDC_P1_H
+    number: '112'
+    number_locked: true
+    points: []
+  - id: w41
+    from: F1-95.96
+    to: K1.A1
+    net: 24VDC_P1_C
+    label: 24VDC_P1_C
+    number: '113'
+    number_locked: true
+    points: []
+  - id: w42
+    from: F1-95.96
+    to: H1.X1
+    net: 24VDC_P1_C
+    label: 24VDC_P1_C
+    number: '113'
+    number_locked: true
+    points: []
+  - id: w43
+    from: K1.A2
+    to: X2-2.A
+    net: 0VDC
+    label: 0VDC
+    number: '200'
+    number_locked: true
+    points: []
+  - id: w44
+    from: H1.X2
+    to: X2-2.A
+    net: 0VDC
+    label: 0VDC
+    number: '200'
+    number_locked: true
+    points: []
+  - id: w45
+    from: SS2.12
+    to: PS2.13
+    net: 24VDC_P2_A
+    label: 24VDC_P2_A
+    number: '121'
+    number_locked: true
+    points: []
+  - id: w46
+    from: SS2.14
+    to: F2-95.95
+    net: 24VDC_P2_H
+    label: 24VDC_P2_H
+    number: '122'
+    number_locked: true
+    points: []
+  - id: w47
+    from: PS2.14
+    to: F2-95.95
+    net: 24VDC_P2_H
+    label: 24VDC_P2_H
+    number: '122'
+    number_locked: true
+    points: []
+  - id: w48
+    from: F2-95.96
+    to: K2.A1
+    net: 24VDC_P2_C
+    label: 24VDC_P2_C
+    number: '123'
+    number_locked: true
+    points: []
+  - id: w49
+    from: F2-95.96
+    to: H2.X1
+    net: 24VDC_P2_C
+    label: 24VDC_P2_C
+    number: '123'
+    number_locked: true
+    points: []
+  - id: w50
+    from: K2.A2
+    to: X2-2.A
+    net: 0VDC
+    label: 0VDC
+    number: '200'
+    number_locked: true
+    points: []
+  - id: w51
+    from: H2.X2
+    to: X2-2.A
+    net: 0VDC
+    label: 0VDC
+    number: '200'
+    number_locked: true
+    points: []
+  - id: w52
+    from: X3-1.B
+    to: PT1.PLUS
+    net: 24VDC
+    label: 24VDC
+    number: '201'
+    number_locked: true
+    points: []
+  - id: w53
+    from: PT1.SIG
+    to: CR1.A1
+    net: 24VDC_PT_SIG
+    label: 24VDC_PT_SIG
+    number: '210'
+    number_locked: true
+    points: []
+  - id: w54
+    from: CR1.A2
+    to: H3.X1
+    net: 24VDC_ALM
+    label: 24VDC_ALM
+    number: '211'
+    number_locked: true
+    points: []
+  - id: w55
+    from: H3.X2
+    to: X3-2.A
+    net: 0VDC
+    label: 0VDC
+    number: '200'
+    number_locked: true
+    points: []
+- id: enclosure
+  title: Panel Layout
+  description: Dual booster pump backplate layout — verified catalog footprints (mm)
+  kind: panel_layout
+  page:
+    size: A3
+    orientation: portrait
+  components:
+  - id: Q1
+    library_id: iec.breakers.mcb_3p_32a
+    x: 50.83333333333333
+    y: 76.26666666666668
+    rotation: 0
+    mirror: false
+    scale: 0.3333333333333333
+    properties:
+      manufacturer: Allen-Bradley
+      part_number: 1489-M3C160
+      catalog: 1489-M3C160
+      description: Bulletin 1489-M thermal-magnetic MCB, 3 pole, 16 A, C-curve
+      catalog_verified: full
+      catalog_source: https://literature.rockwellautomation.com/idc/groups/literature/documents/sg/1492-sg122_-en-p.pdf
+      catalog_key: Allen-Bradley|1489-m3c160
+      amps: 16.0
+      In: 16A
+      poles: 3
+      ka: 10.0
+      Icu: 10kA
+      heat_w: 7.5
+      width_mm: 52.5
+      height_mm: 111.0
+      depth_mm: 69.0
+      dim_source: catalog
+      mounting: din
+      mount: din_rail
+      din_rail: true
+  - id: K1
+    library_id: iec.contactors.ac3_9a
+    x: 68.83333333333333
+    y: 76.26666666666668
+    rotation: 0
+    mirror: false
+    scale: 0.3333333333333333
+    properties:
+      manufacturer: Allen-Bradley
+      part_number: 100-C12EJ10
+      catalog: 100-C12EJ10
+      description: Bulletin 100-C IEC contactor, 12 A AC-3, 24 V DC electronic coil,
+        1 NO auxiliary
+      catalog_verified: full
+      catalog_source: https://literature.rockwellautomation.com/idc/groups/literature/documents/td/100-td013_-en-p.pdf
+      catalog_key: Allen-Bradley|100-c12ej10
+      amps: 12.0
+      Ie: 12A
+      poles: 3
+      coil_voltage: 24VDC
+      coil: 24VDC
+      contact_config: 1NO
+      heat_w: 2.9
+      width_mm: 45.0
+      height_mm: 81.0
+      depth_mm: 80.5
+      dim_source: catalog
+      mounting: din
+      mount: din_rail
+      din_rail: true
+  - id: F1
+    library_id: iec.protection.overload_9a
+    x: 84.16666666666666
+    y: 76.26666666666668
+    rotation: 0
+    mirror: false
+    scale: 0.3333333333333333
+    properties:
+      manufacturer: LS Electric
+      part_number: MT-32/3K7.5
+      catalog: MT-32/3K7.5
+      description: Metasol MT-32 differential overload, screw, IP20, 6-9 A
+      catalog_verified: full
+      catalog_source: https://tbs.ls-electric.com/tbsdata/FileRepository/CTLG/%5BMetasol_MS%5D_EN_C04002-32-202304.pdf
+      catalog_key: LS Electric|mt-32/3k7.5
+      amps_min: 6.0
+      amps_max: 9.0
+      range: 6-9A
+      amps: 9.0
+      poles: 3
+      width_mm: 45.0
+      height_mm: 74.55
+      depth_mm: 86.3
+      dim_source: catalog
+      mounting: plug_on
+      mount: din_rail
+      din_rail: true
+  - id: Q2
+    library_id: iec.breakers.mcb_3p_32a
+    x: 99.5
+    y: 76.26666666666668
+    rotation: 0
+    mirror: false
+    scale: 0.3333333333333333
+    properties:
+      manufacturer: Allen-Bradley
+      part_number: 1489-M3C160
+      catalog: 1489-M3C160
+      description: Bulletin 1489-M thermal-magnetic MCB, 3 pole, 16 A, C-curve
+      catalog_verified: full
+      catalog_source: https://literature.rockwellautomation.com/idc/groups/literature/documents/sg/1492-sg122_-en-p.pdf
+      catalog_key: Allen-Bradley|1489-m3c160
+      amps: 16.0
+      In: 16A
+      poles: 3
+      ka: 10.0
+      Icu: 10kA
+      heat_w: 7.5
+      width_mm: 52.5
+      height_mm: 111.0
+      depth_mm: 69.0
+      dim_source: catalog
+      mounting: din
+      mount: din_rail
+      din_rail: true
+  - id: K2
+    library_id: iec.contactors.ac3_9a
+    x: 117.5
+    y: 76.26666666666668
+    rotation: 0
+    mirror: false
+    scale: 0.3333333333333333
+    properties:
+      manufacturer: Allen-Bradley
+      part_number: 100-C12EJ10
+      catalog: 100-C12EJ10
+      description: Bulletin 100-C IEC contactor, 12 A AC-3, 24 V DC electronic coil,
+        1 NO auxiliary
+      catalog_verified: full
+      catalog_source: https://literature.rockwellautomation.com/idc/groups/literature/documents/td/100-td013_-en-p.pdf
+      catalog_key: Allen-Bradley|100-c12ej10
+      amps: 12.0
+      Ie: 12A
+      poles: 3
+      coil_voltage: 24VDC
+      coil: 24VDC
+      contact_config: 1NO
+      heat_w: 2.9
+      width_mm: 45.0
+      height_mm: 81.0
+      depth_mm: 80.5
+      dim_source: catalog
+      mounting: din
+      mount: din_rail
+      din_rail: true
+  - id: F2
+    library_id: iec.protection.overload_9a
+    x: 132.83333333333331
+    y: 76.26666666666668
+    rotation: 0
+    mirror: false
+    scale: 0.3333333333333333
+    properties:
+      manufacturer: LS Electric
+      part_number: MT-32/3K7.5
+      catalog: MT-32/3K7.5
+      description: Metasol MT-32 differential overload, screw, IP20, 6-9 A
+      catalog_verified: full
+      catalog_source: https://tbs.ls-electric.com/tbsdata/FileRepository/CTLG/%5BMetasol_MS%5D_EN_C04002-32-202304.pdf
+      catalog_key: LS Electric|mt-32/3k7.5
+      amps_min: 6.0
+      amps_max: 9.0
+      range: 6-9A
+      amps: 9.0
+      poles: 3
+      width_mm: 45.0
+      height_mm: 74.55
+      depth_mm: 86.3
+      dim_source: catalog
+      mounting: plug_on
+      mount: din_rail
+      din_rail: true
+  - id: FU1
+    library_id: iec.breakers.mcb_1p_16a
+    x: 148.16666666666666
+    y: 76.26666666666668
+    rotation: 0
+    mirror: false
+    scale: 0.3333333333333333
+    properties:
+      manufacturer: Allen-Bradley
+      part_number: 1489-M1C010
+      catalog: 1489-M1C010
+      description: Bulletin 1489-M thermal-magnetic MCB, 1 pole, 1 A, C-curve
+      catalog_verified: full
+      catalog_source: https://literature.rockwellautomation.com/idc/groups/literature/documents/sg/1492-sg122_-en-p.pdf
+      catalog_key: Allen-Bradley|1489-m1c010
+      amps: 1.0
+      In: 1A
+      poles: 1
+      ka: 10.0
+      Icu: 10kA
+      heat_w: 1.4
+      width_mm: 17.5
+      height_mm: 111.0
+      depth_mm: 69.0
+      dim_source: catalog
+      mounting: din
+      mount: din_rail
+      din_rail: true
+  - id: FU2
+    library_id: iec.breakers.mcb_1p_16a
+    x: 154.5
+    y: 76.26666666666668
+    rotation: 0
+    mirror: false
+    scale: 0.3333333333333333
+    properties:
+      manufacturer: Allen-Bradley
+      part_number: 1489-M1C010
+      catalog: 1489-M1C010
+      description: Bulletin 1489-M thermal-magnetic MCB, 1 pole, 1 A, C-curve
+      catalog_verified: full
+      catalog_source: https://literature.rockwellautomation.com/idc/groups/literature/documents/sg/1492-sg122_-en-p.pdf
+      catalog_key: Allen-Bradley|1489-m1c010
+      amps: 1.0
+      In: 1A
+      poles: 1
+      ka: 10.0
+      Icu: 10kA
+      heat_w: 1.4
+      width_mm: 17.5
+      height_mm: 111.0
+      depth_mm: 69.0
+      dim_source: catalog
+      mounting: din
+      mount: din_rail
+      din_rail: true
+  - id: Q3
+    library_id: iec.breakers.mcb_1p_16a
+    x: 160.83333333333331
+    y: 76.26666666666668
+    rotation: 0
+    mirror: false
+    scale: 0.3333333333333333
+    properties:
+      manufacturer: Allen-Bradley
+      part_number: 1489-M1C010
+      catalog: 1489-M1C010
+      description: Bulletin 1489-M thermal-magnetic MCB, 1 pole, 1 A, C-curve
+      catalog_verified: full
+      catalog_source: https://literature.rockwellautomation.com/idc/groups/literature/documents/sg/1492-sg122_-en-p.pdf
+      catalog_key: Allen-Bradley|1489-m1c010
+      amps: 1.0
+      In: 1A
+      poles: 1
+      ka: 10.0
+      Icu: 10kA
+      heat_w: 1.4
+      width_mm: 17.5
+      height_mm: 111.0
+      depth_mm: 69.0
+      dim_source: catalog
+      mounting: din
+      mount: din_rail
+      din_rail: true
+  - id: G1
+    library_id: iec.power.psu_24v_5a
+    x: 167.16666666666666
+    y: 76.26666666666668
+    rotation: 0
+    mirror: false
+    scale: 0.3333333333333333
+    properties:
+      manufacturer: Allen-Bradley
+      part_number: 1606-XLE120E
+      catalog: 1606-XLE120E
+      description: 1606-XLE essential power supply, 24 V DC 5 A / 120 W, single-phase
+      catalog_verified: full
+      catalog_source: https://www.rockwellautomation.com/en-us/products/details.1606-XLE120E.html
+      catalog_key: Allen-Bradley|1606-xle120e
+      amps: 5.0
+      heat_w: 7.3
+      power_w: 120.0
+      current_a: 5.0
+      power_origin: catalog
+      power_source: https://www.rockwellautomation.com/en-us/products/details.1606-XLE120E.html
+      watt_loss: 7.3
+      watt_loss_source: https://www.rockwellautomation.com/en-us/products/details.1606-XLE120E.html
+      watt_loss_note: Typical power losses 7.3 W from the Rockwell product page.
+      width_mm: 32.0
+      height_mm: 124.0
+      depth_mm: 102.0
+      dim_source: catalog
+      mounting: din
+      mount: din_rail
+      din_rail: true
+  - id: AR1
+    library_id: iec.relays.alternating
+    x: 178.16666666666666
+    y: 76.26666666666668
+    rotation: 0
+    mirror: false
+    scale: 0.3333333333333333
+    properties:
+      width_mm: 24.4
+      height_mm: 79.2
+      depth_mm: 29.2
+      mount: din_rail
+      dim_source: measured
+      din_rail: true
+      in_panel: true
+      incabinet: true
+      envelope_confirmed: true
+      envelope_confirmed_by: verified_dimensions_112
+      envelope_confirmed_at: '2026-12-23T09:06:59+00:00'
+      envelope_confirmed_width_mm: 24.4
+      envelope_confirmed_height_mm: 79.2
+      envelope_confirmed_depth_mm: 29.2
+      envelope_confirmed_mount: din_rail
+      manufacturer: AutomationDirect
+      part_number: 782-2C-SKT
+      catalog: 782-2C-SKT
+      description: Alternating / DPDT relay socket
+  - id: CR1
+    library_id: iec.relays.cr
+    x: 186.83333333333331
+    y: 76.26666666666668
+    rotation: 0
+    mirror: false
+    scale: 0.3333333333333333
+    properties:
+      width_mm: 17.0
+      height_mm: 67.6
+      depth_mm: 28.4
+      mount: din_rail
+      dim_source: measured
+      din_rail: true
+      in_panel: true
+      incabinet: true
+      envelope_confirmed: true
+      envelope_confirmed_by: verified_dimensions_112
+      envelope_confirmed_at: '2026-12-23T09:06:59+00:00'
+      envelope_confirmed_width_mm: 17.0
+      envelope_confirmed_height_mm: 67.6
+      envelope_confirmed_depth_mm: 28.4
+      envelope_confirmed_mount: din_rail
+      manufacturer: AutomationDirect
+      part_number: 781-1C-SKT
+      catalog: 781-1C-SKT
+      description: SPDT ice-cube alarm relay socket
+  - id: X0-1
+    library_id: iec.terminals.x_2p5
+    x: 193.0
+    y: 73.183333
+    rotation: 0
+    mirror: false
+    scale: 0.3333333333333333
+    properties:
+      width_mm: 5.2
+      height_mm: 48.5
+      depth_mm: 32.9
+      mount: din_rail
+      dim_source: measured
+      din_rail: true
+      in_panel: true
+      incabinet: true
+      envelope_confirmed: true
+      envelope_confirmed_by: wago_datasheet
+      envelope_confirmed_at: '2026-12-23T09:06:59+00:00'
+      envelope_confirmed_width_mm: 5.2
+      envelope_confirmed_height_mm: 48.5
+      envelope_confirmed_depth_mm: 32.9
+      envelope_confirmed_mount: din_rail
+      manufacturer: WAGO
+      part_number: 2002-1201
+      catalog: 2002-1201
+      description: TOPJOB S 2-conductor through terminal block, 2.5 mm2
+      datasheet_source: https://www.wago.com/global/rail-mount-terminal-blocks/2-conductor-through-terminal-block/p/2002-1201
+      strip: X0
+  - id: X0-2
+    library_id: iec.terminals.x_2p5
+    x: 195.333333
+    y: 73.183333
+    rotation: 0
+    mirror: false
+    scale: 0.3333333333333333
+    properties:
+      width_mm: 5.2
+      height_mm: 48.5
+      depth_mm: 32.9
+      mount: din_rail
+      dim_source: measured
+      din_rail: true
+      in_panel: true
+      incabinet: true
+      envelope_confirmed: true
+      envelope_confirmed_by: wago_datasheet
+      envelope_confirmed_at: '2026-12-23T09:06:59+00:00'
+      envelope_confirmed_width_mm: 5.2
+      envelope_confirmed_height_mm: 48.5
+      envelope_confirmed_depth_mm: 32.9
+      envelope_confirmed_mount: din_rail
+      manufacturer: WAGO
+      part_number: 2002-1201
+      catalog: 2002-1201
+      description: TOPJOB S 2-conductor through terminal block, 2.5 mm2
+      datasheet_source: https://www.wago.com/global/rail-mount-terminal-blocks/2-conductor-through-terminal-block/p/2002-1201
+      strip: X0
+  - id: X1-1
+    library_id: iec.terminals.x_2p5
+    x: 197.866667
+    y: 73.183333
+    rotation: 0
+    mirror: false
+    scale: 0.3333333333333333
+    properties:
+      width_mm: 5.2
+      height_mm: 48.5
+      depth_mm: 32.9
+      mount: din_rail
+      dim_source: measured
+      din_rail: true
+      in_panel: true
+      incabinet: true
+      envelope_confirmed: true
+      envelope_confirmed_by: wago_datasheet
+      envelope_confirmed_at: '2026-12-23T09:06:59+00:00'
+      envelope_confirmed_width_mm: 5.2
+      envelope_confirmed_height_mm: 48.5
+      envelope_confirmed_depth_mm: 32.9
+      envelope_confirmed_mount: din_rail
+      manufacturer: WAGO
+      part_number: 2002-1201
+      catalog: 2002-1201
+      description: TOPJOB S 2-conductor through terminal block, 2.5 mm2
+      datasheet_source: https://www.wago.com/global/rail-mount-terminal-blocks/2-conductor-through-terminal-block/p/2002-1201
+      strip: X1
+  - id: X1-2
+    library_id: iec.terminals.x_2p5
+    x: 200.2
+    y: 73.183333
+    rotation: 0
+    mirror: false
+    scale: 0.3333333333333333
+    properties:
+      width_mm: 5.2
+      height_mm: 48.5
+      depth_mm: 32.9
+      mount: din_rail
+      dim_source: measured
+      din_rail: true
+      in_panel: true
+      incabinet: true
+      envelope_confirmed: true
+      envelope_confirmed_by: wago_datasheet
+      envelope_confirmed_at: '2026-12-23T09:06:59+00:00'
+      envelope_confirmed_width_mm: 5.2
+      envelope_confirmed_height_mm: 48.5
+      envelope_confirmed_depth_mm: 32.9
+      envelope_confirmed_mount: din_rail
+      manufacturer: WAGO
+      part_number: 2002-1201
+      catalog: 2002-1201
+      description: TOPJOB S 2-conductor through terminal block, 2.5 mm2
+      datasheet_source: https://www.wago.com/global/rail-mount-terminal-blocks/2-conductor-through-terminal-block/p/2002-1201
+      strip: X1
+  - id: X1-3
+    library_id: iec.terminals.x_2p5
+    x: 202.533333
+    y: 73.183333
+    rotation: 0
+    mirror: false
+    scale: 0.3333333333333333
+    properties:
+      width_mm: 5.2
+      height_mm: 48.5
+      depth_mm: 32.9
+      mount: din_rail
+      dim_source: measured
+      din_rail: true
+      in_panel: true
+      incabinet: true
+      envelope_confirmed: true
+      envelope_confirmed_by: wago_datasheet
+      envelope_confirmed_at: '2026-12-23T09:06:59+00:00'
+      envelope_confirmed_width_mm: 5.2
+      envelope_confirmed_height_mm: 48.5
+      envelope_confirmed_depth_mm: 32.9
+      envelope_confirmed_mount: din_rail
+      manufacturer: WAGO
+      part_number: 2002-1201
+      catalog: 2002-1201
+      description: TOPJOB S 2-conductor through terminal block, 2.5 mm2
+      datasheet_source: https://www.wago.com/global/rail-mount-terminal-blocks/2-conductor-through-terminal-block/p/2002-1201
+      strip: X1
+  - id: X1-PE
+    library_id: iec.terminals.pe_4
+    x: 204.866667
+    y: 72.55
+    rotation: 0
+    mirror: false
+    scale: 0.3333333333333333
+    properties:
+      width_mm: 6.2
+      height_mm: 52.3
+      depth_mm: 32.9
+      mount: din_rail
+      dim_source: measured
+      din_rail: true
+      in_panel: true
+      incabinet: true
+      envelope_confirmed: true
+      envelope_confirmed_by: wago_datasheet
+      envelope_confirmed_at: '2026-12-23T09:06:59+00:00'
+      envelope_confirmed_width_mm: 6.2
+      envelope_confirmed_height_mm: 52.3
+      envelope_confirmed_depth_mm: 32.9
+      envelope_confirmed_mount: din_rail
+      manufacturer: WAGO
+      part_number: 2004-1207
+      catalog: 2004-1207
+      description: TOPJOB S 2-conductor ground terminal block, 4 mm2
+      datasheet_source: https://www.wago.com/us/rail-chassis-terminal-blocks/topjobs-ground-terminal-block/p/2004-1207
+      strip: X1
+  - id: X2-1
+    library_id: iec.terminals.x_2p5
+    x: 207.733333
+    y: 73.183333
+    rotation: 0
+    mirror: false
+    scale: 0.3333333333333333
+    properties:
+      width_mm: 5.2
+      height_mm: 48.5
+      depth_mm: 32.9
+      mount: din_rail
+      dim_source: measured
+      din_rail: true
+      in_panel: true
+      incabinet: true
+      envelope_confirmed: true
+      envelope_confirmed_by: wago_datasheet
+      envelope_confirmed_at: '2026-12-23T09:06:59+00:00'
+      envelope_confirmed_width_mm: 5.2
+      envelope_confirmed_height_mm: 48.5
+      envelope_confirmed_depth_mm: 32.9
+      envelope_confirmed_mount: din_rail
+      manufacturer: WAGO
+      part_number: 2002-1201
+      catalog: 2002-1201
+      description: TOPJOB S 2-conductor through terminal block, 2.5 mm2
+      datasheet_source: https://www.wago.com/global/rail-mount-terminal-blocks/2-conductor-through-terminal-block/p/2002-1201
+      strip: X2
+  - id: X2-2
+    library_id: iec.terminals.x_2p5
+    x: 210.066667
+    y: 73.183333
+    rotation: 0
+    mirror: false
+    scale: 0.3333333333333333
+    properties:
+      width_mm: 5.2
+      height_mm: 48.5
+      depth_mm: 32.9
+      mount: din_rail
+      dim_source: measured
+      din_rail: true
+      in_panel: true
+      incabinet: true
+      envelope_confirmed: true
+      envelope_confirmed_by: wago_datasheet
+      envelope_confirmed_at: '2026-12-23T09:06:59+00:00'
+      envelope_confirmed_width_mm: 5.2
+      envelope_confirmed_height_mm: 48.5
+      envelope_confirmed_depth_mm: 32.9
+      envelope_confirmed_mount: din_rail
+      manufacturer: WAGO
+      part_number: 2002-1201
+      catalog: 2002-1201
+      description: TOPJOB S 2-conductor through terminal block, 2.5 mm2
+      datasheet_source: https://www.wago.com/global/rail-mount-terminal-blocks/2-conductor-through-terminal-block/p/2002-1201
+      strip: X2
+  - id: X3-1
+    library_id: iec.terminals.x_2p5
+    x: 212.6
+    y: 73.183333
+    rotation: 0
+    mirror: false
+    scale: 0.3333333333333333
+    properties:
+      width_mm: 5.2
+      height_mm: 48.5
+      depth_mm: 32.9
+      mount: din_rail
+      dim_source: measured
+      din_rail: true
+      in_panel: true
+      incabinet: true
+      envelope_confirmed: true
+      envelope_confirmed_by: wago_datasheet
+      envelope_confirmed_at: '2026-12-23T09:06:59+00:00'
+      envelope_confirmed_width_mm: 5.2
+      envelope_confirmed_height_mm: 48.5
+      envelope_confirmed_depth_mm: 32.9
+      envelope_confirmed_mount: din_rail
+      manufacturer: WAGO
+      part_number: 2002-1201
+      catalog: 2002-1201
+      description: TOPJOB S 2-conductor through terminal block, 2.5 mm2
+      datasheet_source: https://www.wago.com/global/rail-mount-terminal-blocks/2-conductor-through-terminal-block/p/2002-1201
+      strip: X3
+  - id: X3-2
+    library_id: iec.terminals.x_2p5
+    x: 214.933333
+    y: 73.183333
+    rotation: 0
+    mirror: false
+    scale: 0.3333333333333333
+    properties:
+      width_mm: 5.2
+      height_mm: 48.5
+      depth_mm: 32.9
+      mount: din_rail
+      dim_source: measured
+      din_rail: true
+      in_panel: true
+      incabinet: true
+      envelope_confirmed: true
+      envelope_confirmed_by: wago_datasheet
+      envelope_confirmed_at: '2026-12-23T09:06:59+00:00'
+      envelope_confirmed_width_mm: 5.2
+      envelope_confirmed_height_mm: 48.5
+      envelope_confirmed_depth_mm: 32.9
+      envelope_confirmed_mount: din_rail
+      manufacturer: WAGO
+      part_number: 2002-1201
+      catalog: 2002-1201
+      description: TOPJOB S 2-conductor through terminal block, 2.5 mm2
+      datasheet_source: https://www.wago.com/global/rail-mount-terminal-blocks/2-conductor-through-terminal-block/p/2002-1201
+      strip: X3
+  - id: T1
+    library_id: iec.power.control_transformer
+    x: 50.83333333333333
+    y: 136.267
+    rotation: 0
+    mirror: false
+    scale: 0.3333333333333333
+    properties:
+      width_mm: 83.0
+      height_mm: 106.0
+      depth_mm: 89.0
+      mount: backplate
+      dim_source: measured
+      din_rail: false
+      in_panel: true
+      incabinet: true
+      envelope_confirmed: true
+      envelope_confirmed_by: verified_dimensions_112
+      envelope_confirmed_at: '2026-12-23T09:06:59+00:00'
+      envelope_confirmed_width_mm: 83.0
+      envelope_confirmed_height_mm: 106.0
+      envelope_confirmed_depth_mm: 89.0
+      envelope_confirmed_mount: backplate
+      manufacturer: Hammond
+      part_number: PH100MQMJ
+      catalog: PH100MQMJ
+      description: 100 VA control power transformer, 240/480V-120VAC
+      primary: 480/240V
+      primary_voltage: 480V
+      secondary: 120V
+      VA: 100
+  rails:
+  - id: r1
+    x: 50.83333333333333
+    y: 81.26666666666668
+    length_mm: 195.33333333333331
+    height_mm: 11.666666666666666
+    type: ts35
+  trays:
+  - id: wt-top
+    x: 24.166666666666668
+    y: 47.10000000000002
+    length_mm: 248.66666666666666
+    width_mm: 13.333333333333332
+    orientation: h
+  - id: wt-bot
+    x: 24.166666666666668
+    y: 329.9
+    length_mm: 248.66666666666666
+    width_mm: 13.333333333333332
+    orientation: h
+  - id: wt-left
+    x: 24.166666666666668
+    y: 60.43333333333335
+    length_mm: 269.46666666666664
+    width_mm: 13.333333333333332
+    orientation: v
+  - id: wt-right
+    x: 259.5
+    y: 60.43333333333335
+    length_mm: 269.46666666666664
+    width_mm: 13.333333333333332
+    orientation: v
+  - id: wt-mid
+    x: 37.5
+    y: 120.267
+    length_mm: 222.0
+    width_mm: 13.333333333333332
+    orientation: h
+  enclosure:
+    x: 21.5
+    y: 41.10000000000002
+    width_mm: 762.0
+    height_mm: 914.4
+    depth_mm: 203.2
+    name: 914 × 762 × 203 mm NEMA 12 steel
+    draw_scale: 0.3333333333333333
+    nema_type: '12'
+    material: steel
+    mount: wall
+    panel_width_mm: 685.8
+    panel_height_mm: 838.2
+    sized: true
+- id: door
+  title: Door Layout
+  description: Front enclosure door operators, HMI, and pilot lights
+  kind: door_layout
+  page:
+    size: A3
+    orientation: landscape
+  components:
+  - id: S0
+    library_id: iec.operators.estop
+    x: 204.34
+    y: 56.79
+    rotation: 0
+    mirror: false
+    scale: 0.283
+    properties:
+      width_mm: 40.0
+      height_mm: 40.0
+      depth_mm: 51.0
+      mount: door
+      dim_source: measured
+      din_rail: false
+      in_panel: true
+      incabinet: false
+      envelope_confirmed: true
+      envelope_confirmed_by: gcx_series_datasheet
+      envelope_confirmed_at: '2026-12-23T09:06:59+00:00'
+      envelope_confirmed_width_mm: 40.0
+      envelope_confirmed_height_mm: 40.0
+      envelope_confirmed_depth_mm: 51.0
+      envelope_confirmed_mount: door
+      manufacturer: AutomationDirect
+      part_number: GCX1101
+      catalog: GCX1101
+      description: 22mm E-Stop pushbutton, red mushroom, 2NC, IP65
+      datasheet_source: https://cdn.automationdirect.com/static/specs/cents22mmpb.pdf
+  - id: SS1
+    library_id: iec.operators.selector_3pos
+    x: 168.965
+    y: 97.825
+    rotation: 0
+    mirror: false
+    scale: 0.283
+    properties:
+      width_mm: 40.0
+      height_mm: 29.8
+      depth_mm: 51.0
+      mount: door
+      dim_source: measured
+      din_rail: false
+      in_panel: true
+      incabinet: false
+      envelope_confirmed: true
+      envelope_confirmed_by: gcx_series_datasheet
+      envelope_confirmed_at: '2026-12-23T09:06:59+00:00'
+      envelope_confirmed_width_mm: 40.0
+      envelope_confirmed_height_mm: 29.8
+      envelope_confirmed_depth_mm: 51.0
+      envelope_confirmed_mount: door
+      manufacturer: AutomationDirect
+      part_number: GCX3300
+      catalog: GCX3300
+      description: 22mm HOA 3-pos selector switch, Pump 1, IP65
+      datasheet_source: https://cdn.automationdirect.com/static/specs/cents22mmpb.pdf
+  - id: SS2
+    library_id: iec.operators.selector_3pos
+    x: 239.715
+    y: 97.825
+    rotation: 0
+    mirror: false
+    scale: 0.283
+    properties:
+      width_mm: 40.0
+      height_mm: 29.8
+      depth_mm: 51.0
+      mount: door
+      dim_source: measured
+      din_rail: false
+      in_panel: true
+      incabinet: false
+      envelope_confirmed: true
+      envelope_confirmed_by: gcx_series_datasheet
+      envelope_confirmed_at: '2026-12-23T09:06:59+00:00'
+      envelope_confirmed_width_mm: 40.0
+      envelope_confirmed_height_mm: 29.8
+      envelope_confirmed_depth_mm: 51.0
+      envelope_confirmed_mount: door
+      manufacturer: AutomationDirect
+      part_number: GCX3300
+      catalog: GCX3300
+      description: 22mm HOA 3-pos selector switch, Pump 2, IP65
+      datasheet_source: https://cdn.automationdirect.com/static/specs/cents22mmpb.pdf
+  - id: H1
+    library_id: iec.operators.pilot_light
+    x: 168.965
+    y: 138.86
+    rotation: 0
+    mirror: false
+    scale: 0.283
+    properties:
+      manufacturer: AutomationDirect
+      part_number: GCX1232-24L
+      catalog: GCX1232-24L
+      description: GCX 22 mm metal LED indicating light, green, 24 VAC/VDC, full voltage,
+        IP65
+      catalog_verified: partial
+      catalog_source: https://cdn.automationdirect.com/static/specs/cutsheet/GCX1232-24L_cutsheet.pdf
+      catalog_key: AutomationDirect|gcx1232-24l
+      width_mm: 40.0
+      height_mm: 29.8
+      depth_mm: 38.8
+      dim_source: catalog
+      mounting: door
+      mount: door
+      din_rail: false
+  - id: H2
+    library_id: iec.operators.pilot_light
+    x: 239.715
+    y: 138.86
+    rotation: 0
+    mirror: false
+    scale: 0.283
+    properties:
+      manufacturer: AutomationDirect
+      part_number: GCX1232-24L
+      catalog: GCX1232-24L
+      description: GCX 22 mm metal LED indicating light, green, 24 VAC/VDC, full voltage,
+        IP65
+      catalog_verified: partial
+      catalog_source: https://cdn.automationdirect.com/static/specs/cutsheet/GCX1232-24L_cutsheet.pdf
+      catalog_key: AutomationDirect|gcx1232-24l
+      width_mm: 40.0
+      height_mm: 29.8
+      depth_mm: 38.8
+      dim_source: catalog
+      mounting: door
+      mount: door
+      din_rail: false
+  - id: H3
+    library_id: iec.operators.pilot_light
+    x: 168.965
+    y: 178.48
+    rotation: 0
+    mirror: false
+    scale: 0.283
+    properties:
+      manufacturer: AutomationDirect
+      part_number: GCX1232-24L
+      catalog: GCX1232-24L
+      description: GCX 22 mm metal LED indicating light, green, 24 VAC/VDC, full voltage,
+        IP65
+      catalog_verified: partial
+      catalog_source: https://cdn.automationdirect.com/static/specs/cutsheet/GCX1232-24L_cutsheet.pdf
+      catalog_key: AutomationDirect|gcx1232-24l
+      width_mm: 40.0
+      height_mm: 29.8
+      depth_mm: 38.8
+      dim_source: catalog
+      mounting: door
+      mount: door
+      din_rail: false
+  - id: H4
+    library_id: iec.operators.pilot_light
+    x: 239.715
+    y: 178.48
+    rotation: 0
+    mirror: false
+    scale: 0.283
+    properties:
+      manufacturer: AutomationDirect
+      part_number: GCX1232-24L
+      catalog: GCX1232-24L
+      description: GCX 22 mm metal LED indicating light, green, 24 VAC/VDC, full voltage,
+        IP65
+      catalog_verified: partial
+      catalog_source: https://cdn.automationdirect.com/static/specs/cutsheet/GCX1232-24L_cutsheet.pdf
+      catalog_key: AutomationDirect|gcx1232-24l
+      width_mm: 40.0
+      height_mm: 29.8
+      depth_mm: 38.8
+      dim_source: catalog
+      mounting: door
+      mount: door
+      din_rail: false
+  enclosure:
+    x: 123.685
+    y: 20.0
+    width_mm: 610.0
+    height_mm: 762.0
+    depth_mm: 20.0
+    name: Door 610x762 mm
+    draw_scale: 0.283
+last_saved:
+  user: PanelCAD
+  host: example-station
+  time: '2026-12-23T04:06:59'
+  summary: saved
+activity:
+- user: PanelCAD
+  host: example-station
+  time: '2026-12-23T04:06:59'
+  summary: saved

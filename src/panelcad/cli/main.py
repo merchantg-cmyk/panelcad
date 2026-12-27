@@ -328,6 +328,7 @@ def place(
     y: float = typer.Option(40.0, "--y"),
     sheet: Optional[str] = typer.Option(None, "--sheet"),
 ) -> None:
+    """Place a library symbol onto a sheet and save the project."""
     from panelcad.library.panel import LayoutNotReadyError
 
     s = Session.open(project)
@@ -353,6 +354,7 @@ def wire(
         help="Lock this wire number, the same as Set wire number",
     ),
 ) -> None:
+    """Connect two terminals or rails with a wire and save the project."""
     s = Session.open(project)
     w = s.wire(frm, to, net=net, sheet_id=sheet, number=number)
     s.save(project)
@@ -520,6 +522,7 @@ def bom_import(
     bom: Path,
     no_place: bool = typer.Option(False, "--no-place", help="Only update existing refs; do not add parts"),
 ) -> None:
+    """Import a BOM CSV/JSON to update parts and optionally place missing refs."""
     s = Session.open(project)
     try:
         result = s.import_bom(bom, place_missing=not no_place)
@@ -1374,6 +1377,7 @@ app.add_typer(lib_app, name="library")
 
 @lib_app.command("list")
 def library_list(query: str = typer.Option("", "--query", "-q")) -> None:
+    """List available library device IDs, optionally filtered by query."""
     s = Session.create("tmp")
     for d in s.catalog.search(query):
         typer.echo(f"{d.library_id:40}  {d.name}  [{d.category}]")
@@ -1434,6 +1438,7 @@ def library_import(
     project: Path,
     source: Path,
 ) -> None:
+    """Import device definitions from an external library file into the project."""
     s = Session.open(project)
     ids = s.import_library(source)
     s.save(project)
@@ -1442,15 +1447,65 @@ def library_import(
 
 @app.command()
 def example(
-    kind: str = typer.Argument("dol"),
-    out: Path = typer.Option(Path("examples/dol_starter.pcad.yaml"), "--out", "-o"),
+    kind: str = typer.Argument(
+        "dol",
+        help="Example id: dol, 01_dol_motor_starter, 02_vfd_plc_conveyor_panel, or 03_booster_pump_control_panel.",
+    ),
+    out: Optional[Path] = typer.Option(
+        None,
+        "--out",
+        "-o",
+        help="Output .pcad.yaml path (default: examples/dol_starter.pcad.yaml for dol, or <kind>.pcad.yaml).",
+    ),
+    list_all: bool = typer.Option(False, "--list", "-l", help="List available shipped examples."),
+    json_out: bool = typer.Option(False, "--json", help="Print the result as JSON."),
 ) -> None:
-    if kind != "dol":
-        raise typer.BadParameter("only 'dol' is shipped in v0.1")
-    from panelcad.examples.dol import write_dol
+    """List or write a shipped PanelCAD example project.
 
-    path = write_dol(out)
-    typer.echo(f"wrote {path}")
+    Examples:
+      panelcad example --list
+      panelcad example dol --out examples/dol_starter.pcad.yaml
+      panelcad example 01_dol_motor_starter --out my_dol.pcad.yaml --json
+    """
+    import shutil
+
+    from panelcad.examples.panels import example_panel_path, list_examples, resolve_example_panel
+
+    if list_all:
+        rows = list_examples()
+        if json_out:
+            typer.echo(json.dumps({"ok": True, "examples": rows}, indent=2))
+            return
+        for row in rows:
+            typer.echo(f"{row['id']}: {row['title']} ({row['path']})")
+        return
+
+    norm = str(kind or "dol").strip().lower()
+    if norm == "dol":
+        from panelcad.examples.dol import write_dol
+
+        dest = out if out is not None else Path("examples/dol_starter.pcad.yaml")
+        path = write_dol(dest)
+        if json_out:
+            typer.echo(json.dumps({"ok": True, "id": "dol", "path": str(path)}, indent=2))
+            return
+        typer.echo(f"wrote {path}")
+        return
+
+    spec = resolve_example_panel(norm)
+    if spec is None:
+        valid = ", ".join(row["id"] for row in list_examples())
+        raise typer.BadParameter(f"Unknown example {kind!r}. Valid choices: {valid}")
+    src = example_panel_path(spec.id)
+    if not src.is_file():
+        _cli_fail(f"Shipped example file missing: {src}", json_out=json_out)
+    dest = out if out is not None else Path(spec.filename)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(src, dest)
+    if json_out:
+        typer.echo(json.dumps({"ok": True, "id": spec.id, "path": str(dest)}, indent=2))
+        return
+    typer.echo(f"wrote {dest}")
 
 
 @app.command("layout")
@@ -1516,7 +1571,7 @@ def enclosure_recommend(
         "--separate-control-rail/--no-separate-control-rail",
         help="Control devices on their own rail. Default off",
     ),
-    json_out: bool = typer.Option(False, "--json"),
+    json_out: bool = typer.Option(False, "--json", help="Print the result as JSON."),
 ) -> None:
     """Recommend a standard box. Does not change the project."""
     s = Session.open(project)
@@ -1550,7 +1605,7 @@ def enclosure_apply(
         "--separate-control-rail/--no-separate-control-rail",
         help="Control devices on their own rail. Default off",
     ),
-    json_out: bool = typer.Option(False, "--json"),
+    json_out: bool = typer.Option(False, "--json", help="Print the result as JSON."),
 ) -> None:
     """Write the recommended enclosure as one undo step."""
     s = Session.open(project)
@@ -1679,7 +1734,7 @@ def sharpen_cmd(
         "--cli/--in-process",
         help="Drive `panelcad agent` over JSONL (default) vs in-process Session",
     ),
-    json_out: bool = typer.Option(False, "--json"),
+    json_out: bool = typer.Option(False, "--json", help="Print the result as JSON."),
     repeat: int = typer.Option(
         1,
         "--repeat",
@@ -1863,6 +1918,7 @@ def send_cmd(
 
 @app.command()
 def gui(project: Optional[Path] = typer.Argument(None)) -> None:
+    """Launch the PanelCAD desktop GUI, optionally opening a project file."""
     from panelcad.gui.app import run_gui
 
     run_gui(project)
@@ -2110,6 +2166,7 @@ def delete_cmd(
 
 @app.command()
 def device(library_id: str) -> None:
+    """Print JSON details for a single library device ID."""
     import json
 
     s = Session.create("tmp")
@@ -2363,7 +2420,7 @@ def electrical_set_wire(
     color: Optional[str] = typer.Option(None, "--color"),
     gauge: Optional[str] = typer.Option(None, "--gauge"),
     wire_type: Optional[str] = typer.Option(None, "--type", help="Conductor type (MTW, THHN, …)"),
-    json_out: bool = typer.Option(False, "--json"),
+    json_out: bool = typer.Option(False, "--json", help="Print the result as JSON."),
 ) -> None:
     """Set one wire's number, color, gauge, or type. Same fields as JSONL set_wire_spec."""
 
@@ -2543,6 +2600,7 @@ def electrical_retag(
         help="Remap tags to the project's drawing-standard prefixes (JIC/NFPA on NEMA/ANSI)",
     ),
 ) -> None:
+    """Retag devices on a sheet or project according to standard prefixes."""
     s = Session.open(project)
     renamed = s.retag(mode, apply_prefixes=apply_prefixes)
     _save(s, project)
@@ -2974,6 +3032,7 @@ def electrical_strip_move(
     ref: str = typer.Option(..., "--ref"),
     direction: str = typer.Option("later", "--direction", help="earlier or later"),
 ) -> None:
+    """Move a terminal block to a new position on a terminal strip."""
     s = Session.open(project)
     try:
         result = s.move_terminal(strip, ref, direction)
@@ -3010,6 +3069,7 @@ def electrical_strip_accessory(
     kind: str = typer.Option(..., "--kind", help="end_plate, end_stop, or partition"),
     after: Optional[str] = typer.Option(None, "--after", help="Partition sits after this terminal"),
 ) -> None:
+    """Add an accessory (end stop, end plate, partition) to a terminal strip."""
     s = Session.open(project)
     try:
         result = s.add_strip_accessory(strip, kind, after=after)
@@ -3046,6 +3106,7 @@ def electrical_strip_delete(
     project: Path,
     ref: str = typer.Option(..., "--ref", help="Terminal or accessory tag to remove from the strip and the schematic"),
 ) -> None:
+    """Delete a terminal or accessory from a terminal strip."""
     s = Session.open(project)
     try:
         result = s.delete_strip_component(ref)
@@ -3063,6 +3124,7 @@ def electrical_strip_jumper(
     group: Optional[str] = typer.Option(None, "--group", help="Jumper id. Default is the next J-number"),
     clear: bool = typer.Option(False, "--clear", help="Remove the jumper from these terminals"),
 ) -> None:
+    """Add or update a jumper bridging adjacent terminals on a strip."""
     s = Session.open(project)
     try:
         if clear:
@@ -3189,7 +3251,7 @@ def electrical_checks(
 def electrical_thermal(
     project: Path,
     pdf: Optional[Path] = typer.Option(None, "--pdf", help="Write the thermal report PDF"),
-    json_out: bool = typer.Option(False, "--json"),
+    json_out: bool = typer.Option(False, "--json", help="Print the result as JSON."),
     ambient: Optional[float] = typer.Option(None, "--ambient", help="Ambient °C"),
     tmax: Optional[float] = typer.Option(None, "--tmax", help="Max internal °C"),
     tmin: Optional[float] = typer.Option(None, "--tmin", help="Min internal °C (enables the heater)"),
@@ -3250,6 +3312,7 @@ def electrical_io(
     out: Optional[Path] = typer.Option(None, "--out", "-o"),
     src: Optional[Path] = typer.Option(None, "--import", help="CSV: module, address, description, type, wire"),
 ) -> None:
+    """Export the PLC I/O list to CSV/JSON or stdout."""
     s = Session.open(project)
     if src:
         result = s.import_io_list(src)
@@ -3765,7 +3828,7 @@ def rev_issue(
 @rev_app.command("list")
 def rev_list(
     project: Path,
-    json_out: bool = typer.Option(False, "--json"),
+    json_out: bool = typer.Option(False, "--json", help="Print the result as JSON."),
 ) -> None:
     """List issued revisions. The current rev is on every sheet title block."""
 
@@ -3797,7 +3860,7 @@ def rev_compare(
     right: str = typer.Argument(..., help="Revision, or 'working'"),
     csv: Optional[Path] = typer.Option(None, "--csv", help="Write the diff as CSV"),
     pdf: Optional[Path] = typer.Option(None, "--pdf", help="Write the compare report PDF"),
-    json_out: bool = typer.Option(False, "--json"),
+    json_out: bool = typer.Option(False, "--json", help="Print the result as JSON."),
 ) -> None:
     """Diff devices, wires, terminals, BOM, and layout moves between two revisions."""
 
@@ -4402,6 +4465,7 @@ def reconstruct_tag_cmd(
     role: str = typer.Option(..., "--role"),
     note: str = typer.Option("", "--note"),
 ) -> None:
+    """Tag a panel photo with its role (front, backplate, door, close_up) and note."""
     session = _recon_session(project)
     result = session.reconstruct_tag_photo(photo_id, role, note=note or None)
     session.save(project)
@@ -4414,6 +4478,7 @@ def reconstruct_corners_cmd(
     photo_id: str,
     points: str = typer.Option(..., "--points", help="x,y x,y x,y x,y clockwise from NW"),
 ) -> None:
+    """Record the four enclosure/backplate corner pixel coordinates on a photo."""
     session = _recon_session(project)
     corners = []
     for token in points.replace(";", " ").split():
@@ -4428,6 +4493,7 @@ def reconstruct_corners_cmd(
 
 @recon_app.command("photos")
 def reconstruct_photos_cmd(project: Path) -> None:
+    """List panel photos attached to a reconstruct project."""
     import json
 
     session = _recon_session(project)
@@ -4448,6 +4514,7 @@ def reconstruct_scale_cmd(
     slot: Optional[str] = typer.Option(None, "--slot", help="1/scale or 2/scale_b"),
     replace: Optional[str] = typer.Option(None, "--replace", help="scale or scale_b"),
 ) -> None:
+    """Set pixel-to-mm scale on a panel photo from a known dimension or catalog part."""
     def _xy(text: str) -> tuple[float, float]:
         parts = text.replace(" ", "").split(",")
         if len(parts) != 2:
@@ -4473,6 +4540,7 @@ def reconstruct_scale_cmd(
 
 @recon_app.command("clear-scale")
 def reconstruct_clear_scale_cmd(project: Path, photo_id: str) -> None:
+    """Clear the saved pixel-to-mm scale from a panel photo."""
     session = _recon_session(project)
     result = session.reconstruct_clear_scale(photo_id)
     session.save(project)
@@ -4481,6 +4549,7 @@ def reconstruct_clear_scale_cmd(project: Path, photo_id: str) -> None:
 
 @recon_app.command("identify")
 def reconstruct_identify_cmd(project: Path, photo_id: Optional[str] = typer.Option(None, "--photo")) -> None:
+    """Identify visible devices and strips from attached panel photos."""
     import json
 
     session = _recon_session(project)
@@ -4557,6 +4626,7 @@ def reconstruct_confirm_cmd(
     tag: str = typer.Option("", "--tag"),
     library_id: str = typer.Option("", "--library-id"),
 ) -> None:
+    """Confirm a reconstructed item with a catalog SKU or verified dimensions."""
     session = _recon_session(project)
     result = session.reconstruct_confirm_item(
         item_id,
@@ -4575,6 +4645,7 @@ def reconstruct_confirm_cmd(
 
 @recon_app.command("place-needs-info")
 def reconstruct_place_needs_info_cmd(project: Path) -> None:
+    """Place unresolved needs-info placeholders on a layout sheet."""
     import json
 
     session = _recon_session(project)
@@ -4585,6 +4656,7 @@ def reconstruct_place_needs_info_cmd(project: Path) -> None:
 
 @recon_app.command("place")
 def reconstruct_place_cmd(project: Path, sheet: Optional[str] = typer.Option(None, "--sheet")) -> None:
+    """Place confirmed reconstructed items onto a panel_layout sheet."""
     import json
 
     session = _recon_session(project)
@@ -4595,6 +4667,7 @@ def reconstruct_place_cmd(project: Path, sheet: Optional[str] = typer.Option(Non
 
 @recon_app.command("checklist")
 def reconstruct_checklist_cmd(project: Path) -> None:
+    """List the open reconstruct intake and confirmation checklist."""
     import json
 
     typer.echo(json.dumps(_recon_session(project).reconstruct_checklist(), indent=2))
@@ -4602,6 +4675,7 @@ def reconstruct_checklist_cmd(project: Path) -> None:
 
 @recon_app.command("next")
 def reconstruct_next_cmd(project: Path) -> None:
+    """Show the next open question or action in the reconstruct checklist."""
     import json
 
     typer.echo(json.dumps(_recon_session(project).reconstruct_next_question(), indent=2))
@@ -4615,6 +4689,7 @@ def reconstruct_answer_cmd(
     photo: Optional[Path] = typer.Option(None, "--photo"),
     confirm: bool = typer.Option(False, "--confirm"),
 ) -> None:
+    """Record an answer for a reconstruct checklist step."""
     import json
 
     session = _recon_session(project)
@@ -4628,6 +4703,7 @@ def reconstruct_compare_cmd(
     project: Path,
     print_path: Optional[Path] = typer.Option(None, "--print", help="Secondary old print (.pcad.yaml, print-index YAML, PDF)"),
 ) -> None:
+    """Compare reconstructed photo items against the imported print."""
     import json
 
     session = _recon_session(project)
@@ -4688,6 +4764,7 @@ def reconstruct_photos_to_drawings_cmd(
 
 @recon_app.command("unconfirmed")
 def reconstruct_unconfirmed_cmd(project: Path) -> None:
+    """List reconstructed items that are not yet confirmed with verified sizes."""
     import json
 
     typer.echo(json.dumps(_recon_session(project).reconstruct_unconfirmed(), indent=2))
@@ -4810,6 +4887,149 @@ def capture_server_cmd(
         srv.stop()
     except OSError as exc:
         _command_error(exc)
+
+
+@app.command("focus-view")
+def focus_view_cmd(
+    project: Path = typer.Argument(..., help="Path to .pcad.yaml project file."),
+    out: Path = typer.Option(..., "--out", "-o", help="Output PNG path for the focus view."),
+    wire: Optional[str] = typer.Option(None, "--wire", help="Wire number to trace and focus."),
+    device: Optional[str] = typer.Option(None, "--device", help="Device tag to trace and focus."),
+    net: Optional[str] = typer.Option(None, "--net", help="Net name to trace and focus."),
+    plc: Optional[str] = typer.Option(None, "--plc", help="PLC I/O address or tag to trace and focus."),
+    fault: Optional[str] = typer.Option(
+        None,
+        "--fault",
+        help="Fault symptom id (e.g. motor_wont_start, motor_trips, wont_stop, no_control_power, plc_input_not_seen, plc_output_on_load_off, vfd_faulted).",
+    ),
+    mode: Optional[str] = typer.Option(
+        None,
+        "--mode",
+        help="Focus mode: normal, dim_others, isolate_circuit, or fault_path (defaults to fault_path when --fault is given, else dim_others).",
+    ),
+    sheet: Optional[str] = typer.Option(
+        None,
+        "--sheet",
+        help="Sheet id to render (defaults to traced focus sheet, or panel_layout sheet when --photo is passed).",
+    ),
+    photo: Optional[Path] = typer.Option(
+        None,
+        "--photo",
+        help="Optional panel backplate photo for a registered photo overlay focus view.",
+    ),
+    taps: Optional[Path] = typer.Option(
+        None,
+        "--taps",
+        help="Optional 4-corner taps or homography JSON for photo registration.",
+    ),
+    lens: Optional[Path] = typer.Option(
+        None,
+        "--lens",
+        help="Optional lens calibration profile JSON for photo undistortion.",
+    ),
+    hole_inset_mm: float = typer.Option(21.46, "--hole-inset-mm", help="Corner mounting hole inset in mm."),
+    hole_dia_mm: float = typer.Option(19.05, "--hole-dia-mm", help="Corner mounting hole diameter in mm."),
+    dpi: int = typer.Option(200, "--dpi", help="Sheet render DPI (96-300)."),
+    readings: Optional[str] = typer.Option(None, "--readings", help="Optional JSON list of meter readings."),
+    json_out: bool = typer.Option(False, "--json", help="Print the focus-view summary as JSON."),
+) -> None:
+    """Render an altered-reality wire/circuit Focus View PNG (schematic, panel layout, or registered photo).
+
+    Exit codes: 0 ok, 1 failed (missing target/sheet or photo registration failed), 2 bad arguments.
+
+    Examples:
+      panelcad focus-view pump.pcad.yaml --wire 101 --mode dim_others --out focus.png --json
+      panelcad focus-view pump.pcad.yaml --device K1 --fault motor_wont_start --mode fault_path --out fault.png
+      panelcad focus-view pump.pcad.yaml --device K1 --photo plate.jpg --taps taps.json --out overlay.png --json
+    """
+
+    from panelcad.core.focus_view import normalize_focus_mode
+    from panelcad.core.xref_index import QueryError
+
+    targets = [
+        ("wire_number", wire),
+        ("component", device),
+        ("net", net),
+        ("plc", plc),
+    ]
+    chosen = [(k, v.strip()) for k, v in targets if v and v.strip()]
+    if len(chosen) != 1:
+        _raise_user("Pass exactly one target: --wire, --device, --net, or --plc.", code=2)
+    kind, target = chosen[0]
+
+    raw_mode = mode if mode is not None else ("fault_path" if fault else "dim_others")
+    try:
+        focus_mode = normalize_focus_mode(raw_mode).value
+    except ValueError as exc:
+        _raise_user(str(exc), code=2)
+
+    parsed_readings = _troubleshoot_readings(readings)
+    s = Session.open(project)
+    try:
+        summary = s.export_focus_view(
+            out,
+            kind=kind,
+            target=target,
+            mode=focus_mode,
+            sheet_id=sheet or "",
+            symptom=fault or "",
+            readings=parsed_readings,
+            photo_path=photo,
+            taps_path=taps,
+            lens_path=lens,
+            hole_inset_mm=hole_inset_mm,
+            hole_dia_mm=hole_dia_mm,
+            dpi=dpi,
+        )
+    except (QueryError, KeyError, ValueError, OSError, json.JSONDecodeError) as exc:
+        _cli_fail(str(exc), json_out=json_out)
+
+    if json_out:
+        typer.echo(json.dumps(summary, indent=2))
+        return
+    typer.echo(
+        f"focus-view {summary['output_path']}  mode={summary['mode']}  "
+        f"sheet={summary['sheet']}  devices={len(summary['focused_devices'])}  "
+        f"wires={len(summary['focused_wires'])}"
+    )
+
+
+@app.command("twin-manifest")
+def twin_manifest_cmd(
+    project: Path = typer.Argument(..., help="Path to .pcad.yaml project file."),
+    out: Path = typer.Option(..., "--out", "-o", help="Output JSON manifest path."),
+    example_id: str = typer.Option("", "--example-id", help="Optional example identifier stored in the manifest."),
+    json_out: bool = typer.Option(False, "--json", help="Print manifest summary as JSON."),
+) -> None:
+    """Export a panelcad-digital-twin (schema 1.0) JSON manifest for external readers.
+
+    Examples:
+      panelcad twin-manifest examples/panels/01_dol_motor_starter.pcad.yaml --out dol.twin.json --json
+    """
+    try:
+        s = Session.open(project)
+        dest = s.export_digital_twin_manifest(out, example_id=example_id)
+        data = json.loads(dest.read_text(encoding="utf-8"))
+    except (OSError, ValueError, KeyError, json.JSONDecodeError) as exc:
+        _cli_fail(str(exc), json_out=json_out)
+    summary = {
+        "ok": True,
+        "format": data.get("format"),
+        "schema": data.get("schema"),
+        "path": str(dest),
+        "devices": len(data.get("devices") or []),
+        "terminals": len(data.get("terminals") or []),
+        "wires": len(data.get("wires") or []),
+        "fault_checklists": len(data.get("fault_checklists") or []),
+    }
+    if json_out:
+        typer.echo(json.dumps(summary, indent=2))
+        return
+    typer.echo(
+        f"twin-manifest {dest}  devices={summary['devices']}  "
+        f"terminals={summary['terminals']}  wires={summary['wires']}  "
+        f"faults={summary['fault_checklists']}"
+    )
 
 
 def main() -> None:

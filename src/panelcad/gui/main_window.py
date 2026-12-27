@@ -397,6 +397,7 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
             # stay on their own branch; this only redirects the existing row.
             self._start.recent_opened.connect(self._open_recent)
             self._start.open_sample.connect(self.open_sample_project)
+            self._start.example_panel_opened.connect(self.open_example_panel)
             self._start.tour_requested.connect(self._restart_tour)
             self._stack = QStackedWidget()
             self._stack.addWidget(self._start)
@@ -634,6 +635,7 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
         self.troubleshoot_inspect_wrap.setWidget(self.troubleshoot_panel)
         self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.troubleshoot_inspect_wrap)
         self.troubleshoot_panel.set_session(self.session)
+        self.troubleshoot_panel.focus_mode_changed.connect(self.canvas.set_focus_mode)
         self.troubleshoot_panel.highlight_requested.connect(self._highlight_troubleshoot)
         self.troubleshoot_panel.sheet_jump_requested.connect(self._switch_sheet)
         self.troubleshoot_panel.open_full_walk_requested.connect(self._open_full_troubleshoot_walk)
@@ -2669,6 +2671,7 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
         )
         if mode is WorkspaceMode.BUILD:
             self.canvas.set_read_only(False)
+            self.canvas.clear_trace_highlight()
             self.capture_wrap.hide()
             self.troubleshoot_inspect_wrap.hide()
             if hasattr(self, "_mode_badge_action"):
@@ -2707,6 +2710,7 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
                     self._hide_print_review_until_import()
         elif mode is WorkspaceMode.CAPTURE:
             self.canvas.set_read_only(False)
+            self.canvas.clear_trace_highlight()
             self.build_toolbar.hide()
             self.troubleshoot_inspect_wrap.hide()
             if hasattr(self, "_mode_badge"):
@@ -3374,9 +3378,15 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
             list(spec.get("devices") or []),
             list(spec.get("wires") or []),
             wire_ids=list(spec.get("wire_ids") or []),
+            schematic_devices=list(spec.get("schematic_devices") or []),
             focus=str(spec.get("focus") or ""),
             focus_wire=str(spec.get("focus_wire") or ""),
             sheet_id=sheet_id,
+            focus_mode=spec.get("focus_mode"),
+            suspect_devices=list(spec.get("suspect_devices") or []),
+            suspect_wires=list(spec.get("suspect_wires") or []),
+            fault_callout=str(spec.get("fault_callout") or ""),
+            endpoints=list(spec.get("endpoints") or []),
         )
         focus = str(spec.get("focus") or "")
         wire = str(spec.get("focus_wire") or "")
@@ -5025,6 +5035,18 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
             return
         self.open_path(str(dest))
         self._status(f"opened sample {dest.name}")
+
+    def open_example_panel(self, example_id: str) -> None:
+        from panelcad.examples.panels import copy_example_panel
+        from panelcad.settings import config_dir
+
+        try:
+            dest = copy_example_panel(example_id, config_dir() / "examples")
+        except (KeyError, OSError) as exc:
+            QMessageBox.critical(self, "Open example panel", str(exc))
+            return
+        self.open_path(str(dest))
+        self._status(f"opened example {dest.name}")
 
     def _offer_import_fix(self, path: str, exc: Exception) -> None:
         from panelcad.guidance import apply_import_fix, classify_import

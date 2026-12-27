@@ -1,0 +1,3851 @@
+{
+  "format": "panelcad-digital-twin",
+  "schema": "1.0",
+  "generator": "panelcad/0.5.31",
+  "example_id": "02_vfd_plc_conveyor_panel",
+  "project": {
+    "name": "VFD + PLC Conveyor Panel",
+    "drawing_number": "EX-VFD-002",
+    "revision": "",
+    "standard": "IEC",
+    "description": "",
+    "sheets": [
+      {
+        "id": "power",
+        "title": "Power (480V VFD)",
+        "kind": "schematic"
+      },
+      {
+        "id": "control",
+        "title": "Control & Safety (24VDC)",
+        "kind": "schematic"
+      },
+      {
+        "id": "io",
+        "title": "PLC I/O & Ethernet",
+        "kind": "schematic"
+      },
+      {
+        "id": "enclosure",
+        "title": "Panel Layout",
+        "kind": "panel_layout"
+      },
+      {
+        "id": "door",
+        "title": "Door Layout",
+        "kind": "door_layout"
+      }
+    ]
+  },
+  "safety": {
+    "qualified_persons_only": true,
+    "loto": "Qualified persons only. Follow site lockout/tagout before any work, and prove zero energy before a DE-ENERGIZED check.",
+    "arc_flash": "LIVE checks are energized work. Follow NFPA 70E and the site arc-flash PPE requirements.",
+    "drawing_disclaimer": "Verify readings against the panel. Values below come from the drawing and may be out of date.",
+    "prohibited": [
+      "Leave E-stops, safety relays, guards, interlocks, and overloads in the circuit.",
+      "Leave PLC points in their normal state.",
+      "Find why the safety circuit is open; reset per the machine's procedure.",
+      "Find why the overload opened; reset per the machine's procedure."
+    ]
+  },
+  "enclosure": {
+    "sheet": "enclosure",
+    "name": "1067 \u00d7 914 \u00d7 254 mm NEMA 12 steel",
+    "width_mm": 914.4,
+    "height_mm": 1066.8,
+    "depth_mm": 254.0,
+    "panel_width_mm": 838.2,
+    "panel_height_mm": 990.6,
+    "draw_scale": 0.25,
+    "rails": 1,
+    "wire_ducts": 5
+  },
+  "devices": [
+    {
+      "tag": "A1",
+      "name": "BRX 10-pt PLC CPU, 24VDC",
+      "category": "control.plc",
+      "library_id": "iec.plc.compact_16dio",
+      "manufacturer": "AutomationDirect",
+      "part_number": "BX-DM1E-M-D",
+      "dim_source": "measured",
+      "mounting": "din_rail",
+      "footprint_mm": {
+        "width": 61.2,
+        "height": 112.1,
+        "depth": 91.2
+      },
+      "schematic_locations": [
+        {
+          "sheet": "io",
+          "x_mm": 56.0,
+          "y_mm": 16.0
+        }
+      ],
+      "panel_positions": [
+        {
+          "sheet": "enclosure",
+          "sheet_kind": "panel_layout",
+          "x_mm": 121.7,
+          "y_mm": 86.53,
+          "drawn_w_mm": 15.3,
+          "drawn_h_mm": 28.02,
+          "rotation_deg": 0.0
+        }
+      ]
+    },
+    {
+      "tag": "A2",
+      "name": "BRX 16-pt DC input module",
+      "category": "control.plc",
+      "library_id": "iec.plc.di16",
+      "manufacturer": "AutomationDirect",
+      "part_number": "BX-16ND3",
+      "dim_source": "measured",
+      "mounting": "din_rail",
+      "footprint_mm": {
+        "width": 25.4,
+        "height": 116.2,
+        "depth": 82.5
+      },
+      "schematic_locations": [
+        {
+          "sheet": "io",
+          "x_mm": 118.0,
+          "y_mm": 104.0
+        }
+      ],
+      "panel_positions": [
+        {
+          "sheet": "enclosure",
+          "sheet_kind": "panel_layout",
+          "x_mm": 144.2,
+          "y_mm": 86.53,
+          "drawn_w_mm": 6.35,
+          "drawn_h_mm": 29.05,
+          "rotation_deg": 0.0
+        }
+      ]
+    },
+    {
+      "tag": "A3",
+      "name": "BRX 16-pt relay output module",
+      "category": "control.plc",
+      "library_id": "iec.plc.do16",
+      "manufacturer": "AutomationDirect",
+      "part_number": "BX-16TR",
+      "dim_source": "measured",
+      "mounting": "din_rail",
+      "footprint_mm": {
+        "width": 25.4,
+        "height": 116.2,
+        "depth": 82.5
+      },
+      "schematic_locations": [
+        {
+          "sheet": "io",
+          "x_mm": 212.0,
+          "y_mm": 104.0
+        }
+      ],
+      "panel_positions": [
+        {
+          "sheet": "enclosure",
+          "sheet_kind": "panel_layout",
+          "x_mm": 150.95,
+          "y_mm": 86.53,
+          "drawn_w_mm": 6.35,
+          "drawn_h_mm": 29.05,
+          "rotation_deg": 0.0
+        }
+      ]
+    },
+    {
+      "tag": "CR1",
+      "name": "DPDT ice-cube relay socket",
+      "category": "switching.relay",
+      "library_id": "iec.relays.cr",
+      "manufacturer": "AutomationDirect",
+      "part_number": "782-2C-SKT",
+      "dim_source": "measured",
+      "mounting": "din_rail",
+      "footprint_mm": {
+        "width": 24.4,
+        "height": 79.2,
+        "depth": 29.2
+      },
+      "schematic_locations": [
+        {
+          "sheet": "control",
+          "x_mm": 316.0,
+          "y_mm": 122.0
+        }
+      ],
+      "panel_positions": [
+        {
+          "sheet": "enclosure",
+          "sheet_kind": "panel_layout",
+          "x_mm": 115.2,
+          "y_mm": 86.53,
+          "drawn_w_mm": 6.1,
+          "drawn_h_mm": 19.8,
+          "rotation_deg": 0.0
+        }
+      ]
+    },
+    {
+      "tag": "G1",
+      "name": "1606-XLE essential power supply, 24 V DC 5 A / 120 W, single-phase",
+      "category": "power.supply",
+      "library_id": "iec.power.psu_24v_5a",
+      "manufacturer": "Allen-Bradley",
+      "part_number": "1606-XLE120E",
+      "dim_source": "catalog",
+      "mounting": "din_rail",
+      "footprint_mm": {
+        "width": 32.0,
+        "height": 124.0,
+        "depth": 102.0
+      },
+      "schematic_locations": [
+        {
+          "sheet": "power",
+          "x_mm": 316.0,
+          "y_mm": 38.0
+        }
+      ],
+      "panel_positions": [
+        {
+          "sheet": "enclosure",
+          "sheet_kind": "panel_layout",
+          "x_mm": 95.45,
+          "y_mm": 86.53,
+          "drawn_w_mm": 8.0,
+          "drawn_h_mm": 31.0,
+          "rotation_deg": 0.0
+        }
+      ]
+    },
+    {
+      "tag": "H1",
+      "name": "GCX 22 mm metal LED indicating light, green, 24 VAC/VDC, full voltage, IP65",
+      "category": "operator.light",
+      "library_id": "iec.operators.pilot_light",
+      "manufacturer": "AutomationDirect",
+      "part_number": "GCX1232-24L",
+      "dim_source": "catalog",
+      "mounting": "door",
+      "footprint_mm": {
+        "width": 40.0,
+        "height": 29.8,
+        "depth": 38.8
+      },
+      "schematic_locations": [
+        {
+          "sheet": "control",
+          "x_mm": 318.0,
+          "y_mm": 170.0
+        }
+      ],
+      "panel_positions": [
+        {
+          "sheet": "door",
+          "sheet_kind": "door_layout",
+          "x_mm": 183.33,
+          "y_mm": 175.76,
+          "drawn_w_mm": 9.44,
+          "drawn_h_mm": 7.03,
+          "rotation_deg": 0.0
+        }
+      ]
+    },
+    {
+      "tag": "H2",
+      "name": "GCX 22 mm metal LED indicating light, green, 24 VAC/VDC, full voltage, IP65",
+      "category": "operator.light",
+      "library_id": "iec.operators.pilot_light",
+      "manufacturer": "AutomationDirect",
+      "part_number": "GCX1232-24L",
+      "dim_source": "catalog",
+      "mounting": "door",
+      "footprint_mm": {
+        "width": 40.0,
+        "height": 29.8,
+        "depth": 38.8
+      },
+      "schematic_locations": [
+        {
+          "sheet": "control",
+          "x_mm": 318.0,
+          "y_mm": 74.0
+        }
+      ],
+      "panel_positions": [
+        {
+          "sheet": "door",
+          "sheet_kind": "door_layout",
+          "x_mm": 227.23,
+          "y_mm": 175.76,
+          "drawn_w_mm": 9.44,
+          "drawn_h_mm": 7.03,
+          "rotation_deg": 0.0
+        }
+      ]
+    },
+    {
+      "tag": "HA1",
+      "name": "Horn",
+      "category": "operator.horn",
+      "library_id": "iec.operators.horn",
+      "manufacturer": "",
+      "part_number": "",
+      "dim_source": "generic",
+      "mounting": "field",
+      "footprint_mm": {
+        "width": null,
+        "height": null,
+        "depth": null
+      },
+      "schematic_locations": [
+        {
+          "sheet": "io",
+          "x_mm": 328.0,
+          "y_mm": 180.0
+        }
+      ],
+      "panel_positions": []
+    },
+    {
+      "tag": "K1",
+      "name": "3P contactor, 32 A, 24VDC coil",
+      "category": "switching.contactor",
+      "library_id": "iec.contactors.ac3_32a",
+      "manufacturer": "Siemens",
+      "part_number": "3RT2027-1BB40",
+      "dim_source": "measured",
+      "mounting": "din_rail",
+      "footprint_mm": {
+        "width": 45.0,
+        "height": 85.0,
+        "depth": 107.0
+      },
+      "schematic_locations": [
+        {
+          "sheet": "power",
+          "x_mm": 32.0,
+          "y_mm": 80.0
+        },
+        {
+          "sheet": "control",
+          "x_mm": 316.0,
+          "y_mm": 40.0
+        }
+      ],
+      "panel_positions": [
+        {
+          "sheet": "enclosure",
+          "sheet_kind": "panel_layout",
+          "x_mm": 69.7,
+          "y_mm": 86.53,
+          "drawn_w_mm": 11.25,
+          "drawn_h_mm": 21.25,
+          "rotation_deg": 0.0
+        }
+      ]
+    },
+    {
+      "tag": "KS1",
+      "name": "Dual-channel safety relay module",
+      "category": "switching.safety",
+      "library_id": "iec.relays.safety_24vdc",
+      "manufacturer": "Dold",
+      "part_number": "LH5946-48-115-04",
+      "dim_source": "measured",
+      "mounting": "din_rail",
+      "footprint_mm": {
+        "width": 45.0,
+        "height": 90.0,
+        "depth": 121.0
+      },
+      "schematic_locations": [
+        {
+          "sheet": "control",
+          "x_mm": 126.0,
+          "y_mm": 38.0
+        }
+      ],
+      "panel_positions": [
+        {
+          "sheet": "enclosure",
+          "sheet_kind": "panel_layout",
+          "x_mm": 103.7,
+          "y_mm": 86.53,
+          "drawn_w_mm": 11.25,
+          "drawn_h_mm": 22.5,
+          "rotation_deg": 0.0
+        }
+      ]
+    },
+    {
+      "tag": "M1",
+      "name": "3-phase motor",
+      "category": "load.motor",
+      "library_id": "iec.loads.motor_3ph",
+      "manufacturer": "",
+      "part_number": "",
+      "dim_source": "generic",
+      "mounting": "none",
+      "footprint_mm": {
+        "width": 200.0,
+        "height": 200.0,
+        "depth": 250.0
+      },
+      "schematic_locations": [
+        {
+          "sheet": "power",
+          "x_mm": 122.0,
+          "y_mm": 240.0
+        }
+      ],
+      "panel_positions": []
+    },
+    {
+      "tag": "P1",
+      "name": "7-inch widescreen HMI touch panel",
+      "category": "control.hmi",
+      "library_id": "iec.hmi.panel_7in",
+      "manufacturer": "AutomationDirect",
+      "part_number": "CM5-T7W",
+      "dim_source": "measured",
+      "mounting": "door",
+      "footprint_mm": {
+        "width": 205.2,
+        "height": 155.8,
+        "depth": 48.08
+      },
+      "schematic_locations": [
+        {
+          "sheet": "io",
+          "x_mm": 306.0,
+          "y_mm": 26.0
+        }
+      ],
+      "panel_positions": [
+        {
+          "sheet": "door",
+          "sheet_kind": "door_layout",
+          "x_mm": 185.69,
+          "y_mm": 48.32,
+          "drawn_w_mm": 48.43,
+          "drawn_h_mm": 36.77,
+          "rotation_deg": 0.0
+        }
+      ]
+    },
+    {
+      "tag": "PE1",
+      "name": "Earth ground",
+      "category": "connection.ground",
+      "library_id": "iec.connection.ground",
+      "manufacturer": "",
+      "part_number": "",
+      "dim_source": "generic",
+      "mounting": "none",
+      "footprint_mm": {
+        "width": 5.2,
+        "height": 47.0,
+        "depth": 48.0
+      },
+      "schematic_locations": [
+        {
+          "sheet": "power",
+          "x_mm": 228.0,
+          "y_mm": 166.0
+        }
+      ],
+      "panel_positions": []
+    },
+    {
+      "tag": "Q1",
+      "name": "Bulletin 1489-M thermal-magnetic MCB, 3 pole, 16 A, C-curve",
+      "category": "protection.breaker",
+      "library_id": "iec.breakers.mcb_3p_32a",
+      "manufacturer": "Allen-Bradley",
+      "part_number": "1489-M3C160",
+      "dim_source": "catalog",
+      "mounting": "din_rail",
+      "footprint_mm": {
+        "width": 52.5,
+        "height": 111.0,
+        "depth": 69.0
+      },
+      "schematic_locations": [
+        {
+          "sheet": "power",
+          "x_mm": 36.0,
+          "y_mm": 21.0
+        }
+      ],
+      "panel_positions": [
+        {
+          "sheet": "enclosure",
+          "sheet_kind": "panel_layout",
+          "x_mm": 56.2,
+          "y_mm": 86.53,
+          "drawn_w_mm": 13.12,
+          "drawn_h_mm": 27.75,
+          "rotation_deg": 0.0
+        }
+      ]
+    },
+    {
+      "tag": "Q2",
+      "name": "Bulletin 1489-M thermal-magnetic MCB, 1 pole, 1 A, C-curve",
+      "category": "protection.breaker",
+      "library_id": "iec.breakers.mcb_1p_16a",
+      "manufacturer": "Allen-Bradley",
+      "part_number": "1489-M1C010",
+      "dim_source": "catalog",
+      "mounting": "din_rail",
+      "footprint_mm": {
+        "width": 17.5,
+        "height": 111.0,
+        "depth": 69.0
+      },
+      "schematic_locations": [
+        {
+          "sheet": "power",
+          "x_mm": 254.0,
+          "y_mm": 48.0
+        }
+      ],
+      "panel_positions": [
+        {
+          "sheet": "enclosure",
+          "sheet_kind": "panel_layout",
+          "x_mm": 90.7,
+          "y_mm": 86.53,
+          "drawn_w_mm": 4.38,
+          "drawn_h_mm": 27.75,
+          "rotation_deg": 0.0
+        }
+      ]
+    },
+    {
+      "tag": "Q3",
+      "name": "Bulletin 1489-M thermal-magnetic MCB, 1 pole, 1 A, C-curve",
+      "category": "protection.breaker",
+      "library_id": "iec.breakers.mcb_1p_16a",
+      "manufacturer": "Allen-Bradley",
+      "part_number": "1489-M1C010",
+      "dim_source": "catalog",
+      "mounting": "din_rail",
+      "footprint_mm": {
+        "width": 17.5,
+        "height": 111.0,
+        "depth": 69.0
+      },
+      "schematic_locations": [
+        {
+          "sheet": "power",
+          "x_mm": 132.0,
+          "y_mm": 46.0
+        }
+      ],
+      "panel_positions": [
+        {
+          "sheet": "enclosure",
+          "sheet_kind": "panel_layout",
+          "x_mm": 81.2,
+          "y_mm": 86.53,
+          "drawn_w_mm": 4.38,
+          "drawn_h_mm": 27.75,
+          "rotation_deg": 0.0
+        }
+      ]
+    },
+    {
+      "tag": "Q4",
+      "name": "Bulletin 1489-M thermal-magnetic MCB, 1 pole, 1 A, C-curve",
+      "category": "protection.breaker",
+      "library_id": "iec.breakers.mcb_1p_16a",
+      "manufacturer": "Allen-Bradley",
+      "part_number": "1489-M1C010",
+      "dim_source": "catalog",
+      "mounting": "din_rail",
+      "footprint_mm": {
+        "width": 17.5,
+        "height": 111.0,
+        "depth": 69.0
+      },
+      "schematic_locations": [
+        {
+          "sheet": "power",
+          "x_mm": 132.0,
+          "y_mm": 74.0
+        }
+      ],
+      "panel_positions": [
+        {
+          "sheet": "enclosure",
+          "sheet_kind": "panel_layout",
+          "x_mm": 85.95,
+          "y_mm": 86.53,
+          "drawn_w_mm": 4.38,
+          "drawn_h_mm": 27.75,
+          "rotation_deg": 0.0
+        }
+      ]
+    },
+    {
+      "tag": "S0",
+      "name": "22mm dual-NC E-Stop pushbutton, red mushroom, IP65",
+      "category": "operator.estop",
+      "library_id": "iec.operators.estop_2nc",
+      "manufacturer": "AutomationDirect",
+      "part_number": "GCX1101",
+      "dim_source": "measured",
+      "mounting": "door",
+      "footprint_mm": {
+        "width": 40.0,
+        "height": 40.0,
+        "depth": 51.0
+      },
+      "schematic_locations": [
+        {
+          "sheet": "control",
+          "x_mm": 56.0,
+          "y_mm": 52.0
+        }
+      ],
+      "panel_positions": [
+        {
+          "sheet": "door",
+          "sheet_kind": "door_layout",
+          "x_mm": 148.4,
+          "y_mm": 135.64,
+          "drawn_w_mm": 9.44,
+          "drawn_h_mm": 9.44,
+          "rotation_deg": 0.0
+        }
+      ]
+    },
+    {
+      "tag": "S1",
+      "name": "22mm momentary Start pushbutton, green, 1NO, IP65",
+      "category": "operator.pushbutton",
+      "library_id": "iec.operators.pb_no",
+      "manufacturer": "AutomationDirect",
+      "part_number": "GCX1100",
+      "dim_source": "measured",
+      "mounting": "door",
+      "footprint_mm": {
+        "width": 40.0,
+        "height": 29.8,
+        "depth": 51.0
+      },
+      "schematic_locations": [
+        {
+          "sheet": "control",
+          "x_mm": 262.0,
+          "y_mm": 30.0
+        }
+      ],
+      "panel_positions": [
+        {
+          "sheet": "door",
+          "sheet_kind": "door_layout",
+          "x_mm": 218.26,
+          "y_mm": 136.82,
+          "drawn_w_mm": 9.44,
+          "drawn_h_mm": 7.03,
+          "rotation_deg": 0.0
+        }
+      ]
+    },
+    {
+      "tag": "S2",
+      "name": "22mm momentary Stop pushbutton, red, 1NC, IP65",
+      "category": "operator.pushbutton",
+      "library_id": "iec.operators.pb_nc",
+      "manufacturer": "AutomationDirect",
+      "part_number": "GCX1101",
+      "dim_source": "measured",
+      "mounting": "door",
+      "footprint_mm": {
+        "width": 40.0,
+        "height": 29.8,
+        "depth": 51.0
+      },
+      "schematic_locations": [
+        {
+          "sheet": "control",
+          "x_mm": 212.0,
+          "y_mm": 30.0
+        }
+      ],
+      "panel_positions": [
+        {
+          "sheet": "door",
+          "sheet_kind": "door_layout",
+          "x_mm": 183.33,
+          "y_mm": 136.82,
+          "drawn_w_mm": 9.44,
+          "drawn_h_mm": 7.03,
+          "rotation_deg": 0.0
+        }
+      ]
+    },
+    {
+      "tag": "S3",
+      "name": "22mm momentary Reset pushbutton, black, 1NO, IP65",
+      "category": "operator.pushbutton",
+      "library_id": "iec.operators.pb_no",
+      "manufacturer": "AutomationDirect",
+      "part_number": "GCX1100",
+      "dim_source": "measured",
+      "mounting": "door",
+      "footprint_mm": {
+        "width": 40.0,
+        "height": 29.8,
+        "depth": 51.0
+      },
+      "schematic_locations": [
+        {
+          "sheet": "control",
+          "x_mm": 212.0,
+          "y_mm": 62.0
+        }
+      ],
+      "panel_positions": [
+        {
+          "sheet": "door",
+          "sheet_kind": "door_layout",
+          "x_mm": 253.19,
+          "y_mm": 136.82,
+          "drawn_w_mm": 9.44,
+          "drawn_h_mm": 7.03,
+          "rotation_deg": 0.0
+        }
+      ]
+    },
+    {
+      "tag": "S4",
+      "name": "Limit switch NO",
+      "category": "operator.limit",
+      "library_id": "iec.operators.limit_no",
+      "manufacturer": "",
+      "part_number": "",
+      "dim_source": "generic",
+      "mounting": "field",
+      "footprint_mm": {
+        "width": null,
+        "height": null,
+        "depth": null
+      },
+      "schematic_locations": [
+        {
+          "sheet": "io",
+          "x_mm": 22.0,
+          "y_mm": 110.0
+        }
+      ],
+      "panel_positions": []
+    },
+    {
+      "tag": "S5",
+      "name": "Limit switch NC",
+      "category": "operator.limit",
+      "library_id": "iec.operators.limit_nc",
+      "manufacturer": "",
+      "part_number": "",
+      "dim_source": "generic",
+      "mounting": "field",
+      "footprint_mm": {
+        "width": null,
+        "height": null,
+        "depth": null
+      },
+      "schematic_locations": [
+        {
+          "sheet": "io",
+          "x_mm": 22.0,
+          "y_mm": 142.0
+        }
+      ],
+      "panel_positions": []
+    },
+    {
+      "tag": "S6",
+      "name": "Limit switch NO",
+      "category": "operator.limit",
+      "library_id": "iec.operators.limit_no",
+      "manufacturer": "",
+      "part_number": "",
+      "dim_source": "generic",
+      "mounting": "field",
+      "footprint_mm": {
+        "width": null,
+        "height": null,
+        "depth": null
+      },
+      "schematic_locations": [
+        {
+          "sheet": "io",
+          "x_mm": 22.0,
+          "y_mm": 174.0
+        }
+      ],
+      "panel_positions": []
+    },
+    {
+      "tag": "S7",
+      "name": "Limit switch NO",
+      "category": "operator.limit",
+      "library_id": "iec.operators.limit_no",
+      "manufacturer": "",
+      "part_number": "",
+      "dim_source": "generic",
+      "mounting": "field",
+      "footprint_mm": {
+        "width": null,
+        "height": null,
+        "depth": null
+      },
+      "schematic_locations": [
+        {
+          "sheet": "io",
+          "x_mm": 22.0,
+          "y_mm": 206.0
+        }
+      ],
+      "panel_positions": []
+    },
+    {
+      "tag": "SW1",
+      "name": "5-port unmanaged industrial Ethernet switch",
+      "category": "connection.network",
+      "library_id": "iec.network.switch_5p",
+      "manufacturer": "AutomationDirect",
+      "part_number": "SE3-SW5U",
+      "dim_source": "measured",
+      "mounting": "din_rail",
+      "footprint_mm": {
+        "width": 26.0,
+        "height": 104.8,
+        "depth": 75.0
+      },
+      "schematic_locations": [
+        {
+          "sheet": "io",
+          "x_mm": 186.0,
+          "y_mm": 28.0
+        }
+      ],
+      "panel_positions": [
+        {
+          "sheet": "enclosure",
+          "sheet_kind": "panel_layout",
+          "x_mm": 137.45,
+          "y_mm": 86.53,
+          "drawn_w_mm": 6.5,
+          "drawn_h_mm": 26.2,
+          "rotation_deg": 0.0
+        }
+      ]
+    },
+    {
+      "tag": "T1",
+      "name": "100 VA control power transformer, 240/480V-120VAC",
+      "category": "power.transformer",
+      "library_id": "iec.power.control_transformer",
+      "manufacturer": "Hammond",
+      "part_number": "PH100MQMJ",
+      "dim_source": "measured",
+      "mounting": "backplate",
+      "footprint_mm": {
+        "width": 83.0,
+        "height": 106.0,
+        "depth": 89.0
+      },
+      "schematic_locations": [
+        {
+          "sheet": "power",
+          "x_mm": 196.0,
+          "y_mm": 26.0
+        }
+      ],
+      "panel_positions": [
+        {
+          "sheet": "enclosure",
+          "sheet_kind": "panel_layout",
+          "x_mm": 91.2,
+          "y_mm": 131.53,
+          "drawn_w_mm": 20.75,
+          "drawn_h_mm": 26.5,
+          "rotation_deg": 0.0
+        }
+      ]
+    },
+    {
+      "tag": "U1",
+      "name": "4 kW 480V 3-phase variable frequency drive",
+      "category": "drive.vfd",
+      "library_id": "iec.drives.vfd_1k5",
+      "manufacturer": "LS Electric",
+      "part_number": "LSLV0040G100-4EOFN",
+      "dim_source": "measured",
+      "mounting": "backplate",
+      "footprint_mm": {
+        "width": 135.0,
+        "height": 193.0,
+        "depth": 150.5
+      },
+      "schematic_locations": [
+        {
+          "sheet": "power",
+          "x_mm": 32.0,
+          "y_mm": 158.0
+        }
+      ],
+      "panel_positions": [
+        {
+          "sheet": "enclosure",
+          "sheet_kind": "panel_layout",
+          "x_mm": 56.2,
+          "y_mm": 131.53,
+          "drawn_w_mm": 33.75,
+          "drawn_h_mm": 48.25,
+          "rotation_deg": 0.0
+        }
+      ]
+    },
+    {
+      "tag": "X0-1",
+      "name": "TOPJOB S 2-conductor through terminal block, 2.5 mm2",
+      "category": "connection.terminal",
+      "library_id": "iec.terminals.x_2p5",
+      "manufacturer": "WAGO",
+      "part_number": "2002-1201",
+      "dim_source": "measured",
+      "mounting": "din_rail",
+      "footprint_mm": {
+        "width": 5.2,
+        "height": 48.5,
+        "depth": 32.9
+      },
+      "schematic_locations": [
+        {
+          "sheet": "power",
+          "x_mm": 96.0,
+          "y_mm": 24.0
+        }
+      ],
+      "panel_positions": [
+        {
+          "sheet": "enclosure",
+          "sheet_kind": "panel_layout",
+          "x_mm": 158.0,
+          "y_mm": 84.21,
+          "drawn_w_mm": 1.3,
+          "drawn_h_mm": 12.12,
+          "rotation_deg": 0.0
+        }
+      ]
+    },
+    {
+      "tag": "X0-2",
+      "name": "TOPJOB S 2-conductor through terminal block, 2.5 mm2",
+      "category": "connection.terminal",
+      "library_id": "iec.terminals.x_2p5",
+      "manufacturer": "WAGO",
+      "part_number": "2002-1201",
+      "dim_source": "measured",
+      "mounting": "din_rail",
+      "footprint_mm": {
+        "width": 5.2,
+        "height": 48.5,
+        "depth": 32.9
+      },
+      "schematic_locations": [
+        {
+          "sheet": "power",
+          "x_mm": 96.0,
+          "y_mm": 52.0
+        }
+      ],
+      "panel_positions": [
+        {
+          "sheet": "enclosure",
+          "sheet_kind": "panel_layout",
+          "x_mm": 159.75,
+          "y_mm": 84.21,
+          "drawn_w_mm": 1.3,
+          "drawn_h_mm": 12.12,
+          "rotation_deg": 0.0
+        }
+      ]
+    },
+    {
+      "tag": "X1-1",
+      "name": "TOPJOB S 2-conductor through terminal block, 2.5 mm2",
+      "category": "connection.terminal",
+      "library_id": "iec.terminals.x_2p5",
+      "manufacturer": "WAGO",
+      "part_number": "2002-1201",
+      "dim_source": "measured",
+      "mounting": "din_rail",
+      "footprint_mm": {
+        "width": 5.2,
+        "height": 48.5,
+        "depth": 32.9
+      },
+      "schematic_locations": [
+        {
+          "sheet": "power",
+          "x_mm": 378.0,
+          "y_mm": 42.0
+        }
+      ],
+      "panel_positions": [
+        {
+          "sheet": "enclosure",
+          "sheet_kind": "panel_layout",
+          "x_mm": 161.9,
+          "y_mm": 84.21,
+          "drawn_w_mm": 1.3,
+          "drawn_h_mm": 12.12,
+          "rotation_deg": 0.0
+        }
+      ]
+    },
+    {
+      "tag": "X1-2",
+      "name": "TOPJOB S 2-conductor through terminal block, 2.5 mm2",
+      "category": "connection.terminal",
+      "library_id": "iec.terminals.x_2p5",
+      "manufacturer": "WAGO",
+      "part_number": "2002-1201",
+      "dim_source": "measured",
+      "mounting": "din_rail",
+      "footprint_mm": {
+        "width": 5.2,
+        "height": 48.5,
+        "depth": 32.9
+      },
+      "schematic_locations": [
+        {
+          "sheet": "power",
+          "x_mm": 378.0,
+          "y_mm": 72.0
+        }
+      ],
+      "panel_positions": [
+        {
+          "sheet": "enclosure",
+          "sheet_kind": "panel_layout",
+          "x_mm": 163.65,
+          "y_mm": 84.21,
+          "drawn_w_mm": 1.3,
+          "drawn_h_mm": 12.12,
+          "rotation_deg": 0.0
+        }
+      ]
+    },
+    {
+      "tag": "X1-3",
+      "name": "TOPJOB S 2-conductor through terminal block, 2.5 mm2",
+      "category": "connection.terminal",
+      "library_id": "iec.terminals.x_2p5",
+      "manufacturer": "WAGO",
+      "part_number": "2002-1201",
+      "dim_source": "measured",
+      "mounting": "din_rail",
+      "footprint_mm": {
+        "width": 5.2,
+        "height": 48.5,
+        "depth": 32.9
+      },
+      "schematic_locations": [
+        {
+          "sheet": "power",
+          "x_mm": 268.0,
+          "y_mm": 104.0
+        }
+      ],
+      "panel_positions": [
+        {
+          "sheet": "enclosure",
+          "sheet_kind": "panel_layout",
+          "x_mm": 165.4,
+          "y_mm": 84.21,
+          "drawn_w_mm": 1.3,
+          "drawn_h_mm": 12.12,
+          "rotation_deg": 0.0
+        }
+      ]
+    },
+    {
+      "tag": "X1-PE",
+      "name": "TOPJOB S 2-conductor ground terminal block, 4 mm2",
+      "category": "connection.terminal",
+      "library_id": "iec.terminals.pe_4",
+      "manufacturer": "WAGO",
+      "part_number": "2004-1207",
+      "dim_source": "measured",
+      "mounting": "din_rail",
+      "footprint_mm": {
+        "width": 6.2,
+        "height": 52.3,
+        "depth": 32.9
+      },
+      "schematic_locations": [
+        {
+          "sheet": "power",
+          "x_mm": 268.0,
+          "y_mm": 140.0
+        }
+      ],
+      "panel_positions": [
+        {
+          "sheet": "enclosure",
+          "sheet_kind": "panel_layout",
+          "x_mm": 167.15,
+          "y_mm": 83.74,
+          "drawn_w_mm": 1.55,
+          "drawn_h_mm": 13.07,
+          "rotation_deg": 0.0
+        }
+      ]
+    },
+    {
+      "tag": "X2-1",
+      "name": "TOPJOB S 2-conductor through terminal block, 2.5 mm2",
+      "category": "connection.terminal",
+      "library_id": "iec.terminals.x_2p5",
+      "manufacturer": "WAGO",
+      "part_number": "2002-1201",
+      "dim_source": "measured",
+      "mounting": "din_rail",
+      "footprint_mm": {
+        "width": 5.2,
+        "height": 48.5,
+        "depth": 32.9
+      },
+      "schematic_locations": [
+        {
+          "sheet": "control",
+          "x_mm": 20.0,
+          "y_mm": 42.0
+        }
+      ],
+      "panel_positions": [
+        {
+          "sheet": "enclosure",
+          "sheet_kind": "panel_layout",
+          "x_mm": 169.55,
+          "y_mm": 84.21,
+          "drawn_w_mm": 1.3,
+          "drawn_h_mm": 12.12,
+          "rotation_deg": 0.0
+        }
+      ]
+    },
+    {
+      "tag": "X2-2",
+      "name": "TOPJOB S 2-conductor through terminal block, 2.5 mm2",
+      "category": "connection.terminal",
+      "library_id": "iec.terminals.x_2p5",
+      "manufacturer": "WAGO",
+      "part_number": "2002-1201",
+      "dim_source": "measured",
+      "mounting": "din_rail",
+      "footprint_mm": {
+        "width": 5.2,
+        "height": 48.5,
+        "depth": 32.9
+      },
+      "schematic_locations": [
+        {
+          "sheet": "control",
+          "x_mm": 374.0,
+          "y_mm": 96.0
+        }
+      ],
+      "panel_positions": [
+        {
+          "sheet": "enclosure",
+          "sheet_kind": "panel_layout",
+          "x_mm": 171.3,
+          "y_mm": 84.21,
+          "drawn_w_mm": 1.3,
+          "drawn_h_mm": 12.12,
+          "rotation_deg": 0.0
+        }
+      ]
+    },
+    {
+      "tag": "X2-3",
+      "name": "TOPJOB S 2-conductor through terminal block, 2.5 mm2",
+      "category": "connection.terminal",
+      "library_id": "iec.terminals.x_2p5",
+      "manufacturer": "WAGO",
+      "part_number": "2002-1201",
+      "dim_source": "measured",
+      "mounting": "din_rail",
+      "footprint_mm": {
+        "width": 5.2,
+        "height": 48.5,
+        "depth": 32.9
+      },
+      "schematic_locations": [
+        {
+          "sheet": "control",
+          "x_mm": 90.0,
+          "y_mm": 54.0
+        }
+      ],
+      "panel_positions": [
+        {
+          "sheet": "enclosure",
+          "sheet_kind": "panel_layout",
+          "x_mm": 173.05,
+          "y_mm": 84.21,
+          "drawn_w_mm": 1.3,
+          "drawn_h_mm": 12.12,
+          "rotation_deg": 0.0
+        }
+      ]
+    },
+    {
+      "tag": "X3-1",
+      "name": "TOPJOB S 2-conductor through terminal block, 2.5 mm2",
+      "category": "connection.terminal",
+      "library_id": "iec.terminals.x_2p5",
+      "manufacturer": "WAGO",
+      "part_number": "2002-1201",
+      "dim_source": "measured",
+      "mounting": "din_rail",
+      "footprint_mm": {
+        "width": 5.2,
+        "height": 48.5,
+        "depth": 32.9
+      },
+      "schematic_locations": [
+        {
+          "sheet": "io",
+          "x_mm": 68.0,
+          "y_mm": 116.0
+        }
+      ],
+      "panel_positions": [
+        {
+          "sheet": "enclosure",
+          "sheet_kind": "panel_layout",
+          "x_mm": 175.2,
+          "y_mm": 84.21,
+          "drawn_w_mm": 1.3,
+          "drawn_h_mm": 12.12,
+          "rotation_deg": 0.0
+        }
+      ]
+    },
+    {
+      "tag": "X3-2",
+      "name": "TOPJOB S 2-conductor through terminal block, 2.5 mm2",
+      "category": "connection.terminal",
+      "library_id": "iec.terminals.x_2p5",
+      "manufacturer": "WAGO",
+      "part_number": "2002-1201",
+      "dim_source": "measured",
+      "mounting": "din_rail",
+      "footprint_mm": {
+        "width": 5.2,
+        "height": 48.5,
+        "depth": 32.9
+      },
+      "schematic_locations": [
+        {
+          "sheet": "io",
+          "x_mm": 68.0,
+          "y_mm": 148.0
+        }
+      ],
+      "panel_positions": [
+        {
+          "sheet": "enclosure",
+          "sheet_kind": "panel_layout",
+          "x_mm": 176.95,
+          "y_mm": 84.21,
+          "drawn_w_mm": 1.3,
+          "drawn_h_mm": 12.12,
+          "rotation_deg": 0.0
+        }
+      ]
+    },
+    {
+      "tag": "X3-3",
+      "name": "TOPJOB S 2-conductor through terminal block, 2.5 mm2",
+      "category": "connection.terminal",
+      "library_id": "iec.terminals.x_2p5",
+      "manufacturer": "WAGO",
+      "part_number": "2002-1201",
+      "dim_source": "measured",
+      "mounting": "din_rail",
+      "footprint_mm": {
+        "width": 5.2,
+        "height": 48.5,
+        "depth": 32.9
+      },
+      "schematic_locations": [
+        {
+          "sheet": "io",
+          "x_mm": 68.0,
+          "y_mm": 180.0
+        }
+      ],
+      "panel_positions": [
+        {
+          "sheet": "enclosure",
+          "sheet_kind": "panel_layout",
+          "x_mm": 178.7,
+          "y_mm": 84.21,
+          "drawn_w_mm": 1.3,
+          "drawn_h_mm": 12.12,
+          "rotation_deg": 0.0
+        }
+      ]
+    },
+    {
+      "tag": "X3-4",
+      "name": "TOPJOB S 2-conductor through terminal block, 2.5 mm2",
+      "category": "connection.terminal",
+      "library_id": "iec.terminals.x_2p5",
+      "manufacturer": "WAGO",
+      "part_number": "2002-1201",
+      "dim_source": "measured",
+      "mounting": "din_rail",
+      "footprint_mm": {
+        "width": 5.2,
+        "height": 48.5,
+        "depth": 32.9
+      },
+      "schematic_locations": [
+        {
+          "sheet": "io",
+          "x_mm": 68.0,
+          "y_mm": 212.0
+        }
+      ],
+      "panel_positions": [
+        {
+          "sheet": "enclosure",
+          "sheet_kind": "panel_layout",
+          "x_mm": 180.45,
+          "y_mm": 84.21,
+          "drawn_w_mm": 1.3,
+          "drawn_h_mm": 12.12,
+          "rotation_deg": 0.0
+        }
+      ]
+    },
+    {
+      "tag": "X3-5",
+      "name": "TOPJOB S 2-conductor through terminal block, 2.5 mm2",
+      "category": "connection.terminal",
+      "library_id": "iec.terminals.x_2p5",
+      "manufacturer": "WAGO",
+      "part_number": "2002-1201",
+      "dim_source": "measured",
+      "mounting": "din_rail",
+      "footprint_mm": {
+        "width": 5.2,
+        "height": 48.5,
+        "depth": 32.9
+      },
+      "schematic_locations": [
+        {
+          "sheet": "io",
+          "x_mm": 22.0,
+          "y_mm": 58.0
+        }
+      ],
+      "panel_positions": [
+        {
+          "sheet": "enclosure",
+          "sheet_kind": "panel_layout",
+          "x_mm": 182.2,
+          "y_mm": 84.21,
+          "drawn_w_mm": 1.3,
+          "drawn_h_mm": 12.12,
+          "rotation_deg": 0.0
+        }
+      ]
+    },
+    {
+      "tag": "X4-1",
+      "name": "TOPJOB S 2-conductor through terminal block, 2.5 mm2",
+      "category": "connection.terminal",
+      "library_id": "iec.terminals.x_2p5",
+      "manufacturer": "WAGO",
+      "part_number": "2002-1201",
+      "dim_source": "measured",
+      "mounting": "din_rail",
+      "footprint_mm": {
+        "width": 5.2,
+        "height": 48.5,
+        "depth": 32.9
+      },
+      "schematic_locations": [
+        {
+          "sheet": "io",
+          "x_mm": 284.0,
+          "y_mm": 116.0
+        }
+      ],
+      "panel_positions": [
+        {
+          "sheet": "enclosure",
+          "sheet_kind": "panel_layout",
+          "x_mm": 184.35,
+          "y_mm": 84.21,
+          "drawn_w_mm": 1.3,
+          "drawn_h_mm": 12.12,
+          "rotation_deg": 0.0
+        }
+      ]
+    },
+    {
+      "tag": "X4-2",
+      "name": "TOPJOB S 2-conductor through terminal block, 2.5 mm2",
+      "category": "connection.terminal",
+      "library_id": "iec.terminals.x_2p5",
+      "manufacturer": "WAGO",
+      "part_number": "2002-1201",
+      "dim_source": "measured",
+      "mounting": "din_rail",
+      "footprint_mm": {
+        "width": 5.2,
+        "height": 48.5,
+        "depth": 32.9
+      },
+      "schematic_locations": [
+        {
+          "sheet": "io",
+          "x_mm": 284.0,
+          "y_mm": 148.0
+        }
+      ],
+      "panel_positions": [
+        {
+          "sheet": "enclosure",
+          "sheet_kind": "panel_layout",
+          "x_mm": 186.1,
+          "y_mm": 84.21,
+          "drawn_w_mm": 1.3,
+          "drawn_h_mm": 12.12,
+          "rotation_deg": 0.0
+        }
+      ]
+    },
+    {
+      "tag": "X4-3",
+      "name": "TOPJOB S 2-conductor through terminal block, 2.5 mm2",
+      "category": "connection.terminal",
+      "library_id": "iec.terminals.x_2p5",
+      "manufacturer": "WAGO",
+      "part_number": "2002-1201",
+      "dim_source": "measured",
+      "mounting": "din_rail",
+      "footprint_mm": {
+        "width": 5.2,
+        "height": 48.5,
+        "depth": 32.9
+      },
+      "schematic_locations": [
+        {
+          "sheet": "io",
+          "x_mm": 284.0,
+          "y_mm": 180.0
+        }
+      ],
+      "panel_positions": [
+        {
+          "sheet": "enclosure",
+          "sheet_kind": "panel_layout",
+          "x_mm": 187.85,
+          "y_mm": 84.21,
+          "drawn_w_mm": 1.3,
+          "drawn_h_mm": 12.12,
+          "rotation_deg": 0.0
+        }
+      ]
+    },
+    {
+      "tag": "X4-4",
+      "name": "TOPJOB S 2-conductor through terminal block, 2.5 mm2",
+      "category": "connection.terminal",
+      "library_id": "iec.terminals.x_2p5",
+      "manufacturer": "WAGO",
+      "part_number": "2002-1201",
+      "dim_source": "measured",
+      "mounting": "din_rail",
+      "footprint_mm": {
+        "width": 5.2,
+        "height": 48.5,
+        "depth": 32.9
+      },
+      "schematic_locations": [
+        {
+          "sheet": "io",
+          "x_mm": 284.0,
+          "y_mm": 212.0
+        }
+      ],
+      "panel_positions": [
+        {
+          "sheet": "enclosure",
+          "sheet_kind": "panel_layout",
+          "x_mm": 189.6,
+          "y_mm": 84.21,
+          "drawn_w_mm": 1.3,
+          "drawn_h_mm": 12.12,
+          "rotation_deg": 0.0
+        }
+      ]
+    },
+    {
+      "tag": "X4-5",
+      "name": "TOPJOB S 2-conductor through terminal block, 2.5 mm2",
+      "category": "connection.terminal",
+      "library_id": "iec.terminals.x_2p5",
+      "manufacturer": "WAGO",
+      "part_number": "2002-1201",
+      "dim_source": "measured",
+      "mounting": "din_rail",
+      "footprint_mm": {
+        "width": 5.2,
+        "height": 48.5,
+        "depth": 32.9
+      },
+      "schematic_locations": [
+        {
+          "sheet": "io",
+          "x_mm": 376.0,
+          "y_mm": 148.0
+        }
+      ],
+      "panel_positions": [
+        {
+          "sheet": "enclosure",
+          "sheet_kind": "panel_layout",
+          "x_mm": 191.35,
+          "y_mm": 84.21,
+          "drawn_w_mm": 1.3,
+          "drawn_h_mm": 12.12,
+          "rotation_deg": 0.0
+        }
+      ]
+    },
+    {
+      "tag": "Y1",
+      "name": "Solenoid / coil",
+      "category": "load.solenoid",
+      "library_id": "iec.loads.solenoid",
+      "manufacturer": "",
+      "part_number": "",
+      "dim_source": "generic",
+      "mounting": "field",
+      "footprint_mm": {
+        "width": null,
+        "height": null,
+        "depth": null
+      },
+      "schematic_locations": [
+        {
+          "sheet": "io",
+          "x_mm": 330.0,
+          "y_mm": 121.0
+        }
+      ],
+      "panel_positions": []
+    },
+    {
+      "tag": "Y2",
+      "name": "Solenoid / coil",
+      "category": "load.solenoid",
+      "library_id": "iec.loads.solenoid",
+      "manufacturer": "",
+      "part_number": "",
+      "dim_source": "generic",
+      "mounting": "field",
+      "footprint_mm": {
+        "width": null,
+        "height": null,
+        "depth": null
+      },
+      "schematic_locations": [
+        {
+          "sheet": "io",
+          "x_mm": 330.0,
+          "y_mm": 153.0
+        }
+      ],
+      "panel_positions": []
+    }
+  ],
+  "terminals": [
+    {
+      "id": "X0-1",
+      "strip": "X0",
+      "terminal": "1",
+      "sheet": "power",
+      "part_number": "2002-1201",
+      "wires": [
+        "12"
+      ]
+    },
+    {
+      "id": "X0-2",
+      "strip": "X0",
+      "terminal": "2",
+      "sheet": "power",
+      "part_number": "2002-1201",
+      "wires": [
+        "13"
+      ]
+    },
+    {
+      "id": "X1-1",
+      "strip": "X1",
+      "terminal": "1",
+      "sheet": "power",
+      "part_number": "2002-1201",
+      "wires": [
+        "201"
+      ]
+    },
+    {
+      "id": "X1-2",
+      "strip": "X1",
+      "terminal": "2",
+      "sheet": "power",
+      "part_number": "2002-1201",
+      "wires": [
+        "200"
+      ]
+    },
+    {
+      "id": "X1-3",
+      "strip": "X1",
+      "terminal": "3",
+      "sheet": "power",
+      "part_number": "2002-1201",
+      "wires": [
+        "120N"
+      ]
+    },
+    {
+      "id": "X1-PE",
+      "strip": "X1",
+      "terminal": "1",
+      "sheet": "power",
+      "part_number": "2004-1207",
+      "wires": [
+        "PE"
+      ]
+    },
+    {
+      "id": "X2-1",
+      "strip": "X2",
+      "terminal": "1",
+      "sheet": "control",
+      "part_number": "2002-1201",
+      "wires": [
+        "201"
+      ]
+    },
+    {
+      "id": "X2-2",
+      "strip": "X2",
+      "terminal": "2",
+      "sheet": "control",
+      "part_number": "2002-1201",
+      "wires": [
+        "200"
+      ]
+    },
+    {
+      "id": "X2-3",
+      "strip": "X2",
+      "terminal": "3",
+      "sheet": "control",
+      "part_number": "2002-1201",
+      "wires": [
+        "200"
+      ]
+    },
+    {
+      "id": "X3-1",
+      "strip": "X3",
+      "terminal": "1",
+      "sheet": "io",
+      "part_number": "2002-1201",
+      "wires": [
+        "301",
+        "302"
+      ]
+    },
+    {
+      "id": "X3-2",
+      "strip": "X3",
+      "terminal": "2",
+      "sheet": "io",
+      "part_number": "2002-1201",
+      "wires": [
+        "303",
+        "304"
+      ]
+    },
+    {
+      "id": "X3-3",
+      "strip": "X3",
+      "terminal": "3",
+      "sheet": "io",
+      "part_number": "2002-1201",
+      "wires": [
+        "305",
+        "306"
+      ]
+    },
+    {
+      "id": "X3-4",
+      "strip": "X3",
+      "terminal": "4",
+      "sheet": "io",
+      "part_number": "2002-1201",
+      "wires": [
+        "307",
+        "308"
+      ]
+    },
+    {
+      "id": "X3-5",
+      "strip": "X3",
+      "terminal": "5",
+      "sheet": "io",
+      "part_number": "2002-1201",
+      "wires": [
+        "201"
+      ]
+    },
+    {
+      "id": "X4-1",
+      "strip": "X4",
+      "terminal": "1",
+      "sheet": "io",
+      "part_number": "2002-1201",
+      "wires": [
+        "311",
+        "312"
+      ]
+    },
+    {
+      "id": "X4-2",
+      "strip": "X4",
+      "terminal": "2",
+      "sheet": "io",
+      "part_number": "2002-1201",
+      "wires": [
+        "313",
+        "314"
+      ]
+    },
+    {
+      "id": "X4-3",
+      "strip": "X4",
+      "terminal": "3",
+      "sheet": "io",
+      "part_number": "2002-1201",
+      "wires": [
+        "315",
+        "316"
+      ]
+    },
+    {
+      "id": "X4-4",
+      "strip": "X4",
+      "terminal": "4",
+      "sheet": "io",
+      "part_number": "2002-1201",
+      "wires": [
+        "317"
+      ]
+    },
+    {
+      "id": "X4-5",
+      "strip": "X4",
+      "terminal": "5",
+      "sheet": "io",
+      "part_number": "2002-1201",
+      "wires": [
+        "200"
+      ]
+    }
+  ],
+  "wires": [
+    {
+      "wire_number": "1",
+      "net": "",
+      "from": "Q1:2",
+      "to": "K1:L1",
+      "from_sheet": "power",
+      "to_sheet": "power",
+      "crossing": "",
+      "voltage": "480 V"
+    },
+    {
+      "wire_number": "2",
+      "net": "",
+      "from": "Q1:4",
+      "to": "K1:L2",
+      "from_sheet": "power",
+      "to_sheet": "power",
+      "crossing": "",
+      "voltage": "480 V"
+    },
+    {
+      "wire_number": "3",
+      "net": "",
+      "from": "Q1:6",
+      "to": "K1:L3",
+      "from_sheet": "power",
+      "to_sheet": "power",
+      "crossing": "",
+      "voltage": "480 V"
+    },
+    {
+      "wire_number": "4",
+      "net": "",
+      "from": "K1:T1",
+      "to": "U1:L1",
+      "from_sheet": "power",
+      "to_sheet": "power",
+      "crossing": "",
+      "voltage": "480 V"
+    },
+    {
+      "wire_number": "5",
+      "net": "",
+      "from": "K1:T2",
+      "to": "U1:L2",
+      "from_sheet": "power",
+      "to_sheet": "power",
+      "crossing": "",
+      "voltage": "480 V"
+    },
+    {
+      "wire_number": "6",
+      "net": "",
+      "from": "K1:T3",
+      "to": "U1:L3",
+      "from_sheet": "power",
+      "to_sheet": "power",
+      "crossing": "",
+      "voltage": "480 V"
+    },
+    {
+      "wire_number": "7",
+      "net": "",
+      "from": "U1:U",
+      "to": "M1:U1",
+      "from_sheet": "power",
+      "to_sheet": "power",
+      "crossing": "",
+      "voltage": "?"
+    },
+    {
+      "wire_number": "8",
+      "net": "",
+      "from": "U1:V",
+      "to": "M1:V1",
+      "from_sheet": "power",
+      "to_sheet": "power",
+      "crossing": "",
+      "voltage": "?"
+    },
+    {
+      "wire_number": "9",
+      "net": "",
+      "from": "U1:W",
+      "to": "M1:W1",
+      "from_sheet": "power",
+      "to_sheet": "power",
+      "crossing": "",
+      "voltage": "?"
+    },
+    {
+      "wire_number": "10",
+      "net": "",
+      "from": "Q3:2",
+      "to": "T1:H1",
+      "from_sheet": "power",
+      "to_sheet": "power",
+      "crossing": "",
+      "voltage": "480 V"
+    },
+    {
+      "wire_number": "11",
+      "net": "",
+      "from": "Q4:2",
+      "to": "T1:H2",
+      "from_sheet": "power",
+      "to_sheet": "power",
+      "crossing": "",
+      "voltage": "480 V"
+    },
+    {
+      "wire_number": "12",
+      "net": "",
+      "from": "X0:1",
+      "to": "Q3:1",
+      "from_sheet": "power",
+      "to_sheet": "power",
+      "crossing": "X0:1",
+      "voltage": "480 V"
+    },
+    {
+      "wire_number": "13",
+      "net": "",
+      "from": "X0:2",
+      "to": "Q4:1",
+      "from_sheet": "power",
+      "to_sheet": "power",
+      "crossing": "X0:2",
+      "voltage": "480 V"
+    },
+    {
+      "wire_number": "120",
+      "net": "",
+      "from": "T1:X1",
+      "to": "Q2:1",
+      "from_sheet": "power",
+      "to_sheet": "power",
+      "crossing": "",
+      "voltage": "120 VAC"
+    },
+    {
+      "wire_number": "121",
+      "net": "",
+      "from": "Q2:2",
+      "to": "G1:L",
+      "from_sheet": "power",
+      "to_sheet": "power",
+      "crossing": "",
+      "voltage": "120 VAC"
+    },
+    {
+      "wire_number": "200",
+      "net": "",
+      "from": "CR1:A2",
+      "to": "X2:2",
+      "from_sheet": "control",
+      "to_sheet": "control",
+      "crossing": "X2:2",
+      "voltage": "0 VDC"
+    },
+    {
+      "wire_number": "200",
+      "net": "",
+      "from": "G1:minus",
+      "to": "X1:2",
+      "from_sheet": "power",
+      "to_sheet": "power",
+      "crossing": "X1:2",
+      "voltage": "0 VDC"
+    },
+    {
+      "wire_number": "200",
+      "net": "",
+      "from": "H1:X2",
+      "to": "X2:2",
+      "from_sheet": "control",
+      "to_sheet": "control",
+      "crossing": "X2:2",
+      "voltage": "0 VDC"
+    },
+    {
+      "wire_number": "200",
+      "net": "",
+      "from": "H2:X2",
+      "to": "X2:2",
+      "from_sheet": "control",
+      "to_sheet": "control",
+      "crossing": "X2:2",
+      "voltage": "0 VDC"
+    },
+    {
+      "wire_number": "200",
+      "net": "",
+      "from": "HA1:X2",
+      "to": "X4:5",
+      "from_sheet": "io",
+      "to_sheet": "io",
+      "crossing": "X4:5",
+      "voltage": "0 VDC"
+    },
+    {
+      "wire_number": "200",
+      "net": "",
+      "from": "K1:A2",
+      "to": "X2:2",
+      "from_sheet": "control",
+      "to_sheet": "control",
+      "crossing": "X2:2",
+      "voltage": "0 VDC"
+    },
+    {
+      "wire_number": "200",
+      "net": "",
+      "from": "KS1:A2",
+      "to": "X2:3",
+      "from_sheet": "control",
+      "to_sheet": "control",
+      "crossing": "X2:3",
+      "voltage": "0 VDC"
+    },
+    {
+      "wire_number": "200",
+      "net": "",
+      "from": "Y1:A2",
+      "to": "X4:5",
+      "from_sheet": "io",
+      "to_sheet": "io",
+      "crossing": "X4:5",
+      "voltage": "0 VDC"
+    },
+    {
+      "wire_number": "200",
+      "net": "",
+      "from": "Y2:A2",
+      "to": "X4:5",
+      "from_sheet": "io",
+      "to_sheet": "io",
+      "crossing": "X4:5",
+      "voltage": "0 VDC"
+    },
+    {
+      "wire_number": "201",
+      "net": "",
+      "from": "G1:plus",
+      "to": "X1:1",
+      "from_sheet": "power",
+      "to_sheet": "power",
+      "crossing": "X1:1",
+      "voltage": "24 VDC"
+    },
+    {
+      "wire_number": "201",
+      "net": "",
+      "from": "X2:1",
+      "to": "KS1:A1",
+      "from_sheet": "control",
+      "to_sheet": "control",
+      "crossing": "X2:1",
+      "voltage": "24 VDC"
+    },
+    {
+      "wire_number": "201",
+      "net": "",
+      "from": "X2:1",
+      "to": "S0:11",
+      "from_sheet": "control",
+      "to_sheet": "control",
+      "crossing": "X2:1",
+      "voltage": "24 VDC"
+    },
+    {
+      "wire_number": "201",
+      "net": "",
+      "from": "X2:1",
+      "to": "S0:21",
+      "from_sheet": "control",
+      "to_sheet": "control",
+      "crossing": "X2:1",
+      "voltage": "24 VDC"
+    },
+    {
+      "wire_number": "201",
+      "net": "",
+      "from": "X3:5",
+      "to": "A1:Lplus",
+      "from_sheet": "io",
+      "to_sheet": "io",
+      "crossing": "X3:5",
+      "voltage": "24 VDC"
+    },
+    {
+      "wire_number": "201",
+      "net": "",
+      "from": "X3:5",
+      "to": "S4:13",
+      "from_sheet": "io",
+      "to_sheet": "io",
+      "crossing": "X3:5",
+      "voltage": "24 VDC"
+    },
+    {
+      "wire_number": "201",
+      "net": "",
+      "from": "X3:5",
+      "to": "S5:11",
+      "from_sheet": "io",
+      "to_sheet": "io",
+      "crossing": "X3:5",
+      "voltage": "24 VDC"
+    },
+    {
+      "wire_number": "201",
+      "net": "",
+      "from": "X3:5",
+      "to": "S6:13",
+      "from_sheet": "io",
+      "to_sheet": "io",
+      "crossing": "X3:5",
+      "voltage": "24 VDC"
+    },
+    {
+      "wire_number": "201",
+      "net": "",
+      "from": "X3:5",
+      "to": "S7:13",
+      "from_sheet": "io",
+      "to_sheet": "io",
+      "crossing": "X3:5",
+      "voltage": "24 VDC"
+    },
+    {
+      "wire_number": "202",
+      "net": "",
+      "from": "S0:12",
+      "to": "KS1:S11",
+      "from_sheet": "control",
+      "to_sheet": "control",
+      "crossing": "",
+      "voltage": "24 VDC"
+    },
+    {
+      "wire_number": "203",
+      "net": "",
+      "from": "S0:22",
+      "to": "KS1:S12",
+      "from_sheet": "control",
+      "to_sheet": "control",
+      "crossing": "",
+      "voltage": "24 VDC"
+    },
+    {
+      "wire_number": "204",
+      "net": "",
+      "from": "KS1:13",
+      "to": "S2:11",
+      "from_sheet": "control",
+      "to_sheet": "control",
+      "crossing": "",
+      "voltage": "24 VDC"
+    },
+    {
+      "wire_number": "205",
+      "net": "",
+      "from": "KS1:23",
+      "to": "CR1:A1",
+      "from_sheet": "control",
+      "to_sheet": "control",
+      "crossing": "",
+      "voltage": "24 VDC"
+    },
+    {
+      "wire_number": "206",
+      "net": "",
+      "from": "KS1:24",
+      "to": "H1:X1",
+      "from_sheet": "control",
+      "to_sheet": "control",
+      "crossing": "",
+      "voltage": "24 VDC"
+    },
+    {
+      "wire_number": "207",
+      "net": "",
+      "from": "S3:14",
+      "to": "H2:X1",
+      "from_sheet": "control",
+      "to_sheet": "control",
+      "crossing": "",
+      "voltage": "24 VDC"
+    },
+    {
+      "wire_number": "208",
+      "net": "",
+      "from": "S2:12",
+      "to": "S1:13",
+      "from_sheet": "control",
+      "to_sheet": "control",
+      "crossing": "",
+      "voltage": "24 VDC"
+    },
+    {
+      "wire_number": "209",
+      "net": "",
+      "from": "KS1:14",
+      "to": "S3:13",
+      "from_sheet": "control",
+      "to_sheet": "control",
+      "crossing": "",
+      "voltage": "24 VDC"
+    },
+    {
+      "wire_number": "210",
+      "net": "",
+      "from": "S1:14",
+      "to": "K1:A1",
+      "from_sheet": "control",
+      "to_sheet": "control",
+      "crossing": "",
+      "voltage": "24 VDC"
+    },
+    {
+      "wire_number": "301",
+      "net": "",
+      "from": "S4:14",
+      "to": "X3:1",
+      "from_sheet": "io",
+      "to_sheet": "io",
+      "crossing": "X3:1",
+      "voltage": "?"
+    },
+    {
+      "wire_number": "302",
+      "net": "",
+      "from": "X3:1",
+      "to": "A2:I0",
+      "from_sheet": "io",
+      "to_sheet": "io",
+      "crossing": "X3:1",
+      "voltage": "?"
+    },
+    {
+      "wire_number": "303",
+      "net": "",
+      "from": "S5:12",
+      "to": "X3:2",
+      "from_sheet": "io",
+      "to_sheet": "io",
+      "crossing": "X3:2",
+      "voltage": "?"
+    },
+    {
+      "wire_number": "304",
+      "net": "",
+      "from": "X3:2",
+      "to": "A2:I1",
+      "from_sheet": "io",
+      "to_sheet": "io",
+      "crossing": "X3:2",
+      "voltage": "?"
+    },
+    {
+      "wire_number": "305",
+      "net": "",
+      "from": "S6:14",
+      "to": "X3:3",
+      "from_sheet": "io",
+      "to_sheet": "io",
+      "crossing": "X3:3",
+      "voltage": "?"
+    },
+    {
+      "wire_number": "306",
+      "net": "",
+      "from": "X3:3",
+      "to": "A2:I2",
+      "from_sheet": "io",
+      "to_sheet": "io",
+      "crossing": "X3:3",
+      "voltage": "?"
+    },
+    {
+      "wire_number": "307",
+      "net": "",
+      "from": "S7:14",
+      "to": "X3:4",
+      "from_sheet": "io",
+      "to_sheet": "io",
+      "crossing": "X3:4",
+      "voltage": "?"
+    },
+    {
+      "wire_number": "308",
+      "net": "",
+      "from": "X3:4",
+      "to": "A2:I3",
+      "from_sheet": "io",
+      "to_sheet": "io",
+      "crossing": "X3:4",
+      "voltage": "?"
+    },
+    {
+      "wire_number": "311",
+      "net": "",
+      "from": "A3:Q0",
+      "to": "X4:1",
+      "from_sheet": "io",
+      "to_sheet": "io",
+      "crossing": "X4:1",
+      "voltage": "?"
+    },
+    {
+      "wire_number": "312",
+      "net": "",
+      "from": "X4:1",
+      "to": "Y1:A1",
+      "from_sheet": "io",
+      "to_sheet": "io",
+      "crossing": "X4:1",
+      "voltage": "?"
+    },
+    {
+      "wire_number": "313",
+      "net": "",
+      "from": "A3:Q1",
+      "to": "X4:2",
+      "from_sheet": "io",
+      "to_sheet": "io",
+      "crossing": "X4:2",
+      "voltage": "?"
+    },
+    {
+      "wire_number": "314",
+      "net": "",
+      "from": "X4:2",
+      "to": "Y2:A1",
+      "from_sheet": "io",
+      "to_sheet": "io",
+      "crossing": "X4:2",
+      "voltage": "?"
+    },
+    {
+      "wire_number": "315",
+      "net": "",
+      "from": "A3:Q2",
+      "to": "X4:3",
+      "from_sheet": "io",
+      "to_sheet": "io",
+      "crossing": "X4:3",
+      "voltage": "?"
+    },
+    {
+      "wire_number": "316",
+      "net": "",
+      "from": "X4:3",
+      "to": "HA1:X1",
+      "from_sheet": "io",
+      "to_sheet": "io",
+      "crossing": "X4:3",
+      "voltage": "?"
+    },
+    {
+      "wire_number": "317",
+      "net": "",
+      "from": "A3:Q3",
+      "to": "X4:4",
+      "from_sheet": "io",
+      "to_sheet": "io",
+      "crossing": "X4:4",
+      "voltage": "?"
+    },
+    {
+      "wire_number": "120N",
+      "net": "",
+      "from": "T1:X2",
+      "to": "X1:3",
+      "from_sheet": "power",
+      "to_sheet": "power",
+      "crossing": "X1:3",
+      "voltage": "120 VAC"
+    },
+    {
+      "wire_number": "120N",
+      "net": "",
+      "from": "X1:3",
+      "to": "G1:N",
+      "from_sheet": "power",
+      "to_sheet": "power",
+      "crossing": "X1:3",
+      "voltage": "120 VAC"
+    },
+    {
+      "wire_number": "ETH1",
+      "net": "",
+      "from": "SW1:P4",
+      "to": "P1:ETH",
+      "from_sheet": "io",
+      "to_sheet": "io",
+      "crossing": "",
+      "voltage": "?"
+    },
+    {
+      "wire_number": "PE",
+      "net": "",
+      "from": "PE1:A",
+      "to": "X1:1",
+      "from_sheet": "power",
+      "to_sheet": "power",
+      "crossing": "X1:1",
+      "voltage": "?"
+    },
+    {
+      "wire_number": "PE",
+      "net": "",
+      "from": "X1:1",
+      "to": "G1:PE",
+      "from_sheet": "power",
+      "to_sheet": "power",
+      "crossing": "X1:1",
+      "voltage": "?"
+    }
+  ],
+  "fault_checklists": [
+    {
+      "id": "U1:vfd_faulted",
+      "ref": "U1",
+      "symptom": "vfd_faulted",
+      "symptom_title": "VFD faulted",
+      "normal_logic": "Control path: U1 -> K1 -> U1 -> K1 -> U1 -> K1 -> U1 -> M1 -> U1 -> M1 -> U1 -> M1. Power path: Q1 -> K1 -> U1 -> M1. Supply voltage: 480 V.",
+      "likely_fault": "Drive U1 terminal L1 may be faulted. Read the fault and reset per the machine's procedure. Drive U1 terminal L2 may be faulted. Read the fault and reset per the machine's procedure. Drive U1 terminal L3 may be faulted. Read the fault and reset per the machine's procedure.",
+      "suspect_devices": [
+        "U1"
+      ],
+      "fault_callout": "FAULT PATH: VFD faulted \u2014 Check U1",
+      "path": "U1 L1 (wire 4) \u2192 K1 T1 (wire 4) \u2192 U1 L2 (wire 5) \u2192 K1 T2 (wire 5) \u2192 U1 L3 (wire 6) \u2192 K1 T3 (wire 6) \u2192 U1 U (wire 7) \u2192 M1 U1 (wire 7) \u2192 U1 V (wire 8) \u2192 M1 V1 (wire 8) \u2192 U1 W (wire 9) \u2192 M1 W1 (wire 9) \u2192 Q1 1/2 (wire 1) \u2192 K1 L1/T1 (wire 4) \u2192 U1 L1/U (wire 7) \u2192 M1 U1 (wire 7) \u2192 Q1 3/4 (wire 2) \u2192 K1 L2/T2 (wire 5) \u2192 U1 L2/V (wire 8) \u2192 M1 V1 (wire 8) \u2192 Q1 5/6 (wire 3) \u2192 K1 L3/T3 (wire 6) \u2192 U1 L3/W (wire 9) \u2192 M1 W1 (wire 9)",
+      "checks": [
+        {
+          "order": 1,
+          "energized": "DE-ENERGIZED",
+          "device": "Q1",
+          "terminal": "1",
+          "wire": "1",
+          "page_zone": "1-B1",
+          "meter_leads": "Q1 terminal 1 to Q1 terminal 2",
+          "expected": "continuity"
+        },
+        {
+          "order": 2,
+          "energized": "DE-ENERGIZED",
+          "device": "K1",
+          "terminal": "L1",
+          "wire": "4",
+          "page_zone": "1-C1",
+          "meter_leads": "K1 terminal L1 to K1 terminal T1",
+          "expected": "continuity"
+        },
+        {
+          "order": 3,
+          "energized": "DE-ENERGIZED",
+          "device": "U1",
+          "terminal": "L1",
+          "wire": "7",
+          "page_zone": "1-E1",
+          "meter_leads": "U1 terminal L1 to U1 terminal U",
+          "expected": "continuity"
+        },
+        {
+          "order": 4,
+          "energized": "DE-ENERGIZED",
+          "device": "Q1",
+          "terminal": "3",
+          "wire": "2",
+          "page_zone": "1-B1",
+          "meter_leads": "Q1 terminal 3 to Q1 terminal 4",
+          "expected": "continuity"
+        },
+        {
+          "order": 5,
+          "energized": "DE-ENERGIZED",
+          "device": "K1",
+          "terminal": "L2",
+          "wire": "5",
+          "page_zone": "1-C1",
+          "meter_leads": "K1 terminal L2 to K1 terminal T2",
+          "expected": "continuity"
+        },
+        {
+          "order": 6,
+          "energized": "DE-ENERGIZED",
+          "device": "U1",
+          "terminal": "L2",
+          "wire": "8",
+          "page_zone": "1-E1",
+          "meter_leads": "U1 terminal L2 to U1 terminal V",
+          "expected": "continuity"
+        },
+        {
+          "order": 7,
+          "energized": "DE-ENERGIZED",
+          "device": "Q1",
+          "terminal": "5",
+          "wire": "3",
+          "page_zone": "1-B1",
+          "meter_leads": "Q1 terminal 5 to Q1 terminal 6",
+          "expected": "continuity"
+        },
+        {
+          "order": 8,
+          "energized": "DE-ENERGIZED",
+          "device": "K1",
+          "terminal": "L3",
+          "wire": "6",
+          "page_zone": "1-C1",
+          "meter_leads": "K1 terminal L3 to K1 terminal T3",
+          "expected": "continuity"
+        },
+        {
+          "order": 9,
+          "energized": "DE-ENERGIZED",
+          "device": "U1",
+          "terminal": "L3",
+          "wire": "9",
+          "page_zone": "1-E1",
+          "meter_leads": "U1 terminal L3 to U1 terminal W",
+          "expected": "continuity"
+        },
+        {
+          "order": 10,
+          "energized": "LIVE",
+          "device": "Q1",
+          "terminal": "2",
+          "wire": "1",
+          "page_zone": "1-B1",
+          "meter_leads": "wire 1 to 0VDC",
+          "expected": "480 V"
+        },
+        {
+          "order": 11,
+          "energized": "LIVE",
+          "device": "K1",
+          "terminal": "T1",
+          "wire": "4",
+          "page_zone": "1-C1",
+          "meter_leads": "wire 4 to 0VDC",
+          "expected": "480 V"
+        },
+        {
+          "order": 12,
+          "energized": "LIVE",
+          "device": "U1",
+          "terminal": "U",
+          "wire": "7",
+          "page_zone": "1-E1",
+          "meter_leads": "wire 7 to 0VDC",
+          "expected": "?"
+        },
+        {
+          "order": 13,
+          "energized": "LIVE",
+          "device": "M1",
+          "terminal": "U1",
+          "wire": "7",
+          "page_zone": "1-G5",
+          "meter_leads": "wire 7 to 0VDC",
+          "expected": "?"
+        },
+        {
+          "order": 14,
+          "energized": "LIVE",
+          "device": "Q1",
+          "terminal": "4",
+          "wire": "2",
+          "page_zone": "1-B1",
+          "meter_leads": "wire 2 to 0VDC",
+          "expected": "480 V"
+        },
+        {
+          "order": 15,
+          "energized": "LIVE",
+          "device": "K1",
+          "terminal": "T2",
+          "wire": "5",
+          "page_zone": "1-C1",
+          "meter_leads": "wire 5 to 0VDC",
+          "expected": "480 V"
+        },
+        {
+          "order": 16,
+          "energized": "LIVE",
+          "device": "U1",
+          "terminal": "V",
+          "wire": "8",
+          "page_zone": "1-E1",
+          "meter_leads": "wire 8 to 0VDC",
+          "expected": "?"
+        },
+        {
+          "order": 17,
+          "energized": "LIVE",
+          "device": "M1",
+          "terminal": "V1",
+          "wire": "8",
+          "page_zone": "1-G5",
+          "meter_leads": "wire 8 to 0VDC",
+          "expected": "?"
+        },
+        {
+          "order": 18,
+          "energized": "LIVE",
+          "device": "Q1",
+          "terminal": "6",
+          "wire": "3",
+          "page_zone": "1-B1",
+          "meter_leads": "wire 3 to 0VDC",
+          "expected": "480 V"
+        },
+        {
+          "order": 19,
+          "energized": "LIVE",
+          "device": "K1",
+          "terminal": "T3",
+          "wire": "6",
+          "page_zone": "1-C1",
+          "meter_leads": "wire 6 to 0VDC",
+          "expected": "480 V"
+        },
+        {
+          "order": 20,
+          "energized": "LIVE",
+          "device": "U1",
+          "terminal": "W",
+          "wire": "9",
+          "page_zone": "1-E1",
+          "meter_leads": "wire 9 to 0VDC",
+          "expected": "?"
+        },
+        {
+          "order": 21,
+          "energized": "LIVE",
+          "device": "M1",
+          "terminal": "W1",
+          "wire": "9",
+          "page_zone": "1-G5",
+          "meter_leads": "wire 9 to 0VDC",
+          "expected": "?"
+        },
+        {
+          "order": 22,
+          "energized": "LIVE",
+          "device": "U1",
+          "terminal": "L1",
+          "wire": "4",
+          "page_zone": "1-E1",
+          "meter_leads": "wire 4 to 0VDC",
+          "expected": "480 V"
+        },
+        {
+          "order": 23,
+          "energized": "LIVE",
+          "device": "K1",
+          "terminal": "T1",
+          "wire": "4",
+          "page_zone": "1-C1",
+          "meter_leads": "wire 4 to 0VDC",
+          "expected": "480 V"
+        },
+        {
+          "order": 24,
+          "energized": "LIVE",
+          "device": "U1",
+          "terminal": "L2",
+          "wire": "5",
+          "page_zone": "1-E1",
+          "meter_leads": "wire 5 to 0VDC",
+          "expected": "480 V"
+        },
+        {
+          "order": 25,
+          "energized": "LIVE",
+          "device": "K1",
+          "terminal": "T2",
+          "wire": "5",
+          "page_zone": "1-C1",
+          "meter_leads": "wire 5 to 0VDC",
+          "expected": "480 V"
+        },
+        {
+          "order": 26,
+          "energized": "LIVE",
+          "device": "U1",
+          "terminal": "L3",
+          "wire": "6",
+          "page_zone": "1-E1",
+          "meter_leads": "wire 6 to 0VDC",
+          "expected": "480 V"
+        },
+        {
+          "order": 27,
+          "energized": "LIVE",
+          "device": "K1",
+          "terminal": "T3",
+          "wire": "6",
+          "page_zone": "1-C1",
+          "meter_leads": "wire 6 to 0VDC",
+          "expected": "480 V"
+        },
+        {
+          "order": 28,
+          "energized": "LIVE",
+          "device": "U1",
+          "terminal": "U",
+          "wire": "7",
+          "page_zone": "1-E1",
+          "meter_leads": "wire 7 to 0VDC",
+          "expected": "?"
+        },
+        {
+          "order": 29,
+          "energized": "LIVE",
+          "device": "M1",
+          "terminal": "U1",
+          "wire": "7",
+          "page_zone": "1-G5",
+          "meter_leads": "wire 7 to 0VDC",
+          "expected": "?"
+        },
+        {
+          "order": 30,
+          "energized": "LIVE",
+          "device": "U1",
+          "terminal": "V",
+          "wire": "8",
+          "page_zone": "1-E1",
+          "meter_leads": "wire 8 to 0VDC",
+          "expected": "?"
+        },
+        {
+          "order": 31,
+          "energized": "LIVE",
+          "device": "M1",
+          "terminal": "V1",
+          "wire": "8",
+          "page_zone": "1-G5",
+          "meter_leads": "wire 8 to 0VDC",
+          "expected": "?"
+        },
+        {
+          "order": 32,
+          "energized": "LIVE",
+          "device": "U1",
+          "terminal": "W",
+          "wire": "9",
+          "page_zone": "1-E1",
+          "meter_leads": "wire 9 to 0VDC",
+          "expected": "?"
+        },
+        {
+          "order": 33,
+          "energized": "LIVE",
+          "device": "M1",
+          "terminal": "W1",
+          "wire": "9",
+          "page_zone": "1-G5",
+          "meter_leads": "wire 9 to 0VDC",
+          "expected": "?"
+        }
+      ]
+    },
+    {
+      "id": "M1:motor_wont_start",
+      "ref": "M1",
+      "symptom": "motor_wont_start",
+      "symptom_title": "Motor won't start",
+      "normal_logic": "Control path: K1 -> A3 -> X4-3 -> HA1 -> K1. Power path: Q1 -> K1 -> U1 -> M1. Supply voltage: ?.",
+      "likely_fault": "PLC output A3 terminal Q2 (HA1) may not be commanded. Confirm the program and leave the point in its normal state. Terminal A3 Q2 may be loose. Wire 315 at A3 terminal Q2 may be open.",
+      "suspect_devices": [
+        "A3"
+      ],
+      "fault_callout": "FAULT PATH: Motor won't start \u2014 Check A3",
+      "path": "K1 \u2192 A3 Q2 (wire 315) \u2192 X4-3 A/B (wire 316) \u2192 HA1 X1/X2 (wire 200) \u2192 K1 A2/A1 (wire 200) \u2192 Q1 1/2 (wire 1) \u2192 K1 L1/T1 (wire 4) \u2192 U1 L1/U (wire 7) \u2192 M1 U1 (wire 7) \u2192 Q1 3/4 (wire 2) \u2192 K1 L2/T2 (wire 5) \u2192 U1 L2/V (wire 8) \u2192 M1 V1 (wire 8) \u2192 Q1 5/6 (wire 3) \u2192 K1 L3/T3 (wire 6) \u2192 U1 L3/W (wire 9) \u2192 M1 W1 (wire 9)",
+      "checks": [
+        {
+          "order": 1,
+          "energized": "DE-ENERGIZED",
+          "device": "K1",
+          "terminal": "A2",
+          "wire": "200",
+          "page_zone": "2-B12",
+          "meter_leads": "K1 terminal A2 to K1 terminal A1",
+          "expected": "continuity"
+        },
+        {
+          "order": 2,
+          "energized": "DE-ENERGIZED",
+          "device": "Q1",
+          "terminal": "1",
+          "wire": "1",
+          "page_zone": "1-B1",
+          "meter_leads": "Q1 terminal 1 to Q1 terminal 2",
+          "expected": "continuity"
+        },
+        {
+          "order": 3,
+          "energized": "DE-ENERGIZED",
+          "device": "K1",
+          "terminal": "L1",
+          "wire": "4",
+          "page_zone": "1-C1",
+          "meter_leads": "K1 terminal L1 to K1 terminal T1",
+          "expected": "continuity"
+        },
+        {
+          "order": 4,
+          "energized": "DE-ENERGIZED",
+          "device": "U1",
+          "terminal": "L1",
+          "wire": "7",
+          "page_zone": "1-E1",
+          "meter_leads": "U1 terminal L1 to U1 terminal U",
+          "expected": "continuity"
+        },
+        {
+          "order": 5,
+          "energized": "DE-ENERGIZED",
+          "device": "Q1",
+          "terminal": "3",
+          "wire": "2",
+          "page_zone": "1-B1",
+          "meter_leads": "Q1 terminal 3 to Q1 terminal 4",
+          "expected": "continuity"
+        },
+        {
+          "order": 6,
+          "energized": "DE-ENERGIZED",
+          "device": "K1",
+          "terminal": "L2",
+          "wire": "5",
+          "page_zone": "1-C1",
+          "meter_leads": "K1 terminal L2 to K1 terminal T2",
+          "expected": "continuity"
+        },
+        {
+          "order": 7,
+          "energized": "DE-ENERGIZED",
+          "device": "U1",
+          "terminal": "L2",
+          "wire": "8",
+          "page_zone": "1-E1",
+          "meter_leads": "U1 terminal L2 to U1 terminal V",
+          "expected": "continuity"
+        },
+        {
+          "order": 8,
+          "energized": "DE-ENERGIZED",
+          "device": "Q1",
+          "terminal": "5",
+          "wire": "3",
+          "page_zone": "1-B1",
+          "meter_leads": "Q1 terminal 5 to Q1 terminal 6",
+          "expected": "continuity"
+        },
+        {
+          "order": 9,
+          "energized": "DE-ENERGIZED",
+          "device": "K1",
+          "terminal": "L3",
+          "wire": "6",
+          "page_zone": "1-C1",
+          "meter_leads": "K1 terminal L3 to K1 terminal T3",
+          "expected": "continuity"
+        },
+        {
+          "order": 10,
+          "energized": "DE-ENERGIZED",
+          "device": "U1",
+          "terminal": "L3",
+          "wire": "9",
+          "page_zone": "1-E1",
+          "meter_leads": "U1 terminal L3 to U1 terminal W",
+          "expected": "continuity"
+        },
+        {
+          "order": 11,
+          "energized": "LIVE",
+          "device": "A3",
+          "terminal": "Q2",
+          "wire": "315",
+          "page_zone": "3-C8",
+          "meter_leads": "wire 315 to 0VDC",
+          "expected": "?"
+        },
+        {
+          "order": 12,
+          "energized": "LIVE",
+          "device": "X4-3",
+          "terminal": "B",
+          "wire": "316",
+          "page_zone": "3-F11",
+          "meter_leads": "wire 316 to 0VDC",
+          "expected": "?"
+        },
+        {
+          "order": 13,
+          "energized": "LIVE",
+          "device": "HA1",
+          "terminal": "X2",
+          "wire": "200",
+          "page_zone": "3-F13",
+          "meter_leads": "wire 200 to 0VDC",
+          "expected": "0 VDC"
+        },
+        {
+          "order": 14,
+          "energized": "LIVE",
+          "device": "K1",
+          "terminal": "A1",
+          "wire": "200",
+          "page_zone": "2-B12",
+          "meter_leads": "wire 200 to 0VDC",
+          "expected": "0 VDC"
+        },
+        {
+          "order": 15,
+          "energized": "LIVE",
+          "device": "Q1",
+          "terminal": "2",
+          "wire": "1",
+          "page_zone": "1-B1",
+          "meter_leads": "wire 1 to 0VDC",
+          "expected": "480 V"
+        },
+        {
+          "order": 16,
+          "energized": "LIVE",
+          "device": "K1",
+          "terminal": "T1",
+          "wire": "4",
+          "page_zone": "1-C1",
+          "meter_leads": "wire 4 to 0VDC",
+          "expected": "480 V"
+        },
+        {
+          "order": 17,
+          "energized": "LIVE",
+          "device": "U1",
+          "terminal": "U",
+          "wire": "7",
+          "page_zone": "1-E1",
+          "meter_leads": "wire 7 to 0VDC",
+          "expected": "?"
+        },
+        {
+          "order": 18,
+          "energized": "LIVE",
+          "device": "M1",
+          "terminal": "U1",
+          "wire": "7",
+          "page_zone": "1-G5",
+          "meter_leads": "wire 7 to 0VDC",
+          "expected": "?"
+        },
+        {
+          "order": 19,
+          "energized": "LIVE",
+          "device": "Q1",
+          "terminal": "4",
+          "wire": "2",
+          "page_zone": "1-B1",
+          "meter_leads": "wire 2 to 0VDC",
+          "expected": "480 V"
+        },
+        {
+          "order": 20,
+          "energized": "LIVE",
+          "device": "K1",
+          "terminal": "T2",
+          "wire": "5",
+          "page_zone": "1-C1",
+          "meter_leads": "wire 5 to 0VDC",
+          "expected": "480 V"
+        },
+        {
+          "order": 21,
+          "energized": "LIVE",
+          "device": "U1",
+          "terminal": "V",
+          "wire": "8",
+          "page_zone": "1-E1",
+          "meter_leads": "wire 8 to 0VDC",
+          "expected": "?"
+        },
+        {
+          "order": 22,
+          "energized": "LIVE",
+          "device": "M1",
+          "terminal": "V1",
+          "wire": "8",
+          "page_zone": "1-G5",
+          "meter_leads": "wire 8 to 0VDC",
+          "expected": "?"
+        },
+        {
+          "order": 23,
+          "energized": "LIVE",
+          "device": "Q1",
+          "terminal": "6",
+          "wire": "3",
+          "page_zone": "1-B1",
+          "meter_leads": "wire 3 to 0VDC",
+          "expected": "480 V"
+        },
+        {
+          "order": 24,
+          "energized": "LIVE",
+          "device": "K1",
+          "terminal": "T3",
+          "wire": "6",
+          "page_zone": "1-C1",
+          "meter_leads": "wire 6 to 0VDC",
+          "expected": "480 V"
+        },
+        {
+          "order": 25,
+          "energized": "LIVE",
+          "device": "U1",
+          "terminal": "W",
+          "wire": "9",
+          "page_zone": "1-E1",
+          "meter_leads": "wire 9 to 0VDC",
+          "expected": "?"
+        },
+        {
+          "order": 26,
+          "energized": "LIVE",
+          "device": "M1",
+          "terminal": "W1",
+          "wire": "9",
+          "page_zone": "1-G5",
+          "meter_leads": "wire 9 to 0VDC",
+          "expected": "?"
+        }
+      ]
+    },
+    {
+      "id": "M1:motor_trips",
+      "ref": "M1",
+      "symptom": "motor_trips",
+      "symptom_title": "Motor trips",
+      "normal_logic": "Control path: K1 -> A3 -> X4-3 -> HA1 -> K1. Power path: Q1 -> K1 -> U1 -> M1. Supply voltage: ?.",
+      "likely_fault": "Breaker Q1 terminals 1 and 2 may be open or tripped. Breaker Q1 terminals 3 and 4 may be open or tripped. Breaker Q1 terminals 5 and 6 may be open or tripped.",
+      "suspect_devices": [
+        "Q1"
+      ],
+      "fault_callout": "FAULT PATH: Motor trips \u2014 Check Q1",
+      "path": "K1 \u2192 A3 Q2 (wire 315) \u2192 X4-3 A/B (wire 316) \u2192 HA1 X1/X2 (wire 200) \u2192 K1 A2/A1 (wire 200) \u2192 Q1 1/2 (wire 1) \u2192 K1 L1/T1 (wire 4) \u2192 U1 L1/U (wire 7) \u2192 M1 U1 (wire 7) \u2192 Q1 3/4 (wire 2) \u2192 K1 L2/T2 (wire 5) \u2192 U1 L2/V (wire 8) \u2192 M1 V1 (wire 8) \u2192 Q1 5/6 (wire 3) \u2192 K1 L3/T3 (wire 6) \u2192 U1 L3/W (wire 9) \u2192 M1 W1 (wire 9)",
+      "checks": [
+        {
+          "order": 1,
+          "energized": "DE-ENERGIZED",
+          "device": "Q1",
+          "terminal": "1",
+          "wire": "1",
+          "page_zone": "1-B1",
+          "meter_leads": "Q1 terminal 1 to Q1 terminal 2",
+          "expected": "continuity"
+        },
+        {
+          "order": 2,
+          "energized": "DE-ENERGIZED",
+          "device": "K1",
+          "terminal": "L1",
+          "wire": "4",
+          "page_zone": "1-C1",
+          "meter_leads": "K1 terminal L1 to K1 terminal T1",
+          "expected": "continuity"
+        },
+        {
+          "order": 3,
+          "energized": "DE-ENERGIZED",
+          "device": "U1",
+          "terminal": "L1",
+          "wire": "7",
+          "page_zone": "1-E1",
+          "meter_leads": "U1 terminal L1 to U1 terminal U",
+          "expected": "continuity"
+        },
+        {
+          "order": 4,
+          "energized": "DE-ENERGIZED",
+          "device": "Q1",
+          "terminal": "3",
+          "wire": "2",
+          "page_zone": "1-B1",
+          "meter_leads": "Q1 terminal 3 to Q1 terminal 4",
+          "expected": "continuity"
+        },
+        {
+          "order": 5,
+          "energized": "DE-ENERGIZED",
+          "device": "K1",
+          "terminal": "L2",
+          "wire": "5",
+          "page_zone": "1-C1",
+          "meter_leads": "K1 terminal L2 to K1 terminal T2",
+          "expected": "continuity"
+        },
+        {
+          "order": 6,
+          "energized": "DE-ENERGIZED",
+          "device": "U1",
+          "terminal": "L2",
+          "wire": "8",
+          "page_zone": "1-E1",
+          "meter_leads": "U1 terminal L2 to U1 terminal V",
+          "expected": "continuity"
+        },
+        {
+          "order": 7,
+          "energized": "DE-ENERGIZED",
+          "device": "Q1",
+          "terminal": "5",
+          "wire": "3",
+          "page_zone": "1-B1",
+          "meter_leads": "Q1 terminal 5 to Q1 terminal 6",
+          "expected": "continuity"
+        },
+        {
+          "order": 8,
+          "energized": "DE-ENERGIZED",
+          "device": "K1",
+          "terminal": "L3",
+          "wire": "6",
+          "page_zone": "1-C1",
+          "meter_leads": "K1 terminal L3 to K1 terminal T3",
+          "expected": "continuity"
+        },
+        {
+          "order": 9,
+          "energized": "DE-ENERGIZED",
+          "device": "U1",
+          "terminal": "L3",
+          "wire": "9",
+          "page_zone": "1-E1",
+          "meter_leads": "U1 terminal L3 to U1 terminal W",
+          "expected": "continuity"
+        },
+        {
+          "order": 10,
+          "energized": "LIVE",
+          "device": "Q1",
+          "terminal": "2",
+          "wire": "1",
+          "page_zone": "1-B1",
+          "meter_leads": "wire 1 to 0VDC",
+          "expected": "480 V"
+        },
+        {
+          "order": 11,
+          "energized": "LIVE",
+          "device": "K1",
+          "terminal": "T1",
+          "wire": "4",
+          "page_zone": "1-C1",
+          "meter_leads": "wire 4 to 0VDC",
+          "expected": "480 V"
+        },
+        {
+          "order": 12,
+          "energized": "LIVE",
+          "device": "U1",
+          "terminal": "U",
+          "wire": "7",
+          "page_zone": "1-E1",
+          "meter_leads": "wire 7 to 0VDC",
+          "expected": "?"
+        },
+        {
+          "order": 13,
+          "energized": "LIVE",
+          "device": "M1",
+          "terminal": "U1",
+          "wire": "7",
+          "page_zone": "1-G5",
+          "meter_leads": "wire 7 to 0VDC",
+          "expected": "?"
+        },
+        {
+          "order": 14,
+          "energized": "LIVE",
+          "device": "Q1",
+          "terminal": "4",
+          "wire": "2",
+          "page_zone": "1-B1",
+          "meter_leads": "wire 2 to 0VDC",
+          "expected": "480 V"
+        },
+        {
+          "order": 15,
+          "energized": "LIVE",
+          "device": "K1",
+          "terminal": "T2",
+          "wire": "5",
+          "page_zone": "1-C1",
+          "meter_leads": "wire 5 to 0VDC",
+          "expected": "480 V"
+        },
+        {
+          "order": 16,
+          "energized": "LIVE",
+          "device": "U1",
+          "terminal": "V",
+          "wire": "8",
+          "page_zone": "1-E1",
+          "meter_leads": "wire 8 to 0VDC",
+          "expected": "?"
+        },
+        {
+          "order": 17,
+          "energized": "LIVE",
+          "device": "M1",
+          "terminal": "V1",
+          "wire": "8",
+          "page_zone": "1-G5",
+          "meter_leads": "wire 8 to 0VDC",
+          "expected": "?"
+        },
+        {
+          "order": 18,
+          "energized": "LIVE",
+          "device": "Q1",
+          "terminal": "6",
+          "wire": "3",
+          "page_zone": "1-B1",
+          "meter_leads": "wire 3 to 0VDC",
+          "expected": "480 V"
+        },
+        {
+          "order": 19,
+          "energized": "LIVE",
+          "device": "K1",
+          "terminal": "T3",
+          "wire": "6",
+          "page_zone": "1-C1",
+          "meter_leads": "wire 6 to 0VDC",
+          "expected": "480 V"
+        },
+        {
+          "order": 20,
+          "energized": "LIVE",
+          "device": "U1",
+          "terminal": "W",
+          "wire": "9",
+          "page_zone": "1-E1",
+          "meter_leads": "wire 9 to 0VDC",
+          "expected": "?"
+        },
+        {
+          "order": 21,
+          "energized": "LIVE",
+          "device": "M1",
+          "terminal": "W1",
+          "wire": "9",
+          "page_zone": "1-G5",
+          "meter_leads": "wire 9 to 0VDC",
+          "expected": "?"
+        }
+      ]
+    },
+    {
+      "id": "T1:no_control_power",
+      "ref": "T1",
+      "symptom": "no_control_power",
+      "symptom_title": "No control power",
+      "normal_logic": "Control path: T1 -> Q3 -> T1 -> Q4 -> T1 -> Q2 -> T1 -> X1-3 -> G1. Supply voltage: 480 V.",
+      "likely_fault": "Breaker Q2 terminal 1 may be open or tripped. Terminal Q2 1 may be loose. Wire 120 at Q2 terminal 1 may be open.",
+      "suspect_devices": [
+        "Q2"
+      ],
+      "fault_callout": "FAULT PATH: No control power \u2014 Check Q2",
+      "path": "T1 H1 (wire 10) \u2192 Q3 2 (wire 10) \u2192 T1 H2 (wire 11) \u2192 Q4 2 (wire 11) \u2192 T1 X1 (wire 120) \u2192 Q2 1 (wire 120) \u2192 T1 X2 (wire 120N) \u2192 X1-3 A (wire 120N) \u2192 X1-3 B (wire 120N) \u2192 G1 N (wire 120N)",
+      "checks": [
+        {
+          "order": 1,
+          "energized": "LIVE",
+          "device": "T1",
+          "terminal": "H1",
+          "wire": "10",
+          "page_zone": "1-A7",
+          "meter_leads": "wire 10 to 0VDC",
+          "expected": "480 V"
+        },
+        {
+          "order": 2,
+          "energized": "LIVE",
+          "device": "Q3",
+          "terminal": "2",
+          "wire": "10",
+          "page_zone": "1-B5",
+          "meter_leads": "wire 10 to 0VDC",
+          "expected": "480 V"
+        },
+        {
+          "order": 3,
+          "energized": "LIVE",
+          "device": "T1",
+          "terminal": "H2",
+          "wire": "11",
+          "page_zone": "1-A7",
+          "meter_leads": "wire 11 to 0VDC",
+          "expected": "480 V"
+        },
+        {
+          "order": 4,
+          "energized": "LIVE",
+          "device": "Q4",
+          "terminal": "2",
+          "wire": "11",
+          "page_zone": "1-C5",
+          "meter_leads": "wire 11 to 0VDC",
+          "expected": "480 V"
+        },
+        {
+          "order": 5,
+          "energized": "LIVE",
+          "device": "T1",
+          "terminal": "X1",
+          "wire": "120",
+          "page_zone": "1-A7",
+          "meter_leads": "wire 120 to 0VDC",
+          "expected": "120 VAC"
+        },
+        {
+          "order": 6,
+          "energized": "LIVE",
+          "device": "Q2",
+          "terminal": "1",
+          "wire": "120",
+          "page_zone": "1-B10",
+          "meter_leads": "wire 120 to 0VDC",
+          "expected": "120 VAC"
+        },
+        {
+          "order": 7,
+          "energized": "LIVE",
+          "device": "T1",
+          "terminal": "X2",
+          "wire": "120N",
+          "page_zone": "1-A7",
+          "meter_leads": "wire 120N to 0VDC",
+          "expected": "120 VAC"
+        },
+        {
+          "order": 8,
+          "energized": "LIVE",
+          "device": "X1-3",
+          "terminal": "A",
+          "wire": "120N",
+          "page_zone": "1-D10",
+          "meter_leads": "wire 120N to 0VDC",
+          "expected": "120 VAC"
+        },
+        {
+          "order": 9,
+          "energized": "LIVE",
+          "device": "X1-3",
+          "terminal": "B",
+          "wire": "120N",
+          "page_zone": "1-D10",
+          "meter_leads": "wire 120N to 0VDC",
+          "expected": "120 VAC"
+        },
+        {
+          "order": 10,
+          "energized": "LIVE",
+          "device": "G1",
+          "terminal": "N",
+          "wire": "120N",
+          "page_zone": "1-B12",
+          "meter_leads": "wire 120N to 0VDC",
+          "expected": "120 VAC"
+        }
+      ]
+    },
+    {
+      "id": "G1:no_control_power",
+      "ref": "G1",
+      "symptom": "no_control_power",
+      "symptom_title": "No control power",
+      "normal_logic": "Control path: G1 -> Q2 -> G1 -> T1 -> X1-3 -> G1 -> PE1 -> X1-PE -> G1 -> X1-1 -> X2-1 -> KS1 -> S0 -> X3-5 -> A1 -> X3-5 -> S4 -> S5 -> S6 -> S7 -> G1 -> X1-2 -> KS1 -> X2-3 -> K1 -> X2-2 -> H2 -> CR1 -> H1 -> Y1 -> X4-5 -> Y2 -> HA1. Supply voltage: 120 VAC.",
+      "likely_fault": "Breaker Q2 terminal 2 may be open or tripped. Terminal Q2 2 may be loose. Wire 121 at Q2 terminal 2 may be open.",
+      "suspect_devices": [
+        "Q2"
+      ],
+      "fault_callout": "FAULT PATH: No control power \u2014 Check Q2",
+      "path": "G1 L (wire 121) \u2192 Q2 2 (wire 121) \u2192 G1 N (wire 120N) \u2192 T1 X2 (wire 120N) \u2192 X1-3 A (wire 120N) \u2192 X1-3 B (wire 120N) \u2192 G1 PE (wire PE) \u2192 PE1 A (wire PE) \u2192 X1-PE A (wire PE) \u2192 X1-PE B (wire PE) \u2192 G1 plus (wire 201) \u2192 X1-1 A (wire 201) \u2192 X2-1 B (wire 201) \u2192 KS1 A1 (wire 201) \u2192 S0 11 (wire 201) \u2192 S0 21 (wire 201) \u2192 X3-5 B (wire 201) \u2192 A1 Lplus (wire 201) \u2192 X3-5 A (wire 201) \u2192 S4 13 (wire 201) \u2192 S5 11 (wire 201) \u2192 S6 13 (wire 201) \u2192 S7 13 (wire 201) \u2192 G1 minus (wire 200) \u2192 X1-2 A (wire 200) \u2192 KS1 A2 (wire 200) \u2192 X2-3 B (wire 200) \u2192 K1 A2 (wire 200) \u2192 X2-2 A (wire 200) \u2192 H2 X2 (wire 200) \u2192 CR1 A2 (wire 200) \u2192 H1 X2 (wire 200) \u2192 Y1 A2 (wire 200) \u2192 X4-5 A (wire 200) \u2192 Y2 A2 (wire 200) \u2192 HA1 X2 (wire 200)",
+      "checks": [
+        {
+          "order": 1,
+          "energized": "LIVE",
+          "device": "G1",
+          "terminal": "L",
+          "wire": "121",
+          "page_zone": "1-B12",
+          "meter_leads": "wire 121 to 0VDC",
+          "expected": "120 VAC"
+        },
+        {
+          "order": 2,
+          "energized": "LIVE",
+          "device": "Q2",
+          "terminal": "2",
+          "wire": "121",
+          "page_zone": "1-B10",
+          "meter_leads": "wire 121 to 0VDC",
+          "expected": "120 VAC"
+        },
+        {
+          "order": 3,
+          "energized": "LIVE",
+          "device": "G1",
+          "terminal": "N",
+          "wire": "120N",
+          "page_zone": "1-B12",
+          "meter_leads": "wire 120N to 0VDC",
+          "expected": "120 VAC"
+        },
+        {
+          "order": 4,
+          "energized": "LIVE",
+          "device": "T1",
+          "terminal": "X2",
+          "wire": "120N",
+          "page_zone": "1-A7",
+          "meter_leads": "wire 120N to 0VDC",
+          "expected": "120 VAC"
+        },
+        {
+          "order": 5,
+          "energized": "LIVE",
+          "device": "X1-3",
+          "terminal": "A",
+          "wire": "120N",
+          "page_zone": "1-D10",
+          "meter_leads": "wire 120N to 0VDC",
+          "expected": "120 VAC"
+        },
+        {
+          "order": 6,
+          "energized": "LIVE",
+          "device": "X1-3",
+          "terminal": "B",
+          "wire": "120N",
+          "page_zone": "1-D10",
+          "meter_leads": "wire 120N to 0VDC",
+          "expected": "120 VAC"
+        },
+        {
+          "order": 7,
+          "energized": "LIVE",
+          "device": "G1",
+          "terminal": "PE",
+          "wire": "PE",
+          "page_zone": "1-B12",
+          "meter_leads": "wire PE to 0VDC",
+          "expected": "?"
+        },
+        {
+          "order": 8,
+          "energized": "LIVE",
+          "device": "PE1",
+          "terminal": "A",
+          "wire": "PE",
+          "page_zone": "1-E9",
+          "meter_leads": "wire PE to 0VDC",
+          "expected": "?"
+        },
+        {
+          "order": 9,
+          "energized": "LIVE",
+          "device": "X1-PE",
+          "terminal": "A",
+          "wire": "PE",
+          "page_zone": "1-E10",
+          "meter_leads": "wire PE to 0VDC",
+          "expected": "?"
+        },
+        {
+          "order": 10,
+          "energized": "LIVE",
+          "device": "X1-PE",
+          "terminal": "B",
+          "wire": "PE",
+          "page_zone": "1-E10",
+          "meter_leads": "wire PE to 0VDC",
+          "expected": "?"
+        },
+        {
+          "order": 11,
+          "energized": "LIVE",
+          "device": "G1",
+          "terminal": "plus",
+          "wire": "201",
+          "page_zone": "1-B12",
+          "meter_leads": "wire 201 to 0VDC",
+          "expected": "24 VDC"
+        },
+        {
+          "order": 12,
+          "energized": "LIVE",
+          "device": "X1-1",
+          "terminal": "A",
+          "wire": "201",
+          "page_zone": "1-B14",
+          "meter_leads": "wire 201 to 0VDC",
+          "expected": "24 VDC"
+        },
+        {
+          "order": 13,
+          "energized": "LIVE",
+          "device": "X2-1",
+          "terminal": "B",
+          "wire": "201",
+          "page_zone": "2-B1",
+          "meter_leads": "wire 201 to 0VDC",
+          "expected": "24 VDC"
+        },
+        {
+          "order": 14,
+          "energized": "LIVE",
+          "device": "KS1",
+          "terminal": "A1",
+          "wire": "201",
+          "page_zone": "2-B5",
+          "meter_leads": "wire 201 to 0VDC",
+          "expected": "24 VDC"
+        },
+        {
+          "order": 15,
+          "energized": "LIVE",
+          "device": "S0",
+          "terminal": "11",
+          "wire": "201",
+          "page_zone": "2-C2",
+          "meter_leads": "wire 201 to 0VDC",
+          "expected": "24 VDC"
+        },
+        {
+          "order": 16,
+          "energized": "LIVE",
+          "device": "S0",
+          "terminal": "21",
+          "wire": "201",
+          "page_zone": "2-C2",
+          "meter_leads": "wire 201 to 0VDC",
+          "expected": "24 VDC"
+        },
+        {
+          "order": 17,
+          "energized": "LIVE",
+          "device": "X3-5",
+          "terminal": "B",
+          "wire": "201",
+          "page_zone": "3-B1",
+          "meter_leads": "wire 201 to 0VDC",
+          "expected": "24 VDC"
+        },
+        {
+          "order": 18,
+          "energized": "LIVE",
+          "device": "A1",
+          "terminal": "Lplus",
+          "wire": "201",
+          "page_zone": "3-A2",
+          "meter_leads": "wire 201 to 0VDC",
+          "expected": "24 VDC"
+        },
+        {
+          "order": 19,
+          "energized": "LIVE",
+          "device": "X3-5",
+          "terminal": "A",
+          "wire": "201",
+          "page_zone": "3-B1",
+          "meter_leads": "wire 201 to 0VDC",
+          "expected": "24 VDC"
+        },
+        {
+          "order": 20,
+          "energized": "LIVE",
+          "device": "S4",
+          "terminal": "13",
+          "wire": "201",
+          "page_zone": "3-D1",
+          "meter_leads": "wire 201 to 0VDC",
+          "expected": "24 VDC"
+        },
+        {
+          "order": 21,
+          "energized": "LIVE",
+          "device": "S5",
+          "terminal": "11",
+          "wire": "201",
+          "page_zone": "3-E1",
+          "meter_leads": "wire 201 to 0VDC",
+          "expected": "24 VDC"
+        },
+        {
+          "order": 22,
+          "energized": "LIVE",
+          "device": "S6",
+          "terminal": "13",
+          "wire": "201",
+          "page_zone": "3-F1",
+          "meter_leads": "wire 201 to 0VDC",
+          "expected": "24 VDC"
+        },
+        {
+          "order": 23,
+          "energized": "LIVE",
+          "device": "S7",
+          "terminal": "13",
+          "wire": "201",
+          "page_zone": "3-G1",
+          "meter_leads": "wire 201 to 0VDC",
+          "expected": "24 VDC"
+        },
+        {
+          "order": 24,
+          "energized": "LIVE",
+          "device": "G1",
+          "terminal": "minus",
+          "wire": "200",
+          "page_zone": "1-B12",
+          "meter_leads": "wire 200 to 0VDC",
+          "expected": "0 VDC"
+        },
+        {
+          "order": 25,
+          "energized": "LIVE",
+          "device": "X1-2",
+          "terminal": "A",
+          "wire": "200",
+          "page_zone": "1-C14",
+          "meter_leads": "wire 200 to 0VDC",
+          "expected": "0 VDC"
+        },
+        {
+          "order": 26,
+          "energized": "LIVE",
+          "device": "KS1",
+          "terminal": "A2",
+          "wire": "200",
+          "page_zone": "2-B5",
+          "meter_leads": "wire 200 to 0VDC",
+          "expected": "0 VDC"
+        },
+        {
+          "order": 27,
+          "energized": "LIVE",
+          "device": "X2-3",
+          "terminal": "B",
+          "wire": "200",
+          "page_zone": "2-B3",
+          "meter_leads": "wire 200 to 0VDC",
+          "expected": "0 VDC"
+        },
+        {
+          "order": 28,
+          "energized": "LIVE",
+          "device": "K1",
+          "terminal": "A2",
+          "wire": "200",
+          "page_zone": "2-B12",
+          "meter_leads": "wire 200 to 0VDC",
+          "expected": "0 VDC"
+        },
+        {
+          "order": 29,
+          "energized": "LIVE",
+          "device": "X2-2",
+          "terminal": "A",
+          "wire": "200",
+          "page_zone": "2-C14",
+          "meter_leads": "wire 200 to 0VDC",
+          "expected": "0 VDC"
+        },
+        {
+          "order": 30,
+          "energized": "LIVE",
+          "device": "H2",
+          "terminal": "X2",
+          "wire": "200",
+          "page_zone": "2-C12",
+          "meter_leads": "wire 200 to 0VDC",
+          "expected": "0 VDC"
+        },
+        {
+          "order": 31,
+          "energized": "LIVE",
+          "device": "CR1",
+          "terminal": "A2",
+          "wire": "200",
+          "page_zone": "2-D12",
+          "meter_leads": "wire 200 to 0VDC",
+          "expected": "0 VDC"
+        },
+        {
+          "order": 32,
+          "energized": "LIVE",
+          "device": "H1",
+          "terminal": "X2",
+          "wire": "200",
+          "page_zone": "2-E12",
+          "meter_leads": "wire 200 to 0VDC",
+          "expected": "0 VDC"
+        },
+        {
+          "order": 33,
+          "energized": "LIVE",
+          "device": "Y1",
+          "terminal": "A2",
+          "wire": "200",
+          "page_zone": "3-D13",
+          "meter_leads": "wire 200 to 0VDC",
+          "expected": "0 VDC"
+        },
+        {
+          "order": 34,
+          "energized": "LIVE",
+          "device": "X4-5",
+          "terminal": "A",
+          "wire": "200",
+          "page_zone": "3-E14",
+          "meter_leads": "wire 200 to 0VDC",
+          "expected": "0 VDC"
+        },
+        {
+          "order": 35,
+          "energized": "LIVE",
+          "device": "Y2",
+          "terminal": "A2",
+          "wire": "200",
+          "page_zone": "3-E13",
+          "meter_leads": "wire 200 to 0VDC",
+          "expected": "0 VDC"
+        },
+        {
+          "order": 36,
+          "energized": "LIVE",
+          "device": "HA1",
+          "terminal": "X2",
+          "wire": "200",
+          "page_zone": "3-F13",
+          "meter_leads": "wire 200 to 0VDC",
+          "expected": "0 VDC"
+        }
+      ]
+    },
+    {
+      "id": "A2:plc_input_not_seen",
+      "ref": "A2",
+      "symptom": "plc_input_not_seen",
+      "symptom_title": "PLC input not seen",
+      "normal_logic": "Control path: A2 -> X3-1 -> A2 -> X3-2 -> A2 -> X3-3 -> A2 -> X3-4. Supply voltage: ?.",
+      "likely_fault": "PLC input A2 terminal I0 (S4) is not seeing the field device. Confirm the field device and the conductor. PLC input A2 terminal I1 (S5) is not seeing the field device. Confirm the field device and the conductor. PLC input A2 terminal I2 (S6) is not seeing the field device. Confirm the field device and the conductor.",
+      "suspect_devices": [
+        "A2"
+      ],
+      "fault_callout": "FAULT PATH: PLC input not seen \u2014 Check A2",
+      "path": "A2 I0 (wire 302) \u2192 X3-1 B (wire 302) \u2192 A2 I1 (wire 304) \u2192 X3-2 B (wire 304) \u2192 A2 I2 (wire 306) \u2192 X3-3 B (wire 306) \u2192 A2 I3 (wire 308) \u2192 X3-4 B (wire 308)",
+      "checks": [
+        {
+          "order": 1,
+          "energized": "LIVE",
+          "device": "A2",
+          "terminal": "I0",
+          "wire": "302",
+          "page_zone": "3-C4",
+          "meter_leads": "wire 302 to 0VDC",
+          "expected": "?"
+        },
+        {
+          "order": 2,
+          "energized": "LIVE",
+          "device": "X3-1",
+          "terminal": "B",
+          "wire": "302",
+          "page_zone": "3-D3",
+          "meter_leads": "wire 302 to 0VDC",
+          "expected": "?"
+        },
+        {
+          "order": 3,
+          "energized": "LIVE",
+          "device": "A2",
+          "terminal": "I1",
+          "wire": "304",
+          "page_zone": "3-C4",
+          "meter_leads": "wire 304 to 0VDC",
+          "expected": "?"
+        },
+        {
+          "order": 4,
+          "energized": "LIVE",
+          "device": "X3-2",
+          "terminal": "B",
+          "wire": "304",
+          "page_zone": "3-E3",
+          "meter_leads": "wire 304 to 0VDC",
+          "expected": "?"
+        },
+        {
+          "order": 5,
+          "energized": "LIVE",
+          "device": "A2",
+          "terminal": "I2",
+          "wire": "306",
+          "page_zone": "3-C4",
+          "meter_leads": "wire 306 to 0VDC",
+          "expected": "?"
+        },
+        {
+          "order": 6,
+          "energized": "LIVE",
+          "device": "X3-3",
+          "terminal": "B",
+          "wire": "306",
+          "page_zone": "3-F3",
+          "meter_leads": "wire 306 to 0VDC",
+          "expected": "?"
+        },
+        {
+          "order": 7,
+          "energized": "LIVE",
+          "device": "A2",
+          "terminal": "I3",
+          "wire": "308",
+          "page_zone": "3-C4",
+          "meter_leads": "wire 308 to 0VDC",
+          "expected": "?"
+        },
+        {
+          "order": 8,
+          "energized": "LIVE",
+          "device": "X3-4",
+          "terminal": "B",
+          "wire": "308",
+          "page_zone": "3-G3",
+          "meter_leads": "wire 308 to 0VDC",
+          "expected": "?"
+        }
+      ]
+    }
+  ]
+}

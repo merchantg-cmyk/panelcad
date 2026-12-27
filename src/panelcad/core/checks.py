@@ -3653,6 +3653,18 @@ def _coil_voltage_mismatch(
                 continue
             circuit: tuple[float, str] | None = None
             for wire in landed:
+                if role == "parent":
+                    on_coil = False
+                    for candidate in (wire.frm, wire.to):
+                        try:
+                            ccid, cpid = parse_pin_ref(candidate)
+                        except ValueError:
+                            continue
+                        if ccid == comp.id and is_coil_control_pin(comp.library_id, cpid):
+                            on_coil = True
+                            break
+                    if not on_coil:
+                        continue
                 for end in (wire.frm, wire.to):
                     try:
                         cid, _pid = parse_pin_ref(end)

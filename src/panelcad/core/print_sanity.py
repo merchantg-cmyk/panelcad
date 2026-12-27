@@ -1406,11 +1406,27 @@ def _check_different_net_touches(
     for wire in ctx.sheet.wires:
         nid = net_of.get(wire.id, wire.id)
         net_pins.setdefault(nid, set()).update((str(wire.frm), str(wire.to)))
+    pin_pos: dict[str, tuple[str, float, float]] = {
+        f"{cid}.{pid}": (cid, px, py) for cid, pid, px, py in pins
+    }
+    net_pin_locs: dict[str, set[tuple[str, float, float]]] = {}
+    for nid, refs in net_pins.items():
+        locs: set[tuple[str, float, float]] = set()
+        for ref in refs:
+            pos = pin_pos.get(ref)
+            if pos is not None:
+                locs.add((pos[0], round(pos[1], 4), round(pos[2], 4)))
+        net_pin_locs[nid] = locs
     for wid, pts in cleaned.items():
-        own = net_pins.get(net_of.get(wid, wid), set())
+        nid = net_of.get(wid, wid)
+        own = net_pins.get(nid, set())
+        own_locs = net_pin_locs.get(nid, set())
         for cid, pid, px, py in pins:
             ref = f"{cid}.{pid}"
             if ref in own:
+                continue
+            # Co-located alias pins on the same component (e.g. T1.1 / T1.H1) share one terminal.
+            if (cid, round(px, 4), round(py, 4)) in own_locs:
                 continue
             for a, b in zip(pts, pts[1:]):
                 if point_to_segment_dist(px, py, a.x, a.y, b.x, b.y) <= 1.0:
