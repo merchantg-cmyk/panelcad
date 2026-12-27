@@ -196,7 +196,7 @@
       "schematic_locations": [
         {
           "sheet": "power",
-          "x_mm": 98.0,
+          "x_mm": 82.0,
           "y_mm": 154.0
         }
       ],
@@ -252,8 +252,8 @@
       "schematic_locations": [
         {
           "sheet": "power",
-          "x_mm": 152.0,
-          "y_mm": 36.0
+          "x_mm": 160.0,
+          "y_mm": 46.0
         }
       ],
       "panel_positions": [
@@ -285,8 +285,8 @@
       "schematic_locations": [
         {
           "sheet": "power",
-          "x_mm": 144.0,
-          "y_mm": 64.0
+          "x_mm": 160.0,
+          "y_mm": 74.0
         }
       ],
       "panel_positions": [
@@ -318,7 +318,7 @@
       "schematic_locations": [
         {
           "sheet": "power",
-          "x_mm": 322.0,
+          "x_mm": 328.0,
           "y_mm": 38.0
         }
       ],
@@ -484,7 +484,7 @@
         {
           "sheet": "power",
           "x_mm": 16.0,
-          "y_mm": 80.0
+          "y_mm": 81.0
         },
         {
           "sheet": "control",
@@ -521,8 +521,8 @@
       "schematic_locations": [
         {
           "sheet": "power",
-          "x_mm": 96.0,
-          "y_mm": 80.0
+          "x_mm": 80.0,
+          "y_mm": 81.0
         },
         {
           "sheet": "control",
@@ -559,8 +559,8 @@
       "schematic_locations": [
         {
           "sheet": "power",
-          "x_mm": 76.0,
-          "y_mm": 242.0
+          "x_mm": 18.0,
+          "y_mm": 207.0
         }
       ],
       "panel_positions": []
@@ -582,8 +582,8 @@
       "schematic_locations": [
         {
           "sheet": "power",
-          "x_mm": 156.0,
-          "y_mm": 242.0
+          "x_mm": 82.0,
+          "y_mm": 207.0
         }
       ],
       "panel_positions": []
@@ -605,7 +605,7 @@
       "schematic_locations": [
         {
           "sheet": "power",
-          "x_mm": 240.0,
+          "x_mm": 244.0,
           "y_mm": 166.0
         }
       ],
@@ -698,7 +698,7 @@
         {
           "sheet": "power",
           "x_mm": 18.0,
-          "y_mm": 18.0
+          "y_mm": 22.0
         }
       ],
       "panel_positions": [
@@ -730,8 +730,8 @@
       "schematic_locations": [
         {
           "sheet": "power",
-          "x_mm": 98.0,
-          "y_mm": 18.0
+          "x_mm": 82.0,
+          "y_mm": 22.0
         }
       ],
       "panel_positions": [
@@ -763,7 +763,7 @@
       "schematic_locations": [
         {
           "sheet": "power",
-          "x_mm": 264.0,
+          "x_mm": 270.0,
           "y_mm": 48.0
         }
       ],
@@ -895,7 +895,7 @@
       "schematic_locations": [
         {
           "sheet": "power",
-          "x_mm": 214.0,
+          "x_mm": 220.0,
           "y_mm": 26.0
         }
       ],
@@ -907,6 +907,72 @@
           "y_mm": 136.27,
           "drawn_w_mm": 27.67,
           "drawn_h_mm": 35.33,
+          "rotation_deg": 0.0
+        }
+      ]
+    },
+    {
+      "tag": "X0-1",
+      "name": "TOPJOB S 2-conductor through terminal block, 2.5 mm2",
+      "category": "connection.terminal",
+      "library_id": "iec.terminals.x_2p5",
+      "manufacturer": "WAGO",
+      "part_number": "2002-1201",
+      "dim_source": "measured",
+      "mounting": "din_rail",
+      "footprint_mm": {
+        "width": 5.2,
+        "height": 48.5,
+        "depth": 32.9
+      },
+      "schematic_locations": [
+        {
+          "sheet": "power",
+          "x_mm": 132.0,
+          "y_mm": 24.0
+        }
+      ],
+      "panel_positions": [
+        {
+          "sheet": "enclosure",
+          "sheet_kind": "panel_layout",
+          "x_mm": 193.0,
+          "y_mm": 73.18,
+          "drawn_w_mm": 1.73,
+          "drawn_h_mm": 16.17,
+          "rotation_deg": 0.0
+        }
+      ]
+    },
+    {
+      "tag": "X0-2",
+      "name": "TOPJOB S 2-conductor through terminal block, 2.5 mm2",
+      "category": "connection.terminal",
+      "library_id": "iec.terminals.x_2p5",
+      "manufacturer": "WAGO",
+      "part_number": "2002-1201",
+      "dim_source": "measured",
+      "mounting": "din_rail",
+      "footprint_mm": {
+        "width": 5.2,
+        "height": 48.5,
+        "depth": 32.9
+      },
+      "schematic_locations": [
+        {
+          "sheet": "power",
+          "x_mm": 132.0,
+          "y_mm": 52.0
+        }
+      ],
+      "panel_positions": [
+        {
+          "sheet": "enclosure",
+          "sheet_kind": "panel_layout",
+          "x_mm": 195.33,
+          "y_mm": 73.18,
+          "drawn_w_mm": 1.73,
+          "drawn_h_mm": 16.17,
           "rotation_deg": 0.0
         }
       ]
@@ -928,7 +994,7 @@
       "schematic_locations": [
         {
           "sheet": "power",
-          "x_mm": 380.0,
+          "x_mm": 384.0,
           "y_mm": 42.0
         }
       ],
@@ -936,8 +1002,8 @@
         {
           "sheet": "enclosure",
           "sheet_kind": "panel_layout",
-          "x_mm": 192.83,
-          "y_mm": 77.23,
+          "x_mm": 197.87,
+          "y_mm": 73.18,
           "drawn_w_mm": 1.73,
           "drawn_h_mm": 16.17,
           "rotation_deg": 0.0
@@ -961,7 +1027,7 @@
       "schematic_locations": [
         {
           "sheet": "power",
-          "x_mm": 380.0,
+          "x_mm": 384.0,
           "y_mm": 72.0
         }
       ],
@@ -969,8 +1035,8 @@
         {
           "sheet": "enclosure",
           "sheet_kind": "panel_layout",
-          "x_mm": 195.17,
-          "y_mm": 77.23,
+          "x_mm": 200.2,
+          "y_mm": 73.18,
           "drawn_w_mm": 1.73,
           "drawn_h_mm": 16.17,
           "rotation_deg": 0.0
@@ -994,7 +1060,7 @@
       "schematic_locations": [
         {
           "sheet": "power",
-          "x_mm": 280.0,
+          "x_mm": 284.0,
           "y_mm": 104.0
         }
       ],
@@ -1002,8 +1068,8 @@
         {
           "sheet": "enclosure",
           "sheet_kind": "panel_layout",
-          "x_mm": 197.5,
-          "y_mm": 77.23,
+          "x_mm": 202.53,
+          "y_mm": 73.18,
           "drawn_w_mm": 1.73,
           "drawn_h_mm": 16.17,
           "rotation_deg": 0.0
@@ -1027,7 +1093,7 @@
       "schematic_locations": [
         {
           "sheet": "power",
-          "x_mm": 280.0,
+          "x_mm": 284.0,
           "y_mm": 140.0
         }
       ],
@@ -1035,8 +1101,8 @@
         {
           "sheet": "enclosure",
           "sheet_kind": "panel_layout",
-          "x_mm": 199.83,
-          "y_mm": 76.91,
+          "x_mm": 204.87,
+          "y_mm": 72.55,
           "drawn_w_mm": 2.07,
           "drawn_h_mm": 17.43,
           "rotation_deg": 0.0
@@ -1068,8 +1134,8 @@
         {
           "sheet": "enclosure",
           "sheet_kind": "panel_layout",
-          "x_mm": 202.5,
-          "y_mm": 77.23,
+          "x_mm": 207.73,
+          "y_mm": 73.18,
           "drawn_w_mm": 1.73,
           "drawn_h_mm": 16.17,
           "rotation_deg": 0.0
@@ -1101,8 +1167,8 @@
         {
           "sheet": "enclosure",
           "sheet_kind": "panel_layout",
-          "x_mm": 207.17,
-          "y_mm": 77.23,
+          "x_mm": 210.07,
+          "y_mm": 73.18,
           "drawn_w_mm": 1.73,
           "drawn_h_mm": 16.17,
           "rotation_deg": 0.0
@@ -1134,8 +1200,8 @@
         {
           "sheet": "enclosure",
           "sheet_kind": "panel_layout",
-          "x_mm": 204.83,
-          "y_mm": 77.23,
+          "x_mm": 212.6,
+          "y_mm": 73.18,
           "drawn_w_mm": 1.73,
           "drawn_h_mm": 16.17,
           "rotation_deg": 0.0
@@ -1167,8 +1233,8 @@
         {
           "sheet": "enclosure",
           "sheet_kind": "panel_layout",
-          "x_mm": 209.5,
-          "y_mm": 77.23,
+          "x_mm": 214.93,
+          "y_mm": 73.18,
           "drawn_w_mm": 1.73,
           "drawn_h_mm": 16.17,
           "rotation_deg": 0.0
@@ -1177,6 +1243,26 @@
     }
   ],
   "terminals": [
+    {
+      "id": "X0-1",
+      "strip": "X0",
+      "terminal": "1",
+      "sheet": "power",
+      "part_number": "2002-1201",
+      "wires": [
+        "32"
+      ]
+    },
+    {
+      "id": "X0-2",
+      "strip": "X0",
+      "terminal": "2",
+      "sheet": "power",
+      "part_number": "2002-1201",
+      "wires": [
+        "33"
+      ]
+    },
     {
       "id": "X1-1",
       "strip": "X1",
@@ -1362,28 +1448,8 @@
     {
       "wire_number": "22",
       "net": "",
-      "from": "Q2:3",
-      "to": "FU1:1",
-      "from_sheet": "power",
-      "to_sheet": "power",
-      "crossing": "",
-      "voltage": "480 V"
-    },
-    {
-      "wire_number": "22",
-      "net": "",
       "from": "Q2:4",
       "to": "K2:L2",
-      "from_sheet": "power",
-      "to_sheet": "power",
-      "crossing": "",
-      "voltage": "480 V"
-    },
-    {
-      "wire_number": "23",
-      "net": "",
-      "from": "Q2:5",
-      "to": "FU2:1",
       "from_sheet": "power",
       "to_sheet": "power",
       "crossing": "",
@@ -1477,6 +1543,26 @@
       "from_sheet": "power",
       "to_sheet": "power",
       "crossing": "",
+      "voltage": "480 V"
+    },
+    {
+      "wire_number": "32",
+      "net": "",
+      "from": "X0:1",
+      "to": "FU1:1",
+      "from_sheet": "power",
+      "to_sheet": "power",
+      "crossing": "X0:1",
+      "voltage": "480 V"
+    },
+    {
+      "wire_number": "33",
+      "net": "",
+      "from": "X0:2",
+      "to": "FU2:1",
+      "from_sheet": "power",
+      "to_sheet": "power",
+      "crossing": "X0:2",
       "voltage": "480 V"
     },
     {
@@ -1880,7 +1966,7 @@
           "device": "Q1",
           "terminal": "1",
           "wire": "11",
-          "page_zone": "1-A1",
+          "page_zone": "1-B1",
           "meter_leads": "Q1 terminal 1 to Q1 terminal 2",
           "expected": "continuity"
         },
@@ -1910,7 +1996,7 @@
           "device": "Q1",
           "terminal": "3",
           "wire": "12",
-          "page_zone": "1-A1",
+          "page_zone": "1-B1",
           "meter_leads": "Q1 terminal 3 to Q1 terminal 4",
           "expected": "continuity"
         },
@@ -1940,7 +2026,7 @@
           "device": "Q1",
           "terminal": "5",
           "wire": "13",
-          "page_zone": "1-A1",
+          "page_zone": "1-B1",
           "meter_leads": "Q1 terminal 5 to Q1 terminal 6",
           "expected": "continuity"
         },
@@ -1970,7 +2056,7 @@
           "device": "G1",
           "terminal": "plus",
           "wire": "201",
-          "page_zone": "1-B12",
+          "page_zone": "1-B13",
           "meter_leads": "wire 201 to 0VDC",
           "expected": "24 VDC"
         },
@@ -2040,7 +2126,7 @@
           "device": "Q1",
           "terminal": "2",
           "wire": "11",
-          "page_zone": "1-A1",
+          "page_zone": "1-B1",
           "meter_leads": "wire 11 to 0VDC",
           "expected": "480 V"
         },
@@ -2070,7 +2156,7 @@
           "device": "M1",
           "terminal": "U1",
           "wire": "17",
-          "page_zone": "1-G3",
+          "page_zone": "1-G1",
           "meter_leads": "wire 17 to 0VDC",
           "expected": "480 V"
         },
@@ -2080,7 +2166,7 @@
           "device": "Q1",
           "terminal": "4",
           "wire": "12",
-          "page_zone": "1-A1",
+          "page_zone": "1-B1",
           "meter_leads": "wire 12 to 0VDC",
           "expected": "480 V"
         },
@@ -2110,7 +2196,7 @@
           "device": "M1",
           "terminal": "V1",
           "wire": "18",
-          "page_zone": "1-G3",
+          "page_zone": "1-G1",
           "meter_leads": "wire 18 to 0VDC",
           "expected": "480 V"
         },
@@ -2120,7 +2206,7 @@
           "device": "Q1",
           "terminal": "6",
           "wire": "13",
-          "page_zone": "1-A1",
+          "page_zone": "1-B1",
           "meter_leads": "wire 13 to 0VDC",
           "expected": "480 V"
         },
@@ -2150,7 +2236,7 @@
           "device": "M1",
           "terminal": "W1",
           "wire": "19",
-          "page_zone": "1-G3",
+          "page_zone": "1-G1",
           "meter_leads": "wire 19 to 0VDC",
           "expected": "480 V"
         }
@@ -2175,7 +2261,7 @@
           "device": "Q1",
           "terminal": "1",
           "wire": "11",
-          "page_zone": "1-A1",
+          "page_zone": "1-B1",
           "meter_leads": "Q1 terminal 1 to Q1 terminal 2",
           "expected": "continuity"
         },
@@ -2205,7 +2291,7 @@
           "device": "Q1",
           "terminal": "3",
           "wire": "12",
-          "page_zone": "1-A1",
+          "page_zone": "1-B1",
           "meter_leads": "Q1 terminal 3 to Q1 terminal 4",
           "expected": "continuity"
         },
@@ -2235,7 +2321,7 @@
           "device": "Q1",
           "terminal": "5",
           "wire": "13",
-          "page_zone": "1-A1",
+          "page_zone": "1-B1",
           "meter_leads": "Q1 terminal 5 to Q1 terminal 6",
           "expected": "continuity"
         },
@@ -2285,7 +2371,7 @@
           "device": "Q1",
           "terminal": "2",
           "wire": "11",
-          "page_zone": "1-A1",
+          "page_zone": "1-B1",
           "meter_leads": "wire 11 to 0VDC",
           "expected": "480 V"
         },
@@ -2315,7 +2401,7 @@
           "device": "M1",
           "terminal": "U1",
           "wire": "17",
-          "page_zone": "1-G3",
+          "page_zone": "1-G1",
           "meter_leads": "wire 17 to 0VDC",
           "expected": "480 V"
         },
@@ -2325,7 +2411,7 @@
           "device": "Q1",
           "terminal": "4",
           "wire": "12",
-          "page_zone": "1-A1",
+          "page_zone": "1-B1",
           "meter_leads": "wire 12 to 0VDC",
           "expected": "480 V"
         },
@@ -2355,7 +2441,7 @@
           "device": "M1",
           "terminal": "V1",
           "wire": "18",
-          "page_zone": "1-G3",
+          "page_zone": "1-G1",
           "meter_leads": "wire 18 to 0VDC",
           "expected": "480 V"
         },
@@ -2365,7 +2451,7 @@
           "device": "Q1",
           "terminal": "6",
           "wire": "13",
-          "page_zone": "1-A1",
+          "page_zone": "1-B1",
           "meter_leads": "wire 13 to 0VDC",
           "expected": "480 V"
         },
@@ -2395,7 +2481,7 @@
           "device": "M1",
           "terminal": "W1",
           "wire": "19",
-          "page_zone": "1-G3",
+          "page_zone": "1-G1",
           "meter_leads": "wire 19 to 0VDC",
           "expected": "480 V"
         },
@@ -2432,7 +2518,7 @@
         "S0"
       ],
       "fault_callout": "FAULT PATH: Motor won't start \u2014 Check S0",
-      "path": "K2 \u2192 G1 plus (wire 201) \u2192 S0 11/12 (wire 102) \u2192 SS2 11/12 (wire 121) \u2192 PS2 13/14 (wire 122) \u2192 F2-95 95/96 (wire 123) \u2192 SS2 11/14 (wire 122) \u2192 K2 A1/A2 (wire 123) \u2192 Q2 1/2 (wire 21) \u2192 K2 L1/T1 (wire 24) \u2192 F2 1/2 (wire 27) \u2192 M2 U1 (wire 27) \u2192 FU1 2/1 (wire 22) \u2192 K2 L2/T2 (wire 25) \u2192 F2 3/4 (wire 28) \u2192 M2 V1 (wire 28) \u2192 FU2 2/1 (wire 23) \u2192 K2 L3/T3 (wire 26) \u2192 F2 5/6 (wire 29) \u2192 M2 W1 (wire 29)",
+      "path": "K2 \u2192 G1 plus (wire 201) \u2192 S0 11/12 (wire 102) \u2192 SS2 11/12 (wire 121) \u2192 PS2 13/14 (wire 122) \u2192 F2-95 95/96 (wire 123) \u2192 SS2 11/14 (wire 122) \u2192 K2 A1/A2 (wire 123) \u2192 Q2 1/2 (wire 21) \u2192 K2 L1/T1 (wire 24) \u2192 F2 1/2 (wire 27) \u2192 M2 U1 (wire 27) \u2192 Q2 3/4 (wire 22) \u2192 K2 L2/T2 (wire 25) \u2192 F2 3/4 (wire 28) \u2192 M2 V1 (wire 28) \u2192 Q2 5/6 (wire 23) \u2192 K2 L3/T3 (wire 26) \u2192 F2 5/6 (wire 29) \u2192 M2 W1 (wire 29)",
       "checks": [
         {
           "order": 1,
@@ -2490,7 +2576,7 @@
           "device": "Q2",
           "terminal": "1",
           "wire": "21",
-          "page_zone": "1-A4",
+          "page_zone": "1-B3",
           "meter_leads": "Q2 terminal 1 to Q2 terminal 2",
           "expected": "continuity"
         },
@@ -2500,7 +2586,7 @@
           "device": "K2",
           "terminal": "L1",
           "wire": "24",
-          "page_zone": "1-C4",
+          "page_zone": "1-C3",
           "meter_leads": "K2 terminal L1 to K2 terminal T1",
           "expected": "continuity"
         },
@@ -2510,18 +2596,18 @@
           "device": "F2",
           "terminal": "1",
           "wire": "27",
-          "page_zone": "1-E4",
+          "page_zone": "1-E3",
           "meter_leads": "F2 terminal 1 to F2 terminal 2",
           "expected": "continuity"
         },
         {
           "order": 9,
           "energized": "DE-ENERGIZED",
-          "device": "FU1",
-          "terminal": "2",
+          "device": "Q2",
+          "terminal": "3",
           "wire": "22",
-          "page_zone": "1-B6",
-          "meter_leads": "FU1 terminal 2 to FU1 terminal 1",
+          "page_zone": "1-B3",
+          "meter_leads": "Q2 terminal 3 to Q2 terminal 4",
           "expected": "continuity"
         },
         {
@@ -2530,7 +2616,7 @@
           "device": "K2",
           "terminal": "L2",
           "wire": "25",
-          "page_zone": "1-C4",
+          "page_zone": "1-C3",
           "meter_leads": "K2 terminal L2 to K2 terminal T2",
           "expected": "continuity"
         },
@@ -2540,18 +2626,18 @@
           "device": "F2",
           "terminal": "3",
           "wire": "28",
-          "page_zone": "1-E4",
+          "page_zone": "1-E3",
           "meter_leads": "F2 terminal 3 to F2 terminal 4",
           "expected": "continuity"
         },
         {
           "order": 12,
           "energized": "DE-ENERGIZED",
-          "device": "FU2",
-          "terminal": "2",
+          "device": "Q2",
+          "terminal": "5",
           "wire": "23",
-          "page_zone": "1-C5",
-          "meter_leads": "FU2 terminal 2 to FU2 terminal 1",
+          "page_zone": "1-B3",
+          "meter_leads": "Q2 terminal 5 to Q2 terminal 6",
           "expected": "continuity"
         },
         {
@@ -2560,7 +2646,7 @@
           "device": "K2",
           "terminal": "L3",
           "wire": "26",
-          "page_zone": "1-C4",
+          "page_zone": "1-C3",
           "meter_leads": "K2 terminal L3 to K2 terminal T3",
           "expected": "continuity"
         },
@@ -2570,7 +2656,7 @@
           "device": "F2",
           "terminal": "5",
           "wire": "29",
-          "page_zone": "1-E4",
+          "page_zone": "1-E3",
           "meter_leads": "F2 terminal 5 to F2 terminal 6",
           "expected": "continuity"
         },
@@ -2580,7 +2666,7 @@
           "device": "G1",
           "terminal": "plus",
           "wire": "201",
-          "page_zone": "1-B12",
+          "page_zone": "1-B13",
           "meter_leads": "wire 201 to 0VDC",
           "expected": "24 VDC"
         },
@@ -2650,7 +2736,7 @@
           "device": "Q2",
           "terminal": "2",
           "wire": "21",
-          "page_zone": "1-A4",
+          "page_zone": "1-B3",
           "meter_leads": "wire 21 to 0VDC",
           "expected": "480 V"
         },
@@ -2660,7 +2746,7 @@
           "device": "K2",
           "terminal": "T1",
           "wire": "24",
-          "page_zone": "1-C4",
+          "page_zone": "1-C3",
           "meter_leads": "wire 24 to 0VDC",
           "expected": "480 V"
         },
@@ -2670,7 +2756,7 @@
           "device": "F2",
           "terminal": "2",
           "wire": "27",
-          "page_zone": "1-E4",
+          "page_zone": "1-E3",
           "meter_leads": "wire 27 to 0VDC",
           "expected": "480 V"
         },
@@ -2680,17 +2766,17 @@
           "device": "M2",
           "terminal": "U1",
           "wire": "27",
-          "page_zone": "1-G6",
+          "page_zone": "1-G3",
           "meter_leads": "wire 27 to 0VDC",
           "expected": "480 V"
         },
         {
           "order": 26,
           "energized": "LIVE",
-          "device": "FU1",
-          "terminal": "1",
+          "device": "Q2",
+          "terminal": "4",
           "wire": "22",
-          "page_zone": "1-B6",
+          "page_zone": "1-B3",
           "meter_leads": "wire 22 to 0VDC",
           "expected": "480 V"
         },
@@ -2700,7 +2786,7 @@
           "device": "K2",
           "terminal": "T2",
           "wire": "25",
-          "page_zone": "1-C4",
+          "page_zone": "1-C3",
           "meter_leads": "wire 25 to 0VDC",
           "expected": "480 V"
         },
@@ -2710,7 +2796,7 @@
           "device": "F2",
           "terminal": "4",
           "wire": "28",
-          "page_zone": "1-E4",
+          "page_zone": "1-E3",
           "meter_leads": "wire 28 to 0VDC",
           "expected": "480 V"
         },
@@ -2720,17 +2806,17 @@
           "device": "M2",
           "terminal": "V1",
           "wire": "28",
-          "page_zone": "1-G6",
+          "page_zone": "1-G3",
           "meter_leads": "wire 28 to 0VDC",
           "expected": "480 V"
         },
         {
           "order": 30,
           "energized": "LIVE",
-          "device": "FU2",
-          "terminal": "1",
+          "device": "Q2",
+          "terminal": "6",
           "wire": "23",
-          "page_zone": "1-C5",
+          "page_zone": "1-B3",
           "meter_leads": "wire 23 to 0VDC",
           "expected": "480 V"
         },
@@ -2740,7 +2826,7 @@
           "device": "K2",
           "terminal": "T3",
           "wire": "26",
-          "page_zone": "1-C4",
+          "page_zone": "1-C3",
           "meter_leads": "wire 26 to 0VDC",
           "expected": "480 V"
         },
@@ -2750,7 +2836,7 @@
           "device": "F2",
           "terminal": "6",
           "wire": "29",
-          "page_zone": "1-E4",
+          "page_zone": "1-E3",
           "meter_leads": "wire 29 to 0VDC",
           "expected": "480 V"
         },
@@ -2760,7 +2846,7 @@
           "device": "M2",
           "terminal": "W1",
           "wire": "29",
-          "page_zone": "1-G6",
+          "page_zone": "1-G3",
           "meter_leads": "wire 29 to 0VDC",
           "expected": "480 V"
         }
@@ -2777,7 +2863,7 @@
         "F2"
       ],
       "fault_callout": "FAULT PATH: Motor trips \u2014 Check F2",
-      "path": "K2 \u2192 G1 plus (wire 201) \u2192 S0 11/12 (wire 102) \u2192 SS2 11/12 (wire 121) \u2192 PS2 13/14 (wire 122) \u2192 F2-95 95/96 (wire 123) \u2192 SS2 11/14 (wire 122) \u2192 K2 A1/A2 (wire 123) \u2192 Q2 1/2 (wire 21) \u2192 K2 L1/T1 (wire 24) \u2192 F2 1/2 (wire 27) \u2192 M2 U1 (wire 27) \u2192 FU1 2/1 (wire 22) \u2192 K2 L2/T2 (wire 25) \u2192 F2 3/4 (wire 28) \u2192 M2 V1 (wire 28) \u2192 FU2 2/1 (wire 23) \u2192 K2 L3/T3 (wire 26) \u2192 F2 5/6 (wire 29) \u2192 M2 W1 (wire 29)",
+      "path": "K2 \u2192 G1 plus (wire 201) \u2192 S0 11/12 (wire 102) \u2192 SS2 11/12 (wire 121) \u2192 PS2 13/14 (wire 122) \u2192 F2-95 95/96 (wire 123) \u2192 SS2 11/14 (wire 122) \u2192 K2 A1/A2 (wire 123) \u2192 Q2 1/2 (wire 21) \u2192 K2 L1/T1 (wire 24) \u2192 F2 1/2 (wire 27) \u2192 M2 U1 (wire 27) \u2192 Q2 3/4 (wire 22) \u2192 K2 L2/T2 (wire 25) \u2192 F2 3/4 (wire 28) \u2192 M2 V1 (wire 28) \u2192 Q2 5/6 (wire 23) \u2192 K2 L3/T3 (wire 26) \u2192 F2 5/6 (wire 29) \u2192 M2 W1 (wire 29)",
       "checks": [
         {
           "order": 1,
@@ -2785,7 +2871,7 @@
           "device": "Q2",
           "terminal": "1",
           "wire": "21",
-          "page_zone": "1-A4",
+          "page_zone": "1-B3",
           "meter_leads": "Q2 terminal 1 to Q2 terminal 2",
           "expected": "continuity"
         },
@@ -2795,7 +2881,7 @@
           "device": "K2",
           "terminal": "L1",
           "wire": "24",
-          "page_zone": "1-C4",
+          "page_zone": "1-C3",
           "meter_leads": "K2 terminal L1 to K2 terminal T1",
           "expected": "continuity"
         },
@@ -2805,18 +2891,18 @@
           "device": "F2",
           "terminal": "1",
           "wire": "27",
-          "page_zone": "1-E4",
+          "page_zone": "1-E3",
           "meter_leads": "F2 terminal 1 to F2 terminal 2",
           "expected": "continuity"
         },
         {
           "order": 4,
           "energized": "DE-ENERGIZED",
-          "device": "FU1",
-          "terminal": "2",
+          "device": "Q2",
+          "terminal": "3",
           "wire": "22",
-          "page_zone": "1-B6",
-          "meter_leads": "FU1 terminal 2 to FU1 terminal 1",
+          "page_zone": "1-B3",
+          "meter_leads": "Q2 terminal 3 to Q2 terminal 4",
           "expected": "continuity"
         },
         {
@@ -2825,7 +2911,7 @@
           "device": "K2",
           "terminal": "L2",
           "wire": "25",
-          "page_zone": "1-C4",
+          "page_zone": "1-C3",
           "meter_leads": "K2 terminal L2 to K2 terminal T2",
           "expected": "continuity"
         },
@@ -2835,18 +2921,18 @@
           "device": "F2",
           "terminal": "3",
           "wire": "28",
-          "page_zone": "1-E4",
+          "page_zone": "1-E3",
           "meter_leads": "F2 terminal 3 to F2 terminal 4",
           "expected": "continuity"
         },
         {
           "order": 7,
           "energized": "DE-ENERGIZED",
-          "device": "FU2",
-          "terminal": "2",
+          "device": "Q2",
+          "terminal": "5",
           "wire": "23",
-          "page_zone": "1-C5",
-          "meter_leads": "FU2 terminal 2 to FU2 terminal 1",
+          "page_zone": "1-B3",
+          "meter_leads": "Q2 terminal 5 to Q2 terminal 6",
           "expected": "continuity"
         },
         {
@@ -2855,7 +2941,7 @@
           "device": "K2",
           "terminal": "L3",
           "wire": "26",
-          "page_zone": "1-C4",
+          "page_zone": "1-C3",
           "meter_leads": "K2 terminal L3 to K2 terminal T3",
           "expected": "continuity"
         },
@@ -2865,7 +2951,7 @@
           "device": "F2",
           "terminal": "5",
           "wire": "29",
-          "page_zone": "1-E4",
+          "page_zone": "1-E3",
           "meter_leads": "F2 terminal 5 to F2 terminal 6",
           "expected": "continuity"
         },
@@ -2895,7 +2981,7 @@
           "device": "Q2",
           "terminal": "2",
           "wire": "21",
-          "page_zone": "1-A4",
+          "page_zone": "1-B3",
           "meter_leads": "wire 21 to 0VDC",
           "expected": "480 V"
         },
@@ -2905,7 +2991,7 @@
           "device": "K2",
           "terminal": "T1",
           "wire": "24",
-          "page_zone": "1-C4",
+          "page_zone": "1-C3",
           "meter_leads": "wire 24 to 0VDC",
           "expected": "480 V"
         },
@@ -2915,7 +3001,7 @@
           "device": "F2",
           "terminal": "2",
           "wire": "27",
-          "page_zone": "1-E4",
+          "page_zone": "1-E3",
           "meter_leads": "wire 27 to 0VDC",
           "expected": "480 V"
         },
@@ -2925,17 +3011,17 @@
           "device": "M2",
           "terminal": "U1",
           "wire": "27",
-          "page_zone": "1-G6",
+          "page_zone": "1-G3",
           "meter_leads": "wire 27 to 0VDC",
           "expected": "480 V"
         },
         {
           "order": 16,
           "energized": "LIVE",
-          "device": "FU1",
-          "terminal": "1",
+          "device": "Q2",
+          "terminal": "4",
           "wire": "22",
-          "page_zone": "1-B6",
+          "page_zone": "1-B3",
           "meter_leads": "wire 22 to 0VDC",
           "expected": "480 V"
         },
@@ -2945,7 +3031,7 @@
           "device": "K2",
           "terminal": "T2",
           "wire": "25",
-          "page_zone": "1-C4",
+          "page_zone": "1-C3",
           "meter_leads": "wire 25 to 0VDC",
           "expected": "480 V"
         },
@@ -2955,7 +3041,7 @@
           "device": "F2",
           "terminal": "4",
           "wire": "28",
-          "page_zone": "1-E4",
+          "page_zone": "1-E3",
           "meter_leads": "wire 28 to 0VDC",
           "expected": "480 V"
         },
@@ -2965,17 +3051,17 @@
           "device": "M2",
           "terminal": "V1",
           "wire": "28",
-          "page_zone": "1-G6",
+          "page_zone": "1-G3",
           "meter_leads": "wire 28 to 0VDC",
           "expected": "480 V"
         },
         {
           "order": 20,
           "energized": "LIVE",
-          "device": "FU2",
-          "terminal": "1",
+          "device": "Q2",
+          "terminal": "6",
           "wire": "23",
-          "page_zone": "1-C5",
+          "page_zone": "1-B3",
           "meter_leads": "wire 23 to 0VDC",
           "expected": "480 V"
         },
@@ -2985,7 +3071,7 @@
           "device": "K2",
           "terminal": "T3",
           "wire": "26",
-          "page_zone": "1-C4",
+          "page_zone": "1-C3",
           "meter_leads": "wire 26 to 0VDC",
           "expected": "480 V"
         },
@@ -2995,7 +3081,7 @@
           "device": "F2",
           "terminal": "6",
           "wire": "29",
-          "page_zone": "1-E4",
+          "page_zone": "1-E3",
           "meter_leads": "wire 29 to 0VDC",
           "expected": "480 V"
         },
@@ -3005,7 +3091,7 @@
           "device": "M2",
           "terminal": "W1",
           "wire": "29",
-          "page_zone": "1-G6",
+          "page_zone": "1-G3",
           "meter_leads": "wire 29 to 0VDC",
           "expected": "480 V"
         },
@@ -3080,7 +3166,7 @@
           "device": "FU2",
           "terminal": "2",
           "wire": "31",
-          "page_zone": "1-C5",
+          "page_zone": "1-C6",
           "meter_leads": "wire 31 to 0VDC",
           "expected": "480 V"
         },
@@ -3140,7 +3226,7 @@
           "device": "G1",
           "terminal": "N",
           "wire": "100N",
-          "page_zone": "1-B12",
+          "page_zone": "1-B13",
           "meter_leads": "wire 100N to 0VDC",
           "expected": "120 VAC"
         }
@@ -3165,7 +3251,7 @@
           "device": "G1",
           "terminal": "L",
           "wire": "101",
-          "page_zone": "1-B12",
+          "page_zone": "1-B13",
           "meter_leads": "wire 101 to 0VDC",
           "expected": "120 VAC"
         },
@@ -3185,7 +3271,7 @@
           "device": "G1",
           "terminal": "N",
           "wire": "100N",
-          "page_zone": "1-B12",
+          "page_zone": "1-B13",
           "meter_leads": "wire 100N to 0VDC",
           "expected": "120 VAC"
         },
@@ -3225,7 +3311,7 @@
           "device": "G1",
           "terminal": "PE",
           "wire": "PE",
-          "page_zone": "1-B12",
+          "page_zone": "1-B13",
           "meter_leads": "wire PE to 0VDC",
           "expected": "?"
         },
@@ -3265,7 +3351,7 @@
           "device": "G1",
           "terminal": "plus",
           "wire": "201",
-          "page_zone": "1-B12",
+          "page_zone": "1-B13",
           "meter_leads": "wire 201 to 0VDC",
           "expected": "24 VDC"
         },
@@ -3335,7 +3421,7 @@
           "device": "G1",
           "terminal": "minus",
           "wire": "200",
-          "page_zone": "1-B12",
+          "page_zone": "1-B13",
           "meter_leads": "wire 200 to 0VDC",
           "expected": "0 VDC"
         },

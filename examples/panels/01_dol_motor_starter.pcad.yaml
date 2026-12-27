@@ -68,7 +68,7 @@ sheets:
   - id: Q1
     library_id: iec.breakers.mcb_3p_32a
     x: 42.0
-    y: 18.0
+    y: 22.0
     rotation: 0
     mirror: false
     properties:
@@ -95,7 +95,7 @@ sheets:
   - id: K1
     library_id: iec.contactors.ac3_9a
     x: 40.0
-    y: 80.0
+    y: 81.0
     rotation: 0
     mirror: false
     properties:
@@ -149,15 +149,71 @@ sheets:
       din_rail: true
   - id: M1
     library_id: iec.loads.motor_3ph
-    x: 122.0
-    y: 242.0
-    rotation: 270
+    x: 42.0
+    y: 207.0
+    rotation: 0
     mirror: false
     properties: {}
+  - id: X0-1
+    library_id: iec.terminals.x_2p5
+    x: 96.0
+    y: 24.0
+    rotation: 0
+    mirror: false
+    properties:
+      width_mm: 5.2
+      height_mm: 48.5
+      depth_mm: 32.9
+      mount: din_rail
+      dim_source: measured
+      din_rail: true
+      in_panel: true
+      incabinet: true
+      envelope_confirmed: true
+      envelope_confirmed_by: wago_datasheet
+      envelope_confirmed_at: '2026-12-23T09:06:55+00:00'
+      envelope_confirmed_width_mm: 5.2
+      envelope_confirmed_height_mm: 48.5
+      envelope_confirmed_depth_mm: 32.9
+      envelope_confirmed_mount: din_rail
+      manufacturer: WAGO
+      part_number: 2002-1201
+      catalog: 2002-1201
+      description: TOPJOB S 2-conductor through terminal block, 2.5 mm2
+      datasheet_source: https://www.wago.com/global/rail-mount-terminal-blocks/2-conductor-through-terminal-block/p/2002-1201
+      strip: X0
+  - id: X0-2
+    library_id: iec.terminals.x_2p5
+    x: 96.0
+    y: 52.0
+    rotation: 0
+    mirror: false
+    properties:
+      width_mm: 5.2
+      height_mm: 48.5
+      depth_mm: 32.9
+      mount: din_rail
+      dim_source: measured
+      din_rail: true
+      in_panel: true
+      incabinet: true
+      envelope_confirmed: true
+      envelope_confirmed_by: wago_datasheet
+      envelope_confirmed_at: '2026-12-23T09:06:55+00:00'
+      envelope_confirmed_width_mm: 5.2
+      envelope_confirmed_height_mm: 48.5
+      envelope_confirmed_depth_mm: 32.9
+      envelope_confirmed_mount: din_rail
+      manufacturer: WAGO
+      part_number: 2002-1201
+      catalog: 2002-1201
+      description: TOPJOB S 2-conductor through terminal block, 2.5 mm2
+      datasheet_source: https://www.wago.com/global/rail-mount-terminal-blocks/2-conductor-through-terminal-block/p/2002-1201
+      strip: X0
   - id: FU1
     library_id: iec.breakers.mcb_1p_16a
     x: 132.0
-    y: 36.0
+    y: 46.0
     rotation: 270
     mirror: false
     properties:
@@ -183,8 +239,8 @@ sheets:
       din_rail: true
   - id: FU2
     library_id: iec.breakers.mcb_1p_16a
-    x: 124.0
-    y: 64.0
+    x: 132.0
+    y: 74.0
     rotation: 270
     mirror: false
     properties:
@@ -488,19 +544,19 @@ sheets:
     number_locked: true
     points: []
   - id: w10
-    from: Q1.3
+    from: X0-1.B
     to: FU1.1
-    net: 480V_L2
-    label: 480V_L2
-    number: '2'
+    net: 480V_PRI_L2
+    label: 480V_PRI_L2
+    number: '12'
     number_locked: true
     points: []
   - id: w11
-    from: Q1.5
+    from: X0-2.B
     to: FU2.1
-    net: 480V_L3
-    label: 480V_L3
-    number: '3'
+    net: 480V_PRI_L3
+    label: 480V_PRI_L3
+    number: '13'
     number_locked: true
     points: []
   - id: w12
@@ -1165,10 +1221,68 @@ sheets:
       mounting: din
       mount: din_rail
       din_rail: true
+  - id: X0-1
+    library_id: iec.terminals.x_2p5
+    x: 184.0
+    y: 89.225
+    rotation: 0
+    mirror: false
+    scale: 0.5
+    properties:
+      width_mm: 5.2
+      height_mm: 48.5
+      depth_mm: 32.9
+      mount: din_rail
+      dim_source: measured
+      din_rail: true
+      in_panel: true
+      incabinet: true
+      envelope_confirmed: true
+      envelope_confirmed_by: wago_datasheet
+      envelope_confirmed_at: '2026-12-23T09:06:55+00:00'
+      envelope_confirmed_width_mm: 5.2
+      envelope_confirmed_height_mm: 48.5
+      envelope_confirmed_depth_mm: 32.9
+      envelope_confirmed_mount: din_rail
+      manufacturer: WAGO
+      part_number: 2002-1201
+      catalog: 2002-1201
+      description: TOPJOB S 2-conductor through terminal block, 2.5 mm2
+      datasheet_source: https://www.wago.com/global/rail-mount-terminal-blocks/2-conductor-through-terminal-block/p/2002-1201
+      strip: X0
+  - id: X0-2
+    library_id: iec.terminals.x_2p5
+    x: 187.5
+    y: 89.225
+    rotation: 0
+    mirror: false
+    scale: 0.5
+    properties:
+      width_mm: 5.2
+      height_mm: 48.5
+      depth_mm: 32.9
+      mount: din_rail
+      dim_source: measured
+      din_rail: true
+      in_panel: true
+      incabinet: true
+      envelope_confirmed: true
+      envelope_confirmed_by: wago_datasheet
+      envelope_confirmed_at: '2026-12-23T09:06:55+00:00'
+      envelope_confirmed_width_mm: 5.2
+      envelope_confirmed_height_mm: 48.5
+      envelope_confirmed_depth_mm: 32.9
+      envelope_confirmed_mount: din_rail
+      manufacturer: WAGO
+      part_number: 2002-1201
+      catalog: 2002-1201
+      description: TOPJOB S 2-conductor through terminal block, 2.5 mm2
+      datasheet_source: https://www.wago.com/global/rail-mount-terminal-blocks/2-conductor-through-terminal-block/p/2002-1201
+      strip: X0
   - id: X1-1
     library_id: iec.terminals.x_2p5
-    x: 183.5
-    y: 95.2875
+    x: 191.5
+    y: 89.225
     rotation: 0
     mirror: false
     scale: 0.5
@@ -1196,8 +1310,8 @@ sheets:
       strip: X1
   - id: X1-2
     library_id: iec.terminals.x_2p5
-    x: 187.0
-    y: 95.2875
+    x: 195.0
+    y: 89.225
     rotation: 0
     mirror: false
     scale: 0.5
@@ -1225,8 +1339,8 @@ sheets:
       strip: X1
   - id: X1-3
     library_id: iec.terminals.x_2p5
-    x: 190.5
-    y: 95.2875
+    x: 198.5
+    y: 89.225
     rotation: 0
     mirror: false
     scale: 0.5
@@ -1254,8 +1368,8 @@ sheets:
       strip: X1
   - id: X1-PE
     library_id: iec.terminals.pe_4
-    x: 194.0
-    y: 94.8125
+    x: 202.0
+    y: 88.275
     rotation: 0
     mirror: false
     scale: 0.5
@@ -1283,37 +1397,8 @@ sheets:
       strip: X1
   - id: X2-1
     library_id: iec.terminals.x_2p5
-    x: 198.0
-    y: 95.2875
-    rotation: 0
-    mirror: false
-    scale: 0.5
-    properties:
-      width_mm: 5.2
-      height_mm: 48.5
-      depth_mm: 32.9
-      mount: din_rail
-      dim_source: measured
-      din_rail: true
-      in_panel: true
-      incabinet: true
-      envelope_confirmed: true
-      envelope_confirmed_by: wago_datasheet
-      envelope_confirmed_at: '2026-12-23T09:06:55+00:00'
-      envelope_confirmed_width_mm: 5.2
-      envelope_confirmed_height_mm: 48.5
-      envelope_confirmed_depth_mm: 32.9
-      envelope_confirmed_mount: din_rail
-      manufacturer: WAGO
-      part_number: 2002-1201
-      catalog: 2002-1201
-      description: TOPJOB S 2-conductor through terminal block, 2.5 mm2
-      datasheet_source: https://www.wago.com/global/rail-mount-terminal-blocks/2-conductor-through-terminal-block/p/2002-1201
-      strip: X2
-  - id: X2-3
-    library_id: iec.terminals.x_2p5
-    x: 201.5
-    y: 95.2875
+    x: 206.5
+    y: 89.225
     rotation: 0
     mirror: false
     scale: 0.5
@@ -1341,8 +1426,37 @@ sheets:
       strip: X2
   - id: X2-2
     library_id: iec.terminals.x_2p5
-    x: 205.0
-    y: 95.2875
+    x: 210.0
+    y: 89.225
+    rotation: 0
+    mirror: false
+    scale: 0.5
+    properties:
+      width_mm: 5.2
+      height_mm: 48.5
+      depth_mm: 32.9
+      mount: din_rail
+      dim_source: measured
+      din_rail: true
+      in_panel: true
+      incabinet: true
+      envelope_confirmed: true
+      envelope_confirmed_by: wago_datasheet
+      envelope_confirmed_at: '2026-12-23T09:06:55+00:00'
+      envelope_confirmed_width_mm: 5.2
+      envelope_confirmed_height_mm: 48.5
+      envelope_confirmed_depth_mm: 32.9
+      envelope_confirmed_mount: din_rail
+      manufacturer: WAGO
+      part_number: 2002-1201
+      catalog: 2002-1201
+      description: TOPJOB S 2-conductor through terminal block, 2.5 mm2
+      datasheet_source: https://www.wago.com/global/rail-mount-terminal-blocks/2-conductor-through-terminal-block/p/2002-1201
+      strip: X2
+  - id: X2-3
+    library_id: iec.terminals.x_2p5
+    x: 213.5
+    y: 89.225
     rotation: 0
     mirror: false
     scale: 0.5
