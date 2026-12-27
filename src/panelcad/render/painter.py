@@ -448,6 +448,15 @@ def _primitive_is_lower_pole(prim: Primitive) -> bool:
     return min(ys) >= 33.0
 
 
+def _hides_lower_pole(device: Device, hidden: set[str]) -> bool:
+    """True only when hidden_pins hides a symbol's lower pole (local y >= 33)."""
+
+    if not hidden:
+        return False
+    lower_pins = [str(pin.id) for pin in device.pins if float(pin.y) >= 33.0]
+    return bool(lower_pins) and all(pid in hidden for pid in lower_pins)
+
+
 def _draw_ladder_coil(painter: Painter, device: Device, component: Component) -> None:
     """A1 on the left, A2 on the right. The return wire stops at A2."""
 
@@ -553,6 +562,7 @@ def draw_device(
         pass
     else:
         hidden = {str(pin_id) for pin_id in (component.properties.get("hidden_pins") or [])}
+        hide_lower = _hides_lower_pole(device, hidden)
         lamp = "light" in cat or "pilot" in (device.id or "").lower()
         from panelcad.core.pins import shadowed_terminal_texts
 
@@ -562,7 +572,7 @@ def draw_device(
                 continue
             if not isinstance(prim, Primitive):
                 prim = Primitive.model_validate(prim)
-            if hidden and _primitive_is_lower_pole(prim):
+            if hide_lower and _primitive_is_lower_pole(prim):
                 continue
             if lamp and component.rotation and prim.type == "text" and str(prim.text).strip() == "H":
                 continue

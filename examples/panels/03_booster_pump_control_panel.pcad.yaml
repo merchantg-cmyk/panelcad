@@ -383,6 +383,11 @@ sheets:
       primary_voltage: 480V
       secondary: 120V
       VA: 100
+      hidden_pins:
+      - '1'
+      - '2'
+      - '21'
+      - '22'
   - id: Q3
     library_id: iec.breakers.mcb_1p_16a
     x: 270.0
