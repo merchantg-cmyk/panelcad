@@ -600,18 +600,26 @@ def _collects_drops(line: dict[str, Any], wires: list[dict[str, Any]], grid: _Po
     return _tee_count(line, wires, grid) >= 2
 
 
+def _device_box(device: dict[str, Any], catalog: Any) -> tuple[float, float, float, float] | None:
+    if device.get("guess") or not device.get("library_id"):
+        return None
+    try:
+        symbol = catalog.get(str(device["library_id"]))
+    except KeyError:
+        return None
+    width, height = _frame_size(device, symbol)
+    ox, oy = float(device["x"]), float(device["y"])
+    if device.get("mirror") and str(device.get("pin_frame") or "schematic") == "schematic":
+        return (ox - width, oy, ox, oy + height)
+    return (ox, oy, ox + width, oy + height)
+
+
 def _symbol_boxes(devices: list[dict[str, Any]], catalog: Any) -> list[tuple[float, float, float, float]]:
     boxes = []
     for device in devices:
-        if device.get("guess") or not device.get("library_id"):
-            continue
-        try:
-            symbol = catalog.get(str(device["library_id"]))
-        except KeyError:
-            continue
-        width, height = _frame_size(device, symbol)
-        ox, oy = float(device["x"]), float(device["y"])
-        boxes.append((ox, oy, ox + width, oy + height))
+        box = _device_box(device, catalog)
+        if box is not None:
+            boxes.append(box)
     return boxes
 
 
@@ -691,11 +699,12 @@ def read_drawing(
             continue
         ox, oy = float(row["x"]), float(row["y"])
         scale = float(row.get("scale") or 1.0)
+        sign_x = -scale if row.get("mirror") else scale
         for pin in symbol.pins:
-            claimed.append((ox + float(pin.x) * scale, oy + float(pin.y) * scale))
+            claimed.append((ox + float(pin.x) * sign_x, oy + float(pin.y) * scale))
     if kind not in {"panel_layout", "door_layout"}:
         _fit_fed_poles(devices, list(facts["devices"]), lines, curves, catalog, standard)
-    devices = _restore_tags_at_symbols(tokens, devices, lines, curves, catalog)
+    devices = _restore_tags_at_symbols(tokens, devices, lines, curves, catalog, kind=kind)
     # A tag the height gate dropped is matched the same way as the others once
     # its ink shows it is a symbol. Leaving it at the text drops the wires.
     restored_rows = []
@@ -816,12 +825,17 @@ def _restore_tags_at_symbols(
     lines: list[dict[str, Any]],
     curves: list[dict[str, Any]],
     catalog: Any = None,
+    *,
+    kind: str = "",
 ) -> list[dict[str, Any]]:
     """A tag at a drawn symbol stays even when its height is not the page's tallest."""
 
     from panelcad.importer.read import contact_tag_parts, iec_product_tag, is_device_tag, normalize_device_tag, printed_reference_tag
 
     # The same floor label_tokens uses. A much smaller stray word is not a part.
+    # Compact panel/door footprints scale ref tags down slightly (~0.80x) to fit
+    # narrow bodies while subtext (catalog/dims) stays below ~0.65x.
+    height_floor = 0.75 if kind in {"panel_layout", "door_layout"} else 0.85
     heights = sorted(float(device.get("h") or 0) for device in devices if float(device.get("h") or 0) > 0)
     ref_h = heights[len(heights) // 2] if heights else 0.0
     ink = [
@@ -845,7 +859,7 @@ def _restore_tags_at_symbols(
             continue
         identity = product or normalize_device_tag(text)
         height = float(tok.get("h") or 0)
-        if ref_h and height < ref_h * 0.85 and contact_tag_parts(text, catalog) is None:
+        if ref_h and height < ref_h * height_floor and contact_tag_parts(text, catalog) is None:
             continue
         x, y = float(tok["x"]), float(tok["y"])
         if conductors and _LEAD_MARK.match(text) and _point_chain(x, y, conductors) <= 5.2:
@@ -988,6 +1002,7 @@ def _match_device(
     center = (float(token["x"]), float(token["y"]))
     others = _others_for(tag_points, tag) if tag_points is not None else _other_tag_points(page_tokens, tag, catalog)
     uncertain = False
+    mirrored = False
     if contact is not None:
         chosen = _choose_contact(
             candidates,
@@ -1016,7 +1031,12 @@ def _match_device(
             center=center,
             wide_lines=wide_pool,
         )
-        if best is not None and best[0] >= MATCH_MIN:
+        if kind not in {"panel_layout", "door_layout"} and (best is None or best[0] < 0.92):
+            alt = _search_ink_mirrored(candidates, left, base_y, pool, curve_pool, 1.0, standard)
+            if alt is not None and alt[0] >= MATCH_MIN and (best is None or alt[0] >= best[0] + 0.06):
+                best = alt
+                mirrored = True
+        if best is not None and best[0] >= MATCH_MIN and not mirrored:
             # A 3-phase motor drawn at a slightly wider lead pitch (e.g. 12 mm vs 10 mm)
             # can slide sideways in _best_ink to match 2 of 3 leads, stranding the third.
             # Center it on all 3 drawn leads when pin-landing fits every pin tightly.
@@ -1072,6 +1092,7 @@ def _match_device(
         "guess": True,
         "pin_frame": "",
         "scale": 1.0,
+        "mirror": False,
     }
     if uncertain:
         row["contact_uncertain"] = True
@@ -1094,6 +1115,7 @@ def _match_device(
                 "guess": False,
                 "pin_frame": "schematic",
                 "scale": round(scale, 4),
+                "mirror": mirrored,
             }
         )
         return row
@@ -3095,6 +3117,78 @@ def _search_ink(
     return best
 
 
+def _is_horizontally_asymmetric(device: Any) -> bool:
+    """True when horizontal mirroring produces distinct pin/primitive geometry."""
+
+    width = float(getattr(device, "schematic_width", 0) or 0)
+    if width <= 0.0:
+        return False
+    pins = list(getattr(device, "pins", ()) or ())
+    if not pins:
+        return False
+    left_pins = sum(1 for p in pins if str(getattr(p, "side", "")) == "left")
+    right_pins = sum(1 for p in pins if str(getattr(p, "side", "")) == "right")
+    if left_pins != right_pins:
+        return True
+    orig = {(round(float(p.x), 1), round(float(p.y), 1)) for p in pins}
+    flipped = {(round(width - float(p.x), 1), round(float(p.y), 1)) for p in pins}
+    return orig != flipped
+
+
+def _search_ink_mirrored(
+    candidates: list[Any],
+    left: float,
+    base_y: float,
+    pool: list[dict[str, Any]],
+    curve_pool: list[dict[str, Any]],
+    scale: float,
+    standard: str,
+) -> tuple[float, Any, float, float, float] | None:
+    """Search horizontally mirrored symbol placement (drawn box ``[ox - width, ox]``)."""
+
+    asym = [device for device in candidates if _is_horizontally_asymmetric(device)]
+    if not asym or (not pool and not curve_pool):
+        return None
+    bxs = _steps(left - 1.5, left + 18.0, 2.5)
+    ys = _steps(base_y + 1.0, base_y + 14.0, 2.5)
+    peaks: list[tuple[float, Any, float, float]] = []
+    anchor = (left, base_y + 4.0)
+    for device in asym:
+        width = float(getattr(device, "schematic_width", 0) or 0) * scale
+        if width <= 0.0:
+            continue
+        best_score = -1.0
+        best_at = (left + width, base_y + 3.5)
+        best_dist = 1e18
+        for bx in bxs:
+            ox = bx + width
+            for oy in ys:
+                held = None if best_score <= 0.02 else best_score - 0.02
+                score = _ink_score(device, ox, oy, pool, curve_pool, scale, limit=held, mirror=True)
+                dist = (bx - anchor[0]) ** 2 + (oy - anchor[1]) ** 2
+                if score > best_score + 0.02 or (score >= best_score - 0.02 and dist < best_dist):
+                    best_score = score
+                    best_at = (ox, oy)
+                    best_dist = dist
+        peaks.append((best_score, device, best_at[0], best_at[1]))
+    if not peaks:
+        return None
+    peaks.sort(key=lambda item: item[0], reverse=True)
+    short = [row for row in peaks if row[0] >= 0.4][:4]
+    if not short:
+        return None
+    best: tuple[float, Any, float, float, float] | None = None
+    for _score, device, px, py in short:
+        width = float(getattr(device, "schematic_width", 0) or 0) * scale
+        near = (anchor[0] + width, anchor[1])
+        for ox in _steps(px - 2.0, px + 2.0, 0.5):
+            for oy in _steps(py - 2.0, py + 2.0, 0.5):
+                held = None if best is None else best[0] - 0.002
+                score = _ink_score(device, ox, oy, pool, curve_pool, scale, limit=held, mirror=True)
+                best = _keep_ink(best, score, device, ox, oy, scale, standard, near=near)
+    return best
+
+
 def _steps(start: float, stop: float, step: float) -> list[float]:
     values: list[float] = []
     cursor = start
@@ -3326,6 +3420,97 @@ def _break_frame_tie(
     return scored[0][1], scored[0][2], scored[0][3]
 
 
+def _internal_symbol_stroke(
+    stroke: dict[str, Any],
+    tagged_boxes: list[tuple[str, float, float, float, float]],
+    pins: list[dict[str, Any]],
+) -> bool:
+    """True when a phase-colored wire-weight stroke lies wholly inside one matched symbol."""
+
+    if stroke.get("bus") or "a" not in stroke or "b" not in stroke:
+        return False
+    ax, ay = float(stroke["a"][0]), float(stroke["a"][1])
+    bx, by = float(stroke["b"][0]), float(stroke["b"][1])
+    mx, my = (ax + bx) * 0.5, (ay + by) * 0.5
+    for tag, x0, y0, x1, y1 in tagged_boxes:
+        if not (
+            x0 - 0.6 <= ax <= x1 + 0.6
+            and y0 - 0.6 <= ay <= y1 + 0.6
+            and x0 - 0.6 <= bx <= x1 + 0.6
+            and y0 - 0.6 <= by <= y1 + 0.6
+        ):
+            continue
+        if not (x0 + 0.4 <= mx <= x1 - 0.4 and y0 + 0.4 <= my <= y1 - 0.4):
+            continue
+        touches_other = any(
+            str(pin.get("tag") or "") != tag
+            and (
+                _dist((ax, ay), (float(pin["x"]), float(pin["y"]))) <= PIN_BREAK_MM
+                or _dist((bx, by), (float(pin["x"]), float(pin["y"]))) <= PIN_BREAK_MM
+            )
+            for pin in pins
+        )
+        if not touches_other:
+            return True
+    return False
+
+
+def _filter_internal_symbol_strokes(
+    wire_lines: list[dict[str, Any]],
+    tagged_boxes: list[tuple[str, float, float, float, float]],
+    pins: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Drop symbol-internal phase strokes while keeping routed wire tails.
+
+    A routed wire entering an older or slightly shifted symbol footprint meets
+    an external wire stroke at a non-pin junction inside the box; promote those
+    connected tails back into conductors while keeping pin-terminated internal
+    symbol strokes excluded.
+    """
+
+    external: list[dict[str, Any]] = []
+    internal: list[dict[str, Any]] = []
+    for stroke in wire_lines:
+        if _internal_symbol_stroke(stroke, tagged_boxes, pins):
+            internal.append(stroke)
+        else:
+            external.append(stroke)
+    if not internal or not external:
+        return external
+
+    pin_coords = [(float(pin["x"]), float(pin["y"])) for pin in pins]
+
+    def _on_pin(pt: tuple[float, float]) -> bool:
+        return any(_dist(pt, pin_pt) <= 0.8 for pin_pt in pin_coords)
+
+    open_ends: list[tuple[float, float]] = []
+    for stroke in external:
+        for key in ("a", "b"):
+            pt = (float(stroke[key][0]), float(stroke[key][1]))
+            if not _on_pin(pt):
+                open_ends.append(pt)
+
+    while open_ends and internal:
+        next_internal: list[dict[str, Any]] = []
+        new_ends: list[tuple[float, float]] = []
+        for stroke in internal:
+            pa = (float(stroke["a"][0]), float(stroke["a"][1]))
+            pb = (float(stroke["b"][0]), float(stroke["b"][1]))
+            hit_a = not _on_pin(pa) and any(_dist(pa, end) <= 0.4 for end in open_ends)
+            hit_b = not _on_pin(pb) and any(_dist(pb, end) <= 0.4 for end in open_ends)
+            if hit_a or hit_b:
+                external.append(stroke)
+                if not hit_a and not _on_pin(pa):
+                    new_ends.append(pa)
+                if not hit_b and not _on_pin(pb):
+                    new_ends.append(pb)
+            else:
+                next_internal.append(stroke)
+        internal = next_internal
+        open_ends = new_ends
+    return external
+
+
 def _trace_wires(
     labels: list[dict[str, Any]],
     lines: list[dict[str, Any]],
@@ -3336,7 +3521,17 @@ def _trace_wires(
     height_mm: float = 0.0,
 ) -> list[dict[str, Any]]:
     pins = _pin_points(devices, catalog)
-    conductors = [stroke for stroke in lines if stroke.get("role") == "wire" and stroke.get("kind", "line") == "line"]
+    tagged_boxes: list[tuple[str, float, float, float, float]] = []
+    for device in devices:
+        box = _device_box(device, catalog)
+        if box is not None:
+            tagged_boxes.append((str(device.get("tag") or ""), *box))
+    wire_lines = [
+        stroke
+        for stroke in lines
+        if stroke.get("role") == "wire" and stroke.get("kind", "line") == "line"
+    ]
+    conductors = _filter_internal_symbol_strokes(wire_lines, tagged_boxes, pins)
     clusters = [
         {
             "tag": str(device.get("tag") or ""),
@@ -3347,7 +3542,12 @@ def _trace_wires(
         for device in devices
         if device.get("ink_box") and (device.get("guess") or not device.get("library_id"))
     ]
-    labels = [label for label in labels if not _buried_label(label, devices, catalog, conductors)]
+    labels = [
+        label
+        for label in labels
+        if not _buried_label(label, devices, catalog, conductors)
+        and not _pin_digit(label, pins, devices, catalog)
+    ]
     # No conductor was traced. Every number that was read is still a wire to connect by hand.
     if not conductors:
         return [_hand_wire(label) for label in labels if _wire_question(label)]
@@ -3358,14 +3558,21 @@ def _trace_wires(
         page_tokens or [],
         clusters,
         split_tees=any(stroke.get("geom") for stroke in conductors),
+        devices=devices,
+        catalog=catalog,
     )
     buses = [stroke for stroke in conductors if stroke.get("bus")]
     line_refs = _line_reference_keys(page_tokens or [], conductors, width_mm, height_mm)
-    labels = [label for label in labels if not _pin_digit(label, pins, devices, catalog)]
     # A number in the margin is still a wire number when it sits on a conductor.
-    # The line-reference column does not, so it stays out.
+    # The line-reference column and symbol pin captions do not, so they stay out.
     labels = _numbers_on_conductors(labels, page_tokens or [], conductors, line_refs, catalog)
-    labels = [label for label in labels if _label_key(label) not in line_refs]
+    labels = [
+        label
+        for label in labels
+        if _label_key(label) not in line_refs
+        and not _pin_digit(label, pins, devices, catalog)
+        and not _buried_label(label, devices, catalog, conductors)
+    ]
     assigned: dict[int, dict[str, Any]] = {}
     held: list[dict[str, Any]] = []
     for label in labels:
@@ -3914,16 +4121,11 @@ def _buried_label(
 def _inside_symbol(label: dict[str, Any], devices: list[dict[str, Any]], catalog: Any) -> bool:
     x, y = float(label["x"]), float(label["y"])
     for device in devices:
-        lib = str(device.get("library_id") or "")
-        if not lib or device.get("guess"):
+        box = _device_box(device, catalog)
+        if box is None:
             continue
-        try:
-            symbol = catalog.get(lib)
-        except KeyError:
-            continue
-        width, height = _frame_size(device, symbol)
-        ox, oy = float(device["x"]), float(device["y"])
-        if ox + 1.2 <= x <= ox + width - 1.2 and oy + 1.2 <= y <= oy + height - 1.2:
+        x0, y0, x1, y1 = box
+        if x0 + 1.2 <= x <= x1 - 1.2 and y0 + 1.2 <= y <= y1 - 1.2:
             return True
     return False
 
@@ -4004,17 +4206,22 @@ def _pin_points(devices: list[dict[str, Any]], catalog: Any) -> list[dict[str, A
                 )
             continue
         scale = float(device.get("scale") or 1.0)
+        mirrored = bool(device.get("mirror"))
+        sign_x = -scale if mirrored else scale
         overfed = {str(side) for side in (device.get("pole_gap_sides") or [])}
         for pin in symbol.pins:
+            side = str(pin.side)
+            if mirrored:
+                side = {"left": "right", "right": "left"}.get(side, side)
             point = {
                 "tag": device["tag"],
                 "pin": pin.id,
-                "x": ox + float(pin.x) * scale,
+                "x": ox + float(pin.x) * sign_x,
                 "y": oy + float(pin.y) * scale,
-                "side": str(pin.side),
+                "side": side,
                 **text,
             }
-            if str(pin.side) in overfed:
+            if side in overfed:
                 point["overfed"] = True
             points.append(point)
     return points
@@ -4246,6 +4453,8 @@ def _traced_chains(
     page_tokens: list[dict[str, Any]] | None = None,
     clusters: list[dict[str, Any]] | None = None,
     split_tees: bool = False,
+    devices: list[dict[str, Any]] | None = None,
+    catalog: Any = None,
 ) -> list[dict[str, Any]]:
     """Each chain is one conductor between two stops.
 
@@ -4273,6 +4482,8 @@ def _traced_chains(
         page_tokens or [],
         clusters or [],
         link_bus_runs=split_tees,
+        devices=devices,
+        catalog=catalog,
     )
 
 
@@ -4634,6 +4845,8 @@ def _resolve_junctions(
     page_tokens: list[dict[str, Any]] | None = None,
     clusters: list[dict[str, Any]] | None = None,
     link_bus_runs: bool = False,
+    devices: list[dict[str, Any]] | None = None,
+    catalog: Any = None,
 ) -> list[dict[str, Any]]:
     rails = buses or []
     tokens = page_tokens or []
@@ -4670,8 +4883,8 @@ def _resolve_junctions(
     resolved = list(simple)
     for junction, items in spokes.items():
         resolved.extend(_pair_spokes(junction, items, pins, rails, tokens, groups, prefer_rail=link_bus_runs))
-    _attach_drops(resolved, _pin_boxes(pins))
     _settle_shared_pins(resolved, pins)
+    _attach_drops(resolved, _pin_boxes(pins), devices=devices, catalog=catalog)
     return [item for item in resolved if item["segments"]]
 
 
@@ -4977,18 +5190,72 @@ def _pin_copy(pin: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+_NET_BUS_HUB_PINS = frozenset(
+    {"plus", "lplus", "l+", "24v", "l", "minus", "m", "com", "0v", "gnd", "n", "dcm"}
+)
+
+
+def _device_symbols_by_tag(
+    devices: list[dict[str, Any]] | None,
+    catalog: Any,
+) -> dict[str, Any]:
+    if not devices or catalog is None:
+        return {}
+    found: dict[str, Any] = {}
+    for device in devices:
+        tag = str(device.get("tag") or "")
+        lib = str(device.get("library_id") or "")
+        if not tag or not lib or device.get("guess"):
+            continue
+        try:
+            found[tag] = catalog.get(lib)
+        except KeyError:
+            continue
+    return found
+
+
+def _bus_hub_rank(
+    end: dict[str, Any] | None,
+    symbols_by_tag: dict[str, Any],
+) -> int:
+    """Rank common-potential supply/return source terminals above loads on a shared net bus."""
+
+    if not isinstance(end, dict) or end.get("rail"):
+        return 0
+    pin = str(end.get("pin") or "").strip().lower()
+    if pin not in _NET_BUS_HUB_PINS:
+        return 0
+    symbol = symbols_by_tag.get(str(end.get("tag") or ""))
+    if symbol is None:
+        return 0
+    cat = str(getattr(symbol, "category", "") or "").lower()
+    if cat.startswith("power.supply") or cat.startswith("power.transformer"):
+        return 2
+    if cat.startswith("control.plc"):
+        return 1
+    from panelcad.render.io_ladder import is_io_module
+
+    if is_io_module(symbol):
+        return 1
+    return 0
+
+
 def _attach_drops(
     chains: list[dict[str, Any]],
     boxes: list[tuple[str, float, float, float, float]] | None = None,
+    *,
+    devices: list[dict[str, Any]] | None = None,
+    catalog: Any = None,
 ) -> None:
     """A drop that ends on another conductor joins that conductor's net.
 
-    The meeting point picks the nearer terminal. The far terminal is used only
-    when it is a small fraction of the run away from a lead and the new segment
-    does not cross another device. Distances are fractions of that run.
+    The meeting point picks the nearer terminal, preferring a power/controller
+    supply or common hub over a load terminal on a shared net-rail bus and
+    avoiding same-device self-wires when the other end belongs to another device.
     """
 
     bodies = boxes or []
+    symbols_by_tag = _device_symbols_by_tag(devices, catalog)
     for chain in chains:
         ends = chain.get("ends") or []
         segs = chain.get("segments") or []
@@ -5016,11 +5283,27 @@ def _attach_drops(
                     break
             if not hit:
                 continue
-            left = (float(oends[0]["x"]), float(oends[0]["y"]))
-            right = (float(oends[1]["x"]), float(oends[1]["y"]))
+            e0, e1 = oends[0], oends[1]
+            pinned_tag = str(pinned.get("tag") or "") if isinstance(pinned, dict) and not pinned.get("rail") else ""
+            same_0 = bool(pinned_tag and not e0.get("rail") and str(e0.get("tag") or "") == pinned_tag)
+            same_1 = bool(pinned_tag and not e1.get("rail") and str(e1.get("tag") or "") == pinned_tag)
+            if same_0 and not same_1:
+                chosen = e1
+                break
+            if same_1 and not same_0:
+                chosen = e0
+                break
+            if not e0.get("rail") and not e1.get("rail"):
+                r0 = _bus_hub_rank(e0, symbols_by_tag)
+                r1 = _bus_hub_rank(e1, symbols_by_tag)
+                if r0 != r1:
+                    chosen = e0 if r0 > r1 else e1
+                    break
+            left = (float(e0["x"]), float(e0["y"]))
+            right = (float(e1["x"]), float(e1["y"]))
             span = _dist(left, right)
             da, db = _dist(point, left), _dist(point, right)
-            near, far = (oends[0], oends[1]) if da <= db else (oends[1], oends[0])
+            near, far = (e0, e1) if da <= db else (e1, e0)
             near_d, far_d = (da, db) if da <= db else (db, da)
             chosen = near
             if span > 0 and near_d <= span * 0.2 and far_d >= span * 0.55:
@@ -5299,6 +5582,8 @@ def _ink_score(
     curves: list[dict[str, Any]],
     scale: float = 1.0,
     limit: float | None = None,
+    *,
+    mirror: bool = False,
 ) -> float:
     """How well the symbol at this origin matches the ink.
 
@@ -5308,8 +5593,8 @@ def _ink_score(
     score cannot pick a different winner.
     """
 
-    expected = _symbol_segments(device, ox, oy, scale)
-    circles = _symbol_circles(device, ox, oy, scale)
+    expected = _symbol_segments(device, ox, oy, scale, mirror=mirror)
+    circles = _symbol_circles(device, ox, oy, scale, mirror=mirror)
     if not expected and not circles:
         return 0.0
     # A conductor is not symbol ink. A lead may share a wire's endpoints, but
@@ -5426,19 +5711,27 @@ def _straight_chords(
 
 
 def _symbol_segments(
-    device: Any, ox: float, oy: float, scale: float = 1.0
+    device: Any,
+    ox: float,
+    oy: float,
+    scale: float = 1.0,
+    *,
+    mirror: bool = False,
 ) -> list[tuple[tuple[float, float], tuple[float, float]]]:
     found = []
     s = scale
+    sx = -s if mirror else s
     for prim in device.primitives:
         if prim.type == "line":
-            found.append(((ox + prim.x * s, oy + prim.y * s), (ox + prim.x2 * s, oy + prim.y2 * s)))
+            found.append(((ox + prim.x * sx, oy + prim.y * s), (ox + prim.x2 * sx, oy + prim.y2 * s)))
         elif prim.type == "rect":
-            x, y, w, h = ox + prim.x * s, oy + prim.y * s, prim.w * s, prim.h * s
+            x0, x1 = ox + prim.x * sx, ox + (prim.x + prim.w) * sx
+            x, w = (min(x0, x1), abs(x1 - x0))
+            y, h = oy + prim.y * s, prim.h * s
             corners = [(x, y), (x + w, y), (x + w, y + h), (x, y + h)]
             found.extend(zip(corners, corners[1:] + corners[:1], strict=True))
         elif prim.type == "polyline" and len(prim.points) >= 2:
-            pts = [(ox + px * s, oy + py * s) for px, py in prim.points]
+            pts = [(ox + px * sx, oy + py * s) for px, py in prim.points]
             found.extend(zip(pts, pts[1:], strict=False))
         elif prim.type == "arc" and prim.r > 0 and abs(prim.sweep) > 1e-6:
             # One chord per arc primitive so multi-arc heater symbols do not
@@ -5446,7 +5739,7 @@ def _symbol_segments(
             from panelcad.core.primitives import arc_polyline
 
             pts = [
-                (ox + px * s, oy + py * s)
+                (ox + px * sx, oy + py * s)
                 for px, py in arc_polyline(prim.x, prim.y, prim.r, prim.start, prim.sweep)
             ]
             if len(pts) >= 3:
@@ -5458,9 +5751,17 @@ def _symbol_segments(
     return found
 
 
-def _symbol_circles(device: Any, ox: float, oy: float, scale: float = 1.0) -> list[tuple[float, float, float]]:
+def _symbol_circles(
+    device: Any,
+    ox: float,
+    oy: float,
+    scale: float = 1.0,
+    *,
+    mirror: bool = False,
+) -> list[tuple[float, float, float]]:
+    sx = -scale if mirror else scale
     return [
-        (ox + prim.x * scale, oy + prim.y * scale, prim.r * scale)
+        (ox + prim.x * sx, oy + prim.y * scale, prim.r * scale)
         for prim in device.primitives
         if prim.type == "circle" and prim.r > 0
     ]

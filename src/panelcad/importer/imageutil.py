@@ -433,18 +433,18 @@ def auto_rotate(image: Image.Image, *, large_format: bool | None = None) -> tupl
     scores = _text_scores(probe_source, horizontal_only=True) if large_format else _text_scores(probe_source)
     glyph = _glyph_quarter(probe_source)
     quarter = _settle_opposite_near_tie(scores, glyph, choose_quarter(scores, glyph), probe_source)
-    if large_format and len(scores) == 4 and quarter in {0, 1, 2, 3}:
-        # When horizontal-only filtering drops sideways scores near zero on a
-        # large-format sheet, opposite quarters (0 vs 180 or 90 vs 270) can
-        # both score high under electrical OCR. Let letter-shape balance break
-        # an opposite-axis near-tie so faded prints do not flip upside down.
+    if len(scores) == 4 and quarter in {0, 1, 2, 3}:
+        # Electrical OCR enables 180-degree textline flipping by default, so
+        # upright and upside-down quarters can tie once vertical boxes are
+        # filtered out. Probe just the two opposite quarters strictly upright
+        # (no 180-degree flip) to pick the true upright orientation.
         opposite = (quarter + 2) % 4
-        if (
-            glyph in {quarter, opposite}
-            and scores[opposite] >= 80.0
-            and scores[opposite] >= scores[quarter] * 0.80
-        ):
-            quarter = glyph
+        if scores[opposite] >= 80.0 or glyph == opposite:
+            settled = _settle_upright_opposite(probe_source, quarter, opposite)
+            if settled is not None:
+                quarter = settled
+            elif large_format and glyph in {quarter, opposite} and scores[opposite] >= scores[quarter] * 0.80:
+                quarter = glyph
     if quarter is None and large_format and max(probe_source.size) > 2600:
         # On a large D-size sheet (skewed, speckled, or 1-bit fax), shrinking
         # to 2400 px can collapse small text below OCR height. Retry once on
@@ -825,12 +825,37 @@ def _glyph_balance(image: Image.Image, *, pre_scaled: bool = False) -> int:
     return total
 
 
+def _settle_upright_opposite(
+    image: Image.Image,
+    quarter: int,
+    opposite: int,
+    *,
+    target_long: int = 2400,
+) -> int | None:
+    """Break a 180-degree near-tie under electrical OCR by disabling 180-degree textline flips."""
+
+    from panelcad.ocr.dispatch import active_backend
+
+    if active_backend() != "electrical":
+        return None
+    cur_img, _ = _apply_quarter_turns(image, quarter)
+    opp_img, _ = _apply_quarter_turns(image, opposite)
+    u_cur = _text_score(cur_img, None, target_long=target_long, horizontal_only=True, upright=True)
+    u_opp = _text_score(opp_img, None, target_long=target_long, horizontal_only=True, upright=True)
+    if u_opp >= max(80.0, u_cur * 1.25):
+        return opposite
+    if u_cur >= max(80.0, u_opp * 1.25):
+        return quarter
+    return None
+
+
 def _text_score(
     image: Image.Image,
     pytesseract: object,
     *,
     target_long: int = 2400,
     horizontal_only: bool = False,
+    upright: bool = False,
 ) -> float:
     """Score tags and title words on a probe large enough to read a line drawing.
 
@@ -852,7 +877,7 @@ def _text_score(
 
         is_electrical = active_backend() == "electrical" or pytesseract is None
         if is_electrical:
-            data = image_to_data(probe, config="--psm 11")
+            data = image_to_data(probe, config="--psm 11", upright=upright)
         else:
             data = pytesseract.image_to_data(probe, output_type=pytesseract.Output.DICT, config="--psm 11")
     except Exception:
@@ -870,12 +895,17 @@ def _text_score(
             continue
         if confidence < 40 or not text:
             continue
-        # On large-format layouts with mixed horizontal and vertical labels,
-        # ignore strongly vertical multi-character electrical boxes so sideways
-        # turns of horizontal tags do not outscore the upright orientation.
+        if "III" in text:
+            # Parallel symbol or conductor strokes misread by glyph matching
+            # (e.g. "4III") are not real device tags or title words.
+            continue
+        # Under electrical OCR, PP-OCR detects and rotates tall vertical boxes
+        # 90 degrees so horizontal words on a sideways quarter still read at high
+        # confidence. Ignore strongly vertical multi-character boxes so sideways
+        # turns do not inflate the wrong orientation (and keep the tighter 1.2x
+        # guard on large-format sheets with mixed horizontal/vertical labels).
         if (
-            horizontal_only
-            and is_electrical
+            is_electrical
             and len(text) >= 2
             and index < len(widths)
             and index < len(heights)
@@ -885,7 +915,8 @@ def _text_score(
                 box_h = float(heights[index])
             except (TypeError, ValueError):
                 box_w = box_h = 0.0
-            if box_w > 0 and box_h > box_w * 1.2:
+            aspect_limit = 1.2 if horizontal_only else 1.4
+            if box_w > 0 and box_h > box_w * aspect_limit:
                 continue
         if _TAG_LIKE.match(text) or _TITLE_WORD.match(text):
             total += confidence

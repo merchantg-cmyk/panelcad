@@ -212,6 +212,7 @@ def _clean_device(item: dict[str, Any]) -> dict[str, Any]:
         "guess": guess,
         "pin_frame": "" if unreadable else str(item.get("pin_frame") or ""),
         "scale": 1.0 if unreadable else float(item.get("scale") or 1.0),
+        "mirror": False if unreadable else bool(item.get("mirror")),
         "source": _source(item),
         "model_assisted": bool(item.get("model_assisted")),
     }
