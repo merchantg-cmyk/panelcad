@@ -1169,6 +1169,7 @@ def _drawn_lead_segments(sheet: Sheet, catalog: Catalog) -> list[tuple[Point, Po
     from panelcad.core.layout import is_generated_io_sheet, is_io_sheet
     from panelcad.core.pin_ink import lead_segments
     from panelcad.render.io_ladder import is_io_module
+    from panelcad.render.painter import _hides_lower_pole
 
     hand_io = is_io_sheet(sheet) and not is_generated_io_sheet(sheet)
     segs: list[tuple[Point, Point]] = []
@@ -1181,6 +1182,7 @@ def _drawn_lead_segments(sheet: Sheet, catalog: Catalog) -> list[tuple[Point, Po
             continue
         pins = [(float(pin.x), float(pin.y)) for pin in device.pins]
         hidden = {str(pin_id) for pin_id in (comp.properties.get("hidden_pins") or [])}
+        hide_lower = _hides_lower_pole(device, hidden)
         scale = float(comp.visual_scale() or 1.0)
         rotation = int(comp.rotation or 0)
         mirror = bool(comp.mirror)
@@ -1201,7 +1203,7 @@ def _drawn_lead_segments(sheet: Sheet, catalog: Catalog) -> list[tuple[Point, Po
                 continue
             if len(local) < 2:
                 continue
-            if hidden and min(point[1] for point in local) >= 33.0:
+            if hide_lower and min(point[1] for point in local) >= 33.0:
                 continue
             if not any(
                 hypot(local[0][0] - px, local[0][1] - py) <= 0.9

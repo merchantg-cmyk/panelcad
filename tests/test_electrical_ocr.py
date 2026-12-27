@@ -317,3 +317,28 @@ def test_grayscale_crop_reaches_predict_as_three_channels() -> None:
     color[..., 2] = 9
     _predict(Reader(), color, 32)
     assert seen["image"] is color
+
+
+def test_vertical_pin_dot_and_wire_digits_preserve_phases_and_avoid_split_ii() -> None:
+    """A filled pin dot on a vertical conductor does not split into 'II', and phase/tag prefixes stay letters."""
+
+    import cv2
+
+    from panelcad.ocr.electrical import _wire_digits
+
+    assert _wire_digits("L1") == "L1"
+    assert _wire_digits("L2") == "L2"
+    assert _wire_digits("L3") == "L3"
+    assert _wire_digits("S1") == "S1"
+    assert _wire_digits("G1") == "G1"
+    assert _wire_digits("B1") == "B1"
+    assert _wire_digits("1O4") == "104"
+    assert _wire_digits("O06") == "006"
+    assert _wire_digits("I05") == "105"
+    assert _wire_digits("S02") == "502"
+
+    img = np.full((240, 120, 3), 255, np.uint8)
+    cv2.line(img, (60, 10), (60, 230), (0, 0, 0), 7)
+    cv2.circle(img, (60, 120), 11, (0, 0, 0), -1)
+    texts = {span.text for span in ElectricalOcr().recognize(img, psm=11)}
+    assert "II" not in texts and "11" not in texts, texts

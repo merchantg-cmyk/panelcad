@@ -43,6 +43,7 @@ from panelcad.core.primitives import Primitive
 from panelcad.render.painter import (
     _draw_column_selector,
     _draw_on_delay_coil,
+    _hides_lower_pole,
     _primitive_is_lower_pole,
     draw_control_coil,
 )
@@ -1170,12 +1171,13 @@ class ComponentItem(QGraphicsItem):
             from panelcad.core.pins import shadowed_terminal_texts
 
             shadowed = shadowed_terminal_texts(self.device, comp)
+            hide_lower = _hides_lower_pole(self.device, self._hidden_pins)
             for index, prim in enumerate(self.device.primitives):
                 if index in shadowed:
                     continue
                 if not isinstance(prim, Primitive):
                     prim = Primitive.model_validate(prim)
-                if self._hidden_pins and _primitive_is_lower_pole(prim):
+                if hide_lower and _primitive_is_lower_pole(prim):
                     continue
                 _paint_primitive(painter, prim)
             from panelcad.core.transformer_jumpers import jumper_primitives

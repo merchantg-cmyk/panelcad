@@ -343,6 +343,7 @@ def _suppress_rules(ink: np.ndarray) -> np.ndarray:
 
     height, width = ink.shape
     rules: np.ndarray | None = None
+    vert_rules: np.ndarray | None = None
     # A rule runs a long way across the crop. A glyph stem does not. The
     # importer enlarges a tag before this runs, so a short kernel would delete
     # the upright of a "1".
@@ -371,9 +372,10 @@ def _suppress_rules(ink: np.ndarray) -> np.ndarray:
                 sub, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (1, kernel))
             )
             if cv2.countNonZero(vert_sub) > 0:
+                vert_rules = np.zeros_like(ink)
+                vert_rules[:, active_cols] = vert_sub
                 if rules is None:
-                    rules = np.zeros_like(ink)
-                    rules[:, active_cols] = vert_sub
+                    rules = vert_rules.copy()
                 else:
                     rules[:, active_cols] = cv2.bitwise_or(rules[:, active_cols], vert_sub)
     if rules is None:
@@ -382,7 +384,14 @@ def _suppress_rules(ink: np.ndarray) -> np.ndarray:
     # Join a glyph only where a rule cut it. Other letters keep their original gap.
     closed = cv2.morphologyEx(cleaned, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_RECT, (1, 5)))
     bridge = cv2.dilate(rules, cv2.getStructuringElement(cv2.MORPH_RECT, (1, 5)))
-    return cv2.bitwise_or(cleaned, cv2.bitwise_and(closed, bridge))
+    out = cv2.bitwise_or(cleaned, cv2.bitwise_and(closed, bridge))
+    if vert_rules is not None:
+        # Restore pixels strictly inside a removed vertical rule where ink sits
+        # directly on both sides (such as a filled terminal pin dot bisected by
+        # its phase conductor), so one dot does not split into two 'I' crescents.
+        closed_h = cv2.morphologyEx(out, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_RECT, (13, 1)))
+        out = cv2.bitwise_or(out, cv2.bitwise_and(closed_h, vert_rules))
+    return out
 
 
 def _glyph_boxes(ink: np.ndarray, mode: str) -> list[tuple[int, int, int, int]]:
@@ -651,16 +660,20 @@ def _join_designations(spans: list[OcrSpan]) -> list[OcrSpan]:
 
 
 def _wire_digits(text: str) -> str:
-    """Rewrite a single digit lookalike inside a number. OL1 stays a tag."""
+    """Rewrite a single digit lookalike inside a number. OL1 and L1 stay tags/phases."""
 
     if len(text) < 2:
         return text
     letters = [char for char in text if char.isalpha()]
     if len(letters) != 1:
         return text
-    if any(char.isdigit() for char in text) and all(char.isdigit() or char in "OILSBZG" for char in text):
-        return text.translate(_DIGIT_LOOKALIKE)
-    return text
+    if not (any(char.isdigit() for char in text) and all(char.isdigit() or char in "OILSBZG" for char in text)):
+        return text
+    # Keep leading-letter phase/device marks (L1, S1, G1, B1, Z1) intact unless
+    # the leading letter is O/I or precedes a leading-zero wire number (S02, G05).
+    if text[0].isalpha() and not (text[0] in "OI" or (len(text) >= 3 and text[1] == "0")):
+        return text
+    return text.translate(_DIGIT_LOOKALIKE)
 
 
 def _feature_at(gray: np.ndarray, ink: np.ndarray, x: int, y: int, w: int, h: int) -> np.ndarray:

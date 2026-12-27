@@ -1484,3 +1484,32 @@ def test_canvas_top_line_side_pin_captions_tuck_below_supply_caps(monkeypatch):
                 ys = [pt[1] for pt in callout.cap]
                 cap_box = (min(xs) - 0.35, min(ys) - 0.35, max(xs) + 0.35, max(ys) + 0.35)
                 assert not boxes_overlap(box, cap_box), (pid, box, callout.text, cap_box)
+
+
+def test_hidden_alias_pins_keep_transformer_lower_primary_intact():
+    """Hiding upper alias pins on T1 hides alias labels without erasing the H3/H4 winding."""
+
+    from panelcad.render.painter import _hides_lower_pole
+    from panelcad.render.sheet_labels import pin_caption_boxes
+    from panelcad.render.svg import sheet_to_svg
+
+    session = Session.create("transformer hidden alias pins")
+    session.set_title_block(standard="IEC")
+    t1_dev = session.catalog.get("iec.power.control_transformer")
+    estop_dev = session.catalog.get("iec.operators.estop_2nc")
+    assert _hides_lower_pole(estop_dev, {"21", "22"}) is True
+    assert _hides_lower_pole(t1_dev, {"1", "2", "21", "22"}) is False
+
+    session.place(
+        "iec.power.control_transformer",
+        ref="T1",
+        x=120,
+        y=60,
+        properties={"hidden_pins": ["1", "2", "21", "22"]},
+    )
+    svg = sheet_to_svg(session.sheet(), session.catalog, project=session.project)
+    for label in ("H1", "H2", "H3", "H4", "X1", "X2", "T"):
+        assert f">{label}<" in svg, label
+    captions = dict(pin_caption_boxes(session.sheet(), session.catalog, project=session.project))
+    for alias in ("1", "2", "21", "22"):
+        assert f"pin:T1:{alias}" not in captions, captions
