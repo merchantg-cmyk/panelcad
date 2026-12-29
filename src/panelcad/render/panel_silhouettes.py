@@ -732,30 +732,52 @@ def _draw_psu(
     _terminal_row(painter, term_x, top_y, term_w, term_h, n_top, x, y, w, h)
     _terminal_row(painter, term_x, bot_y, term_w, term_h, n_bot, x, y, w, h)
 
+    # Clean central nameplate band
+    b_top, b_bot = silhouette_label_band(device, component, w, h)
+    band_top_y = y + h * b_top
+    band_bot_y_actual = y + h * b_bot
+
+    # Locate DC OK LED + Vadj slotted trim-pot on the front bezel strip outside the
+    # white nameplate band so they never overlap the ref tag at any scale (1:1..1:4).
+    led_r = min(w * 0.04, h * 0.025, 0.85)
+    pot_r = min(w * 0.055, h * 0.032, 1.15)
+    led_cx = x + w - pad * 2.2 - pot_r * 3.0
+    pot_cx = x + w - pad * 2.0 - pot_r
+    ctrl_y: float | None = None
+    ctrl_in_lower = False
+    ctrl_in_upper = False
+    if not is_transformer:
+        lower_strip = bot_y - band_bot_y_actual
+        upper_strip = band_top_y - (top_y + term_h)
+        if lower_strip >= pot_r * 2.2 + 0.4:
+            ctrl_y = band_bot_y_actual + lower_strip * 0.5
+            ctrl_in_lower = True
+        elif upper_strip >= pot_r * 2.2 + 0.4:
+            ctrl_y = top_y + term_h + upper_strip * 0.5
+            ctrl_in_upper = True
+        else:
+            ctrl_y = y + h * 0.29
+
     # Subtle vertical chassis vent slots (or core lamination lines) on upper/lower flanks
     painter.set_stroke("#b8c0c8", FINE_LW)
     painter.set_fill(None)
     vent_n = max(4, min(12, int(w / 2.8)))
+    ctrl_left = led_cx - led_r - 0.45
     for i in range(vent_n):
         vx = x + pad * 1.4 + i * ((w - 2.8 * pad) / max(vent_n - 1, 1))
-        _safe_line(painter, vx, top_y + term_h + 0.4, vx, y + h * 0.23, x, y, w, h)
-        if bot_y > band_bot_y + 0.8:
+        if not (ctrl_in_upper and vx >= ctrl_left):
+            _safe_line(painter, vx, top_y + term_h + 0.4, vx, y + h * 0.23, x, y, w, h)
+        if bot_y > band_bot_y + 0.8 and not (ctrl_in_lower and vx >= ctrl_left):
             _safe_line(painter, vx, band_bot_y + 0.3, vx, bot_y - 0.3, x, y, w, h)
 
-    # Clean central nameplate band
-    b_top, b_bot = silhouette_label_band(device, component, w, h)
-    band_top_y = y + h * b_top
     _label_zone_rect(painter, x + pad, band_top_y, w - 2 * pad, h * (b_bot - b_top), x, y, w, h)
 
     # DC OK LED + Vadj slotted trim-pot for switching power supplies (not passive AC transformers)
-    if not is_transformer:
-        led_r = min(w * 0.04, h * 0.025, 0.85)
-        pot_r = min(w * 0.055, h * 0.032, 1.15)
-        ctrl_y = y + h * 0.29
+    if not is_transformer and ctrl_y is not None:
         painter.set_fill(FILL_LED_GREEN)
         painter.set_stroke(INK_DETAIL, FINE_LW)
-        _safe_circle(painter, x + w - pad * 2.2 - pot_r * 3.0, ctrl_y, led_r, x, y, w, h)
-        _screw(painter, x + w - pad * 2.0 - pot_r, ctrl_y, pot_r, x, y, w, h, fill="#e5e9ee")
+        _safe_circle(painter, led_cx, ctrl_y, led_r, x, y, w, h)
+        _screw(painter, pot_cx, ctrl_y, pot_r, x, y, w, h, fill="#e5e9ee")
     painter.set_fill(None)
 
 

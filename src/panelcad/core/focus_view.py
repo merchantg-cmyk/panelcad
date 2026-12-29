@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import Enum
+import re
 from typing import Any
 
 from panelcad.core.models import Project
@@ -154,6 +155,52 @@ def _clean_text(value: Any) -> str:
     return text if text else UNKNOWN_TEXT
 
 
+_SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+")
+
+
+def _join_unique_sentences(parts: list[str]) -> str:
+    """Join diagnosis parts while deduplicating repeated guidance sentences.
+
+    Specific sentences unique to one part appear in their original order first;
+    boilerplate action sentences repeated across multiple causes (for example,
+    "Confirm the field device and the conductor.") appear once at the end.
+    """
+
+    part_sentences: list[list[str]] = []
+    part_presence: dict[str, int] = {}
+    for raw in parts:
+        cleaned = " ".join(str(raw or "").split()).strip()
+        if not cleaned:
+            continue
+        sents = [s.strip() for s in _SENTENCE_SPLIT_RE.split(cleaned) if s.strip()]
+        if not sents:
+            continue
+        part_sentences.append(sents)
+        seen_in_part: set[str] = set()
+        for sent in sents:
+            key = sent.casefold()
+            if key not in seen_in_part:
+                seen_in_part.add(key)
+                part_presence[key] = part_presence.get(key, 0) + 1
+
+    specific: list[str] = []
+    shared: list[str] = []
+    seen_specific: set[str] = set()
+    seen_shared: set[str] = set()
+    for sents in part_sentences:
+        for sent in sents:
+            key = sent.casefold()
+            if part_presence.get(key, 0) > 1:
+                if key not in seen_shared:
+                    seen_shared.add(key)
+                    shared.append(sent)
+            else:
+                if key not in seen_specific:
+                    seen_specific.add(key)
+                    specific.append(sent)
+    return " ".join([*specific, *shared])
+
+
 def _format_segment_chain(segments: list[dict[str, Any]]) -> str:
     names: list[str] = []
     for seg in segments:
@@ -162,7 +209,23 @@ def _format_segment_chain(segments: list[dict[str, Any]]) -> str:
             continue
         if not names or names[-1].casefold() != ref.casefold():
             names.append(ref)
-    return " -> ".join(names)
+    # Collapse consecutive repeated 2-step bounces (e.g. 3-phase parallel wires:
+    # U1 -> K1 -> U1 -> K1 -> U1 -> K1 -> U1 -> M1 -> ... => U1 -> K1 -> U1 -> M1).
+    collapsed: list[str] = []
+    idx = 0
+    n = len(names)
+    while idx < n:
+        if (
+            len(collapsed) >= 2
+            and idx + 1 < n
+            and collapsed[-2].casefold() == names[idx].casefold()
+            and collapsed[-1].casefold() == names[idx + 1].casefold()
+        ):
+            idx += 2
+            continue
+        collapsed.append(names[idx])
+        idx += 1
+    return " -> ".join(collapsed)
 
 
 def _voltage_label(trace_payload: dict[str, Any], circuit: dict[str, Any] | None) -> str:
@@ -345,7 +408,7 @@ def build_circuit_diagnosis(
 
     suspect_devices = _unique_nonempty(suspect_devices_raw)
     suspect_wires = _unique_nonempty(suspect_wires_raw)
-    likely_fault = " ".join(likely_parts) if likely_parts else UNKNOWN_TEXT
+    likely_fault = _join_unique_sentences(likely_parts) or UNKNOWN_TEXT
 
     if symptom_title != UNKNOWN_TEXT and suspect_devices:
         fault_callout = f"FAULT PATH: {symptom_title} — Check {' / '.join(suspect_devices[:3])}"

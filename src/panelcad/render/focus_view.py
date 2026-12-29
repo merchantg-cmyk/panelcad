@@ -55,6 +55,7 @@ from panelcad.render.titleblock import (
     draw_sheet_frame,
     draw_title_block_only,
     title_block_rect,
+    working_rect,
 )
 from panelcad.render.wiring import route_sheet_wires
 
@@ -111,12 +112,45 @@ def _atomic_save_png(image: QImage, out_path: Path) -> Path:
     return out_path
 
 
-def _make_font(pixel_size: int, *, bold: bool = False) -> QFont:
+def _make_font(pixel_size: int, *, bold: bool = False, min_px: int = 10) -> QFont:
     font = QFont(_font_family())
-    font.setPixelSize(max(10, int(pixel_size)))
+    font.setPixelSize(max(int(min_px), int(pixel_size)))
     font.setBold(bold)
     font.setStyleStrategy(QFont.StyleStrategy.PreferAntialias)
     return font
+
+
+def _make_pill_font(scale_px_mm: float, *, max_px: int | None = None) -> QFont:
+    """Build a Focus View pill font with consistent physical width/height across font families and DPIs."""
+    target_px = max(10, min(21, int(round(scale_px_mm * 3.2))))
+    if max_px is not None:
+        target_px = min(target_px, int(max_px))
+    min_px = max(8, min(target_px, int(round(scale_px_mm * 1.45))))
+    sample = "M00-0 · FOCUS"
+    max_sample_w = 22.0 * scale_px_mm
+    max_h = 3.95 * scale_px_mm
+    chosen = _make_font(min_px, bold=True, min_px=8)
+    for cand_px in range(target_px, min_px - 1, -1):
+        font = _make_font(cand_px, bold=True, min_px=8)
+        fm = QFontMetricsF(font)
+        if _text_width(fm, sample) <= max_sample_w and fm.height() <= max_h:
+            chosen = font
+            break
+    return chosen
+
+
+def _wire_clearance_pad_px(
+    scale_px_mm: float,
+    *,
+    is_fault: bool,
+    layout_mode: bool = False,
+) -> float:
+    """Exclusion radius in px from wire centerline to pill rect edge (painted halo + border + gap)."""
+    if layout_mode:
+        halo_half_mm = 1.5 if is_fault else 1.2
+        return max(5.0, halo_half_mm * scale_px_mm + 2.0)
+    halo_half_mm = 1.25 if is_fault else 1.0
+    return halo_half_mm * scale_px_mm + 1.0 + max(3.0, 0.65 * scale_px_mm)
 
 
 def _text_width(fm: QFontMetricsF, text: str) -> float:
@@ -520,6 +554,352 @@ def _draw_diagnosis_banner(
     return layout
 
 
+def _rect_edge_distance(a: QRectF, b: QRectF) -> float:
+    dx = max(0.0, max(b.left() - a.right(), a.left() - b.right()))
+    dy = max(0.0, max(b.top() - a.bottom(), a.top() - b.bottom()))
+    return math.hypot(dx, dy)
+
+
+def _point_rect_distance(pt: QPointF, rect: QRectF) -> float:
+    dx = max(0.0, max(rect.left() - pt.x(), pt.x() - rect.right()))
+    dy = max(0.0, max(rect.top() - pt.y(), pt.y() - rect.bottom()))
+    return math.hypot(dx, dy)
+
+
+def _segment_intersects_rect(p1: QPointF, p2: QPointF, rect: QRectF) -> bool:
+    x0, y0 = p1.x(), p1.y()
+    dx = p2.x() - x0
+    dy = p2.y() - y0
+    t0, t1 = 0.0, 1.0
+    for p, q in (
+        (-dx, x0 - rect.left()),
+        (dx, rect.right() - x0),
+        (-dy, y0 - rect.top()),
+        (dy, rect.bottom() - y0),
+    ):
+        if abs(p) < 1e-9:
+            if q < 0.0:
+                return False
+        else:
+            r = q / p
+            if p < 0.0:
+                if r > t1:
+                    return False
+                if r > t0:
+                    t0 = r
+            else:
+                if r < t0:
+                    return False
+                if r < t1:
+                    t1 = r
+    return t0 <= t1
+
+
+def _leader_endpoints(pill_rect: QRectF, halo_rect: QRectF) -> tuple[QPointF, QPointF]:
+    pc = pill_rect.center()
+    hx = max(halo_rect.left(), min(pc.x(), halo_rect.right()))
+    hy = max(halo_rect.top(), min(pc.y(), halo_rect.bottom()))
+    px_edge = max(pill_rect.left(), min(hx, pill_rect.right()))
+    py_edge = max(pill_rect.top(), min(hy, pill_rect.bottom()))
+    return (QPointF(px_edge, py_edge), QPointF(hx, hy))
+
+
+def _is_cardinal_aligned(cand: QRectF, anchor: QRectF) -> bool:
+    if cand.bottom() <= anchor.top() + 0.5 or cand.top() >= anchor.bottom() - 0.5:
+        ov_x = min(cand.right(), anchor.right()) - max(cand.left(), anchor.left())
+        return ov_x >= min(cand.width(), anchor.width()) * 0.35
+    if cand.left() >= anchor.right() - 0.5 or cand.right() <= anchor.left() + 0.5:
+        ov_y = min(cand.bottom(), anchor.bottom()) - max(cand.top(), anchor.top())
+        return ov_y >= min(cand.height(), anchor.height()) * 0.5
+    return False
+
+
+def _best_pill_placement(
+    preferred_x: float,
+    preferred_y: float,
+    pill_w: float,
+    pill_h: float,
+    bounds: QRectF,
+    occupied: list[QRectF],
+    *,
+    anchor_rect: QRectF | None = None,
+    own_tag_rect: QRectF | None = None,
+    soft_occupied: list[QRectF] | None = None,
+    other_focused_bodies: list[QRectF] | None = None,
+    other_all_bodies: list[QRectF] | None = None,
+    other_tags: list[QRectF] | None = None,
+    barrier_rects: list[QRectF] | None = None,
+) -> tuple[QRectF, tuple[float, int, int, float, float, float, float, float]]:
+    candidates: list[tuple[float, float, float]] = []
+    seen_xy: set[tuple[int, int]] = set()
+    soft = soft_occupied or []
+
+    def _add(cx: float, cy: float, rank: float) -> None:
+        key = (int(round(cx * 2.0)), int(round(cy * 2.0)))
+        if key not in seen_xy:
+            seen_xy.add(key)
+            candidates.append((cx, cy, rank))
+
+    if anchor_rect is not None:
+        acx = anchor_rect.center().x()
+        acy = anchor_rect.center().y()
+        local_band = anchor_rect.adjusted(
+            -(pill_w + 48.0), -(pill_h + 48.0), pill_w + 48.0, pill_h + 48.0
+        )
+        local_obs = [o for o in occupied if o.intersects(local_band)]
+        local_obs.extend(o for o in soft if o.intersects(local_band))
+
+        def _add_row_nudges(row_y: float, base_rank: float) -> None:
+            row_top = row_y
+            row_bot = row_y + pill_h
+            for obs in local_obs:
+                if obs.bottom() <= row_top or obs.top() >= row_bot:
+                    continue
+                for nx in (obs.right() + 1.0, obs.left() - pill_w - 1.0):
+                    if _is_cardinal_aligned(QRectF(nx, row_y, pill_w, pill_h), anchor_rect):
+                        _add(nx, row_y, base_rank + 0.35)
+
+        def _add_col_nudges(col_x: float, base_rank: float) -> None:
+            col_left = col_x
+            col_right = col_x + pill_w
+            for obs in local_obs:
+                if obs.right() <= col_left or obs.left() >= col_right:
+                    continue
+                for ny in (obs.top() - pill_h - 1.0, obs.bottom() + 1.0):
+                    if _is_cardinal_aligned(QRectF(col_x, ny, pill_w, pill_h), anchor_rect):
+                        _add(col_x, ny, base_rank + 0.25)
+
+        # 1. Directly above anchor along top cardinal face (preferred first)
+        _add(preferred_x, preferred_y, 0.0)
+        for gap_idx, gap in enumerate((10.0, 6.0, 18.0)):
+            ty = anchor_rect.top() - pill_h - gap
+            base_r = 0.0 if gap_idx == 0 else (0.2 if gap_idx == 1 else 0.4)
+            _add(acx - pill_w / 2.0, ty, base_r)
+            _add(anchor_rect.left(), ty, 1.0 + base_r)
+            _add(anchor_rect.right() - pill_w, ty, 1.0 + base_r)
+            _add(acx, ty, 1.1 + base_r)
+            _add(acx - pill_w, ty, 1.1 + base_r)
+            if gap_idx < 2:
+                _add_row_nudges(ty, 1.0 + base_r)
+        # 1b. Snugly above own ref tag (schematics where tag sits directly above halo)
+        if own_tag_rect is not None:
+            for gap_idx, gap in enumerate((6.0, 10.0)):
+                tag_ty = own_tag_rect.top() - pill_h - gap
+                base_r = 0.72 + gap_idx * 0.12
+                _add(acx - pill_w / 2.0, tag_ty, base_r)
+                _add(anchor_rect.left(), tag_ty, base_r + 0.12)
+                _add(anchor_rect.right() - pill_w, tag_ty, base_r + 0.12)
+                _add(acx, tag_ty, base_r + 0.18)
+                _add(acx - pill_w, tag_ty, base_r + 0.18)
+                if gap_idx == 0:
+                    _add_row_nudges(tag_ty, base_r + 0.18)
+        # 2. Directly below anchor along bottom cardinal face
+        for gap_idx, gap in enumerate((10.0, 6.0, 18.0)):
+            by = anchor_rect.bottom() + gap
+            base_r = 0.8 + gap_idx * 0.2
+            _add(acx - pill_w / 2.0, by, base_r)
+            _add(anchor_rect.left(), by, 1.2 + gap_idx * 0.2)
+            _add(anchor_rect.right() - pill_w, by, 1.2 + gap_idx * 0.2)
+            _add(acx, by, 1.3 + gap_idx * 0.2)
+            _add(acx - pill_w, by, 1.3 + gap_idx * 0.2)
+            if gap_idx < 2:
+                _add_row_nudges(by, 1.2 + gap_idx * 0.2)
+        # 3. Directly beside anchor (right then left) strictly within anchor's vertical span
+        mid_y = acy - pill_h / 2.0
+        side_ys: list[tuple[float, float]] = [(mid_y, 0.0)]
+        if anchor_rect.height() >= pill_h:
+            span = anchor_rect.height() - pill_h
+            side_ys.extend(
+                [
+                    (anchor_rect.top(), 0.12),
+                    (anchor_rect.bottom() - pill_h, 0.12),
+                    (anchor_rect.top() + span * 0.25, 0.22),
+                    (anchor_rect.top() + span * 0.75, 0.22),
+                ]
+            )
+        for gap_idx, gap in enumerate((10.0, 6.0, 2.5)):
+            rx = anchor_rect.right() + gap
+            lx = anchor_rect.left() - pill_w - gap
+            gap_r = 0.95 + gap_idx * 0.35
+            for sy, sy_r in side_ys:
+                _add(rx, sy, gap_r + sy_r)
+                _add(lx, sy, gap_r + sy_r + 0.05)
+            if gap_idx < 2:
+                _add_col_nudges(rx, gap_r)
+                _add_col_nudges(lx, gap_r + 0.05)
+        # 4. Stepped rows directly above / below (symmetric so pills choose the nearest clear
+        #    side instead of vaulting over wire ducts; handles stacked/narrow DIN rail terminals).
+        narrow = anchor_rect.width() < pill_w * 0.65
+        step_offsets = (
+            pill_h + 10.0,
+            pill_h + 22.0,
+            2.0 * (pill_h + 10.0),
+            3.0 * (pill_h + 10.0),
+            4.0 * (pill_h + 10.0),
+        )
+        for step_idx, dy_step in enumerate(step_offsets):
+            row_r = 2.0 + step_idx * 0.6
+            ty = anchor_rect.top() - pill_h - 10.0 - dy_step
+            by = anchor_rect.bottom() + 10.0 + dy_step
+            xs = [
+                (acx - pill_w / 2.0, 0.0),
+                (anchor_rect.left(), 0.25),
+                (anchor_rect.right() - pill_w, 0.25),
+            ]
+            if narrow:
+                xs.extend([(acx, 0.35), (acx - pill_w, 0.35)])
+            for cx, xr in xs:
+                _add(cx, ty, row_r + xr)
+                _add(cx, by, row_r + xr + 0.05)
+    else:
+        offsets = (
+            (0.0, 0.0),
+            (0.0, -pill_h - 10.0),
+            (0.0, pill_h + 10.0),
+            (pill_w * 0.65, 0.0),
+            (-pill_w * 0.65, 0.0),
+            (pill_w * 0.65, -pill_h - 10.0),
+            (-pill_w * 0.65, -pill_h - 10.0),
+            (pill_w * 0.65, pill_h + 10.0),
+            (-pill_w * 0.65, pill_h + 10.0),
+            (0.0, -2.0 * (pill_h + 10.0)),
+            (0.0, 2.0 * (pill_h + 10.0)),
+            (pill_w * 0.9, -2.0 * (pill_h + 10.0)),
+            (-pill_w * 0.9, -2.0 * (pill_h + 10.0)),
+            (pill_w * 0.9, 2.0 * (pill_h + 10.0)),
+            (-pill_w * 0.9, 2.0 * (pill_h + 10.0)),
+            (0.0, -3.0 * (pill_h + 10.0)),
+            (0.0, 3.0 * (pill_h + 10.0)),
+        )
+        for idx_o, (dx, dy) in enumerate(offsets):
+            _add(preferred_x + dx, preferred_y + dy, 0.0 if idx_o == 0 else 1.0)
+
+    anchor_pt = (
+        anchor_rect.center()
+        if anchor_rect is not None
+        else QPointF(preferred_x + pill_w / 2.0, preferred_y + pill_h / 2.0)
+    )
+    foc_bodies = other_focused_bodies or []
+    all_bodies = other_all_bodies or []
+    tags_other = other_tags or []
+    barriers = barrier_rects or []
+    margin = 6.0
+
+    best = QRectF(preferred_x, preferred_y, pill_w, pill_h)
+    best_score: tuple[float, int, int, float, float, float, float, float] = (
+        1e18,
+        999,
+        9,
+        1e18,
+        1e18,
+        1e18,
+        1e18,
+        1e18,
+    )
+    for cx, cy, rank in candidates:
+        cand = QRectF(cx, cy, pill_w, pill_h)
+        sx = 0.0
+        sy = 0.0
+        if cand.left() < bounds.left() + margin:
+            sx = bounds.left() + margin - cand.left()
+        elif cand.right() > bounds.right() - margin:
+            sx = bounds.right() - margin - cand.right()
+        if cand.top() < bounds.top() + margin:
+            sy = bounds.top() + margin - cand.top()
+        elif cand.bottom() > bounds.bottom() - margin:
+            sy = bounds.bottom() - margin - cand.bottom()
+        cand.translate(sx, sy)
+
+        hard_pen = 0.0
+        for occ in occupied:
+            if cand.intersects(occ):
+                inter = cand.intersected(occ)
+                hard_pen += inter.width() * inter.height()
+
+        wrong_owner = 0
+        d_own = 0.0
+        crowd_pen = 0.0
+        cc = cand.center()
+        if anchor_rect is not None:
+            d_own = _rect_edge_distance(cand, anchor_rect)
+            d_ctr_own = _point_rect_distance(cc, anchor_rect)
+            min_foc_body = min((_rect_edge_distance(cand, ob) for ob in foc_bodies), default=1e9)
+            min_foc_ctr = min((_point_rect_distance(cc, ob) for ob in foc_bodies), default=1e9)
+            min_any_body = min((_rect_edge_distance(cand, ob) for ob in all_bodies), default=1e9)
+            if d_own >= min_foc_body:
+                wrong_owner += 4
+            if d_ctr_own >= min_foc_ctr:
+                wrong_owner += 4
+            if not _is_cardinal_aligned(cand, anchor_rect):
+                wrong_owner += 2
+            if d_own >= min_any_body - 0.5 and min_any_body < 12.0:
+                wrong_owner += 2
+            own_x_span = anchor_rect.left() <= cc.x() <= anchor_rect.right()
+            own_y_span = anchor_rect.top() <= cc.y() <= anchor_rect.bottom()
+            cand_above_or_below = cand.bottom() <= anchor_rect.top() + 0.5 or cand.top() >= anchor_rect.bottom() - 0.5
+            cand_left_or_right = cand.right() <= anchor_rect.left() + 0.5 or cand.left() >= anchor_rect.right() - 0.5
+            for ob in all_bodies:
+                d_ob = _rect_edge_distance(cand, ob)
+                if d_ob >= 60.0:
+                    continue
+                if cand_above_or_below and ob.left() <= cc.x() <= ob.right() and not own_x_span:
+                    wrong_owner += 2
+                    break
+                if cand_left_or_right and ob.top() <= cc.y() <= ob.bottom() and not own_y_span:
+                    wrong_owner += 2
+                    break
+            if barriers:
+                p_pill, p_halo = _leader_endpoints(cand, anchor_rect)
+                if math.hypot(p_halo.x() - p_pill.x(), p_halo.y() - p_pill.y()) > 2.0:
+                    for br in barriers:
+                        shrunk = br.adjusted(1.0, 1.0, -1.0, -1.0)
+                        if (
+                            shrunk.width() > 0.0
+                            and shrunk.height() > 0.0
+                            and _segment_intersects_rect(p_pill, p_halo, shrunk)
+                        ):
+                            wrong_owner += 3
+                            break
+            if min_any_body < 24.0:
+                crowd_pen += 24.0 - min_any_body
+            if tags_other:
+                min_ot = min(_rect_edge_distance(cand, ot) for ot in tags_other)
+                if min_ot < 16.0:
+                    crowd_pen += (16.0 - min_ot) * 0.5
+
+        soft_pen = 0.0
+        if hard_pen == 0.0 and soft:
+            min_soft = 1e9
+            for socc in soft:
+                if cand.intersects(socc):
+                    inter = cand.intersected(socc)
+                    soft_pen += inter.width() * inter.height()
+                    min_soft = 0.0
+                elif soft_pen == 0.0:
+                    ds = _rect_edge_distance(cand, socc)
+                    if ds < min_soft:
+                        min_soft = ds
+            if soft_pen == 0.0 and min_soft < 10.0:
+                crowd_pen += (10.0 - min_soft) * 0.5
+
+        has_soft = 1 if soft_pen > 0.0 else 0
+        center_dist = math.hypot(cc.x() - anchor_pt.x(), cc.y() - anchor_pt.y())
+        score = (
+            round(hard_pen, 2),
+            wrong_owner,
+            has_soft,
+            float(rank),
+            round(d_own, 1),
+            round(soft_pen, 2),
+            round(crowd_pen, 2),
+            round(center_dist, 1),
+        )
+        if score < best_score:
+            best_score = score
+            best = cand
+    return best, best_score
+
+
 def _place_pill_rect(
     preferred_x: float,
     preferred_y: float,
@@ -527,52 +907,31 @@ def _place_pill_rect(
     pill_h: float,
     bounds: QRectF,
     occupied: list[QRectF],
+    *,
+    anchor_rect: QRectF | None = None,
+    own_tag_rect: QRectF | None = None,
+    soft_occupied: list[QRectF] | None = None,
+    other_focused_bodies: list[QRectF] | None = None,
+    other_all_bodies: list[QRectF] | None = None,
+    other_tags: list[QRectF] | None = None,
+    barrier_rects: list[QRectF] | None = None,
 ) -> QRectF:
-    offsets = (
-        (0.0, 0.0),
-        (0.0, -pill_h - 10.0),
-        (0.0, pill_h + 10.0),
-        (pill_w * 0.65, 0.0),
-        (-pill_w * 0.65, 0.0),
-        (pill_w * 0.65, -pill_h - 10.0),
-        (-pill_w * 0.65, -pill_h - 10.0),
-        (pill_w * 0.65, pill_h + 10.0),
-        (-pill_w * 0.65, pill_h + 10.0),
-        (0.0, -2.0 * (pill_h + 10.0)),
-        (0.0, 2.0 * (pill_h + 10.0)),
-        (pill_w * 0.9, -2.0 * (pill_h + 10.0)),
-        (-pill_w * 0.9, -2.0 * (pill_h + 10.0)),
-        (pill_w * 0.9, 2.0 * (pill_h + 10.0)),
-        (-pill_w * 0.9, 2.0 * (pill_h + 10.0)),
-        (0.0, -3.0 * (pill_h + 10.0)),
-        (0.0, 3.0 * (pill_h + 10.0)),
+    best, _best_score = _best_pill_placement(
+        preferred_x,
+        preferred_y,
+        pill_w,
+        pill_h,
+        bounds,
+        occupied,
+        anchor_rect=anchor_rect,
+        own_tag_rect=own_tag_rect,
+        soft_occupied=soft_occupied,
+        other_focused_bodies=other_focused_bodies,
+        other_all_bodies=other_all_bodies,
+        other_tags=other_tags,
+        barrier_rects=barrier_rects,
     )
-    best = QRectF(preferred_x, preferred_y, pill_w, pill_h)
-    best_pen = 1e12
-    for dx, dy in offsets:
-        cand = QRectF(preferred_x + dx, preferred_y + dy, pill_w, pill_h)
-        sx = 0.0
-        sy = 0.0
-        if cand.left() < bounds.left() + 6.0:
-            sx = bounds.left() + 6.0 - cand.left()
-        elif cand.right() > bounds.right() - 6.0:
-            sx = bounds.right() - 6.0 - cand.right()
-        if cand.top() < bounds.top() + 6.0:
-            sy = bounds.top() + 6.0 - cand.top()
-        elif cand.bottom() > bounds.bottom() - 6.0:
-            sy = bounds.bottom() - 6.0 - cand.bottom()
-        cand.translate(sx, sy)
-        pen = 0.0
-        for occ in occupied:
-            if cand.intersects(occ):
-                inter = cand.intersected(occ)
-                pen += inter.width() * inter.height()
-        if pen < best_pen:
-            best_pen = pen
-            best = cand
-            if pen == 0.0:
-                break
-    occupied.append(best)
+    occupied.append(best.adjusted(-3.0, -3.0, 3.0, 3.0))
     return best
 
 
@@ -627,16 +986,79 @@ def _component_sheet_rect(sheet: Sheet, catalog: Catalog, comp) -> QRectF:
     return QRectF(minx, miny, w, h)
 
 
-def _component_ref_label_rect(catalog: Catalog, comp) -> QRectF | None:
-    dev = catalog.get(comp.library_id)
-    ref_loc = device_ref_layout(dev, comp, ref_align="start")
-    if ref_loc is None:
-        return None
-    rx, ry, ralign, rsize = ref_loc
-    tbox = text_box(rx, ry, comp.id, rsize, ralign)
+def _component_ref_label_rect(
+    catalog: Catalog,
+    comp,
+    *,
+    tag_layout: tuple[float, float, str, float] | None = None,
+    tag_text: str | None = None,
+) -> QRectF | None:
+    if tag_layout is not None:
+        rx, ry, ralign, rsize = tag_layout
+    else:
+        dev = catalog.get(comp.library_id)
+        ref_loc = device_ref_layout(dev, comp, ref_align="start")
+        if ref_loc is None:
+            return None
+        rx, ry, ralign, rsize = ref_loc
+    tbox = text_box(rx, ry, tag_text or comp.id, rsize, ralign)
     if tbox is None:
         return None
     return QRectF(tbox[0], tbox[1], tbox[2] - tbox[0], tbox[3] - tbox[1])
+
+
+def _resolve_schematic_tags(
+    project: Project,
+    catalog: Catalog,
+    sheet: Sheet,
+    *,
+    style: str,
+    sheet_no: int,
+) -> tuple[dict[str, tuple[float, float, str, float]], bool]:
+    """Match ``draw_sheet_body`` tag placement so Focus View foreground never doubles tags."""
+    from panelcad.core.layout import is_generated_io_sheet
+
+    generated_io = is_generated_io_sheet(sheet)
+    ladder = style == "ladder" and (sheet.kind == "schematic" or generated_io)
+    column = style == "iec" and sheet.kind == "schematic"
+    elementary = ladder or column
+    tag_at: dict[str, tuple[float, float, str, float]] = {}
+    if sheet.kind == "schematic":
+        from panelcad.render.label_avoid import resolve_labels
+
+        try:
+            resolved = resolve_labels(
+                project, catalog, sheet, ladder=elementary, sheet_no=sheet_no
+            )
+            tag_at = dict(resolved.tags or {})
+        except (KeyError, ValueError, IndexError):
+            from panelcad.render.sheet_labels import place_device_tags
+
+            tag_at = dict(
+                place_device_tags(
+                    sheet, catalog, ladder=elementary, project=project, sheet_no=sheet_no
+                )
+                or {}
+            )
+    return tag_at, elementary
+
+
+def _wire_segment_rects_px(
+    pts: list[Any],
+    scale_px_mm: float,
+    *,
+    pad_px: float = 4.0,
+) -> list[QRectF]:
+    rects: list[QRectF] = []
+    for a, b in zip(pts, pts[1:]):
+        ax, ay = _pt_xy(a)
+        bx, by = _pt_xy(b)
+        x0 = min(ax, bx) * scale_px_mm - pad_px
+        y0 = min(ay, by) * scale_px_mm - pad_px
+        x1 = max(ax, bx) * scale_px_mm + pad_px
+        y1 = max(ay, by) * scale_px_mm + pad_px
+        rects.append(QRectF(x0, y0, max(1.0, x1 - x0), max(1.0, y1 - y0)))
+    return rects
 
 
 def _place_sheet_focus_pills(
@@ -648,12 +1070,26 @@ def _place_sheet_focus_pills(
     sheet_h_px: int,
     scale_px_mm: float,
     pill_font: QFont,
+    tag_at: dict[str, tuple[float, float, str, float]] | None = None,
+    focused_wire_rects_px: list[QRectF] | None = None,
+    extra_occupied_px: list[QRectF] | None = None,
+    pill_fonts_out: dict[str, QFont] | None = None,
 ) -> list[tuple[str, QRectF, QRectF, bool, str]]:
+    from panelcad.core.layout import rail_aabb, tray_aabb
+    from panelcad.render.layout import layout_label_avoid, plan_rail_label
+
     layout_mode = is_layout_sheet(sheet)
-    fm_p = QFontMetricsF(pill_font)
     occupied: list[QRectF] = []
-    sheet_bounds_px = QRectF(8.0, 8.0, sheet_w_px - 16.0, sheet_h_px - 16.0)
-    # Keep pills off the title block, every component symbol, focused halo, and ref label.
+    # Keep pills strictly inside the sheet working frame (clear of outer zone numbers/borders).
+    wx, wy, ww, wh = working_rect(sheet)
+    sheet_bounds_px = QRectF(
+        max(8.0, wx * scale_px_mm),
+        max(8.0, wy * scale_px_mm),
+        min(sheet_w_px - 16.0, ww * scale_px_mm),
+        min(sheet_h_px - 16.0, wh * scale_px_mm),
+    )
+    # Keep pills off the title block, every component symbol, focused halo, ref label,
+    # DIN rail body/label, and wire duct.
     tb_x, tb_y, tb_w, tb_h = title_block_rect(sheet)
     occupied.append(
         QRectF(
@@ -663,45 +1099,126 @@ def _place_sheet_focus_pills(
             tb_h * scale_px_mm,
         ).adjusted(-4.0, -4.0, 4.0, 4.0)
     )
-    for _tag, rpx, _is_fault in focused_boxes_px:
-        occupied.append(rpx.adjusted(-4.0, -4.0, 4.0, 4.0))
-    for comp in sheet.components:
-        rmm = _component_sheet_rect(sheet, catalog, comp)
-        occupied.append(
-            QRectF(
-                rmm.left() * scale_px_mm,
-                rmm.top() * scale_px_mm,
-                rmm.width() * scale_px_mm,
-                rmm.height() * scale_px_mm,
-            ).adjusted(-2.0, -2.0, 2.0, 2.0)
-        )
-        if not layout_mode:
-            ref_mm = _component_ref_label_rect(catalog, comp)
-            if ref_mm is not None:
+    if extra_occupied_px:
+        occupied.extend(extra_occupied_px)
+    tray_rects_px: list[QRectF] = []
+    if layout_mode:
+        enc_scale = float(sheet.enclosure.draw_scale or 1.0) if sheet.enclosure is not None else 1.0
+        rail_avoid = layout_label_avoid(sheet, catalog, "rail") if sheet.rails else []
+        for tray in sheet.trays:
+            tx, ty, tw, th = tray_aabb(tray)
+            trect = QRectF(tx * scale_px_mm, ty * scale_px_mm, tw * scale_px_mm, th * scale_px_mm)
+            tray_rects_px.append(trect)
+            occupied.append(trect.adjusted(-2.0, -2.0, 2.0, 2.0))
+        for rail in sheet.rails:
+            rx, ry, rw, rh = rail_aabb(rail)
+            rrect = QRectF(rx * scale_px_mm, ry * scale_px_mm, rw * scale_px_mm, rh * scale_px_mm)
+            occupied.append(rrect.adjusted(-2.0, -2.0, 2.0, 2.0))
+            if sheet.enclosure is not None:
+                lx, ly, lw, lh = plan_rail_label(rail, enc_scale, rail_avoid).rect
                 occupied.append(
                     QRectF(
-                        ref_mm.left() * scale_px_mm,
-                        ref_mm.top() * scale_px_mm,
-                        ref_mm.width() * scale_px_mm,
-                        ref_mm.height() * scale_px_mm,
-                    ).adjusted(-6.0, -6.0, 6.0, 6.0)
+                        lx * scale_px_mm,
+                        ly * scale_px_mm,
+                        lw * scale_px_mm,
+                        lh * scale_px_mm,
+                    ).adjusted(-3.0, -3.0, 3.0, 3.0)
                 )
-    # Place fault pills first so they claim optimal positions.
-    ordered = sorted(focused_boxes_px, key=lambda row: (0 if row[2] else 1, row[0]))
+    focused_tags = {tag for tag, _rpx, _is_fault in focused_boxes_px}
+    for _tag, rpx, _is_fault in focused_boxes_px:
+        occupied.append(rpx.adjusted(-2.0, -2.0, 2.0, 2.0))
+    body_by_id: dict[str, QRectF] = {}
+    tag_rect_by_id: dict[str, QRectF] = {}
+    for comp in sheet.components:
+        rmm = _component_sheet_rect(sheet, catalog, comp)
+        brect = QRectF(
+            rmm.left() * scale_px_mm,
+            rmm.top() * scale_px_mm,
+            rmm.width() * scale_px_mm,
+            rmm.height() * scale_px_mm,
+        )
+        body_by_id[comp.id] = brect
+        occupied.append(brect.adjusted(-2.0, -2.0, 2.0, 2.0))
+        if not layout_mode:
+            resolved_loc = tag_at.get(comp.id) if tag_at else None
+            ref_mm = _component_ref_label_rect(catalog, comp, tag_layout=resolved_loc)
+            if ref_mm is not None:
+                trect = QRectF(
+                    ref_mm.left() * scale_px_mm,
+                    ref_mm.top() * scale_px_mm,
+                    ref_mm.width() * scale_px_mm,
+                    ref_mm.height() * scale_px_mm,
+                )
+                tag_rect_by_id[comp.id] = trect
+                occupied.append(trect.adjusted(-4.0, -4.0, 4.0, 4.0))
+    # Place fault pills first, then left-to-right / top-to-bottom so adjacent
+    # devices claim their own local space without leapfrogging neighbors.
+    ordered = sorted(
+        focused_boxes_px,
+        key=lambda row: (0 if row[2] else 1, round(row[1].left(), 1), round(row[1].top(), 1), row[0]),
+    )
     placed: list[tuple[str, QRectF, QRectF, bool, str]] = []
+    base_px = max(8, int(pill_font.pixelSize() or 13))
+    min_px = max(8, min(base_px, int(round(scale_px_mm * 1.45))))
     for tag, rpx, is_fault in ordered:
         label = f"{tag} · SUSPECT" if is_fault else f"{tag} · FOCUS"
-        pw_px = fm_p.horizontalAdvance(label) + 18.0
-        ph_px = fm_p.height() + 8.0
-        pill_rect = _place_pill_rect(
-            rpx.center().x() - pw_px / 2.0,
-            rpx.top() - ph_px - (18.0 if not layout_mode else 10.0),
-            pw_px,
-            ph_px,
-            sheet_bounds_px,
-            occupied,
-        )
-        placed.append((tag, rpx, pill_rect, is_fault, label))
+        other_foc_bodies = [body_by_id[t] for t in focused_tags if t != tag and t in body_by_id]
+        other_all_bodies = [b for cid, b in body_by_id.items() if cid != tag]
+        other_tags = [tr for cid, tr in tag_rect_by_id.items() if cid != tag]
+        barriers = [*tray_rects_px, *other_all_bodies]
+
+        best_rect: QRectF | None = None
+        best_font = pill_font
+        best_rank_key: tuple[float, int, int, float, int, tuple[float, int, int, float, float, float, float, float]] | None = None
+        for cand_px in range(base_px, min_px - 1, -1):
+            if cand_px == base_px:
+                cand_font = pill_font
+                pad_x = max(8.0, round(cand_px * 0.65))
+                pad_y = max(5.0, round(cand_px * 0.36))
+            else:
+                cand_font = QFont(pill_font)
+                cand_font.setPixelSize(cand_px)
+                pad_x = max(6.0, round(cand_px * 0.48))
+                pad_y = max(4.0, round(cand_px * 0.26))
+            fm_c = QFontMetricsF(cand_font)
+            pw_px = _text_width(fm_c, label) + pad_x
+            ph_px = fm_c.height() + pad_y
+            cand_rect, cand_score = _best_pill_placement(
+                rpx.center().x() - pw_px / 2.0,
+                rpx.top() - ph_px - (18.0 if not layout_mode else 10.0),
+                pw_px,
+                ph_px,
+                sheet_bounds_px,
+                occupied,
+                anchor_rect=rpx,
+                own_tag_rect=tag_rect_by_id.get(tag),
+                soft_occupied=focused_wire_rects_px,
+                other_focused_bodies=other_foc_bodies,
+                other_all_bodies=other_all_bodies,
+                other_tags=other_tags,
+                barrier_rects=barriers,
+            )
+            hard_pen, wrong_owner, has_soft = cand_score[0], cand_score[1], cand_score[2]
+            rank_key = (
+                hard_pen,
+                wrong_owner,
+                0 if layout_mode else has_soft,
+                0.0 if layout_mode else cand_score[5],
+                -cand_px,
+                cand_score,
+            )
+            if best_rank_key is None or rank_key < best_rank_key:
+                best_rank_key = rank_key
+                best_rect = cand_rect
+                best_font = cand_font
+            if hard_pen == 0.0 and wrong_owner == 0 and (layout_mode or has_soft == 0):
+                break
+        assert best_rect is not None
+        pill_pad = 3.0 if layout_mode else 10.0
+        occupied.append(best_rect.adjusted(-pill_pad, -pill_pad, pill_pad, pill_pad))
+        if pill_fonts_out is not None:
+            pill_fonts_out[tag] = best_font
+        placed.append((tag, rpx, best_rect, is_fault, label))
     return placed
 
 
@@ -735,12 +1252,14 @@ def _render_sheet_base(
         )
         from panelcad.core.ladder import sheet_drawing_style
 
+        coil = getattr(project.title_block, "coil_style", "circle") or "circle"
         style = sheet_drawing_style(sheet, project)
         draw_sheet_body(
             painter,
             sheet,
             catalog,
             base_dir=base_dir,
+            coil_style=coil,
             drawing_style=style,
             project=project,
             sheet_no=sheet_index + 1,
@@ -880,15 +1399,22 @@ def _paint_sheet_focus_content(
             qp.setOpacity(spec.enclosure_opacity)
             qp.scale(scale_px_mm, scale_px_mm)
             enc_p = QtPainter(qp, print_paper=True)
-            from panelcad.render.layout import draw_enclosure, draw_rail, draw_tray
+            from panelcad.render.layout import (
+                draw_enclosure,
+                draw_rail,
+                draw_tray,
+                layout_label_avoid,
+            )
 
-            draw_enclosure(enc_p, sheet.enclosure)
+            draw_enclosure(enc_p, sheet.enclosure, page_bounds=working_rect(sheet))
             enc_scale = float(sheet.enclosure.draw_scale or 1.0)
+            rail_avoid = layout_label_avoid(sheet, catalog, "rail")
+            tray_avoid = layout_label_avoid(sheet, catalog, "tray")
             qp.setOpacity(spec.furniture_opacity)
             for tray in sheet.trays:
-                draw_tray(enc_p, tray, mm_scale=enc_scale)
+                draw_tray(enc_p, tray, mm_scale=enc_scale, avoid=tray_avoid)
             for rail in sheet.rails:
-                draw_rail(enc_p, rail, mm_scale=enc_scale)
+                draw_rail(enc_p, rail, mm_scale=enc_scale, avoid=rail_avoid)
             qp.restore()
 
         # Crisp frame + title block regardless of isolation opacity.
@@ -913,11 +1439,25 @@ def _paint_sheet_focus_content(
     wire_ids = {str(w) for w in plan.get("wire_ids") or [] if w}
     suspect_wires = {str(w) for w in plan.get("suspect_wires") or [] if w}
 
+    tag_at: dict[str, tuple[float, float, str, float]] = {}
+    elementary = False
+    coil_style = getattr(project.title_block, "coil_style", "circle") or "circle"
+    strip_labels: dict[str, Any] = {}
+    if not layout_mode:
+        tag_at, elementary = _resolve_schematic_tags(
+            project, catalog, sheet, style=style, sheet_no=sheet_index + 1
+        )
+    else:
+        from panelcad.render.layout import footprint_wire_note, plan_terminal_labels
+
+        strip_labels = plan_terminal_labels(sheet, catalog)
+
     qp.save()
     qp.scale(scale_px_mm, scale_px_mm)
     fg_p = QtPainter(qp, print_paper=True)
 
     # Focused wires
+    focused_wire_rects_px: list[QRectF] = []
     if not layout_mode:
         routes = route_sheet_wires(sheet, catalog, project=project)
         for wire in sheet.wires:
@@ -930,6 +1470,13 @@ def _paint_sheet_focus_content(
             pts = routes.get(wire.id) or []
             if len(pts) < 2:
                 continue
+            focused_wire_rects_px.extend(
+                _wire_segment_rects_px(
+                    pts,
+                    scale_px_mm,
+                    pad_px=_wire_clearance_pad_px(scale_px_mm, is_fault=is_fault, layout_mode=False),
+                )
+            )
             path = QPainterPath()
             p0x, p0y = _pt_xy(pts[0])
             path.moveTo(p0x, p0y)
@@ -961,6 +1508,13 @@ def _paint_sheet_focus_content(
             is_fault = mode is FocusMode.FAULT_PATH and bool(wn and wn in suspect_wires)
             if not (is_match or is_fault) or len(rt.points) < 2:
                 continue
+            focused_wire_rects_px.extend(
+                _wire_segment_rects_px(
+                    rt.points,
+                    scale_px_mm,
+                    pad_px=_wire_clearance_pad_px(scale_px_mm, is_fault=is_fault, layout_mode=True),
+                )
+            )
             path = QPainterPath()
             path.moveTo(rt.points[0][0], rt.points[0][1])
             for px, py in rt.points[1:]:
@@ -973,6 +1527,8 @@ def _paint_sheet_focus_content(
             qp.drawPath(path)
 
     # Focused devices redrawn crisp at full opacity + halo
+    from panelcad.core.panels import schematic_location_caption, schematic_tag_text
+
     focused_boxes_px: list[tuple[str, QRectF, bool]] = []
     for comp in sheet.components:
         cid_cf = comp.id.casefold()
@@ -981,18 +1537,47 @@ def _paint_sheet_focus_content(
         if not is_match:
             continue
         dev = catalog.get(comp.library_id)
-        if mode is not FocusMode.NORMAL:
-            if layout_mode:
-                draw_panel_device(fg_p, dev, comp, base_dir=base_dir)
-            else:
-                draw_device(fg_p, dev, comp, ref_align="start")
         rect_mm = _component_sheet_rect(sheet, catalog, comp)
         pad = 2.4 if is_fault else 1.8
         halo_mm = rect_mm.adjusted(-pad, -pad, pad, pad)
         col = _COLOR_FAULT if is_fault else (_COLOR_NORMAL if mode is FocusMode.NORMAL else _COLOR_FOCUS)
-        qp.setPen(QPen(col, 0.9 if is_fault else 0.7))
-        qp.setBrush(QBrush(QColor(col.red(), col.green(), col.blue(), 34 if is_fault else 20)))
-        qp.drawRect(halo_mm)
+        if not layout_mode:
+            # Draw highlight halo behind crisp schematic ink & resolved tags so halo lines
+            # never slice through device tags or symbol strokes, and isolate halo QPen/QBrush
+            # so pen color never bleeds into subsequent symbol strokes.
+            qp.save()
+            qp.setPen(QPen(col, 0.9 if is_fault else 0.7))
+            qp.setBrush(QBrush(QColor(col.red(), col.green(), col.blue(), 34 if is_fault else 20)))
+            qp.drawRect(halo_mm)
+            qp.restore()
+            if mode is not FocusMode.NORMAL:
+                fg_p.set_fill(None)
+                fg_p.set_stroke("#111111", 0.45)
+                draw_device(
+                    fg_p,
+                    dev,
+                    comp,
+                    coil_style=coil_style,
+                    ref_align="middle" if elementary else "start",
+                    tag_at=tag_at.get(comp.id),
+                    tag_text=schematic_tag_text(project, sheet, comp),
+                    location_text=schematic_location_caption(project, sheet, comp),
+                )
+        else:
+            if mode is not FocusMode.NORMAL:
+                draw_panel_device(
+                    fg_p,
+                    dev,
+                    comp,
+                    base_dir=base_dir,
+                    wire_note=footprint_wire_note(project, comp.id),
+                    strip_label=strip_labels.get(comp.id),
+                )
+            qp.save()
+            qp.setPen(QPen(col, 0.9 if is_fault else 0.7))
+            qp.setBrush(QBrush(QColor(col.red(), col.green(), col.blue(), 34 if is_fault else 20)))
+            qp.drawRect(halo_mm)
+            qp.restore()
         rect_px = QRectF(
             halo_mm.left() * scale_px_mm,
             halo_mm.top() * scale_px_mm,
@@ -1036,8 +1621,9 @@ def _paint_sheet_focus_content(
     qp.restore()
 
     # Non-overlapping status pills for suspect/focused devices
-    pill_font = _make_font(max(13, int(round(sheet_w_px * 0.0082))), bold=True)
+    pill_font = _make_pill_font(scale_px_mm)
     if mode is not FocusMode.NORMAL:
+        pill_fonts: dict[str, QFont] = {}
         placed_pills = _place_sheet_focus_pills(
             sheet,
             catalog,
@@ -1046,21 +1632,25 @@ def _paint_sheet_focus_content(
             sheet_h_px=sheet_h_px,
             scale_px_mm=scale_px_mm,
             pill_font=pill_font,
+            tag_at=tag_at,
+            focused_wire_rects_px=focused_wire_rects_px,
+            pill_fonts_out=pill_fonts,
         )
-        for _tag, rpx, pill_rect, is_fault, label in placed_pills:
+        # Draw all leader ticks behind pills so a leader never cuts across another pill's label.
+        for _tag, rpx, pill_rect, is_fault, _label in placed_pills:
             col = _COLOR_FAULT if is_fault else _COLOR_FOCUS
-            # Draw a subtle leader tick if the pill was pushed clear of the halo.
-            pc = pill_rect.center()
-            hx = max(rpx.left(), min(pc.x(), rpx.right()))
-            hy = max(rpx.top(), min(pc.y(), rpx.bottom()))
-            px_edge = max(pill_rect.left(), min(hx, pill_rect.right()))
-            py_edge = max(pill_rect.top(), min(hy, pill_rect.bottom()))
-            if ((hx - px_edge) ** 2 + (hy - py_edge) ** 2) ** 0.5 > 12.0:
+            p_pill, p_halo = _leader_endpoints(pill_rect, rpx)
+            if math.hypot(p_halo.x() - p_pill.x(), p_halo.y() - p_pill.y()) > 12.0:
                 qp.save()
-                qp.setPen(QPen(QColor(col.red(), col.green(), col.blue(), 190), 1.5))
-                qp.drawLine(QPointF(px_edge, py_edge), QPointF(hx, hy))
+                qp.setPen(QPen(QColor(col.red(), col.green(), col.blue(), 210), 1.8))
+                qp.drawLine(p_pill, p_halo)
+                qp.setPen(Qt.PenStyle.NoPen)
+                qp.setBrush(QBrush(col))
+                qp.drawEllipse(p_halo, 2.6, 2.6)
                 qp.restore()
-            _draw_pill_px(qp, pill_rect, label, col, pill_font)
+        for tag, _rpx, pill_rect, is_fault, label in placed_pills:
+            col = _COLOR_FAULT if is_fault else _COLOR_FOCUS
+            _draw_pill_px(qp, pill_rect, label, col, pill_fonts.get(tag, pill_font))
 
     qp.restore()
     return out, out.width(), out.height()

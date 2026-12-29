@@ -1204,13 +1204,19 @@ def _draw_footprint_captions(
         body_top = component.y + height * b_top_f + 0.6
         body_bot = component.y + height * b_bot_f - 0.8
         band_inset = silhouette_label_inset_x(device, width)
-        inner = min(inner, max(0.0, width - 2.0 * (band_inset + 0.4)))
+        if width < 7.0:
+            # Narrow scaled DIN modules (e.g. 18 mm 1P breakers at 1:4 = 4.3-4.5 mm)
+            # still have a crisp white nameplate band; use its true interior width
+            # instead of the fixed 2.4 mm wide-body margin so ref tags never vanish.
+            inner = max(0.0, width - 2.0 * (band_inset + 0.25))
+        else:
+            inner = min(inner, max(0.0, width - 2.0 * (band_inset + 0.4)))
     else:
         body_top = component.y + 0.6
         body_bot = component.y + height - 0.8
 
     band_h = max(0.0, body_bot - body_top)
-    if inner < 2.0 or band_h < 1.5:
+    if inner < 1.4 or band_h < 1.5:
         return
 
     tag_size = _fit_size(tag, inner, min(2.6, max(1.7, band_h * 0.24)))
@@ -1221,6 +1227,10 @@ def _draw_footprint_captions(
         if floor > room:
             return
         tag_size = min(max(tag_size, floor), room)
+    if use_label_band and width < 7.0:
+        # Respect actual bold glyph advance on narrow nameplates so tags never touch borders.
+        while tag_size > 0.85 + 1e-6 and max(caption_width(tag, tag_size), _ink_advance(tag, tag_size) * 1.06) > inner + 0.02:
+            tag_size = max(0.85, tag_size - 0.08)
     tag_draw = _clip_line(tag, inner, tag_size) or tag
     if caption_width(tag_draw, tag_size) > inner + 0.05:
         tag_size = _fit_size(tag_draw, inner, tag_size, min_size=0.7)

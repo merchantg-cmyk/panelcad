@@ -2248,7 +2248,7 @@
       "symptom": "motor_trips",
       "symptom_title": "Motor trips",
       "normal_logic": "Control path: K1 -> G1 -> S0 -> SS1 -> PS1 -> F1-95 -> SS1 -> K1. Power path: Q1 -> K1 -> F1 -> M1. Supply voltage: 480 V.",
-      "likely_fault": "Overload F1 terminals 1 and 2 may be open. Find why the overload opened; reset per the machine's procedure. Overload F1 terminals 3 and 4 may be open. Find why the overload opened; reset per the machine's procedure. Overload F1 terminals 5 and 6 may be open. Find why the overload opened; reset per the machine's procedure.",
+      "likely_fault": "Overload F1 terminals 1 and 2 may be open. Overload F1 terminals 3 and 4 may be open. Overload F1 terminals 5 and 6 may be open. Find why the overload opened; reset per the machine's procedure.",
       "suspect_devices": [
         "F1"
       ],
@@ -2858,7 +2858,7 @@
       "symptom": "motor_trips",
       "symptom_title": "Motor trips",
       "normal_logic": "Control path: K2 -> G1 -> S0 -> SS2 -> PS2 -> F2-95 -> SS2 -> K2. Power path: Q2 -> K2 -> F2 -> M2. Supply voltage: 480 V.",
-      "likely_fault": "Overload F2 terminals 1 and 2 may be open. Find why the overload opened; reset per the machine's procedure. Overload F2 terminals 3 and 4 may be open. Find why the overload opened; reset per the machine's procedure. Overload F2 terminals 5 and 6 may be open. Find why the overload opened; reset per the machine's procedure.",
+      "likely_fault": "Overload F2 terminals 1 and 2 may be open. Overload F2 terminals 3 and 4 may be open. Overload F2 terminals 5 and 6 may be open. Find why the overload opened; reset per the machine's procedure.",
       "suspect_devices": [
         "F2"
       ],
