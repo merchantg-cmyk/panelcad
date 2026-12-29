@@ -986,7 +986,19 @@ def _component_sheet_rect(sheet: Sheet, catalog: Catalog, comp) -> QRectF:
     return QRectF(minx, miny, w, h)
 
 
-def _drawn_schematic_tag_box_mm(
+@dataclass(frozen=True)
+class _SchematicTagSpec:
+    """Resolved external schematic base tag text, anchor, and ink box in sheet mm."""
+
+    text: str
+    x: float
+    y: float
+    align: str
+    size_mm: float
+    box_mm: QRectF
+
+
+def _drawn_schematic_tag_spec(
     project: Project,
     sheet: Sheet,
     comp,
@@ -994,8 +1006,8 @@ def _drawn_schematic_tag_box_mm(
     *,
     tag_at: dict[str, tuple[float, float, str, float]] | None,
     elementary: bool,
-) -> QRectF | None:
-    """Actual sheet-mm ink box of an external schematic device tag drawn by ``draw_device``."""
+) -> _SchematicTagSpec | None:
+    """Exact sheet-mm placement and ink box of an external schematic tag drawn by ``draw_device``."""
     from panelcad.core.block import has_tag_attribute
     from panelcad.core.ladder import is_aux_library
     from panelcad.core.panels import schematic_tag_text
@@ -1048,7 +1060,14 @@ def _drawn_schematic_tag_box_mm(
     ascent = float(rsize) * 0.82
     has_descender = any(ch in "gjpqy,;" for ch in shown)
     descent = float(rsize) * 0.24 if has_descender else 0.0
-    return QRectF(x0, ry - ascent, x1 - x0, ascent + descent)
+    return _SchematicTagSpec(
+        text=shown,
+        x=float(rx),
+        y=float(ry),
+        align=str(ralign),
+        size_mm=float(rsize),
+        box_mm=QRectF(x0, ry - ascent, x1 - x0, ascent + descent),
+    )
 
 
 def _halo_border_overlaps_rect(
@@ -1069,25 +1088,60 @@ def _halo_border_overlaps_rect(
     return True
 
 
-def _expand_knockout_past_sliced_borders(
-    ko: QRectF,
-    halos: list[tuple[QRectF, float]],
-) -> QRectF:
-    """Ensure a knockout breaks any sliced halo border cleanly without leaving a sliver."""
-    left, top, right, bottom = ko.left(), ko.top(), ko.right(), ko.bottom()
-    for halo, stroke_w in halos:
-        hw = stroke_w * 0.5
-        if right > halo.left() - hw and left < halo.right() + hw:
-            for hy in (halo.top(), halo.bottom()):
-                if top < hy + hw and bottom > hy - hw:
-                    top = min(top, hy - hw - 0.15)
-                    bottom = max(bottom, hy + hw + 0.15)
-        if bottom > halo.top() - hw and top < halo.bottom() + hw:
-            for hx in (halo.left(), halo.right()):
-                if left < hx + hw and right > hx - hw:
-                    left = min(left, hx - hw - 0.15)
-                    right = max(right, hx + hw + 0.15)
-    return QRectF(left, top, right - left, bottom - top)
+def _draw_haloed_world_text(
+    qp: QPainter,
+    x: float,
+    y: float,
+    text: str,
+    size_mm: float,
+    align: str = "middle",
+    *,
+    halo_radius_mm: float = 0.22,
+    ink_color: str = "#111111",
+    halo_color: str = "#ffffff",
+) -> None:
+    """Draw crisp world-space text with a thin glyph-following paper halo."""
+    if not text:
+        return
+    from panelcad.render.qt_painter import (
+        _GLYPH_PX,
+        _gui_advance_px,
+        _gui_font_metrics,
+        _make_font as _make_world_font,
+        _on_gui_thread,
+    )
+
+    eff_size = max(0.9, float(size_mm))
+    family = _font_family()
+    scale = eff_size / float(_GLYPH_PX)
+    if _on_gui_thread():
+        font, fm = _gui_font_metrics(family, False)
+        advance = _gui_advance_px(family, False, text, fm) * scale
+    else:
+        font = _make_world_font(family, False)
+        fm = QFontMetricsF(font)
+        advance = float(fm.horizontalAdvance(text)) * scale
+
+    local_x = 0.0
+    if align == "middle":
+        local_x = -advance / 2.0
+    elif align == "end":
+        local_x = -advance
+
+    path = QPainterPath()
+    path.addText(QPointF(0.0, 0.0), font, text)
+
+    qp.save()
+    qp.translate(x, y)
+    qp.translate(local_x, 0.0)
+    qp.scale(scale, scale)
+    if halo_radius_mm > 0.0:
+        halo_pen = QPen(QColor(halo_color), (2.0 * halo_radius_mm) / scale)
+        halo_pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        halo_pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+        qp.strokePath(path, halo_pen)
+    qp.fillPath(path, QColor(ink_color))
+    qp.restore()
 
 
 def _component_ref_label_rect(
@@ -1635,7 +1689,7 @@ def _paint_sheet_focus_content(
 
     focused_boxes_px: list[tuple[str, QRectF, bool]] = []
     if not layout_mode:
-        schematic_items: list[tuple[Any, Any, QRectF, QColor, bool, QRectF | None]] = []
+        schematic_items: list[tuple[Any, Any, QRectF, QColor, bool, _SchematicTagSpec | None]] = []
         for comp in sheet.components:
             cid_cf = comp.id.casefold()
             is_fault = mode is FocusMode.FAULT_PATH and cid_cf in suspect_set
@@ -1647,7 +1701,7 @@ def _paint_sheet_focus_content(
             pad = 2.4 if is_fault else 1.8
             halo_mm = rect_mm.adjusted(-pad, -pad, pad, pad)
             col = _COLOR_FAULT if is_fault else (_COLOR_NORMAL if mode is FocusMode.NORMAL else _COLOR_FOCUS)
-            tag_box = _drawn_schematic_tag_box_mm(
+            tag_spec = _drawn_schematic_tag_spec(
                 project,
                 sheet,
                 comp,
@@ -1655,7 +1709,7 @@ def _paint_sheet_focus_content(
                 tag_at=tag_at,
                 elementary=elementary,
             )
-            schematic_items.append((comp, dev, halo_mm, col, is_fault, tag_box))
+            schematic_items.append((comp, dev, halo_mm, col, is_fault, tag_spec))
             rect_px = QRectF(
                 halo_mm.left() * scale_px_mm,
                 halo_mm.top() * scale_px_mm,
@@ -1664,35 +1718,10 @@ def _paint_sheet_focus_content(
             )
             focused_boxes_px.append((comp.id, rect_px, is_fault))
 
-        # Knock out highlight halos where they would slice or crowd a focused base tag,
-        # keeping the tag on clean paper contrast in every Focus Mode.
-        halo_strokes = [
-            (other_halo, 0.9 if other_fault else 0.7)
-            for _oc, _od, other_halo, _ocol, other_fault, _otb in schematic_items
-        ]
-        tag_knockouts: list[QRectF] = []
-        for _comp, _dev, _halo, _col, _is_fault, tag_box in schematic_items:
-            if tag_box is None:
-                continue
-            if any(
-                _halo_border_overlaps_rect(other_halo, stroke_w, tag_box)
-                for other_halo, stroke_w in halo_strokes
-            ):
-                ko = tag_box.adjusted(-0.5, -0.4, 0.5, 0.35)
-                tag_knockouts.append(_expand_knockout_past_sliced_borders(ko, halo_strokes))
-
-        # Pass 1: all schematic highlight halos behind crisp device ink & base tags.
+        # Pass 1: draw every highlight halo as a complete, continuous, closed rectangle
+        # behind crisp foreground symbols and tags (no rectangular holes clipped in borders).
         qp.save()
-        if tag_knockouts:
-            pw_mm, ph_mm = sheet.page.dimensions()
-            clip_path = QPainterPath()
-            clip_path.addRect(QRectF(-100.0, -100.0, pw_mm + 200.0, ph_mm + 200.0))
-            for ko in tag_knockouts:
-                hole = QPainterPath()
-                hole.addRect(ko)
-                clip_path = clip_path.subtracted(hole)
-            qp.setClipPath(clip_path)
-        for _comp, _dev, halo_mm, col, is_fault, _tag_box in schematic_items:
+        for _comp, _dev, halo_mm, col, is_fault, _tag_spec in schematic_items:
             qp.setPen(QPen(col, 0.9 if is_fault else 0.7))
             qp.setBrush(QBrush(QColor(col.red(), col.green(), col.blue(), 34 if is_fault else 20)))
             qp.drawRect(halo_mm)
@@ -1700,7 +1729,7 @@ def _paint_sheet_focus_content(
 
         # Pass 2: crisp foreground schematic symbols & resolved tags on top of all halos.
         if mode is not FocusMode.NORMAL:
-            for comp, dev, _halo_mm, _col, _is_fault, _tag_box in schematic_items:
+            for comp, dev, _halo_mm, _col, _is_fault, _tag_spec in schematic_items:
                 fg_p.set_fill(None)
                 fg_p.set_stroke("#111111", 0.45)
                 draw_device(
@@ -1712,6 +1741,29 @@ def _paint_sheet_focus_content(
                     tag_at=tag_at.get(comp.id),
                     tag_text=schematic_tag_text(project, sheet, comp),
                     location_text=schematic_location_caption(project, sheet, comp),
+                )
+
+        # Pass 3: redraw colliding focused base tags on top of all halos in every mode
+        # (including normal mode) with crisp dark ink and a thin glyph-following paper halo
+        # so the characters read clearly while every highlight border stays continuous.
+        halo_strokes = [
+            (other_halo, 0.9 if other_fault else 0.7)
+            for _oc, _od, other_halo, _ocol, other_fault, _ots in schematic_items
+        ]
+        for _comp, _dev, _halo_mm, _col, _is_fault, tag_spec in schematic_items:
+            if tag_spec is None:
+                continue
+            if any(
+                _halo_border_overlaps_rect(other_halo, stroke_w, tag_spec.box_mm)
+                for other_halo, stroke_w in halo_strokes
+            ):
+                _draw_haloed_world_text(
+                    qp,
+                    tag_spec.x,
+                    tag_spec.y,
+                    tag_spec.text,
+                    tag_spec.size_mm,
+                    tag_spec.align,
                 )
     else:
         for comp in sheet.components:

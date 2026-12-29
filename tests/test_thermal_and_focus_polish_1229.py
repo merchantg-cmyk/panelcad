@@ -252,15 +252,28 @@ def test_thermal_spans_paginates_overflowing_first_and_last_pages_without_trunca
 # ---------------------------------------------------------------------------
 
 
-def _tag_pixel_stats(
+def _is_blue_border_pixel(c) -> bool:
+    return (c.blue() - c.red() > 50) and (c.red() < 85)
+
+
+def _is_dark_ink_pixel(c) -> bool:
+    return c.red() < 70 and c.green() < 70 and c.blue() < 70
+
+
+def _is_paper_halo_pixel(c) -> bool:
+    return c.red() > 195 and c.green() > 195 and c.blue() > 195
+
+
+def _tag_legibility_stats(
     img: QImage,
     *,
     pw_mm: float,
     ph_mm: float,
     tag_at: tuple[float, float, str, float],
     text: str,
-) -> tuple[int, int, int, int]:
-    """Return (blue_border_px, left_dark_ink_px, right_dark_ink_px, white_bg_px) in tag ink box."""
+    border_x_mm: float,
+) -> tuple[int, int, int]:
+    """Return (left_dark_px, right_dark_px, border_halo_px) for a base tag crossing a halo border."""
     sc = img.width() / pw_mm
     banner_h = img.height() - int(round(ph_mm * sc))
     rx, ry, ralign, rsize = tag_at
@@ -271,7 +284,7 @@ def _tag_pixel_stats(
         gx0, gx1 = rx - adv * 0.5, rx + adv * 0.5
     else:
         gx0, gx1 = rx, rx + adv
-    gy0, gy1 = ry - float(rsize) * 0.80, ry + 0.05
+    gy0, gy1 = ry - float(rsize) * 0.78, ry + 0.05
 
     px0 = max(0, int(round(gx0 * sc)))
     px1 = min(img.width() - 1, int(round(gx1 * sc)))
@@ -279,24 +292,104 @@ def _tag_pixel_stats(
     py1 = min(img.height() - 1, int(round(banner_h + gy1 * sc)))
     mid_x = (px0 + px1) // 2
 
-    blue_border_px = 0
+    bx0 = max(0, int(round((border_x_mm - 0.40) * sc)))
+    bx1 = min(img.width() - 1, int(round((border_x_mm + 0.40) * sc)))
+
     left_dark_px = 0
     right_dark_px = 0
-    white_bg_px = 0
+    border_halo_px = 0
     for y in range(py0, py1 + 1):
         for x in range(px0, px1 + 1):
             c = img.pixelColor(x, y)
-            r, g, b = c.red(), c.green(), c.blue()
-            if b - r > 50 and r < 85:
-                blue_border_px += 1
-            if r < 65 and g < 65 and b < 65:
+            if _is_dark_ink_pixel(c):
                 if x <= mid_x:
                     left_dark_px += 1
                 else:
                     right_dark_px += 1
-            if r > 240 and g > 240 and b > 240:
-                white_bg_px += 1
-    return blue_border_px, left_dark_px, right_dark_px, white_bg_px
+            if bx0 <= x <= bx1 and _is_paper_halo_pixel(c):
+                near_dark = any(
+                    _is_dark_ink_pixel(img.pixelColor(nx, ny))
+                    for dy in (-2, -1, 0, 1, 2)
+                    for dx in (-2, -1, 0, 1, 2)
+                    if px0 <= (nx := x + dx) <= px1 and py0 <= (ny := y + dy) <= py1
+                )
+                if near_dark:
+                    border_halo_px += 1
+    return left_dark_px, right_dark_px, border_halo_px
+
+
+def _assert_vertical_border_continuous(
+    img: QImage,
+    *,
+    pw_mm: float,
+    ph_mm: float,
+    x_mm: float,
+    y0_mm: float,
+    y1_mm: float,
+    label: str,
+) -> None:
+    sc = img.width() / pw_mm
+    banner_h = img.height() - int(round(ph_mm * sc))
+    cx = int(round(x_mm * sc))
+    py0 = int(round(banner_h + y0_mm * sc))
+    py1 = int(round(banner_h + y1_mm * sc))
+    assert py1 >= py0
+    missing = [
+        y
+        for y in range(py0, py1 + 1)
+        if not any(_is_blue_border_pixel(img.pixelColor(cx + dx, y)) for dx in (-1, 0, 1))
+    ]
+    assert not missing, f"{label}: vertical highlight border has gap at y rows {missing[:8]}"
+
+
+def _assert_horizontal_border_continuous(
+    img: QImage,
+    *,
+    pw_mm: float,
+    ph_mm: float,
+    y_mm: float,
+    x0_mm: float,
+    x1_mm: float,
+    label: str,
+) -> None:
+    sc = img.width() / pw_mm
+    banner_h = img.height() - int(round(ph_mm * sc))
+    cy = int(round(banner_h + y_mm * sc))
+    px0 = int(round(x0_mm * sc))
+    px1 = int(round(x1_mm * sc))
+    assert px1 >= px0
+    missing = [
+        x
+        for x in range(px0, px1 + 1)
+        if not any(_is_blue_border_pixel(img.pixelColor(x, cy + dy)) for dy in (-1, 0, 1))
+    ]
+    assert not missing, f"{label}: horizontal highlight border has gap at x cols {missing[:8]}"
+
+
+def _assert_halo_corners_closed(
+    img: QImage,
+    *,
+    pw_mm: float,
+    ph_mm: float,
+    halo,
+    label: str,
+) -> None:
+    sc = img.width() / pw_mm
+    banner_h = img.height() - int(round(ph_mm * sc))
+    for corner_name, cx_mm, cy_mm in (
+        ("top-left", halo.left(), halo.top()),
+        ("top-right", halo.right(), halo.top()),
+        ("bottom-left", halo.left(), halo.bottom()),
+        ("bottom-right", halo.right(), halo.bottom()),
+    ):
+        px = int(round(cx_mm * sc))
+        py = int(round(banner_h + cy_mm * sc))
+        closed = any(
+            _is_blue_border_pixel(img.pixelColor(px + dx, py + dy))
+            for dx in (-1, 0, 1)
+            for dy in (-1, 0, 1)
+        )
+        assert closed, f"{label}: {corner_name} highlight corner is open"
 
 
 @pytest.mark.parametrize(
@@ -311,7 +404,7 @@ def _tag_pixel_stats(
 def test_focus_view_02_u1_m1_base_tag_clears_highlight_border_in_all_modes(
     mode: FocusMode,
 ) -> None:
-    """On 02 U1 Focus View, M1's base tag (both 'M' and '1') renders crisp with no border slice."""
+    """On 02 U1 Focus View, M1's base tag is crisp and legible while M1's border stays continuous."""
     _qt_app()
     session = Session.open(EX_02)
     plan = build_focus_plan(
@@ -342,35 +435,65 @@ def test_focus_view_02_u1_m1_base_tag_clears_highlight_border_in_all_modes(
         sheet_no=1,
     )
     m1_tag = tags["M1"]
-    blue_px, left_dark, right_dark, white_px = _tag_pixel_stats(
+    m1_comp = sheet.component("M1")
+    m1_halo = _component_sheet_rect(sheet, session.catalog, m1_comp).adjusted(-1.8, -1.8, 1.8, 1.8)
+
+    left_dark, right_dark, border_halo = _tag_legibility_stats(
         img,
         pw_mm=pw_mm,
         ph_mm=ph_mm,
         tag_at=m1_tag,
         text="M1",
+        border_x_mm=m1_halo.left(),
     )
-    assert blue_px == 0, f"mode={mode.value}: halo border slices M1 base tag ({blue_px} blue px)"
     assert left_dark >= 10, f"mode={mode.value}: 'M' ink too faint ({left_dark} dark px)"
     assert right_dark >= 6, f"mode={mode.value}: '1' ink too faint ({right_dark} dark px)"
-    assert white_px >= 40, f"mode={mode.value}: expected clean paper background behind M1"
+    assert border_halo >= 6, (
+        f"mode={mode.value}: '1' lacks glyph-following paper contrast against blue border "
+        f"({border_halo} halo px)"
+    )
 
-    # Confirm the highlight halo border itself remains intact away from the M1 tag.
-    sc = img.width() / pw_mm
-    banner_h = img.height() - int(round(ph_mm * sc))
-    m1_comp = sheet.component("M1")
-    m1_halo = _component_sheet_rect(sheet, session.catalog, m1_comp).adjusted(-1.8, -1.8, 1.8, 1.8)
-    border_x = int(round(m1_halo.left() * sc))
-    sample_y_above = int(round(banner_h + (m1_halo.top() + 2.0) * sc))
-    sample_y_below = int(round(banner_h + (m1_halo.bottom() - 2.0) * sc))
-    for sample_y in (sample_y_above, sample_y_below):
-        c = img.pixelColor(border_x, sample_y)
-        assert c.blue() - c.red() > 50, (
-            f"mode={mode.value}: M1 left halo border missing at y={sample_y}: rgb=({c.red()},{c.green()},{c.blue()})"
-        )
+    # Confirm M1's highlight rectangle stays continuous on both sides of the tag with closed corners.
+    m1_tag_top = m1_tag[1] - float(m1_tag[3]) * 0.75
+    _assert_vertical_border_continuous(
+        img,
+        pw_mm=pw_mm,
+        ph_mm=ph_mm,
+        x_mm=m1_halo.left(),
+        y0_mm=214.0,
+        y1_mm=m1_tag_top - 0.35,
+        label=f"02 U1 mode={mode.value} M1 left border above tag",
+    )
+    _assert_vertical_border_continuous(
+        img,
+        pw_mm=pw_mm,
+        ph_mm=ph_mm,
+        x_mm=m1_halo.left(),
+        y0_mm=m1_tag[1] + 0.38,
+        y1_mm=221.2,
+        label=f"02 U1 mode={mode.value} M1 left border directly below tag",
+    )
+    _assert_vertical_border_continuous(
+        img,
+        pw_mm=pw_mm,
+        ph_mm=ph_mm,
+        x_mm=m1_halo.left(),
+        y0_mm=224.0,
+        y1_mm=230.0,
+        label=f"02 U1 mode={mode.value} M1 left border lower span",
+    )
+    _assert_halo_corners_closed(
+        img,
+        pw_mm=pw_mm,
+        ph_mm=ph_mm,
+        halo=m1_halo,
+        label=f"02 U1 mode={mode.value} M1 halo",
+    )
 
 
-def test_focus_view_03_k1_f1_base_tag_clears_highlight_borders() -> None:
-    """On 03 K1 power Focus View, F1's base tag renders crisp without halo border slicing '1'."""
+@pytest.mark.parametrize("mode", [FocusMode.FAULT_PATH, FocusMode.NORMAL])
+def test_focus_view_03_k1_f1_base_tag_clears_highlight_borders(mode: FocusMode) -> None:
+    """On 03 K1 power Focus View, F1's base tag is crisp while K1 and F1 borders/corners stay closed."""
     _qt_app()
     session = Session.open(EX_03)
     plan = build_focus_plan(
@@ -380,7 +503,7 @@ def test_focus_view_03_k1_f1_base_tag_clears_highlight_borders() -> None:
         target="K1",
         sheet_id="power",
         symptom="motor_wont_start",
-        mode=FocusMode.FAULT_PATH,
+        mode=mode,
     )
     sheet = session.project.sheet("power")
     img, _w, _h = _render_sheet_focus_view(
@@ -401,14 +524,64 @@ def test_focus_view_03_k1_f1_base_tag_clears_highlight_borders() -> None:
         sheet_no=1,
     )
     f1_tag = tags["F1"]
-    blue_px, left_dark, right_dark, white_px = _tag_pixel_stats(
+    k1_halo = _component_sheet_rect(sheet, session.catalog, sheet.component("K1")).adjusted(-1.8, -1.8, 1.8, 1.8)
+    f1_halo = _component_sheet_rect(sheet, session.catalog, sheet.component("F1")).adjusted(-1.8, -1.8, 1.8, 1.8)
+
+    left_dark, right_dark, border_halo = _tag_legibility_stats(
         img,
         pw_mm=pw_mm,
         ph_mm=ph_mm,
         tag_at=f1_tag,
         text="F1",
+        border_x_mm=f1_halo.left(),
     )
-    assert blue_px == 0, f"Halo border slices F1 base tag ({blue_px} blue px)"
-    assert left_dark >= 10, f"'F' ink too faint ({left_dark} dark px)"
-    assert right_dark >= 8, f"'1' ink too faint ({right_dark} dark px)"
-    assert white_px >= 50, "Expected clean paper background behind F1"
+    assert left_dark >= 10, f"mode={mode.value}: 'F' ink too faint ({left_dark} dark px)"
+    assert right_dark >= 8, f"mode={mode.value}: '1' ink too faint ({right_dark} dark px)"
+    assert border_halo >= 6, (
+        f"mode={mode.value}: '1' lacks glyph-following paper contrast against blue border "
+        f"({border_halo} halo px)"
+    )
+
+    # Confirm K1 bottom border & bottom-left corner and F1 top-left corner & left border stay closed.
+    _assert_horizontal_border_continuous(
+        img,
+        pw_mm=pw_mm,
+        ph_mm=ph_mm,
+        y_mm=k1_halo.bottom(),
+        x0_mm=k1_halo.left(),
+        x1_mm=k1_halo.left() + 10.0,
+        label=f"03 K1 mode={mode.value} K1 bottom border",
+    )
+    f1_tag_top = f1_tag[1] - float(f1_tag[3]) * 0.75
+    _assert_vertical_border_continuous(
+        img,
+        pw_mm=pw_mm,
+        ph_mm=ph_mm,
+        x_mm=f1_halo.left(),
+        y0_mm=f1_halo.top(),
+        y1_mm=f1_tag_top - 0.35,
+        label=f"03 K1 mode={mode.value} F1 left border above tag",
+    )
+    _assert_vertical_border_continuous(
+        img,
+        pw_mm=pw_mm,
+        ph_mm=ph_mm,
+        x_mm=f1_halo.left(),
+        y0_mm=f1_tag[1] + 0.45,
+        y1_mm=f1_halo.bottom(),
+        label=f"03 K1 mode={mode.value} F1 left border below tag",
+    )
+    _assert_halo_corners_closed(
+        img,
+        pw_mm=pw_mm,
+        ph_mm=ph_mm,
+        halo=k1_halo,
+        label=f"03 K1 mode={mode.value} K1 halo",
+    )
+    _assert_halo_corners_closed(
+        img,
+        pw_mm=pw_mm,
+        ph_mm=ph_mm,
+        halo=f1_halo,
+        label=f"03 K1 mode={mode.value} F1 halo",
+    )
