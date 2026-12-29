@@ -293,7 +293,10 @@ def test_wiring_list_bytes_stay_put(tmp_path: Path):
     assert (tmp_path / "wires-after.csv").read_bytes() == wire_bytes
     export_wire_by_wire_csv(session, tmp_path / "wbw-after.csv")
     assert (tmp_path / "wbw-after.csv").read_bytes() == wbw_bytes
-    assert sheet_to_svg(session.project.sheet("wire_by_wire"), session.catalog, session.project) == wbw_svg
+    assert (
+        sheet_to_svg(session.project.sheet("wire_by_wire"), session.catalog, session.project, sheet_count=3)
+        == wbw_svg
+    )
 
     golden = verify_golden_nema_from_to_csvs(ROOT / "tests" / "golden" / "wire_list")
     assert golden == {"dol": True, "reversing": True, "plc": True}

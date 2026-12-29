@@ -1381,21 +1381,21 @@ def test_power_sheet_pin_dots_stay_solid_over_phase_undercoat(tmp_path):
     session = Session.open(repo_root / "examples" / "dol_starter.pcad.yaml")
     pwr = session.sheet("power")
 
-    # 1. SVG order: every terminal pin dot (r=0.7) is emitted after every #ffffff phase undercoat stroke.
+    # 1. SVG order: every terminal pin dot (r=0.7) is emitted after every #f7f4ea phase undercoat stroke.
     svg = sheet_to_svg(pwr, session.catalog, project=session.project)
     root = ET.fromstring(svg)
-    last_white_undercoat = -1
+    last_cream_undercoat = -1
     pin_dot_indices: list[tuple[int, float, float]] = []
     for idx, el in enumerate(root.iter()):
         tag = el.tag.rsplit("}", 1)[-1]
-        if tag == "polyline" and (el.get("stroke") or "").lower() == "#ffffff":
-            last_white_undercoat = idx
+        if tag == "polyline" and (el.get("stroke") or "").lower() == "#f7f4ea":
+            last_cream_undercoat = idx
         elif tag == "circle" and abs(float(el.get("r") or 0.0) - 0.7) < 0.05:
             pin_dot_indices.append((idx, float(el.get("cx") or 0.0), float(el.get("cy") or 0.0)))
-    assert last_white_undercoat >= 0, "expected white phase undercoat polylines on 3-phase power sheet"
+    assert last_cream_undercoat >= 0, "expected cream phase undercoat polylines on 3-phase power sheet"
     assert pin_dot_indices, "expected power pin dots on 3-phase power sheet"
-    sliced = [item for item in pin_dot_indices if item[0] < last_white_undercoat]
-    assert sliced == [], f"pin dots emitted before white phase undercoat (idx<{last_white_undercoat}): {sliced[:5]}"
+    sliced = [item for item in pin_dot_indices if item[0] < last_cream_undercoat]
+    assert sliced == [], f"pin dots emitted before cream phase undercoat (idx<{last_cream_undercoat}): {sliced[:5]}"
 
     # 2. PDF raster check: inner disk of Q1/K1/F1 power terminal dots has 0 white pixels and dark center.
     dpi = 300
