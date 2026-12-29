@@ -262,6 +262,39 @@ def network_see_footer_boxes(
     return boxes
 
 
+def network_sheet_header(sheet: Sheet) -> str:
+    """Heading for a network sheet without duplicating matching name and protocol."""
+
+    if sheet.network is None:
+        return ""
+    title = str(sheet.network.name or sheet.title or "").strip()
+    proto = str(sheet.network.protocol or "").strip()
+    if title and proto and title.casefold() != proto.casefold():
+        return f"{title}  ·  {proto}"
+    return title or proto
+
+
+def _card_line_budget(
+    ports: list[CommPort],
+    layout: dict[str, tuple[float, float]],
+    w: float,
+    y_rel: float,
+) -> float:
+    """Available width (mm) for centered text at ``y_rel`` inside a node card."""
+
+    from panelcad.render.titleblock import _measure_text_mm
+
+    side_pad = 4.0
+    for p in ports:
+        if p.side not in {"left", "right"}:
+            continue
+        _lx, ly = layout[p.id]
+        if abs(ly - y_rel) < 4.5:
+            label = p.label or p.id
+            side_pad = max(side_pad, 4.0 + _measure_text_mm(label, 2.0) + 2.5)
+    return max(12.0, w - 2.0 * side_pad)
+
+
 def draw_network_node(
     painter: Painter,
     device: Device,
@@ -271,10 +304,13 @@ def draw_network_node(
     *,
     see_at: tuple[float, float, str, float, str] | None = None,
 ) -> None:
+    from panelcad.render.titleblock import _fit_cell_text
+
     ports = effective_ports(device, component)
     w, h = node_size(len(ports))
     s = component.visual_scale()
     w, h = w * s, h * s
+    layout = port_layout(ports, w, h)
     fill = _KIND_FILL.get(medium if medium != "mixed" else "", "#e3f2fd")
     painter.set_fill(fill)
     painter.set_stroke("#1b1b1b", 0.45)
@@ -282,24 +318,37 @@ def draw_network_node(
     painter.set_fill(None)
     painter.text(component.x + w / 2.0, component.y + 8.0, component.id, 3.2, align="middle")
     name = str(component.properties.get("tag") or component.properties.get("catalog") or device.name)
-    if len(name) > 18:
-        name = name[:16] + "…"
-    painter.text(component.x + w / 2.0, component.y + 16.0, name, 2.1, align="middle")
-    addr = network_node_caption(component, ports)
-    painter.text(
-        component.x + w / 2.0,
-        component.y + 25.0,
-        addr or "TBD",
-        2.2,
-        align="middle",
+    name_lines, name_size = _fit_cell_text(
+        name,
+        _card_line_budget(ports, layout, w, 16.0),
+        2.1,
+        min_single=1.5,
+        max_lines=1,
     )
+    if name_lines:
+        painter.text(component.x + w / 2.0, component.y + 16.0, name_lines[0], name_size, align="middle")
+    addr = network_node_caption(component, ports) or "TBD"
+    addr_lines, addr_size = _fit_cell_text(
+        addr,
+        _card_line_budget(ports, layout, w, 25.0),
+        2.2,
+        min_single=1.5,
+        max_lines=1,
+    )
+    if addr_lines:
+        painter.text(
+            component.x + w / 2.0,
+            component.y + 25.0,
+            addr_lines[0],
+            addr_size,
+            align="middle",
+        )
     if see_at is not None:
         sx, sy, salign, ssize, stext = see_at
         painter.text(sx, sy, stext, ssize, align=salign)
     elif see:
         sx, sy, size, align = network_see_origin(device, component, ports)
         painter.text(sx, sy, see, size, align=align)
-    layout = port_layout(ports, w, h)
     for p in ports:
         lx, ly = layout[p.id]
         px, py = component.x + lx, component.y + ly
@@ -319,9 +368,9 @@ def draw_network_sheet(painter: Painter, sheet: Sheet, catalog: Catalog, project
     medium = ""
     if sheet.network is not None:
         medium = sheet.network.medium
-        title = sheet.network.name or sheet.title
-        proto = sheet.network.protocol
-        painter.text(20, 22, title + (f"  ·  {proto}" if proto else ""), 4.0, align="start")
+        header = network_sheet_header(sheet)
+        if header:
+            painter.text(20, 22, header, 4.0, align="start")
     from panelcad.render.painter import draw_wire_caption
     from panelcad.render.wire_labels import bundle_spec_plan, place_wire_marks
     from panelcad.render.wiring import route_sheet_wires

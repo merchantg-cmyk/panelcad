@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import logging
 import math
+import sys
 from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
@@ -443,16 +444,26 @@ def _company_box(
     else:
         painter.text(lx + lw / 2.0, ly + lh / 2.0 + 1.2, "LOGO", 2.0, align="middle")
     tx = x + LOGO_PAD + LOGO_W + 2.5
-    painter.text(tx, y + 4.8, "COMPANY", 2.0, align="start")
-    painter.text(tx, y + 13.2, tb.company or "", 3.4, align="start")
-    painter.text(tx, y + 20.2, tb.address or "", 2.2, align="start")
     text_w = max(12.0, w - (tx - x) - 1.6)
+    painter.text(tx, y + 4.8, "COMPANY", 2.0, align="start")
+    comp_lines, comp_size = _fit_cell_text(tb.company or "", text_w, 3.4, min_single=2.0, max_lines=1)
+    if comp_lines:
+        painter.text(tx, y + 13.2, comp_lines[0], comp_size, align="start")
+    addr_lines, addr_size = _fit_cell_text(tb.address or "", text_w, 2.2, min_single=1.5, max_lines=1)
+    if addr_lines:
+        painter.text(tx, y + 20.2, addr_lines[0], addr_size, align="start")
     lines = [line for line in (nameplate_lines or []) if line][:2]
     if len(lines) == 1:
-        painter.text(tx, y + h - 8.4, _ellipsize(lines[0], text_w, 1.55), 1.55, align="start")
+        np_lines, np_size = _fit_cell_text(lines[0], text_w, 1.55, min_single=1.2, max_lines=1)
+        if np_lines:
+            painter.text(tx, y + h - 8.4, np_lines[0], np_size, align="start")
     elif len(lines) == 2:
-        painter.text(tx, y + h - 12.0, _ellipsize(lines[0], text_w, 1.5), 1.5, align="start")
-        painter.text(tx, y + h - 8.2, _ellipsize(lines[1], text_w, 1.5), 1.5, align="start")
+        np0, np0_size = _fit_cell_text(lines[0], text_w, 1.5, min_single=1.2, max_lines=1)
+        np1, np1_size = _fit_cell_text(lines[1], text_w, 1.5, min_single=1.2, max_lines=1)
+        if np0:
+            painter.text(tx, y + h - 12.0, np0[0], np0_size, align="start")
+        if np1:
+            painter.text(tx, y + h - 8.2, np1[0], np1_size, align="start")
     painter.text(tx, y + h - 3.8, f"PanelCAD {__version__}", 1.8, align="start")
 
 
@@ -570,15 +581,169 @@ def _title_columns(inner_w: float) -> tuple[float, float, float]:
     return company, center, meta
 
 
+_VERY_NARROW_CHARS = frozenset(" ilI1|.,:;!'`")
+_NARROW_CHARS = frozenset("fjrt()-/[]{}")
+_WIDE_CHARS = frozenset("mwMW@%\u2014")
+
+
+def _approx_advance_mm(raw: str, size_mm: float) -> float:
+    """Proportional Arial/sans fallback advance in millimetres when Qt is inactive."""
+
+    if not raw:
+        return 0.0
+    scale = max(float(size_mm), 0.5)
+    units = 0.0
+    for ch in raw:
+        if ch in _VERY_NARROW_CHARS:
+            units += 0.28
+        elif ch in _NARROW_CHARS:
+            units += 0.36
+        elif ch in _WIDE_CHARS:
+            units += 0.80
+        elif ch.isupper():
+            units += 0.64
+        else:
+            units += 0.52
+    return units * scale
+
+
+def _measure_text_mm(text: str, size_mm: float) -> float:
+    """Measured text advance in millimetres (Qt font metrics when active, else proportional)."""
+
+    raw = (text or "").replace("\n", " ").strip()
+    if not raw:
+        return 0.0
+    size = max(float(size_mm), 0.5)
+    qt_core = sys.modules.get("PySide6.QtCore")
+    if qt_core is not None and qt_core.QCoreApplication.instance() is not None:
+        from panelcad.render.qt_painter import _on_gui_thread, text_advance_mm
+
+        if _on_gui_thread():
+            return text_advance_mm(raw, size, min_size_mm=0.5) * 1.03
+    return _approx_advance_mm(raw, size) * 1.03
+
+
+def _wrap_title_words(raw: str, budget_mm: float, size_mm: float) -> list[str]:
+    """Word-wrap ``raw`` so each line stays within ``budget_mm``."""
+
+    budget = max(4.0, float(budget_mm))
+
+    def split_word(word: str) -> list[str]:
+        if _measure_text_mm(word, size_mm) <= budget:
+            return [word]
+        parts: list[str] = []
+        rest = word
+        while rest and _measure_text_mm(rest, size_mm) > budget:
+            lo, hi, best = 1, len(rest), 1
+            while lo <= hi:
+                mid = (lo + hi) // 2
+                if _measure_text_mm(rest[:mid], size_mm) <= budget:
+                    best = mid
+                    lo = mid + 1
+                else:
+                    hi = mid - 1
+            parts.append(rest[:best])
+            rest = rest[best:]
+        if rest:
+            parts.append(rest)
+        return parts or [word]
+
+    lines: list[str] = []
+    current = ""
+    for word in raw.split():
+        for piece in split_word(word):
+            trial = f"{current} {piece}".strip() if current else piece
+            if _measure_text_mm(trial, size_mm) <= budget:
+                current = trial
+            else:
+                if current:
+                    lines.append(current)
+                current = piece
+    if current:
+        lines.append(current)
+    return lines or [""]
+
+
+def _ellipsize_measured(raw: str, budget_mm: float, size_mm: float) -> str:
+    """Trim ``raw`` with ``…`` so the result stays within ``budget_mm``."""
+
+    budget = max(3.0, float(budget_mm))
+    if _measure_text_mm(raw, size_mm) <= budget:
+        return raw
+    ellipsis = "…"
+    if _measure_text_mm(ellipsis, size_mm) > budget:
+        return ellipsis
+    lo, hi, best = 1, len(raw), 0
+    while lo <= hi:
+        mid = (lo + hi) // 2
+        candidate = raw[:mid].rstrip(" ,;:-") + ellipsis
+        if _measure_text_mm(candidate, size_mm) <= budget:
+            best = mid
+            lo = mid + 1
+        else:
+            hi = mid - 1
+    if best <= 0:
+        return ellipsis
+    prefix = raw[:best]
+    if " " in prefix and best < len(raw) and raw[best] != " ":
+        word_cut = prefix.rsplit(" ", 1)[0].rstrip(" ,;:-")
+        if len(word_cut) >= max(4, int(best * 0.65)):
+            cand = word_cut + ellipsis
+            if _measure_text_mm(cand, size_mm) <= budget:
+                return cand
+    return prefix.rstrip(" ,;:-") + ellipsis
+
+
+def _fit_cell_text(
+    text: str,
+    avail_w: float,
+    base_size: float,
+    *,
+    min_single: float,
+    max_lines: int = 1,
+    wrap_start: float = 1.65,
+    min_wrap: float = 1.35,
+) -> tuple[list[str], float]:
+    """Fit ``text`` into ``avail_w`` by shrinking first, then wrapping, then ellipsizing."""
+
+    raw = (text or "").replace("\n", " ").strip()
+    if not raw:
+        return ([], base_size)
+    budget = max(4.0, float(avail_w))
+    if _measure_text_mm(raw, base_size) <= budget:
+        return ([raw], base_size)
+
+    size = round(base_size - 0.05, 2)
+    while size >= min_single - 1e-6:
+        if _measure_text_mm(raw, size) <= budget:
+            return ([raw], size)
+        size = round(size - 0.05, 2)
+
+    if max_lines >= 2:
+        w_size = min(wrap_start, min_single)
+        while w_size >= min_wrap - 1e-6:
+            lines = _wrap_title_words(raw, budget, w_size)
+            if len(lines) <= max_lines and all(
+                _measure_text_mm(line, w_size) <= budget for line in lines
+            ):
+                return (lines, w_size)
+            w_size = round(w_size - 0.05, 2)
+        lines = _wrap_title_words(raw, budget, min_wrap)
+        kept = list(lines[: max_lines - 1])
+        remainder = " ".join(lines[max_lines - 1 :])
+        kept.append(_ellipsize_measured(remainder, budget, min_wrap))
+        return (kept, min_wrap)
+
+    return ([_ellipsize_measured(raw, budget, min_single)], min_single)
+
+
 def _ellipsize(text: str, width_mm: float, size_mm: float) -> str:
-    """Keep title-block copy inside its cell (approx. Arial advance)."""
+    """Keep title-block copy inside its cell using measured advance."""
+
     raw = (text or "").replace("\n", " ").strip()
     if not raw:
         return ""
-    n = max(3, int(width_mm / max(size_mm, 1.0) / 0.52))
-    if len(raw) <= n:
-        return raw
-    return raw[: max(1, n - 1)] + "…"
+    return _ellipsize_measured(raw, width_mm, size_mm)
 
 
 def _row_cells(
@@ -593,8 +758,32 @@ def _row_cells(
     cx = x
     for w, val in zip(widths, values, strict=True):
         _outline(painter, cx, y, w, h, HEADER if header else CELL)
-        size = 2.0 if header else 2.3
-        painter.text(cx + w / 2.0, y + h / 2.0 + 1.1, _ellipsize(val or "", w - 2.0, size), size, align="middle")
+        if header:
+            lines, size = _fit_cell_text(val or "", w - 2.0, 2.0, min_single=1.45, max_lines=1)
+            if lines:
+                painter.text(cx + w / 2.0, y + h / 2.0 + 1.1, lines[0], size, align="middle")
+        else:
+            can_wrap = h >= 5.5
+            lines, size = _fit_cell_text(
+                val or "",
+                w - 2.4,
+                2.3,
+                min_single=1.65,
+                max_lines=2 if can_wrap else 1,
+                wrap_start=1.55,
+                min_wrap=1.25,
+            )
+            if len(lines) == 1:
+                painter.text(
+                    cx + w / 2.0,
+                    y + h / 2.0 + round(size * 0.48, 2),
+                    lines[0],
+                    size,
+                    align="middle",
+                )
+            elif len(lines) >= 2:
+                painter.text(cx + w / 2.0, y + h * 0.43, lines[0], size, align="middle")
+                painter.text(cx + w / 2.0, y + h * 0.83, lines[1], size, align="middle")
         cx += w
 
 
@@ -603,7 +792,8 @@ def _fitted_value(text: str, width_mm: float) -> tuple[str, float]:
 
     raw = (text or "").replace("\n", " ").strip()
     size = 2.35
-    while raw and size > 1.15 and _value_width(raw, size) > max(1.0, width_mm - 3.2):
+    budget = max(1.0, width_mm - 3.2)
+    while raw and size > 1.15 and _measure_text_mm(raw, size) > budget:
         size = round(size - 0.05, 2)
     return raw, size
 
@@ -625,9 +815,26 @@ def _info_row(
     painter.text(x + 1.6, y + 2.2, label, 1.55, align="start")
     if keep:
         shown, size = _fitted_value(value or "", w)
-    else:
-        shown, size = _ellipsize(value or "", w - 3.2, 2.35), 2.35
-    painter.text(x + 1.6, y + h - 1.15, shown, size, align="start")
+        if shown:
+            painter.text(x + 1.6, y + h - 1.15, shown, size, align="start")
+        return
+    can_wrap = h >= 7.5
+    lines, size = _fit_cell_text(
+        value or "",
+        w - 3.2,
+        2.35,
+        min_single=1.75,
+        max_lines=2 if can_wrap else 1,
+        wrap_start=1.65,
+        min_wrap=1.35,
+    )
+    if len(lines) == 1:
+        painter.text(x + 1.6, y + h - 1.15, lines[0], size, align="start")
+    elif len(lines) >= 2:
+        y1 = y + 2.2 + 0.55 + size
+        y2 = y + h - 1.05
+        painter.text(x + 1.6, y1, lines[0], size, align="start")
+        painter.text(x + 1.6, y2, lines[1], size, align="start")
 
 
 def _outline(painter: Painter, x: float, y: float, w: float, h: float, fill: str) -> None:
