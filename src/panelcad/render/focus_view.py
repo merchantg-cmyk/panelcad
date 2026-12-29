@@ -55,6 +55,7 @@ from panelcad.render.titleblock import (
     draw_sheet_frame,
     draw_title_block_only,
     title_block_rect,
+    working_rect,
 )
 from panelcad.render.wiring import route_sheet_wires
 
@@ -527,30 +528,91 @@ def _place_pill_rect(
     pill_h: float,
     bounds: QRectF,
     occupied: list[QRectF],
+    *,
+    anchor_rect: QRectF | None = None,
+    soft_occupied: list[QRectF] | None = None,
 ) -> QRectF:
-    offsets = (
-        (0.0, 0.0),
-        (0.0, -pill_h - 10.0),
-        (0.0, pill_h + 10.0),
-        (pill_w * 0.65, 0.0),
-        (-pill_w * 0.65, 0.0),
-        (pill_w * 0.65, -pill_h - 10.0),
-        (-pill_w * 0.65, -pill_h - 10.0),
-        (pill_w * 0.65, pill_h + 10.0),
-        (-pill_w * 0.65, pill_h + 10.0),
-        (0.0, -2.0 * (pill_h + 10.0)),
-        (0.0, 2.0 * (pill_h + 10.0)),
-        (pill_w * 0.9, -2.0 * (pill_h + 10.0)),
-        (-pill_w * 0.9, -2.0 * (pill_h + 10.0)),
-        (pill_w * 0.9, 2.0 * (pill_h + 10.0)),
-        (-pill_w * 0.9, 2.0 * (pill_h + 10.0)),
-        (0.0, -3.0 * (pill_h + 10.0)),
-        (0.0, 3.0 * (pill_h + 10.0)),
-    )
+    candidates: list[tuple[float, float, int]] = []
+    seen_xy: set[tuple[int, int]] = set()
+
+    def _add(cx: float, cy: float, rank: int) -> None:
+        key = (int(round(cx * 2.0)), int(round(cy * 2.0)))
+        if key not in seen_xy:
+            seen_xy.add(key)
+            candidates.append((cx, cy, rank))
+
+    if anchor_rect is not None:
+        gap = 10.0
+        # 1. Preferred directly above anchor (rank 0)
+        _add(preferred_x, preferred_y, 0)
+        _add(anchor_rect.left(), preferred_y, 1)
+        _add(anchor_rect.right() - pill_w, preferred_y, 1)
+        # 2. Directly beside anchor (right then left) across vertical steps (rank 1)
+        rx = anchor_rect.right() + gap
+        lx = anchor_rect.left() - pill_w - gap
+        mid_y = anchor_rect.center().y() - pill_h / 2.0
+        y_steps = (
+            (mid_y, 1),
+            (anchor_rect.top(), 1),
+            (anchor_rect.bottom() - pill_h, 1),
+            (anchor_rect.top() - pill_h, 2),
+            (anchor_rect.bottom(), 2),
+            (anchor_rect.top() - pill_h - gap, 2),
+            (anchor_rect.bottom() + gap, 2),
+            (mid_y - (pill_h + gap), 2),
+            (mid_y + (pill_h + gap), 2),
+        )
+        for cy, r in y_steps:
+            _add(rx, cy, r)
+            _add(lx, cy, r)
+        # 3. Directly below anchor (rank 1)
+        by = anchor_rect.bottom() + gap
+        _add(anchor_rect.center().x() - pill_w / 2.0, by, 1)
+        _add(anchor_rect.left(), by, 2)
+        _add(anchor_rect.right() - pill_w, by, 2)
+        # 4. Stepped rows above/below (handles tightly packed DIN rail terminals)
+        for row in (1, 2, 3, 4):
+            dy_up = -row * (pill_h + 10.0)
+            dy_dn = row * (pill_h + 10.0)
+            for dx_mul in (0.0, 0.65, -0.65, 1.15, -1.15, 1.7, -1.7):
+                r_step = 2 if dx_mul == 0.0 else 3
+                _add(preferred_x + pill_w * dx_mul, preferred_y + dy_up, r_step)
+                _add(preferred_x + pill_w * dx_mul, preferred_y + dy_dn, r_step + 1)
+        # 5. Further right/left columns for tall stacked schematic chains
+        for col_step in (1, 2):
+            step_x = col_step * (pill_w * 0.7 + gap)
+            for cy in (mid_y, anchor_rect.top(), anchor_rect.bottom() - pill_h):
+                _add(rx + step_x, cy, 3)
+                _add(lx - step_x, cy, 3)
+    else:
+        offsets = (
+            (0.0, 0.0),
+            (0.0, -pill_h - 10.0),
+            (0.0, pill_h + 10.0),
+            (pill_w * 0.65, 0.0),
+            (-pill_w * 0.65, 0.0),
+            (pill_w * 0.65, -pill_h - 10.0),
+            (-pill_w * 0.65, -pill_h - 10.0),
+            (pill_w * 0.65, pill_h + 10.0),
+            (-pill_w * 0.65, pill_h + 10.0),
+            (0.0, -2.0 * (pill_h + 10.0)),
+            (0.0, 2.0 * (pill_h + 10.0)),
+            (pill_w * 0.9, -2.0 * (pill_h + 10.0)),
+            (-pill_w * 0.9, -2.0 * (pill_h + 10.0)),
+            (pill_w * 0.9, 2.0 * (pill_h + 10.0)),
+            (-pill_w * 0.9, 2.0 * (pill_h + 10.0)),
+            (0.0, -3.0 * (pill_h + 10.0)),
+            (0.0, 3.0 * (pill_h + 10.0)),
+        )
+        for idx_o, (dx, dy) in enumerate(offsets):
+            _add(preferred_x + dx, preferred_y + dy, 0 if idx_o == 0 else 1)
+
+    anchor_pt = anchor_rect.center() if anchor_rect is not None else QPointF(preferred_x + pill_w / 2.0, preferred_y + pill_h / 2.0)
+    soft = soft_occupied or []
     best = QRectF(preferred_x, preferred_y, pill_w, pill_h)
-    best_pen = 1e12
-    for dx, dy in offsets:
-        cand = QRectF(preferred_x + dx, preferred_y + dy, pill_w, pill_h)
+    best_score = (1e18, 1e18, 1e18, 1e18)
+    for cx, cy, rank in candidates:
+        cand = QRectF(cx, cy, pill_w, pill_h)
         sx = 0.0
         sy = 0.0
         if cand.left() < bounds.left() + 6.0:
@@ -562,17 +624,24 @@ def _place_pill_rect(
         elif cand.bottom() > bounds.bottom() - 6.0:
             sy = bounds.bottom() - 6.0 - cand.bottom()
         cand.translate(sx, sy)
-        pen = 0.0
+        hard_pen = 0.0
         for occ in occupied:
             if cand.intersects(occ):
                 inter = cand.intersected(occ)
-                pen += inter.width() * inter.height()
-        if pen < best_pen:
-            best_pen = pen
+                hard_pen += inter.width() * inter.height()
+        soft_pen = 0.0
+        if hard_pen == 0.0 and soft:
+            for socc in soft:
+                if cand.intersects(socc):
+                    inter = cand.intersected(socc)
+                    soft_pen += inter.width() * inter.height()
+        cc = cand.center()
+        dist = math.hypot(cc.x() - anchor_pt.x(), cc.y() - anchor_pt.y())
+        score = (round(hard_pen, 2), round(soft_pen, 2), float(rank), dist)
+        if score < best_score:
+            best_score = score
             best = cand
-            if pen == 0.0:
-                break
-    occupied.append(best)
+    occupied.append(best.adjusted(-3.0, -3.0, 3.0, 3.0))
     return best
 
 
@@ -627,16 +696,79 @@ def _component_sheet_rect(sheet: Sheet, catalog: Catalog, comp) -> QRectF:
     return QRectF(minx, miny, w, h)
 
 
-def _component_ref_label_rect(catalog: Catalog, comp) -> QRectF | None:
-    dev = catalog.get(comp.library_id)
-    ref_loc = device_ref_layout(dev, comp, ref_align="start")
-    if ref_loc is None:
-        return None
-    rx, ry, ralign, rsize = ref_loc
-    tbox = text_box(rx, ry, comp.id, rsize, ralign)
+def _component_ref_label_rect(
+    catalog: Catalog,
+    comp,
+    *,
+    tag_layout: tuple[float, float, str, float] | None = None,
+    tag_text: str | None = None,
+) -> QRectF | None:
+    if tag_layout is not None:
+        rx, ry, ralign, rsize = tag_layout
+    else:
+        dev = catalog.get(comp.library_id)
+        ref_loc = device_ref_layout(dev, comp, ref_align="start")
+        if ref_loc is None:
+            return None
+        rx, ry, ralign, rsize = ref_loc
+    tbox = text_box(rx, ry, tag_text or comp.id, rsize, ralign)
     if tbox is None:
         return None
     return QRectF(tbox[0], tbox[1], tbox[2] - tbox[0], tbox[3] - tbox[1])
+
+
+def _resolve_schematic_tags(
+    project: Project,
+    catalog: Catalog,
+    sheet: Sheet,
+    *,
+    style: str,
+    sheet_no: int,
+) -> tuple[dict[str, tuple[float, float, str, float]], bool]:
+    """Match ``draw_sheet_body`` tag placement so Focus View foreground never doubles tags."""
+    from panelcad.core.layout import is_generated_io_sheet
+
+    generated_io = is_generated_io_sheet(sheet)
+    ladder = style == "ladder" and (sheet.kind == "schematic" or generated_io)
+    column = style == "iec" and sheet.kind == "schematic"
+    elementary = ladder or column
+    tag_at: dict[str, tuple[float, float, str, float]] = {}
+    if sheet.kind == "schematic":
+        from panelcad.render.label_avoid import resolve_labels
+
+        try:
+            resolved = resolve_labels(
+                project, catalog, sheet, ladder=elementary, sheet_no=sheet_no
+            )
+            tag_at = dict(resolved.tags or {})
+        except (KeyError, ValueError, IndexError):
+            from panelcad.render.sheet_labels import place_device_tags
+
+            tag_at = dict(
+                place_device_tags(
+                    sheet, catalog, ladder=elementary, project=project, sheet_no=sheet_no
+                )
+                or {}
+            )
+    return tag_at, elementary
+
+
+def _wire_segment_rects_px(
+    pts: list[Any],
+    scale_px_mm: float,
+    *,
+    pad_px: float = 4.0,
+) -> list[QRectF]:
+    rects: list[QRectF] = []
+    for a, b in zip(pts, pts[1:]):
+        ax, ay = _pt_xy(a)
+        bx, by = _pt_xy(b)
+        x0 = min(ax, bx) * scale_px_mm - pad_px
+        y0 = min(ay, by) * scale_px_mm - pad_px
+        x1 = max(ax, bx) * scale_px_mm + pad_px
+        y1 = max(ay, by) * scale_px_mm + pad_px
+        rects.append(QRectF(x0, y0, max(1.0, x1 - x0), max(1.0, y1 - y0)))
+    return rects
 
 
 def _place_sheet_focus_pills(
@@ -648,12 +780,22 @@ def _place_sheet_focus_pills(
     sheet_h_px: int,
     scale_px_mm: float,
     pill_font: QFont,
+    tag_at: dict[str, tuple[float, float, str, float]] | None = None,
+    focused_wire_rects_px: list[QRectF] | None = None,
+    extra_occupied_px: list[QRectF] | None = None,
 ) -> list[tuple[str, QRectF, QRectF, bool, str]]:
     layout_mode = is_layout_sheet(sheet)
     fm_p = QFontMetricsF(pill_font)
     occupied: list[QRectF] = []
-    sheet_bounds_px = QRectF(8.0, 8.0, sheet_w_px - 16.0, sheet_h_px - 16.0)
-    # Keep pills off the title block, every component symbol, focused halo, and ref label.
+    # Keep pills strictly inside the sheet working frame (clear of outer zone numbers/borders).
+    wx, wy, ww, wh = working_rect(sheet)
+    sheet_bounds_px = QRectF(
+        max(8.0, wx * scale_px_mm),
+        max(8.0, wy * scale_px_mm),
+        min(sheet_w_px - 16.0, ww * scale_px_mm),
+        min(sheet_h_px - 16.0, wh * scale_px_mm),
+    )
+    # Keep pills off the title block, every component symbol, focused halo, ref label, and rail label.
     tb_x, tb_y, tb_w, tb_h = title_block_rect(sheet)
     occupied.append(
         QRectF(
@@ -663,6 +805,8 @@ def _place_sheet_focus_pills(
             tb_h * scale_px_mm,
         ).adjusted(-4.0, -4.0, 4.0, 4.0)
     )
+    if extra_occupied_px:
+        occupied.extend(extra_occupied_px)
     for _tag, rpx, _is_fault in focused_boxes_px:
         occupied.append(rpx.adjusted(-4.0, -4.0, 4.0, 4.0))
     for comp in sheet.components:
@@ -676,7 +820,8 @@ def _place_sheet_focus_pills(
             ).adjusted(-2.0, -2.0, 2.0, 2.0)
         )
         if not layout_mode:
-            ref_mm = _component_ref_label_rect(catalog, comp)
+            resolved_loc = tag_at.get(comp.id) if tag_at else None
+            ref_mm = _component_ref_label_rect(catalog, comp, tag_layout=resolved_loc)
             if ref_mm is not None:
                 occupied.append(
                     QRectF(
@@ -686,8 +831,12 @@ def _place_sheet_focus_pills(
                         ref_mm.height() * scale_px_mm,
                     ).adjusted(-6.0, -6.0, 6.0, 6.0)
                 )
-    # Place fault pills first so they claim optimal positions.
-    ordered = sorted(focused_boxes_px, key=lambda row: (0 if row[2] else 1, row[0]))
+    # Place fault pills first, then left-to-right / top-to-bottom so adjacent
+    # devices claim their own local space without leapfrogging neighbors.
+    ordered = sorted(
+        focused_boxes_px,
+        key=lambda row: (0 if row[2] else 1, round(row[1].left(), 1), round(row[1].top(), 1), row[0]),
+    )
     placed: list[tuple[str, QRectF, QRectF, bool, str]] = []
     for tag, rpx, is_fault in ordered:
         label = f"{tag} · SUSPECT" if is_fault else f"{tag} · FOCUS"
@@ -700,6 +849,8 @@ def _place_sheet_focus_pills(
             ph_px,
             sheet_bounds_px,
             occupied,
+            anchor_rect=rpx,
+            soft_occupied=focused_wire_rects_px,
         )
         placed.append((tag, rpx, pill_rect, is_fault, label))
     return placed
@@ -735,12 +886,14 @@ def _render_sheet_base(
         )
         from panelcad.core.ladder import sheet_drawing_style
 
+        coil = getattr(project.title_block, "coil_style", "circle") or "circle"
         style = sheet_drawing_style(sheet, project)
         draw_sheet_body(
             painter,
             sheet,
             catalog,
             base_dir=base_dir,
+            coil_style=coil,
             drawing_style=style,
             project=project,
             sheet_no=sheet_index + 1,
@@ -865,6 +1018,8 @@ def _paint_sheet_focus_content(
     qp.save()
     qp.translate(0.0, float(banner_h))
 
+    extra_occupied_px: list[QRectF] = []
+    soft_furniture_px: list[QRectF] = []
     if mode is FocusMode.NORMAL:
         qp.drawImage(0, 0, base_img)
     else:
@@ -880,15 +1035,43 @@ def _paint_sheet_focus_content(
             qp.setOpacity(spec.enclosure_opacity)
             qp.scale(scale_px_mm, scale_px_mm)
             enc_p = QtPainter(qp, print_paper=True)
-            from panelcad.render.layout import draw_enclosure, draw_rail, draw_tray
+            from panelcad.core.layout import tray_aabb
+            from panelcad.render.layout import (
+                draw_enclosure,
+                draw_rail,
+                draw_tray,
+                layout_label_avoid,
+                plan_rail_label,
+            )
 
-            draw_enclosure(enc_p, sheet.enclosure)
+            draw_enclosure(enc_p, sheet.enclosure, page_bounds=working_rect(sheet))
             enc_scale = float(sheet.enclosure.draw_scale or 1.0)
+            rail_avoid = layout_label_avoid(sheet, catalog, "rail")
+            tray_avoid = layout_label_avoid(sheet, catalog, "tray")
             qp.setOpacity(spec.furniture_opacity)
             for tray in sheet.trays:
-                draw_tray(enc_p, tray, mm_scale=enc_scale)
+                draw_tray(enc_p, tray, mm_scale=enc_scale, avoid=tray_avoid)
+                tx, ty, tw, th = tray_aabb(tray)
+                soft_furniture_px.append(
+                    QRectF(
+                        tx * scale_px_mm,
+                        ty * scale_px_mm,
+                        tw * scale_px_mm,
+                        th * scale_px_mm,
+                    )
+                )
             for rail in sheet.rails:
-                draw_rail(enc_p, rail, mm_scale=enc_scale)
+                draw_rail(enc_p, rail, mm_scale=enc_scale, avoid=rail_avoid)
+                r_lbl = plan_rail_label(rail, enc_scale, rail_avoid)
+                rx, ry, rw, rh = r_lbl.rect
+                extra_occupied_px.append(
+                    QRectF(
+                        rx * scale_px_mm,
+                        ry * scale_px_mm,
+                        rw * scale_px_mm,
+                        rh * scale_px_mm,
+                    ).adjusted(-4.0, -4.0, 4.0, 4.0)
+                )
             qp.restore()
 
         # Crisp frame + title block regardless of isolation opacity.
@@ -913,11 +1096,25 @@ def _paint_sheet_focus_content(
     wire_ids = {str(w) for w in plan.get("wire_ids") or [] if w}
     suspect_wires = {str(w) for w in plan.get("suspect_wires") or [] if w}
 
+    tag_at: dict[str, tuple[float, float, str, float]] = {}
+    elementary = False
+    coil_style = getattr(project.title_block, "coil_style", "circle") or "circle"
+    strip_labels: dict[str, Any] = {}
+    if not layout_mode:
+        tag_at, elementary = _resolve_schematic_tags(
+            project, catalog, sheet, style=style, sheet_no=sheet_index + 1
+        )
+    else:
+        from panelcad.render.layout import footprint_wire_note, plan_terminal_labels
+
+        strip_labels = plan_terminal_labels(sheet, catalog)
+
     qp.save()
     qp.scale(scale_px_mm, scale_px_mm)
     fg_p = QtPainter(qp, print_paper=True)
 
     # Focused wires
+    focused_wire_rects_px: list[QRectF] = []
     if not layout_mode:
         routes = route_sheet_wires(sheet, catalog, project=project)
         for wire in sheet.wires:
@@ -930,6 +1127,7 @@ def _paint_sheet_focus_content(
             pts = routes.get(wire.id) or []
             if len(pts) < 2:
                 continue
+            focused_wire_rects_px.extend(_wire_segment_rects_px(pts, scale_px_mm))
             path = QPainterPath()
             p0x, p0y = _pt_xy(pts[0])
             path.moveTo(p0x, p0y)
@@ -961,6 +1159,7 @@ def _paint_sheet_focus_content(
             is_fault = mode is FocusMode.FAULT_PATH and bool(wn and wn in suspect_wires)
             if not (is_match or is_fault) or len(rt.points) < 2:
                 continue
+            focused_wire_rects_px.extend(_wire_segment_rects_px(rt.points, scale_px_mm, pad_px=5.0))
             path = QPainterPath()
             path.moveTo(rt.points[0][0], rt.points[0][1])
             for px, py in rt.points[1:]:
@@ -973,6 +1172,8 @@ def _paint_sheet_focus_content(
             qp.drawPath(path)
 
     # Focused devices redrawn crisp at full opacity + halo
+    from panelcad.core.panels import schematic_location_caption, schematic_tag_text
+
     focused_boxes_px: list[tuple[str, QRectF, bool]] = []
     for comp in sheet.components:
         cid_cf = comp.id.casefold()
@@ -981,18 +1182,47 @@ def _paint_sheet_focus_content(
         if not is_match:
             continue
         dev = catalog.get(comp.library_id)
-        if mode is not FocusMode.NORMAL:
-            if layout_mode:
-                draw_panel_device(fg_p, dev, comp, base_dir=base_dir)
-            else:
-                draw_device(fg_p, dev, comp, ref_align="start")
         rect_mm = _component_sheet_rect(sheet, catalog, comp)
         pad = 2.4 if is_fault else 1.8
         halo_mm = rect_mm.adjusted(-pad, -pad, pad, pad)
         col = _COLOR_FAULT if is_fault else (_COLOR_NORMAL if mode is FocusMode.NORMAL else _COLOR_FOCUS)
-        qp.setPen(QPen(col, 0.9 if is_fault else 0.7))
-        qp.setBrush(QBrush(QColor(col.red(), col.green(), col.blue(), 34 if is_fault else 20)))
-        qp.drawRect(halo_mm)
+        if not layout_mode:
+            # Draw highlight halo behind crisp schematic ink & resolved tags so halo lines
+            # never slice through device tags or symbol strokes, and isolate halo QPen/QBrush
+            # so pen color never bleeds into subsequent symbol strokes.
+            qp.save()
+            qp.setPen(QPen(col, 0.9 if is_fault else 0.7))
+            qp.setBrush(QBrush(QColor(col.red(), col.green(), col.blue(), 34 if is_fault else 20)))
+            qp.drawRect(halo_mm)
+            qp.restore()
+            if mode is not FocusMode.NORMAL:
+                fg_p.set_fill(None)
+                fg_p.set_stroke("#111111", 0.45)
+                draw_device(
+                    fg_p,
+                    dev,
+                    comp,
+                    coil_style=coil_style,
+                    ref_align="middle" if elementary else "start",
+                    tag_at=tag_at.get(comp.id),
+                    tag_text=schematic_tag_text(project, sheet, comp),
+                    location_text=schematic_location_caption(project, sheet, comp),
+                )
+        else:
+            if mode is not FocusMode.NORMAL:
+                draw_panel_device(
+                    fg_p,
+                    dev,
+                    comp,
+                    base_dir=base_dir,
+                    wire_note=footprint_wire_note(project, comp.id),
+                    strip_label=strip_labels.get(comp.id),
+                )
+            qp.save()
+            qp.setPen(QPen(col, 0.9 if is_fault else 0.7))
+            qp.setBrush(QBrush(QColor(col.red(), col.green(), col.blue(), 34 if is_fault else 20)))
+            qp.drawRect(halo_mm)
+            qp.restore()
         rect_px = QRectF(
             halo_mm.left() * scale_px_mm,
             halo_mm.top() * scale_px_mm,
@@ -1046,6 +1276,9 @@ def _paint_sheet_focus_content(
             sheet_h_px=sheet_h_px,
             scale_px_mm=scale_px_mm,
             pill_font=pill_font,
+            tag_at=tag_at,
+            focused_wire_rects_px=[*focused_wire_rects_px, *soft_furniture_px],
+            extra_occupied_px=extra_occupied_px,
         )
         for _tag, rpx, pill_rect, is_fault, label in placed_pills:
             col = _COLOR_FAULT if is_fault else _COLOR_FOCUS

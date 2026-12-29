@@ -526,6 +526,39 @@ def _orient_signal_mirrors(
         comp.mirror = mirror_ok > normal_ok
 
 
+def _out_of_bounds_count(
+    sheet: Sheet,
+    catalog: Catalog,
+    comp_by_id: dict[str, Component],
+) -> int:
+    """Count components protruding outside working_rect or intersecting the title block."""
+    wx, wy, ww, wh = working_rect(sheet)
+    tx, ty, tw, th = title_block_rect(sheet)
+    tol = 0.5
+    count = 0
+    for comp in comp_by_id.values():
+        w, h = _comp_size(sheet, catalog, comp)
+        x0 = _box_left(comp, w)
+        y0 = float(comp.y)
+        x1 = x0 + w
+        y1 = y0 + h
+        outside_work = (
+            x0 < wx - tol
+            or y0 < wy - tol
+            or x1 > wx + ww + tol
+            or y1 > wy + wh + tol
+        )
+        hits_title = (
+            x0 < tx + tw - tol
+            and x1 > tx + tol
+            and y0 < ty + th - tol
+            and y1 > ty + tol
+        )
+        if outside_work or hits_title:
+            count += 1
+    return count
+
+
 def _arrange_layered_sheet(
     sheet: Sheet,
     catalog: Catalog,
@@ -549,10 +582,17 @@ def _arrange_layered_sheet(
     if not anchor_ids:
         return 0
 
+    from panelcad.core.sheet_quality import sheet_quality
+    from panelcad.render.wiring import clear_route_cache
+
     before_state = {
-        cid: (comp.x, comp.y, bool(comp.mirror), comp.visual_scale())
+        cid: (comp.x, comp.y, bool(comp.mirror), comp.visual_scale(), comp.scale)
         for cid, comp in comp_by_id.items()
     }
+    before_wire_points = [(w, list(w.points)) for w in sheet.wires]
+    before_oob = _out_of_bounds_count(sheet, catalog, comp_by_id)
+    clear_route_cache()
+    before_q = sheet_quality(sheet, catalog, project=project)
 
     if reset_scale:
         for cid, comp in comp_by_id.items():
@@ -1200,7 +1240,7 @@ def _arrange_layered_sheet(
 
     moved = 0
     for cid, comp in comp_by_id.items():
-        ox, oy, om, os_ = before_state[cid]
+        ox, oy, om, os_, _raw_s = before_state[cid]
         if (
             abs(comp.x - ox) > 0.2
             or abs(comp.y - oy) > 0.2
@@ -1208,6 +1248,32 @@ def _arrange_layered_sheet(
             or abs(comp.visual_scale() - os_) > 0.01
         ):
             moved += 1
+    if moved > 0:
+        after_oob = _out_of_bounds_count(sheet, catalog, comp_by_id)
+        clear_route_cache()
+        after_q = sheet_quality(sheet, catalog, project=project)
+        regressed = (
+            after_oob > before_oob
+            or after_q["overlaps"] > before_q["overlaps"]
+            or after_q["through"] > before_q["through"]
+            or (
+                before_oob == 0
+                and before_q["overlaps"] == 0
+                and before_q["through"] == 0
+                and after_q["crossings"] > before_q["crossings"]
+            )
+        )
+        if regressed:
+            for cid, comp in comp_by_id.items():
+                ox, oy, om, _os, raw_s = before_state[cid]
+                comp.x = ox
+                comp.y = oy
+                comp.mirror = om
+                comp.scale = raw_s
+            for w, pts in before_wire_points:
+                w.points = pts
+            clear_route_cache()
+            return 0
     return moved
 
 

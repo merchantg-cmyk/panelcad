@@ -2422,8 +2422,8 @@
       "ref": "U1",
       "symptom": "vfd_faulted",
       "symptom_title": "VFD faulted",
-      "normal_logic": "Control path: U1 -> K1 -> U1 -> K1 -> U1 -> K1 -> U1 -> M1 -> U1 -> M1 -> U1 -> M1. Power path: Q1 -> K1 -> U1 -> M1. Supply voltage: 480 V.",
-      "likely_fault": "Drive U1 terminal L1 may be faulted. Read the fault and reset per the machine's procedure. Drive U1 terminal L2 may be faulted. Read the fault and reset per the machine's procedure. Drive U1 terminal L3 may be faulted. Read the fault and reset per the machine's procedure.",
+      "normal_logic": "Control path: U1 -> K1 -> U1 -> M1. Power path: Q1 -> K1 -> U1 -> M1. Supply voltage: 480 V.",
+      "likely_fault": "Drive U1 terminal L1 may be faulted. Drive U1 terminal L2 may be faulted. Drive U1 terminal L3 may be faulted. Read the fault and reset per the machine's procedure.",
       "suspect_devices": [
         "U1"
       ],
@@ -3758,7 +3758,7 @@
       "symptom": "plc_input_not_seen",
       "symptom_title": "PLC input not seen",
       "normal_logic": "Control path: A2 -> X3-1 -> A2 -> X3-2 -> A2 -> X3-3 -> A2 -> X3-4. Supply voltage: ?.",
-      "likely_fault": "PLC input A2 terminal I0 (S4) is not seeing the field device. Confirm the field device and the conductor. PLC input A2 terminal I1 (S5) is not seeing the field device. Confirm the field device and the conductor. PLC input A2 terminal I2 (S6) is not seeing the field device. Confirm the field device and the conductor.",
+      "likely_fault": "PLC input A2 terminal I0 (S4) is not seeing the field device. PLC input A2 terminal I1 (S5) is not seeing the field device. PLC input A2 terminal I2 (S6) is not seeing the field device. Confirm the field device and the conductor.",
       "suspect_devices": [
         "A2"
       ],
