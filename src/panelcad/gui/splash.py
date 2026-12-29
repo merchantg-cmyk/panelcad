@@ -196,6 +196,7 @@ def ensure_application():
     else:
         app = QApplication.instance()
     app.setApplicationName("PanelCAD")
+    app.setApplicationDisplayName("PanelCAD")
     from panelcad.gui import gc_control
 
     gc_control.install(app)

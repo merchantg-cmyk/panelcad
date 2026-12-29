@@ -15,6 +15,7 @@ from PySide6.QtGui import (
     QPen,
 )
 from PySide6.QtWidgets import (
+    QApplication,
     QGraphicsEllipseItem,
     QGraphicsItem,
     QGraphicsLineItem,
@@ -97,6 +98,16 @@ from panelcad.gui.canvas_items import (
     wire_hit_radius_scene,
     wire_hit_width_scene as wire_hit_width_scene,
 )
+from panelcad.gui.canvas_accessibility import (
+    CanvasViewport,
+    format_selection_context,
+    has_selected_context_item,
+    hit_test_exposed_item_at_view,
+    hovered_non_ref_item,
+    install_canvas_accessibility,
+    item_key_for_item,
+    register_canvas_view_cls,
+)
 from panelcad.gui.hover_ref import HoverRefState, HoverTarget, hit_test_view, sheet_display_name
 from panelcad.gui.review_layers import (
     LAYER_KEYS,
@@ -146,7 +157,11 @@ class SchematicView(QGraphicsView):
     review_layers_changed = Signal(dict)
 
     def __init__(self, session: Session, parent: QWidget | None = None) -> None:
+        install_canvas_accessibility()
         super().__init__(parent)
+        self.setViewport(CanvasViewport(self))
+        self._a11y_nodes: dict[tuple[int, tuple[str, str, str, str]], object] = {}
+        self._last_hover_view_pos: QPoint | None = None
         self.session = session
         self.mode = "select"  # select | place | wire | cloud
         self._read_only = False
@@ -633,6 +648,8 @@ class SchematicView(QGraphicsView):
         self._zone_overlay = None
         self._pin_captions_item = None
         self._obstacles_overlay = None
+        self._last_hover_view_pos = None
+        self._a11y_nodes.clear()
         for scene in scenes:
             scene.blockSignals(True)
             scene.clear()
@@ -2913,6 +2930,7 @@ class SchematicView(QGraphicsView):
 
     def mouseMoveEvent(self, event) -> None:
         if not event.buttons():
+            self._last_hover_view_pos = self._to_point(event.position())
             self._set_wire_hover(self._hover_wire_at(event.position()))
             self.update_hover_at(event.position())
         if event.buttons() & Qt.MouseButton.MiddleButton:
@@ -3159,6 +3177,7 @@ class SchematicView(QGraphicsView):
         self._resync_items_from_model()
 
     def leaveEvent(self, event) -> None:
+        self._last_hover_view_pos = None
         self._clear_wire_hover()
         super().leaveEvent(event)
 
@@ -3852,6 +3871,7 @@ class SchematicView(QGraphicsView):
     def _reset_hover_for_sheet(self) -> None:
         self.hover_state.reset()
         self._active_hover_zone = None
+        self._last_hover_view_pos = None
         try:
             sheet_name = sheet_display_name(self.session.sheet())
         except (KeyError, AttributeError):
@@ -3876,6 +3896,7 @@ class SchematicView(QGraphicsView):
             and self.hover_badge.geometry().contains(pt)
         ):
             return self.hover_state.live
+        self._last_hover_view_pos = pt
         target = hit_test_view(self, pt)
         if target is None:
             return None
@@ -3905,6 +3926,28 @@ class SchematicView(QGraphicsView):
         self.hover_badge.copy_to_clipboard(target.text)
         self._position_hover_badge()
         return target.text
+
+    def has_selection_for_context(self) -> bool:
+        """True when a canvas device/wire/item is currently selected."""
+        return has_selected_context_item(self)
+
+    def hovered_non_ref_item(self):
+        """Return a hovered finding badge or xref label if the cursor is over one."""
+        return hovered_non_ref_item(self)
+
+    def selection_context_text(self, *, view_pos=None, item_key=None) -> str:
+        """Format compact structured context for the selected/hovered item or active sheet."""
+        pos = self._to_point(view_pos) if view_pos is not None else None
+        return format_selection_context(self, view_pos=pos, item_key=item_key)
+
+    def copy_selection_context(self, *, view_pos=None, item_key=None) -> str:
+        """Copy structured selection/hover/sheet context to the system clipboard."""
+        text = self.selection_context_text(view_pos=view_pos, item_key=item_key)
+        clipboard = QApplication.clipboard()
+        if clipboard is not None:
+            clipboard.setText(text)
+        self.status.emit("Copied selection context to clipboard")
+        return text
 
     def unpin_hover_ref(self) -> None:
         """Release click-pinning so live object hovering takes over again."""
@@ -4236,24 +4279,60 @@ class SchematicView(QGraphicsView):
 
     def fill_context_menu(self, menu: QMenu, view_pos) -> None:
         """Populate *menu* for a right-click at view coordinates. Used by tests."""
+        pt = self._to_point(view_pos)
         layout = is_layout_sheet(self.session.sheet())
-        pin = None if layout else self._pin_at(view_pos)
-        wire = None if pin is not None else self._wire_at(view_pos)
-        device = None if pin is not None or wire is not None else self._device_at(view_pos)
+        exposed_hit = hit_test_exposed_item_at_view(self, pt)
+        pin = None if layout else self._pin_at(pt)
+        wire = None if pin is not None else self._wire_at(pt)
+        device = None if pin is not None or wire is not None else self._device_at(pt)
         if device is None and pin is not None:
-            device = self._device_at(view_pos)
+            device = self._device_at(pt)
+
+        def _add_copy_context(target_item=None) -> None:
+            key = item_key_for_item(self, target_item) if target_item is not None else None
+            act = menu.addAction(
+                "Copy selection context",
+                lambda _checked=False, pos=pt, ikey=key: self.copy_selection_context(
+                    view_pos=pos, item_key=ikey
+                ),
+            )
+            tip = "Copy structured context for this item (or active sheet summary) to the clipboard"
+            act.setToolTip(tip)
+            act.setStatusTip(tip)
 
         if self._read_only:
+            ro_target = exposed_hit
             if pin is not None:
                 menu.addAction("Trace pin / net", lambda r=pin.ref(): self.trace_clicked.emit("pin", r))
+                ro_target = pin
             elif wire is not None and wire.wire_id:
                 menu.addAction("Trace wire / net", lambda w=wire.wire_id: self.trace_clicked.emit("wire", w))
+                ro_target = wire
             elif device is not None:
                 menu.addAction(
                     f"Trace {device.component_id}",
                     lambda r=device.component_id: self.trace_clicked.emit("component", r),
                 )
+                ro_target = device
             menu.addAction("Fit page", self.fit_page)
+            menu.addSeparator()
+            _add_copy_context(ro_target)
+            return
+
+        if isinstance(exposed_hit, FindingMarker):
+            menu.addAction(
+                "Jump to finding",
+                lambda row=exposed_hit.row: self.finding_clicked.emit(row),
+            )
+            _add_copy_context(exposed_hit)
+            return
+
+        if isinstance(exposed_hit, XrefLabelItem):
+            menu.addAction(
+                "Jump to cross-reference",
+                lambda row=exposed_hit.row: self.finding_clicked.emit(row),
+            )
+            _add_copy_context(exposed_hit)
             return
 
         if device is not None:
@@ -4292,6 +4371,8 @@ class SchematicView(QGraphicsView):
             menu.addAction("Bigger  ]", lambda: self.nudge_scale(1.1))
             menu.addAction("Smaller  [", lambda: self.nudge_scale(1 / 1.1))
             menu.addAction("Delete", self._delete_selected)
+            menu.addSeparator()
+            _add_copy_context(pin if pin is not None else device)
             return
 
         if wire is not None:
@@ -4321,12 +4402,17 @@ class SchematicView(QGraphicsView):
                 lambda w=wid: self._delete_wire(w),
             )
             menu.addSeparator()
+            _add_copy_context(wire)
+            menu.addSeparator()
 
         if not layout:
             menu.addAction("Wire mode", self.set_wire_mode)
         menu.addAction("Revision cloud", self.set_cloud_mode)
         menu.addAction("Select", self.set_select_mode)
         menu.addAction("Fit page", self.fit_page)
+        if wire is None:
+            menu.addSeparator()
+            _add_copy_context()
         if layout:
             panel_rail = self._panel_rail_at(view_pos)
             if self.session.sheet().kind in ("panel_layout", "layout") and (
@@ -4556,3 +4642,4 @@ def _ignore_mouse(item: QGraphicsItem) -> None:
 
 
 _register_schematic_view_cls(SchematicView)
+register_canvas_view_cls(SchematicView)
