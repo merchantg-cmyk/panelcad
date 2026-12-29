@@ -76,7 +76,7 @@ python -m panelcad.cli.main twin-manifest out/ex02_vfd_plc.pcad.yaml --out out/e
 python -m panelcad.cli.main electrical troubleshoot circuit out/ex02_vfd_plc.pcad.yaml --ref U1
 python -m panelcad.cli.main electrical troubleshoot checkpoints out/ex02_vfd_plc.pcad.yaml --ref U1 --symptom vfd_faulted
 python -m panelcad.cli.main focus-view out/ex02_vfd_plc.pcad.yaml --device U1 --fault vfd_faulted --mode isolate_circuit --sheet power --out out/ex02_focus_vfd.png --json
-python -m panelcad.cli.main focus-view out/ex02_vfd_plc.pcad.yaml --device A1 --fault plc_input_not_seen --mode dim_others --sheet enclosure --out out/ex02_focus_plc_layout.png --json
+python -m panelcad.cli.main focus-view out/ex02_vfd_plc.pcad.yaml --device A2 --fault plc_input_not_seen --mode dim_others --sheet enclosure --out out/ex02_focus_plc_layout.png --json
 ```
 
 ---

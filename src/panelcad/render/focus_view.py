@@ -10,7 +10,9 @@ point.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 import json
+import math
 import os
 import tempfile
 from pathlib import Path
@@ -63,13 +65,35 @@ _TEXT_SECONDARY = QColor("#cbd5e1")
 _COLOR_FOCUS = QColor("#0284c7")
 _COLOR_FAULT = QColor("#dc2626")
 _COLOR_NORMAL = QColor("#2563eb")
+_TOKEN_BREAK_CHARS = frozenset("/-_,;:.)]}")
 
 
-def _clip_line(text: str, max_chars: int = 128) -> str:
-    clean = " ".join(str(text or "").split())
-    if len(clean) <= max_chars:
-        return clean
-    return clean[: max_chars - 1].rstrip() + "…"
+@dataclass(frozen=True)
+class BannerLineLayout:
+    """Single wrapped line positioned inside the Focus View diagnosis banner."""
+
+    entry: str
+    text: str
+    rect: QRectF
+    baseline_y: float
+    font: QFont
+    color: QColor
+
+
+@dataclass(frozen=True)
+class DiagnosisBannerLayout:
+    """Complete non-overlapping geometry for the Focus View diagnosis banner."""
+
+    width_px: int
+    banner_h: int
+    badge_rect: QRectF
+    badge_font: QFont
+    badge_color: QColor
+    badge_text: str
+    text_x: float
+    max_text_width: float
+    entries: dict[str, str]
+    lines: tuple[BannerLineLayout, ...]
 
 
 def _atomic_save_png(image: QImage, out_path: Path) -> Path:
@@ -95,57 +119,141 @@ def _make_font(pixel_size: int, *, bold: bool = False) -> QFont:
     return font
 
 
-def _draw_diagnosis_banner(
-    painter: QPainter,
-    width_px: int,
-    banner_h: int,
+def _text_width(fm: QFontMetricsF, text: str) -> float:
+    if not text:
+        return 0.0
+    br = fm.boundingRect(text)
+    return float(max(fm.horizontalAdvance(text), br.width(), br.right()))
+
+
+def _split_long_token(token: str, fm: QFontMetricsF, max_width: float) -> list[str]:
+    """Break a single overlong token cleanly on natural separators before character wrap."""
+    if not token or max_width <= 0.0 or _text_width(fm, token) <= max_width:
+        return [token]
+
+    segments: list[str] = []
+    start = 0
+    for idx, ch in enumerate(token):
+        if ch in _TOKEN_BREAK_CHARS:
+            segments.append(token[start : idx + 1])
+            start = idx + 1
+    if start < len(token):
+        segments.append(token[start:])
+
+    packed: list[str] = []
+    cur = ""
+    for seg in segments:
+        if cur and _text_width(fm, cur + seg) <= max_width:
+            cur += seg
+            continue
+        if cur:
+            packed.append(cur)
+            cur = ""
+        if _text_width(fm, seg) <= max_width:
+            cur = seg
+            continue
+        # Fallback for an indivisible run wider than max_width: break on char boundary
+        # without dropping characters or inserting an ellipsis.
+        rem = seg
+        while rem:
+            if _text_width(fm, rem) <= max_width:
+                cur = rem
+                break
+            lo, hi = 1, len(rem)
+            best = 1
+            while lo <= hi:
+                mid = (lo + hi) // 2
+                if _text_width(fm, rem[:mid]) <= max_width:
+                    best = mid
+                    lo = mid + 1
+                else:
+                    hi = mid - 1
+            packed.append(rem[:best])
+            rem = rem[best:]
+    if cur:
+        packed.append(cur)
+    return packed or [token]
+
+
+def _wrap_banner_text(text: str, font: QFont, max_width: float) -> list[str]:
+    """Word-wrap banner text cleanly so every line fits inside ``max_width`` without ellipsis."""
+    cleaned = " ".join(str(text or "").splitlines()).replace("\t", " ").strip()
+    if not cleaned:
+        return [""]
+    fm = QFontMetricsF(font)
+    if max_width <= 0.0 or _text_width(fm, cleaned) <= max_width:
+        return [cleaned]
+
+    words = cleaned.split()
+    lines: list[str] = []
+    current = ""
+
+    for word in words:
+        if _text_width(fm, word) > max_width:
+            if current:
+                if current.endswith(" |") and len(current) > 2:
+                    lines.append(current[:-2])
+                    current = "|"
+                else:
+                    lines.append(current)
+                    current = ""
+            parts = _split_long_token(word, fm, max_width)
+            if current:
+                first_cand = f"{current} {parts[0]}"
+                if _text_width(fm, first_cand) <= max_width:
+                    parts[0] = first_cand
+                else:
+                    lines.append(current)
+                current = ""
+            lines.extend(parts[:-1])
+            current = parts[-1]
+            continue
+
+        if not current:
+            current = word
+            continue
+
+        candidate = f"{current} {word}"
+        if _text_width(fm, candidate) <= max_width:
+            current = candidate
+            continue
+
+        # Keep separator '|' attached to the following segment rather than stranding it at EOL.
+        if current.endswith(" |") and len(current) > 2:
+            trimmed = current[:-2]
+            next_cand = f"| {word}"
+            if _text_width(fm, next_cand) <= max_width:
+                lines.append(trimmed)
+                current = next_cand
+                continue
+
+        lines.append(current)
+        current = word
+
+    if current:
+        lines.append(current)
+    return lines or [cleaned]
+
+
+def _base_banner_height(width_px: int, *, height_ratio: float = 0.068) -> int:
+    return max(124, min(168, int(round(width_px * height_ratio))))
+
+
+def _build_banner_entries(
     plan: dict[str, Any],
     *,
     sheet_label: str,
     background_label: str,
-) -> None:
-    mode = normalize_focus_mode(plan.get("mode"))
-    spec = FOCUS_MODE_SPECS[mode]
+) -> dict[str, str]:
     diag = dict(plan.get("diagnosis") or {})
-
-    painter.save()
-    painter.fillRect(0, 0, width_px, banner_h, _BANNER_BG)
-    painter.setPen(QPen(_BANNER_BORDER, 2))
-    painter.drawLine(0, banner_h - 1, width_px, banner_h - 1)
-
-    badge_color = (
-        _COLOR_FAULT
-        if mode is FocusMode.FAULT_PATH
-        else (_COLOR_NORMAL if mode is FocusMode.NORMAL else _COLOR_FOCUS)
+    title_text = (
+        f"{plan.get('banner_title') or plan.get('selected') or UNKNOWN_TEXT}"
+        f"   |   {sheet_label}   |   {background_label}"
     )
-    badge_text = spec.label.upper()
-    badge_font = _make_font(max(18, int(banner_h * 0.17)), bold=True)
-    fm_b = QFontMetricsF(badge_font)
-    badge_w = max(140.0, fm_b.horizontalAdvance(badge_text) + 34.0)
-    badge_h = max(40.0, banner_h * 0.36)
-    badge_rect = QRectF(20.0, (banner_h - badge_h) / 2.0, badge_w, badge_h)
-    painter.setPen(Qt.PenStyle.NoPen)
-    painter.setBrush(QBrush(badge_color))
-    painter.drawRoundedRect(badge_rect, 8.0, 8.0)
-    painter.setPen(QColor("#ffffff"))
-    painter.setFont(badge_font)
-    painter.drawText(badge_rect, int(Qt.AlignmentFlag.AlignCenter), badge_text)
-
-    tx = badge_rect.right() + 22.0
-    max_tw = max(200.0, width_px - tx - 22.0)
-
-    title_font = _make_font(max(18, int(banner_h * 0.165)), bold=True)
-    body_font = _make_font(max(13, int(banner_h * 0.115)), bold=False)
-
-    def _fit(font: QFont, text: str) -> str:
-        fm = QFontMetricsF(font)
-        return fm.elidedText(text, Qt.TextElideMode.ElideRight, max_tw)
-
-    line1 = f"{plan.get('banner_title') or plan.get('selected') or UNKNOWN_TEXT}   |   {sheet_label}   |   {background_label}"
-    line2 = f"Normal logic: {diag.get('normal_logic') or UNKNOWN_TEXT}"
+    normal_text = f"Normal logic: {diag.get('normal_logic') or UNKNOWN_TEXT}"
     symptom_title = diag.get("symptom_title") or UNKNOWN_TEXT
     likely_fault = diag.get("likely_fault") or UNKNOWN_TEXT
-    line3 = f"What went wrong ({symptom_title}): {likely_fault}"
+    fault_text = f"What went wrong ({symptom_title}): {likely_fault}"
 
     tps = list(diag.get("test_points") or [])
     if tps:
@@ -156,33 +264,260 @@ def _draw_diagnosis_banner(
         loc = f"{dev}.{term}" if term and term != UNKNOWN_TEXT else dev
         if wire and wire != UNKNOWN_TEXT:
             loc = f"{loc} (wire {wire})"
-        line4 = (
+        check_text = (
             f"First check [{tp.get('energized') or UNKNOWN_TEXT}]: {loc}  |  "
             f"Leads: {tp.get('meter_leads') or UNKNOWN_TEXT}  |  "
             f"Expected: {tp.get('expected') or UNKNOWN_TEXT}"
         )
     else:
-        line4 = f"First check: {UNKNOWN_TEXT}"
+        check_text = f"First check: {UNKNOWN_TEXT}"
 
-    y1 = banner_h * 0.25
-    y2 = banner_h * 0.49
-    y3 = banner_h * 0.70
-    y4 = banner_h * 0.89
+    return {
+        "title": title_text,
+        "normal_logic": normal_text,
+        "fault": fault_text,
+        "first_check": check_text,
+    }
 
-    painter.setFont(title_font)
-    painter.setPen(_TEXT_PRIMARY)
-    painter.drawText(QPointF(tx, y1), _fit(title_font, line1))
 
-    painter.setFont(body_font)
-    painter.setPen(_TEXT_SECONDARY)
-    painter.drawText(QPointF(tx, y2), _fit(body_font, line2))
+def layout_diagnosis_banner(
+    width_px: int,
+    plan: dict[str, Any],
+    *,
+    sheet_label: str,
+    background_label: str,
+    height_ratio: float = 0.068,
+    min_banner_h: int | None = None,
+) -> DiagnosisBannerLayout:
+    """Compute wrapped, non-overlapping geometry and dynamic height for the diagnosis banner."""
+    mode = normalize_focus_mode(plan.get("mode"))
+    spec = FOCUS_MODE_SPECS[mode]
+    entries = _build_banner_entries(
+        plan,
+        sheet_label=sheet_label,
+        background_label=background_label,
+    )
 
-    painter.setPen(QColor("#fca5a5") if mode is FocusMode.FAULT_PATH else _TEXT_PRIMARY)
-    painter.drawText(QPointF(tx, y3), _fit(body_font, line3))
+    base_h = _base_banner_height(width_px, height_ratio=height_ratio)
+    pad_left = 20.0 if width_px >= 1000 else max(12.0, round(width_px * 0.02))
+    pad_right = 22.0 if width_px >= 1000 else max(12.0, round(width_px * 0.02))
+    badge_gap = 22.0 if width_px >= 1000 else max(14.0, round(width_px * 0.022))
 
-    painter.setPen(QColor("#7dd3fc"))
-    painter.drawText(QPointF(tx, y4), _fit(body_font, line4))
+    badge_color = (
+        _COLOR_FAULT
+        if mode is FocusMode.FAULT_PATH
+        else (_COLOR_NORMAL if mode is FocusMode.NORMAL else _COLOR_FOCUS)
+    )
+    badge_text = spec.label.upper()
+
+    base_badge_px = max(18, int(base_h * 0.17))
+    badge_px = (
+        base_badge_px
+        if width_px >= 1000
+        else max(13, min(base_badge_px, int(round(width_px * 0.022))))
+    )
+    badge_pad_x = 34.0 if width_px >= 1000 else max(20.0, round(badge_px * 1.4))
+    min_badge_w = 140.0 if width_px >= 1000 else 104.0
+    max_single_row_w = max(80.0, float(width_px) - pad_left - pad_right)
+
+    while True:
+        badge_font = _make_font(badge_px, bold=True)
+        fm_b = QFontMetricsF(badge_font)
+        badge_w = max(min_badge_w, _text_width(fm_b, badge_text) + badge_pad_x)
+        avail_beside = float(width_px) - (pad_left + badge_w + badge_gap + pad_right)
+        if (avail_beside >= 260.0 and badge_w <= max_single_row_w) or badge_px <= 11:
+            break
+        badge_px -= 1
+        badge_pad_x = max(16.0, round(badge_px * 1.3))
+
+    badge_h = max(
+        36.0 if width_px < 1000 else 40.0,
+        min(base_h * 0.36, fm_b.height() + 20.0) if width_px < 1000 else base_h * 0.36,
+    )
+    stacked = (float(width_px) - (pad_left + badge_w + badge_gap + pad_right)) < 200.0
+    if stacked:
+        badge_w = min(badge_w, max_single_row_w)
+        tx = pad_left
+        max_tw = max(80.0, float(width_px) - pad_left - pad_right)
+    else:
+        tx = pad_left + badge_w + badge_gap
+        max_tw = float(width_px) - tx - pad_right
+
+    base_title_px = max(18, int(base_h * 0.165))
+    base_body_px = max(13, int(base_h * 0.115))
+    if width_px < 1100:
+        w_scale = max(0.75, min(1.0, width_px / 1100.0))
+        title_px = max(14, int(round(base_title_px * w_scale)))
+        body_px = max(12, int(round(base_body_px * w_scale)))
+    else:
+        title_px = base_title_px
+        body_px = base_body_px
+
+    min_title_px = max(14, int(round(title_px * 0.78)))
+    min_body_px = max(12, int(round(body_px * 0.85)))
+
+    title_text = entries["title"]
+    normal_text = entries["normal_logic"]
+    fault_text = entries["fault"]
+    check_text = entries["first_check"]
+
+    # Responsive title sizing: gently reduce within readable bounds to fit on one line
+    # when close, otherwise keep a prominent heading size and wrap cleanly.
+    title_font = _make_font(title_px, bold=True)
+    if _text_width(QFontMetricsF(title_font), title_text) > max_tw:
+        floor_title = max(min_title_px, body_px + 2)
+        fitted_title_px: int | None = None
+        for cand_px in range(title_px - 1, floor_title - 1, -1):
+            cand_font = _make_font(cand_px, bold=True)
+            if _text_width(QFontMetricsF(cand_font), title_text) <= max_tw:
+                fitted_title_px = cand_px
+                break
+        if fitted_title_px is not None:
+            title_px = fitted_title_px
+        else:
+            title_px = max(floor_title, int(round(title_px * 0.88)))
+        title_font = _make_font(title_px, bold=True)
+
+    # Uniform responsive body sizing across normal_logic, fault, and first_check.
+    body_texts = (normal_text, fault_text, check_text)
+    body_font = _make_font(body_px, bold=False)
+    if any(_text_width(QFontMetricsF(body_font), t) > max_tw for t in body_texts):
+        for cand_px in range(body_px - 1, min_body_px - 1, -1):
+            cand_font = _make_font(cand_px, bold=False)
+            cand_fm = QFontMetricsF(cand_font)
+            if all(_text_width(cand_fm, t) <= max_tw for t in body_texts):
+                body_px = cand_px
+                body_font = cand_font
+                break
+
+    title_fm = QFontMetricsF(title_font)
+    body_fm = QFontMetricsF(body_font)
+
+    grouped_entries: list[tuple[str, QFont, QFontMetricsF, QColor, list[str]]] = [
+        ("title", title_font, title_fm, _TEXT_PRIMARY, _wrap_banner_text(title_text, title_font, max_tw)),
+        ("normal_logic", body_font, body_fm, _TEXT_SECONDARY, _wrap_banner_text(normal_text, body_font, max_tw)),
+        (
+            "fault",
+            body_font,
+            body_fm,
+            QColor("#fca5a5") if mode is FocusMode.FAULT_PATH else _TEXT_PRIMARY,
+            _wrap_banner_text(fault_text, body_font, max_tw),
+        ),
+        ("first_check", body_font, body_fm, QColor("#7dd3fc"), _wrap_banner_text(check_text, body_font, max_tw)),
+    ]
+
+    pad_top = max(12.0, round(base_h * 0.10))
+    pad_bottom = pad_top + 2.0  # Reserve 2px for the bottom banner border line.
+    intra_gap_title = max(2.0, round(title_fm.height() * 0.12))
+    intra_gap_body = max(3.0, round(body_fm.height() * 0.18))
+    gap_after_title = max(8.0, round(title_fm.height() * 0.35))
+    gap_between_body = max(6.0, round(body_fm.height() * 0.38))
+
+    # Measure total text block height before finalizing vertical placement.
+    content_h = 0.0
+    for idx, (entry_name, _font, fm, _color, wrapped) in enumerate(grouped_entries):
+        line_h = float(fm.height())
+        intra = intra_gap_title if entry_name == "title" else intra_gap_body
+        content_h += len(wrapped) * line_h + max(0, len(wrapped) - 1) * intra
+        if idx < len(grouped_entries) - 1:
+            content_h += gap_after_title if entry_name == "title" else gap_between_body
+
+    floor_h = max(base_h, int(min_banner_h or 0))
+    if stacked:
+        text_top = pad_top + badge_h + 10.0
+        needed_h = int(math.ceil(text_top + content_h + pad_bottom))
+        banner_h = max(floor_h, needed_h)
+        badge_rect = QRectF(pad_left, pad_top, badge_w, badge_h)
+        y_cursor = text_top
+    else:
+        needed_h = int(math.ceil(pad_top + content_h + pad_bottom))
+        banner_h = max(floor_h, needed_h)
+        badge_rect = QRectF(pad_left, (banner_h - badge_h) / 2.0, badge_w, badge_h)
+        interior_h = float(banner_h) - 2.0
+        if needed_h <= floor_h:
+            y_cursor = max(pad_top, (interior_h - content_h) / 2.0)
+        else:
+            y_cursor = pad_top
+
+    laid_out: list[BannerLineLayout] = []
+    for idx, (entry_name, font, fm, color, wrapped) in enumerate(grouped_entries):
+        line_h = float(fm.height())
+        ascent = float(fm.ascent())
+        intra = intra_gap_title if entry_name == "title" else intra_gap_body
+        for line_idx, text in enumerate(wrapped):
+            lw = _text_width(fm, text)
+            rect = QRectF(tx, y_cursor, lw, line_h)
+            laid_out.append(
+                BannerLineLayout(
+                    entry=entry_name,
+                    text=text,
+                    rect=rect,
+                    baseline_y=y_cursor + ascent,
+                    font=font,
+                    color=color,
+                )
+            )
+            y_cursor += line_h
+            if line_idx < len(wrapped) - 1:
+                y_cursor += intra
+        if idx < len(grouped_entries) - 1:
+            y_cursor += gap_after_title if entry_name == "title" else gap_between_body
+
+    return DiagnosisBannerLayout(
+        width_px=int(width_px),
+        banner_h=int(banner_h),
+        badge_rect=badge_rect,
+        badge_font=badge_font,
+        badge_color=badge_color,
+        badge_text=badge_text,
+        text_x=tx,
+        max_text_width=max_tw,
+        entries=entries,
+        lines=tuple(laid_out),
+    )
+
+
+def _draw_diagnosis_banner(
+    painter: QPainter,
+    width_px: int,
+    banner_h: int,
+    plan: dict[str, Any],
+    *,
+    sheet_label: str,
+    background_label: str,
+    height_ratio: float = 0.068,
+    layout: DiagnosisBannerLayout | None = None,
+) -> DiagnosisBannerLayout:
+    if layout is None:
+        layout = layout_diagnosis_banner(
+            width_px,
+            plan,
+            sheet_label=sheet_label,
+            background_label=background_label,
+            height_ratio=height_ratio,
+            min_banner_h=banner_h,
+        )
+    draw_h = max(int(banner_h), layout.banner_h)
+
+    painter.save()
+    painter.fillRect(0, 0, width_px, draw_h, _BANNER_BG)
+    painter.setPen(QPen(_BANNER_BORDER, 2))
+    painter.drawLine(0, draw_h - 1, width_px, draw_h - 1)
+
+    painter.setPen(Qt.PenStyle.NoPen)
+    painter.setBrush(QBrush(layout.badge_color))
+    painter.drawRoundedRect(layout.badge_rect, 8.0, 8.0)
+    painter.setPen(QColor("#ffffff"))
+    painter.setFont(layout.badge_font)
+    painter.drawText(layout.badge_rect, int(Qt.AlignmentFlag.AlignCenter), layout.badge_text)
+
+    for line in layout.lines:
+        painter.setFont(line.font)
+        painter.setPen(line.color)
+        painter.drawText(QPointF(line.rect.left(), line.baseline_y), line.text)
+
     painter.restore()
+    return layout
 
 
 def _place_pill_rect(
@@ -437,7 +772,16 @@ def _render_sheet_focus_view(
         scale_px_mm = 2600.0 / pw
     sheet_w_px = max(640, int(round(pw * scale_px_mm)))
     sheet_h_px = max(480, int(round(ph * scale_px_mm)))
-    banner_h = max(124, min(168, int(round(sheet_w_px * 0.068))))
+    sheet_label = f"Sheet: {sheet.title or sheet.id}"
+    background_label = "Panel Layout Focus" if is_layout_sheet(sheet) else "Schematic Focus"
+    banner_layout = layout_diagnosis_banner(
+        sheet_w_px,
+        plan,
+        sheet_label=sheet_label,
+        background_label=background_label,
+        height_ratio=0.068,
+    )
+    banner_h = banner_layout.banner_h
 
     sheet_ids = [s.id for s in project.sheets]
     sheet_index = sheet_ids.index(sheet.id) if sheet.id in sheet_ids else 0
@@ -473,6 +817,7 @@ def _render_sheet_focus_view(
             sheet_w_px=sheet_w_px,
             sheet_h_px=sheet_h_px,
             banner_h=banner_h,
+            banner_layout=banner_layout,
             scale_px_mm=scale_px_mm,
             sheet_index=sheet_index,
             sheet_count=sheet_count,
@@ -496,6 +841,7 @@ def _paint_sheet_focus_content(
     sheet_w_px: int,
     sheet_h_px: int,
     banner_h: int,
+    banner_layout: DiagnosisBannerLayout | None = None,
     scale_px_mm: float,
     sheet_index: int,
     sheet_count: int,
@@ -513,6 +859,7 @@ def _paint_sheet_focus_content(
         plan,
         sheet_label=f"Sheet: {sheet.title or sheet.id}",
         background_label="Panel Layout Focus" if is_layout_sheet(sheet) else "Schematic Focus",
+        layout=banner_layout,
     )
 
     qp.save()
@@ -849,7 +1196,16 @@ def _render_photo_focus_view(
         QImage.Format.Format_RGB888,
     ).copy()
 
-    banner_h = max(124, min(168, int(round(img_w * 0.085))))
+    sheet_label = f"Sheet: {sheet.title or sheet.id}"
+    background_label = f"Photo Overlay ({photo_path.name})"
+    banner_layout = layout_diagnosis_banner(
+        img_w,
+        plan,
+        sheet_label=sheet_label,
+        background_label=background_label,
+        height_ratio=0.085,
+    )
+    banner_h = banner_layout.banner_h
     out = QImage(img_w, img_h + banner_h, QImage.Format.Format_ARGB32_Premultiplied)
     out.fill(QColor("#0f172a"))
 
@@ -861,8 +1217,10 @@ def _render_photo_focus_view(
         img_w,
         banner_h,
         plan,
-        sheet_label=f"Sheet: {sheet.title or sheet.id}",
-        background_label=f"Photo Overlay ({photo_path.name})",
+        sheet_label=sheet_label,
+        background_label=background_label,
+        height_ratio=0.085,
+        layout=banner_layout,
     )
     qp.save()
     qp.translate(0.0, float(banner_h))

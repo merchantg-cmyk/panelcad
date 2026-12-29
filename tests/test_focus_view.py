@@ -2,14 +2,19 @@
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
+import shlex
+import subprocess
+import sys
 from pathlib import Path
 
 import cv2
 import numpy as np
 import pytest
-from PySide6.QtCore import QRectF, Qt
+from PySide6.QtCore import QPointF, QRectF, Qt
+from PySide6.QtGui import QColor, QFont, QFontMetricsF, QPainter
 from PySide6.QtWidgets import QApplication, QComboBox, QLabel, QTableWidget
 from typer.testing import CliRunner
 
@@ -697,3 +702,513 @@ def test_example_02_twin_manifest_plc_scenario_has_real_checks() -> None:
     assert len(scen["checks"]) >= 8
     assert scen["likely_fault"] != UNKNOWN_TEXT
     assert "A2" in scen["suspect_devices"]
+
+
+class _BannerRecordingPainter:
+    """Proxy around a real QPainter capturing badge and text draw calls."""
+
+    def __init__(self, painter: QPainter) -> None:
+        self._painter = painter
+        self.badge_rects: list[QRectF] = []
+        self.drawn_texts: list[tuple[str, QRectF, QFont, bool]] = []
+
+    def drawRoundedRect(self, *args, **kwargs):
+        if args and isinstance(args[0], QRectF):
+            self.badge_rects.append(QRectF(args[0]))
+        return self._painter.drawRoundedRect(*args, **kwargs)
+
+    def drawText(self, *args, **kwargs):
+        font = QFont(self._painter.font())
+        fm = QFontMetricsF(font)
+        if len(args) == 2 and isinstance(args[0], QPointF) and isinstance(args[1], str):
+            pt, text = args
+            br = fm.boundingRect(text)
+            w = max(fm.horizontalAdvance(text), br.width(), br.right())
+            rect = QRectF(pt.x(), pt.y() - fm.ascent(), w, fm.ascent() + fm.descent())
+            self.drawn_texts.append((text, rect, font, False))
+        elif len(args) == 3 and isinstance(args[0], QRectF) and isinstance(args[2], str):
+            rect, _flags, text = args
+            is_badge = any(rect == b for b in self.badge_rects)
+            self.drawn_texts.append((text, QRectF(rect), font, is_badge))
+        return self._painter.drawText(*args, **kwargs)
+
+    def __getattr__(self, name: str):
+        return getattr(self._painter, name)
+
+
+def _expected_banner_entries(
+    plan: dict,
+    *,
+    sheet_label: str,
+    background_label: str,
+) -> list[str]:
+    diag = dict(plan.get("diagnosis") or {})
+    title = (
+        f"{plan.get('banner_title') or plan.get('selected') or UNKNOWN_TEXT}"
+        f"   |   {sheet_label}   |   {background_label}"
+    )
+    normal = f"Normal logic: {diag.get('normal_logic') or UNKNOWN_TEXT}"
+    symptom_title = diag.get("symptom_title") or UNKNOWN_TEXT
+    likely_fault = diag.get("likely_fault") or UNKNOWN_TEXT
+    fault = f"What went wrong ({symptom_title}): {likely_fault}"
+
+    tps = list(diag.get("test_points") or [])
+    if tps:
+        tp = tps[0]
+        dev = tp.get("device") or UNKNOWN_TEXT
+        term = tp.get("terminal") or ""
+        wire = tp.get("wire") or ""
+        loc = f"{dev}.{term}" if term and term != UNKNOWN_TEXT else dev
+        if wire and wire != UNKNOWN_TEXT:
+            loc = f"{loc} (wire {wire})"
+        check = (
+            f"First check [{tp.get('energized') or UNKNOWN_TEXT}]: {loc}  |  "
+            f"Leads: {tp.get('meter_leads') or UNKNOWN_TEXT}  |  "
+            f"Expected: {tp.get('expected') or UNKNOWN_TEXT}"
+        )
+    else:
+        check = f"First check: {UNKNOWN_TEXT}"
+    return [title, normal, fault, check]
+
+
+def _assert_recorded_banner_clean(
+    recorder: _BannerRecordingPainter,
+    *,
+    width_px: int,
+    banner_h: int,
+    expected_entries: list[str],
+) -> list[tuple[str, QRectF, QFont]]:
+    assert len(recorder.badge_rects) == 1
+    badge = recorder.badge_rects[0]
+    assert badge.left() >= 0.0
+    assert badge.top() >= 0.0
+    assert badge.right() <= width_px
+    assert badge.bottom() <= banner_h
+
+    body_lines = [
+        (text, rect, font)
+        for text, rect, font, is_badge in recorder.drawn_texts
+        if not is_badge
+    ]
+    assert len(body_lines) >= len(expected_entries)
+
+    # Full text of every entry must appear in order with no truncation or ellipsis.
+    combined_norm = " ".join(" ".join(text for text, _r, _f in body_lines).split())
+    search_pos = 0
+    for entry in expected_entries:
+        entry_norm = " ".join(entry.split())
+        found_at = combined_norm.find(entry_norm, search_pos)
+        assert found_at >= 0, (
+            f"Banner text was truncated or missing.\n"
+            f"Expected entry: {entry_norm!r}\n"
+            f"Drawn combined: {combined_norm!r}"
+        )
+        search_pos = found_at + len(entry_norm)
+
+    source_has_ellipsis = any(("…" in e or "..." in e) for e in expected_entries)
+    left_xs = [rect.left() for _t, rect, _f in body_lines]
+    assert max(left_xs) - min(left_xs) <= 1e-3, f"Inconsistent left alignment: {left_xs}"
+
+    for text, rect, _font in body_lines:
+        if not source_has_ellipsis:
+            assert "…" not in text, f"Unexpected ellipsis truncation in line: {text!r}"
+            assert "..." not in text, f"Unexpected ellipsis truncation in line: {text!r}"
+        assert rect.left() >= 0.0, f"Line clipped on left: {rect} ({text!r})"
+        assert rect.right() <= width_px - 6.0, (
+            f"Line overflows available width {width_px}: right={rect.right():.1f} ({text!r})"
+        )
+        assert rect.top() >= 0.0, f"Line clipped on top: {rect} ({text!r})"
+        assert rect.bottom() <= banner_h - 1.0, (
+            f"Line overflows banner height {banner_h}: bottom={rect.bottom():.1f} ({text!r})"
+        )
+        assert not rect.intersects(badge), (
+            f"Banner text {rect} overlaps mode badge {badge} ({text!r})"
+        )
+
+    for idx in range(len(body_lines) - 1):
+        t_cur, r_cur, _ = body_lines[idx]
+        t_nxt, r_nxt, _ = body_lines[idx + 1]
+        assert not r_cur.intersects(r_nxt), (
+            f"Banner lines overlap: {r_cur} ({t_cur!r}) vs {r_nxt} ({t_nxt!r})"
+        )
+        assert r_cur.bottom() <= r_nxt.top(), (
+            f"Banner lines not strictly stacked: {r_cur} ({t_cur!r}) vs {r_nxt} ({t_nxt!r})"
+        )
+
+    return body_lines
+
+
+def _render_sheet_capturing_banner(
+    monkeypatch: pytest.MonkeyPatch,
+    project,
+    catalog,
+    sheet,
+    plan: dict,
+    *,
+    dpi: int,
+    base_dir: Path,
+):
+    from panelcad.render import focus_view as fv
+
+    orig_draw = fv._draw_diagnosis_banner
+    captured: dict = {}
+
+    def _spy(painter, width_px, banner_h, plan_arg, **kwargs):
+        rec = _BannerRecordingPainter(painter)
+        captured["recorder"] = rec
+        captured["width_px"] = int(width_px)
+        captured["banner_h"] = int(banner_h)
+        captured["sheet_label"] = kwargs["sheet_label"]
+        captured["background_label"] = kwargs["background_label"]
+        return orig_draw(rec, width_px, banner_h, plan_arg, **kwargs)
+
+    monkeypatch.setattr(fv, "_draw_diagnosis_banner", _spy)
+    img, w_px, h_px = fv._render_sheet_focus_view(
+        project,
+        catalog,
+        sheet,
+        plan,
+        dpi=dpi,
+        base_dir=base_dir,
+    )
+    return img, w_px, h_px, captured
+
+
+def test_diagnosis_banner_no_truncation_or_overlap_on_example_02_a2(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    _app()
+    ex02 = ROOT / "examples" / "panels" / "02_vfd_plc_conveyor_panel.pcad.yaml"
+    cases = [
+        ("enclosure", FocusMode.DIM_OTHERS, 200, None),
+        ("enclosure", FocusMode.FAULT_PATH, 200, None),
+        ("io", FocusMode.FAULT_PATH, 200, None),
+        ("enclosure", FocusMode.FAULT_PATH, 96, None),
+        ("enclosure", FocusMode.ISOLATE_CIRCUIT, 96, ("A4", "portrait")),
+    ]
+    for sheet_id, mode, dpi, page_override in cases:
+        session = Session.open(ex02)
+        sheet = session.project.sheet(sheet_id)
+        if page_override is not None:
+            sheet.page.size, sheet.page.orientation = page_override
+        plan = build_focus_plan(
+            session.project,
+            session.catalog,
+            kind="component",
+            target="A2",
+            sheet_id=sheet_id,
+            symptom="plc_input_not_seen",
+            mode=mode,
+        )
+        img, w_px, h_px, cap = _render_sheet_capturing_banner(
+            monkeypatch,
+            session.project,
+            session.catalog,
+            sheet,
+            plan,
+            dpi=dpi,
+            base_dir=tmp_path,
+        )
+        expected = _expected_banner_entries(
+            plan,
+            sheet_label=cap["sheet_label"],
+            background_label=cap["background_label"],
+        )
+        _assert_recorded_banner_clean(
+            cap["recorder"],
+            width_px=cap["width_px"],
+            banner_h=cap["banner_h"],
+            expected_entries=expected,
+        )
+
+        # Verify sheet content starts cleanly below the real banner height (nothing covered).
+        pw, ph = sheet.page.dimensions()
+        scale = min(max(96, min(300, dpi)) / 25.4, 2600.0 / pw)
+        sheet_h_px = max(480, int(round(ph * scale)))
+        assert w_px == cap["width_px"]
+        assert h_px == sheet_h_px + cap["banner_h"]
+        border_px = QColor(img.pixel(w_px // 2, cap["banner_h"] - 1))
+        sheet_top_px = QColor(img.pixel(w_px // 2, cap["banner_h"]))
+        assert border_px.name() == "#334155"
+        assert sheet_top_px.name() == "#ffffff"
+
+
+def test_diagnosis_banner_long_title_and_checkpoint_at_narrow_widths(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    from panelcad.render import focus_view as fv
+
+    _app()
+    ex01 = ROOT / "examples" / "panels" / "01_dol_motor_starter.pcad.yaml"
+    session = Session.open(ex01)
+
+    # 1. Short banner stays compact on 4 single lines at standard width.
+    power_sheet = session.project.sheet("power")
+    short_plan = build_focus_plan(
+        session.project,
+        session.catalog,
+        kind="component",
+        target="K1",
+        sheet_id="power",
+        symptom="motor_wont_start",
+        mode=FocusMode.FAULT_PATH,
+    )
+    _img_s, _ws, _hs, cap_s = _render_sheet_capturing_banner(
+        monkeypatch,
+        session.project,
+        session.catalog,
+        power_sheet,
+        short_plan,
+        dpi=200,
+        base_dir=tmp_path,
+    )
+    short_lines = _assert_recorded_banner_clean(
+        cap_s["recorder"],
+        width_px=cap_s["width_px"],
+        banner_h=cap_s["banner_h"],
+        expected_entries=_expected_banner_entries(
+            short_plan,
+            sheet_label=cap_s["sheet_label"],
+            background_label=cap_s["background_label"],
+        ),
+    )
+    assert cap_s["banner_h"] == 168
+    assert len(short_lines) == 4
+
+    # 2. Long title, normal logic, fault summary, and checkpoint at minimum sheet width (640px).
+    long_plan = {
+        "mode": "isolate_circuit",
+        "selected": "Control Circuit K1 Main Contactor Enable Interlock Loop",
+        "banner_title": "Control Circuit K1 Main Contactor Enable Interlock Loop (via Wire 104 and Safety Relay KS1)",
+        "devices": ["K1"],
+        "schematic_devices": ["K1"],
+        "suspect_devices": ["K1"],
+        "wires": ["104"],
+        "wire_ids": [],
+        "suspect_wires": ["104"],
+        "endpoints": [],
+        "diagnosis": {
+            "normal_logic": (
+                "Control path: X2-1 -> S0 -> KS1 -> S2 -> S1 -> K1-13 -> F1-95 -> K1 -> X2-2. "
+                "Power path: Q1 -> K1 -> F1 -> M1. Supply voltage: 24 VDC control / 480 VAC power."
+            ),
+            "symptom": "motor_wont_start",
+            "symptom_title": "Motor won't start after safety reset and start command",
+            "likely_fault": (
+                "Overload auxiliary contact F1-95 terminals 95 and 96 may be open, "
+                "emergency stop chain S0 may be latched open, or contactor coil K1 terminals A1 and A2 "
+                "may have lost 24 VDC return reference on terminal block X2-2."
+            ),
+            "test_points": [
+                {
+                    "order": 1,
+                    "energized": "DE-ENERGIZED",
+                    "device": "F1-95",
+                    "terminal": "95-96",
+                    "wire": "104-CTRL-INTERLOCK",
+                    "meter_leads": "F1-95 terminal 95 to F1-95 terminal 96 across overload contact",
+                    "expected": "continuity less than 1 ohm with overload reset",
+                }
+            ],
+        },
+    }
+    narrow_sheet = session.project.sheet("control")
+    narrow_sheet.page.size = "custom"
+    narrow_sheet.page.width_mm = 160.0
+    narrow_sheet.page.height_mm = 220.0
+    img_n, w_n, h_n, cap_n = _render_sheet_capturing_banner(
+        monkeypatch,
+        session.project,
+        session.catalog,
+        narrow_sheet,
+        long_plan,
+        dpi=96,
+        base_dir=tmp_path,
+    )
+    assert w_n == 640
+    assert cap_n["banner_h"] > 124
+    _assert_recorded_banner_clean(
+        cap_n["recorder"],
+        width_px=cap_n["width_px"],
+        banner_h=cap_n["banner_h"],
+        expected_entries=_expected_banner_entries(
+            long_plan,
+            sheet_label=cap_n["sheet_label"],
+            background_label=cap_n["background_label"],
+        ),
+    )
+    assert QColor(img_n.pixel(w_n // 2, cap_n["banner_h"])).name() == "#ffffff"
+
+    # 3. Ultra-narrow photo overlay (480px wide) expands banner cleanly with zero overlap.
+    enc_sheet = session.project.sheet("enclosure")
+    photo_w, photo_h = 480, 360
+    photo = np.full((photo_h, photo_w, 3), 210, dtype=np.uint8)
+    photo_path = tmp_path / "narrow_plate.png"
+    assert cv2.imwrite(str(photo_path), photo)
+    homography_path = tmp_path / "homography.json"
+    homography_path.write_text(
+        json.dumps({"homography_mm_to_px": [[0.5, 0.0, 20.0], [0.0, 0.5, 20.0], [0.0, 0.0, 1.0]]}),
+        encoding="utf-8",
+    )
+
+    orig_draw = fv._draw_diagnosis_banner
+    photo_cap: dict = {}
+
+    def _photo_spy(painter, width_px, banner_h, plan_arg, **kwargs):
+        rec = _BannerRecordingPainter(painter)
+        photo_cap["recorder"] = rec
+        photo_cap["width_px"] = int(width_px)
+        photo_cap["banner_h"] = int(banner_h)
+        photo_cap["sheet_label"] = kwargs["sheet_label"]
+        photo_cap["background_label"] = kwargs["background_label"]
+        return orig_draw(rec, width_px, banner_h, plan_arg, **kwargs)
+
+    monkeypatch.setattr(fv, "_draw_diagnosis_banner", _photo_spy)
+    p_img, pw_px, ph_px, _reg = fv._render_photo_focus_view(
+        session,
+        enc_sheet,
+        long_plan,
+        photo_path=photo_path,
+        taps_path=homography_path,
+        lens_path=None,
+        hole_inset_mm=21.46,
+        hole_dia_mm=19.05,
+    )
+    assert pw_px == photo_w
+    assert ph_px == photo_h + photo_cap["banner_h"]
+    assert not p_img.isNull()
+    _assert_recorded_banner_clean(
+        photo_cap["recorder"],
+        width_px=photo_cap["width_px"],
+        banner_h=photo_cap["banner_h"],
+        expected_entries=_expected_banner_entries(
+            long_plan,
+            sheet_label=photo_cap["sheet_label"],
+            background_label=photo_cap["background_label"],
+        ),
+    )
+
+
+def _extract_walkthrough_sections(doc_path: Path) -> list[tuple[str, list[tuple[int, str]]]]:
+    sections: list[tuple[str, list[tuple[int, str]]]] = []
+    current_title = "Walkthrough"
+    current_cmds: list[tuple[int, str]] = []
+    in_bash = False
+    for line_no, raw in enumerate(doc_path.read_text(encoding="utf-8").splitlines(), start=1):
+        stripped = raw.strip()
+        if stripped.startswith("## "):
+            if current_cmds:
+                sections.append((current_title, current_cmds))
+                current_cmds = []
+            current_title = stripped[3:].strip()
+            continue
+        if stripped.startswith("```"):
+            if not in_bash and stripped in ("```bash", "```sh", "```shell"):
+                in_bash = True
+            elif in_bash:
+                in_bash = False
+            continue
+        if in_bash and stripped.startswith("python -m panelcad"):
+            current_cmds.append((line_no, stripped))
+    if current_cmds:
+        sections.append((current_title, current_cmds))
+    return sections
+
+
+def test_walkthroughs_doc_cli_commands_end_to_end(tmp_path: Path) -> None:
+    import panelcad
+
+    pkg_root = Path(panelcad.__file__).resolve().parents[2]
+    doc_path = pkg_root / "docs" / "WALKTHROUGHS.md"
+    if not doc_path.is_file():
+        doc_path = ROOT / "docs" / "WALKTHROUGHS.md"
+    assert doc_path.is_file()
+
+    sections = _extract_walkthrough_sections(doc_path)
+    total_cmds = sum(len(cmds) for _title, cmds in sections)
+    assert len(sections) == 3, f"Expected 3 walkthrough sections, found {len(sections)}"
+    assert total_cmds >= 30, f"Expected >= 30 walkthrough CLI commands, found {total_cmds}"
+
+    (tmp_path / "out").mkdir(parents=True, exist_ok=True)
+    env = os.environ.copy()
+    env.setdefault("PYTHONPATH", str(Path(panelcad.__file__).resolve().parents[1]))
+    env["QT_QPA_PLATFORM"] = "offscreen"
+    env["PANELCAD_BUG_REPORTS"] = "off"
+    env["PANELCAD_WEB_ACCESS"] = "off"
+
+    def _run_section(section: tuple[str, list[tuple[int, str]]]) -> None:
+        title, cmds = section
+        for line_no, cmd_str in cmds:
+            tokens = shlex.split(cmd_str)
+            assert tokens[0] == "python"
+            proc = subprocess.run(
+                [sys.executable, *tokens[1:]],
+                cwd=str(tmp_path),
+                env=env,
+                capture_output=True,
+                text=True,
+            )
+            assert proc.returncode == 0, (
+                f"[{title} L{line_no}] exited {proc.returncode}: {cmd_str}\n"
+                f"STDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
+            )
+
+            # Verify every referenced output file exists and is non-empty.
+            out_targets: list[Path] = []
+            for idx, tok in enumerate(tokens):
+                if tok in ("--out", "--pdf") and idx + 1 < len(tokens):
+                    out_file = tmp_path / tokens[idx + 1]
+                    assert out_file.is_file() and out_file.stat().st_size > 0, (
+                        f"[{title} L{line_no}] missing or empty output {out_file} for: {cmd_str}"
+                    )
+                    out_targets.append(out_file)
+
+            subcmd = tokens[3] if len(tokens) > 3 else ""
+            if "--json" in tokens:
+                payload = json.loads(proc.stdout)
+                assert payload.get("ok") is True, f"[{title} L{line_no}] ok != True: {payload}"
+                if subcmd == "check":
+                    assert payload.get("errors") == [], f"[{title} L{line_no}] check errors: {payload}"
+                if subcmd == "focus-view":
+                    diag = payload.get("diagnosis") or {}
+                    assert payload.get("focused_devices"), (
+                        f"[{title} L{line_no}] empty focused_devices for: {cmd_str}"
+                    )
+                    assert payload.get("suspect_devices"), (
+                        f"[{title} L{line_no}] empty suspect_devices (silent fallback) for: {cmd_str}"
+                    )
+                    assert diag.get("likely_fault") not in ("", None, UNKNOWN_TEXT), (
+                        f"[{title} L{line_no}] fallback likely_fault={diag.get('likely_fault')!r} for: {cmd_str}"
+                    )
+                    assert len(diag.get("test_points") or []) >= 1, (
+                        f"[{title} L{line_no}] zero test_points (silent fallback) for: {cmd_str}"
+                    )
+                if subcmd == "twin-manifest":
+                    manifest = json.loads(out_targets[0].read_text(encoding="utf-8"))
+                    fcs = manifest.get("fault_checklists") or []
+                    assert fcs, f"[{title} L{line_no}] empty fault_checklists"
+                    for fc in fcs:
+                        assert len(fc.get("checks") or []) >= 1, f"[{title} L{line_no}] empty checks: {fc}"
+                        assert fc.get("likely_fault") not in ("", None, UNKNOWN_TEXT)
+            elif subcmd == "camera-check":
+                spec_data = json.loads(proc.stdout)
+                assert len(spec_data.get("devices") or []) >= 1
+            elif subcmd == "electrical" and len(tokens) > 5 and tokens[4] == "troubleshoot":
+                ts_action = tokens[5]
+                ts_data = json.loads(proc.stdout)
+                if ts_action == "circuit":
+                    ctrl = ts_data.get("control") or {}
+                    pwr = ts_data.get("power") or {}
+                    assert ctrl.get("present") or pwr.get("present")
+                elif ts_action == "guide":
+                    assert len(ts_data.get("causes") or []) >= 1
+                    assert len(ts_data.get("checks") or []) >= 1
+                elif ts_action == "checkpoints":
+                    assert len(ts_data.get("checks") or []) >= 1
+
+    with ThreadPoolExecutor(max_workers=len(sections)) as pool:
+        futures = [pool.submit(_run_section, sec) for sec in sections]
+        for fut in futures:
+            fut.result()
