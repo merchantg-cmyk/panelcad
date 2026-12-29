@@ -1447,9 +1447,10 @@ def _candidates(
             ts = [0.5, 0.4, 0.6]
         elif vertical:
             # A short straight drop beside the next phase's terminal: the middle
-            # seats can all touch that dot by a fraction. A seat nearer the far
-            # end keeps the mark beside its own wire instead of past the next one.
-            ts = [0.5, 0.35, 0.65, 0.75, 0.25]
+            # seats can all touch that dot by a fraction. Sample 0.70 as well so
+            # a 2.65 mm glyph in a 3.0 mm stacked-device gap clears both the
+            # upper body and the lower tucked pin caption.
+            ts = [0.5, 0.35, 0.65, 0.70, 0.75, 0.25]
         # A short drop with a phase swap through it has no clear middle.
         # Sample the ends only then, so an uncrossed NEMA drop keeps its seat.
         if vertical and length < 14.0 and _foreign_crosses_vertical(a, b, foreign):

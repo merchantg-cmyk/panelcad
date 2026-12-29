@@ -1271,14 +1271,27 @@ def _search_tag(
             return None
     if ink is not None:
         # The seat the plain search has always picked stands when no wire or
-        # link arrow is drawn through it. Only a crossed seat is searched again
-        # with the wires as obstacles, so clean drawings keep their layout.
+        # link arrow is drawn through it and it still reads as this symbol's
+        # tag. A seat that drifts away onto a neighbour falls through to
+        # _beside_body so the tag stays attached to its own device.
         plain = [box for box in others if box not in (wires or [])] if wires else others
         first = _search_point(
             x, y, align, boxes_at, plain, bounds, prefer_up=True, owner_body=owner_body, covered_neighbors=covered
         )
-        if first is not None and not _hits(boxes_at(*first), ink):
-            return (first[0], first[1], first[2], size)
+        if first is not None:
+            first_boxes = boxes_at(*first)
+            if owner_body is None or not first_boxes:
+                reads_own = True
+            else:
+                own_gap = _box_gap(first_boxes[0], owner_body)
+                moved = hypot(first[0] - x, first[1] - y)
+                reads_own = own_gap <= TAG_REACH and (
+                    not rivals
+                    or moved <= 4.0
+                    or _reads_as_own(first_boxes[0], owner_body, rivals)
+                )
+            if reads_own and not _hits(first_boxes, ink):
+                return (first[0], first[1], first[2], size)
     if owner_body is not None:
         seat = _beside_body(boxes_at, owner_body, size, others, bounds, rivals or [], covered)
         if seat is not None:
@@ -1458,17 +1471,48 @@ def _beside_body(boxes_at, body, size, others, bounds, rivals, covered=None):
     up = size * TEXT_ASCENT
     down = size * TEXT_DESCENT
     x1, y1, x2, y2 = body
-    seats = (
-        (x1, y1 - gap - down, "start"),
-        (x2 + gap, y1 + up, "start"),
-        (x1 - gap, y1 + up, "end"),
-        (x2 + gap, y2 - down, "start"),
-        (x1 - gap, y2 - down, "end"),
-        ((x1 + x2) / 2.0, y2 + gap + up, "middle"),
-        (x1, y2 + gap + up, "start"),
-        (x2 + gap, (y1 + y2) * 0.5 + size * 0.35, "start"),
-        (x1 - gap, (y1 + y2) * 0.5 + size * 0.35, "end"),
-    )
+    height = y2 - y1
+    mid_y = (y1 + y2) * 0.5 + size * 0.35
+    if height >= 24.0:
+        seats = [
+            (x1, y1 - gap - down, "start"),
+            (x1 - gap, y1 + up, "end"),
+            (x2 + gap, y1 + up, "start"),
+        ]
+        for frac in (0.22, 0.35):
+            sy = y1 + height * frac + size * 0.35
+            seats.append((x1 - gap, sy, "end"))
+            seats.append((x2 + gap, sy, "start"))
+        seats.extend(
+            (
+                (x1 - gap, mid_y, "end"),
+                (x2 + gap, mid_y, "start"),
+            )
+        )
+        for frac in (0.65, 0.78):
+            sy = y1 + height * frac + size * 0.35
+            seats.append((x1 - gap, sy, "end"))
+            seats.append((x2 + gap, sy, "start"))
+        seats.extend(
+            (
+                (x1 - gap, y2 - down, "end"),
+                (x2 + gap, y2 - down, "start"),
+                ((x1 + x2) / 2.0, y2 + gap + up, "middle"),
+                (x1, y2 + gap + up, "start"),
+            )
+        )
+    else:
+        seats = [
+            (x1, y1 - gap - down, "start"),
+            (x2 + gap, y1 + up, "start"),
+            (x1 - gap, y1 + up, "end"),
+            (x2 + gap, y2 - down, "start"),
+            (x1 - gap, y2 - down, "end"),
+            ((x1 + x2) / 2.0, y2 + gap + up, "middle"),
+            (x1, y2 + gap + up, "start"),
+            (x2 + gap, mid_y, "start"),
+            (x1 - gap, mid_y, "end"),
+        ]
     blocking = others
     if covered:
         blocking = [box for box in others if tuple(box) not in covered]
@@ -1652,7 +1696,7 @@ def _tight_phase_seats(pts: list[Point]) -> list[tuple[float, float, str]]:
     anchors: list[tuple[float, float]] = []
     for a, b in zip(pts, pts[1:]):
         if abs(a.x - b.x) <= 0.5 and abs(a.y - b.y) >= 0.8:
-            for t in (0.5, 0.35, 0.65, 0.25, 0.75):
+            for t in (0.5, 0.35, 0.65, 0.70, 0.25, 0.75):
                 anchors.append((a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t))
     if not anchors and len(pts) >= 2:
         mx = (pts[0].x + pts[-1].x) * 0.5
@@ -1660,7 +1704,7 @@ def _tight_phase_seats(pts: list[Point]) -> list[tuple[float, float, str]]:
         anchors.append((mx, my))
     seats: list[tuple[float, float, str]] = []
     for mx, my in anchors:
-        for d in (1.0, 1.3, 1.6, 2.0, 2.8):
+        for d in (2.8, 2.0, 1.6, 1.3, 1.0):
             seats.append((mx + d, my, "start"))
             seats.append((mx - d, my, "end"))
     return seats
@@ -2135,6 +2179,8 @@ def _search_on_wire(
             )
             chrome_reject = seat_chrome_pad if chrome_blocked else seat_chrome_touch
             rank = abs(sx - at[0]) + abs(sy - at[1]) + (0.0 if seat_inside else 30.0)
+            if corridor is not None and own_x_span is not None and gap_own < 1.8:
+                rank += (1.8 - gap_own) * 15.0
             if (
                 kb is not None
                 and seat_inside

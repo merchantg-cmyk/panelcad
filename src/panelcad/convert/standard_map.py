@@ -228,6 +228,11 @@ ENTRIES: list[dict[str, Any]] = [
         "iec": "iec.loads.motor_dc",
     },
     {
+        "id": "loads.solenoid",
+        "nema": "nema.loads.solenoid",
+        "iec": "iec.loads.solenoid",
+    },
+    {
         "id": "operators.beacon",
         "nema": "nema.operators.beacon",
         "iec": "iec.operators.beacon",
