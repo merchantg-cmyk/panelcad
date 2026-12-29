@@ -564,3 +564,191 @@ def test_focus_view_pills_belong_to_own_device_and_clear_din_rails(
             assert not pill.intersects(trect), (
                 f"{case_name}: {label!r} pill {pill} intersects wire duct {trect}"
             )
+
+
+@pytest.mark.parametrize(
+    ("dpi", "w_scale", "h_scale"),
+    [
+        (96, 1.0, 1.0),
+        (150, 1.0, 1.0),
+        (200, 1.0, 1.0),
+        (150, 1.15, 1.06),
+        (200, 1.15, 1.06),
+        (150, 1.30, 1.15),
+    ],
+)
+def test_focus_view_pills_clear_wires_with_margin_across_dpis_and_wider_fonts(
+    monkeypatch, dpi: int, w_scale: float, h_scale: float
+) -> None:
+    """Focus View pills must clear focused wire halos with real margin across DPIs and wider fonts."""
+    from PySide6.QtGui import QFont, QFontMetricsF
+
+    import panelcad.render.focus_view as fv_mod
+
+    _app()
+
+    orig_qfm = fv_mod.QFontMetricsF
+
+    class _ScaledFontMetrics:
+        def __init__(self, real_fm: QFontMetricsF) -> None:
+            self._fm = real_fm
+
+        def horizontalAdvance(self, text: str) -> float:
+            return self._fm.horizontalAdvance(text) * w_scale
+
+        def boundingRect(self, text: str) -> QRectF:
+            br = self._fm.boundingRect(text)
+            return QRectF(
+                br.left() * w_scale,
+                br.top() * h_scale,
+                br.width() * w_scale,
+                br.height() * h_scale,
+            )
+
+        def height(self) -> float:
+            return self._fm.height() * h_scale
+
+        def __getattr__(self, name: str):
+            return getattr(self._fm, name)
+
+    def _rect_dist(a: QRectF, b: QRectF) -> float:
+        dx = max(0.0, max(b.left() - a.right(), a.left() - b.right()))
+        dy = max(0.0, max(b.top() - a.bottom(), a.top() - b.bottom()))
+        return math.hypot(dx, dy)
+
+    def _pt_rect_dist(pt: QPointF, rect: QRectF) -> float:
+        dx = max(0.0, max(rect.left() - pt.x(), pt.x() - rect.right()))
+        dy = max(0.0, max(rect.top() - pt.y(), pt.y() - rect.bottom()))
+        return math.hypot(dx, dy)
+
+    if (w_scale, h_scale) != (1.0, 1.0):
+        monkeypatch.setattr(fv_mod, "QFontMetricsF", lambda font: _ScaledFontMetrics(orig_qfm(font)))
+
+    cases = [
+        (
+            "02_A2_io_fault",
+            EX_02,
+            {"kind": "component", "target": "A2", "symptom": "plc_input_not_seen", "mode": FocusMode.FAULT_PATH},
+        ),
+        (
+            "03_K1_power_fault",
+            EX_03,
+            {"kind": "component", "target": "K1", "symptom": "motor_wont_start", "mode": FocusMode.FAULT_PATH},
+        ),
+    ]
+
+    for case_name, proj_path, plan_kwargs in cases:
+        session = Session.open(proj_path)
+        plan = build_focus_plan(session.project, session.catalog, **plan_kwargs)
+        sheet = session.project.sheet(plan["sheet_id"])
+
+        captured: list[tuple[str, QRectF, QFont]] = []
+        orig_draw_pill = fv_mod._draw_pill_px
+
+        def _spy(painter, rect, text, border_color, font):
+            captured.append((str(text), QRectF(rect), QFont(font)))
+            return orig_draw_pill(painter, rect, text, border_color, font)
+
+        monkeypatch.setattr(fv_mod, "_draw_pill_px", _spy)
+        pw_mm, _ph_mm = sheet.page.dimensions()
+        sc = min(float(dpi) / 25.4, 2600.0 / pw_mm)
+        _render_sheet_focus_view(
+            session.project, session.catalog, sheet, plan, dpi=dpi, base_dir=proj_path.parent
+        )
+        monkeypatch.setattr(fv_mod, "_draw_pill_px", orig_draw_pill)
+        assert captured, f"{case_name} @ {dpi}dpi: expected rendered focus pills"
+
+        wx, wy, ww, wh = working_rect(sheet)
+        work_px = QRectF(wx * sc, wy * sc, ww * sc, wh * sc)
+
+        raw_sch = list(plan.get("schematic_devices") or [])
+        devices_set = {
+            t.casefold() for t in (raw_sch or expand_device_tags(list(plan.get("devices") or [])))
+        }
+        suspect_set = {t.casefold() for t in expand_device_tags(list(plan.get("suspect_devices") or []))}
+
+        body_px: dict[str, QRectF] = {}
+        halo_px: dict[str, QRectF] = {}
+        for comp in sheet.components:
+            rmm = _component_sheet_rect(sheet, session.catalog, comp)
+            body_px[comp.id] = QRectF(
+                rmm.left() * sc, rmm.top() * sc, rmm.width() * sc, rmm.height() * sc
+            )
+            cf = comp.id.casefold()
+            is_fault = cf in suspect_set
+            if cf in devices_set or is_fault:
+                pad = 2.4 if is_fault else 1.8
+                hmm = rmm.adjusted(-pad, -pad, pad, pad)
+                halo_px[comp.id] = QRectF(
+                    hmm.left() * sc, hmm.top() * sc, hmm.width() * sc, hmm.height() * sc
+                )
+
+        routes = route_sheet_wires(sheet, session.catalog, project=session.project)
+        wnums = {str(w) for w in plan.get("wires") or [] if w}
+        wids = {str(w) for w in plan.get("wire_ids") or [] if w}
+        sws = {str(w) for w in plan.get("suspect_wires") or [] if w}
+        wire_halo_rects: list[tuple[str, QRectF]] = []
+        for wire in sheet.wires:
+            wn = str(wire.number or "").strip()
+            wid = str(wire.id or "").strip()
+            is_fault_w = bool(wn and wn in sws)
+            if wn not in wnums and wid not in wids and not is_fault_w:
+                continue
+            # Painted wire halo half-width (1.25mm fault / 1.0mm focus) + 2px real visual clearance.
+            halo_pad = (1.25 if is_fault_w else 1.0) * sc + 2.0
+            pts = routes.get(wire.id) or []
+            for a, b in zip(pts, pts[1:]):
+                x0, x1 = sorted((float(a.x), float(b.x)))
+                y0, y1 = sorted((float(a.y), float(b.y)))
+                wire_halo_rects.append(
+                    (
+                        wn or wid,
+                        QRectF(
+                            x0 * sc - halo_pad,
+                            y0 * sc - halo_pad,
+                            max(1.0, (x1 - x0) * sc + 2.0 * halo_pad),
+                            max(1.0, (y1 - y0) * sc + 2.0 * halo_pad),
+                        ),
+                    )
+                )
+
+        for label, pill, font in captured:
+            tag = label.split("·")[0].strip()
+            assert tag in halo_px, f"{case_name}: unexpected pill tag {tag!r}"
+            assert work_px.contains(pill), (
+                f"{case_name} ({dpi}dpi {w_scale}x): {label!r} pill {pill} escapes {work_px}"
+            )
+            assert font.pixelSize() >= 8, f"{case_name}: {label!r} font too small ({font.pixelSize()}px)"
+            fm_check = (
+                _ScaledFontMetrics(orig_qfm(font)) if (w_scale, h_scale) != (1.0, 1.0) else orig_qfm(font)
+            )
+            br = fm_check.boundingRect(label)
+            text_w = max(fm_check.horizontalAdvance(label), br.width(), br.right())
+            assert text_w + 4.0 <= pill.width() and fm_check.height() + 2.0 <= pill.height(), (
+                f"{case_name} ({dpi}dpi {w_scale}x): {label!r} text ({text_w:.1f}x{fm_check.height():.1f}) "
+                f"does not fit inside pill ({pill.width():.1f}x{pill.height():.1f})"
+            )
+            for wlbl, wrect in wire_halo_rects:
+                assert not pill.intersects(wrect), (
+                    f"{case_name} ({dpi}dpi {w_scale}x): {label!r} pill {pill} encroaches on "
+                    f"focused wire {wlbl} halo clearance rect {wrect}"
+                )
+            own_halo = halo_px[tag]
+            d_edge_own = _rect_dist(pill, own_halo)
+            d_ctr_own = _pt_rect_dist(pill.center(), own_halo)
+            for other_id, other_body in body_px.items():
+                if other_id == tag:
+                    continue
+                assert not pill.intersects(other_body), (
+                    f"{case_name} ({dpi}dpi {w_scale}x): {label!r} pill {pill} intersects {other_id} {other_body}"
+                )
+            for other_foc in halo_px:
+                if other_foc == tag:
+                    continue
+                other_body = body_px[other_foc]
+                assert d_edge_own < _rect_dist(pill, other_body), (
+                    f"{case_name} ({dpi}dpi {w_scale}x): {label!r} edge closer to {other_foc} than own halo"
+                )
+                assert d_ctr_own < _pt_rect_dist(pill.center(), other_body), (
+                    f"{case_name} ({dpi}dpi {w_scale}x): {label!r} center closer to {other_foc} than own halo"
+                )
