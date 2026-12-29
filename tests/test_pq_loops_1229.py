@@ -4,15 +4,17 @@ breaker tags / PSU bezel controls, and Focus View tag/pill/diagnosis quality.
 
 from __future__ import annotations
 
+import math
 import os
 from pathlib import Path
 
-from PySide6.QtCore import QRectF
+import pytest
+from PySide6.QtCore import QPointF, QRectF
 from PySide6.QtWidgets import QApplication
 
 from panelcad.api.session import Session
-from panelcad.core.focus_view import FocusMode, build_focus_plan
-from panelcad.core.layout import rects_overlap
+from panelcad.core.focus_view import FocusMode, build_focus_plan, expand_device_tags
+from panelcad.core.layout import is_layout_sheet, rail_aabb, rects_overlap, tray_aabb
 from panelcad.core.sheet_quality import sheet_quality
 from panelcad.core.signal_layout import arrange_signal_flow, seated_project
 from panelcad.core.troubleshoot import prose_violations
@@ -415,3 +417,150 @@ def test_focus_view_diagnosis_deduplicates_repeated_sentences_and_three_phase_ho
     assert "U1 -> M1 -> U1 -> M1" not in normal_u1, normal_u1
     assert "U1 -> K1 -> U1 -> M1" in normal_u1, normal_u1
     assert prose_violations(diag_u1) == []
+
+
+@pytest.mark.parametrize(
+    ("case_name", "proj_path", "plan_kwargs"),
+    [
+        (
+            "02_A2_io_fault",
+            EX_02,
+            {"kind": "component", "target": "A2", "symptom": "plc_input_not_seen", "mode": FocusMode.FAULT_PATH},
+        ),
+        (
+            "02_A2_io_dim",
+            EX_02,
+            {"kind": "component", "target": "A2", "mode": FocusMode.DIM_OTHERS},
+        ),
+        (
+            "03_K1_panel",
+            EX_03,
+            {"kind": "component", "target": "K1", "sheet_id": "enclosure", "mode": FocusMode.DIM_OTHERS},
+        ),
+        (
+            "01_K1_panel",
+            EX_01,
+            {
+                "kind": "component",
+                "target": "K1",
+                "symptom": "motor_wont_start",
+                "sheet_id": "enclosure",
+                "mode": FocusMode.FAULT_PATH,
+            },
+        ),
+        (
+            "02_A2_panel",
+            EX_02,
+            {"kind": "component", "target": "A2", "sheet_id": "enclosure", "mode": FocusMode.DIM_OTHERS},
+        ),
+    ],
+)
+def test_focus_view_pills_belong_to_own_device_and_clear_din_rails(
+    monkeypatch, case_name: str, proj_path: Path, plan_kwargs: dict
+) -> None:
+    """Every Focus View pill must sit closest to its own device halo and off other bodies/rails/ducts."""
+    import panelcad.render.focus_view as fv_mod
+
+    _app()
+
+    def _rect_dist(a: QRectF, b: QRectF) -> float:
+        dx = max(0.0, max(b.left() - a.right(), a.left() - b.right()))
+        dy = max(0.0, max(b.top() - a.bottom(), a.top() - b.bottom()))
+        return math.hypot(dx, dy)
+
+    def _pt_rect_dist(pt: QPointF, rect: QRectF) -> float:
+        dx = max(0.0, max(rect.left() - pt.x(), pt.x() - rect.right()))
+        dy = max(0.0, max(rect.top() - pt.y(), pt.y() - rect.bottom()))
+        return math.hypot(dx, dy)
+
+    session = Session.open(proj_path)
+    plan = build_focus_plan(session.project, session.catalog, **plan_kwargs)
+    sheet = session.project.sheet(plan["sheet_id"])
+    layout_mode = is_layout_sheet(sheet)
+
+    captured: list[tuple[str, QRectF]] = []
+    orig_draw_pill = fv_mod._draw_pill_px
+
+    def _spy(painter, rect, text, border_color, font):
+        captured.append((str(text), QRectF(rect)))
+        return orig_draw_pill(painter, rect, text, border_color, font)
+
+    monkeypatch.setattr(fv_mod, "_draw_pill_px", _spy)
+    pw_mm, _ph_mm = sheet.page.dimensions()
+    sc = min(200.0 / 25.4, 2600.0 / pw_mm)
+    _render_sheet_focus_view(
+        session.project, session.catalog, sheet, plan, dpi=200, base_dir=proj_path.parent
+    )
+    monkeypatch.setattr(fv_mod, "_draw_pill_px", orig_draw_pill)
+    assert captured, f"{case_name}: expected rendered focus pills"
+
+    raw_sch = list(plan.get("schematic_devices") or [])
+    if not layout_mode and raw_sch:
+        devices_set = {t.casefold() for t in raw_sch}
+    else:
+        devices_set = {t.casefold() for t in expand_device_tags(list(plan.get("devices") or []))}
+    suspect_set = {t.casefold() for t in expand_device_tags(list(plan.get("suspect_devices") or []))}
+    mode = plan_kwargs["mode"]
+
+    body_px: dict[str, QRectF] = {}
+    halo_px: dict[str, QRectF] = {}
+    for comp in sheet.components:
+        rmm = _component_sheet_rect(sheet, session.catalog, comp)
+        body_px[comp.id] = QRectF(
+            rmm.left() * sc, rmm.top() * sc, rmm.width() * sc, rmm.height() * sc
+        )
+        cf = comp.id.casefold()
+        is_fault = mode is FocusMode.FAULT_PATH and cf in suspect_set
+        if cf in devices_set or is_fault:
+            pad = 2.4 if is_fault else 1.8
+            hmm = rmm.adjusted(-pad, -pad, pad, pad)
+            halo_px[comp.id] = QRectF(
+                hmm.left() * sc, hmm.top() * sc, hmm.width() * sc, hmm.height() * sc
+            )
+
+    rail_rects_px = [
+        QRectF(rx * sc, ry * sc, rw * sc, rh * sc)
+        for rail in sheet.rails
+        for (rx, ry, rw, rh) in [rail_aabb(rail)]
+    ]
+    tray_rects_px = [
+        QRectF(tx * sc, ty * sc, tw * sc, th * sc)
+        for tray in sheet.trays
+        for (tx, ty, tw, th) in [tray_aabb(tray)]
+    ]
+
+    for label, pill in captured:
+        tag = label.split("·")[0].strip()
+        assert tag in halo_px, f"{case_name}: unexpected pill tag {tag!r} in {label!r}"
+        own_halo = halo_px[tag]
+        d_edge_own = _rect_dist(pill, own_halo)
+        d_ctr_own = _pt_rect_dist(pill.center(), own_halo)
+
+        for other_id, other_body in body_px.items():
+            if other_id == tag:
+                continue
+            assert not pill.intersects(other_body), (
+                f"{case_name}: {label!r} pill {pill} intersects {other_id} body {other_body}"
+            )
+        for other_foc in halo_px:
+            if other_foc == tag:
+                continue
+            other_body = body_px[other_foc]
+            d_edge_other = _rect_dist(pill, other_body)
+            d_ctr_other = _pt_rect_dist(pill.center(), other_body)
+            assert d_edge_own < d_edge_other, (
+                f"{case_name}: {label!r} pill {pill} edge distance to own halo ({d_edge_own:.1f}) "
+                f">= distance to {other_foc} body ({d_edge_other:.1f})"
+            )
+            assert d_ctr_own < d_ctr_other, (
+                f"{case_name}: {label!r} pill center {pill.center()} distance to own halo "
+                f"({d_ctr_own:.1f}) >= distance to {other_foc} body ({d_ctr_other:.1f})"
+            )
+        for rrect in rail_rects_px:
+            assert not pill.intersects(rrect), (
+                f"{case_name}: {label!r} pill {pill} intersects DIN rail {rrect}"
+            )
+        for trect in tray_rects_px:
+            assert not pill.intersects(trect), (
+                f"{case_name}: {label!r} pill {pill} intersects wire duct {trect}"
+            )

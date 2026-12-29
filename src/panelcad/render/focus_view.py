@@ -521,6 +521,66 @@ def _draw_diagnosis_banner(
     return layout
 
 
+def _rect_edge_distance(a: QRectF, b: QRectF) -> float:
+    dx = max(0.0, max(b.left() - a.right(), a.left() - b.right()))
+    dy = max(0.0, max(b.top() - a.bottom(), a.top() - b.bottom()))
+    return math.hypot(dx, dy)
+
+
+def _point_rect_distance(pt: QPointF, rect: QRectF) -> float:
+    dx = max(0.0, max(rect.left() - pt.x(), pt.x() - rect.right()))
+    dy = max(0.0, max(rect.top() - pt.y(), pt.y() - rect.bottom()))
+    return math.hypot(dx, dy)
+
+
+def _segment_intersects_rect(p1: QPointF, p2: QPointF, rect: QRectF) -> bool:
+    x0, y0 = p1.x(), p1.y()
+    dx = p2.x() - x0
+    dy = p2.y() - y0
+    t0, t1 = 0.0, 1.0
+    for p, q in (
+        (-dx, x0 - rect.left()),
+        (dx, rect.right() - x0),
+        (-dy, y0 - rect.top()),
+        (dy, rect.bottom() - y0),
+    ):
+        if abs(p) < 1e-9:
+            if q < 0.0:
+                return False
+        else:
+            r = q / p
+            if p < 0.0:
+                if r > t1:
+                    return False
+                if r > t0:
+                    t0 = r
+            else:
+                if r < t0:
+                    return False
+                if r < t1:
+                    t1 = r
+    return t0 <= t1
+
+
+def _leader_endpoints(pill_rect: QRectF, halo_rect: QRectF) -> tuple[QPointF, QPointF]:
+    pc = pill_rect.center()
+    hx = max(halo_rect.left(), min(pc.x(), halo_rect.right()))
+    hy = max(halo_rect.top(), min(pc.y(), halo_rect.bottom()))
+    px_edge = max(pill_rect.left(), min(hx, pill_rect.right()))
+    py_edge = max(pill_rect.top(), min(hy, pill_rect.bottom()))
+    return (QPointF(px_edge, py_edge), QPointF(hx, hy))
+
+
+def _is_cardinal_aligned(cand: QRectF, anchor: QRectF) -> bool:
+    if cand.bottom() <= anchor.top() + 0.5 or cand.top() >= anchor.bottom() - 0.5:
+        ov_x = min(cand.right(), anchor.right()) - max(cand.left(), anchor.left())
+        return ov_x >= min(cand.width(), anchor.width()) * 0.35
+    if cand.left() >= anchor.right() - 0.5 or cand.right() <= anchor.left() + 0.5:
+        ov_y = min(cand.bottom(), anchor.bottom()) - max(cand.top(), anchor.top())
+        return ov_y >= min(cand.height(), anchor.height()) * 0.5
+    return False
+
+
 def _place_pill_rect(
     preferred_x: float,
     preferred_y: float,
@@ -530,60 +590,95 @@ def _place_pill_rect(
     occupied: list[QRectF],
     *,
     anchor_rect: QRectF | None = None,
+    own_tag_rect: QRectF | None = None,
     soft_occupied: list[QRectF] | None = None,
+    other_focused_bodies: list[QRectF] | None = None,
+    other_all_bodies: list[QRectF] | None = None,
+    other_tags: list[QRectF] | None = None,
+    barrier_rects: list[QRectF] | None = None,
 ) -> QRectF:
-    candidates: list[tuple[float, float, int]] = []
+    candidates: list[tuple[float, float, float]] = []
     seen_xy: set[tuple[int, int]] = set()
 
-    def _add(cx: float, cy: float, rank: int) -> None:
+    def _add(cx: float, cy: float, rank: float) -> None:
         key = (int(round(cx * 2.0)), int(round(cy * 2.0)))
         if key not in seen_xy:
             seen_xy.add(key)
             candidates.append((cx, cy, rank))
 
     if anchor_rect is not None:
-        gap = 10.0
-        # 1. Preferred directly above anchor (rank 0)
-        _add(preferred_x, preferred_y, 0)
-        _add(anchor_rect.left(), preferred_y, 1)
-        _add(anchor_rect.right() - pill_w, preferred_y, 1)
-        # 2. Directly beside anchor (right then left) across vertical steps (rank 1)
-        rx = anchor_rect.right() + gap
-        lx = anchor_rect.left() - pill_w - gap
-        mid_y = anchor_rect.center().y() - pill_h / 2.0
-        y_steps = (
-            (mid_y, 1),
-            (anchor_rect.top(), 1),
-            (anchor_rect.bottom() - pill_h, 1),
-            (anchor_rect.top() - pill_h, 2),
-            (anchor_rect.bottom(), 2),
-            (anchor_rect.top() - pill_h - gap, 2),
-            (anchor_rect.bottom() + gap, 2),
-            (mid_y - (pill_h + gap), 2),
-            (mid_y + (pill_h + gap), 2),
+        acx = anchor_rect.center().x()
+        acy = anchor_rect.center().y()
+        # 1. Directly above anchor along top cardinal face (preferred first)
+        _add(preferred_x, preferred_y, 0.0)
+        for gap_idx, gap in enumerate((10.0, 6.0, 18.0)):
+            ty = anchor_rect.top() - pill_h - gap
+            base_r = 0.0 if gap_idx == 0 else (0.2 if gap_idx == 1 else 0.4)
+            _add(acx - pill_w / 2.0, ty, base_r)
+            _add(anchor_rect.left(), ty, 1.0 + base_r)
+            _add(anchor_rect.right() - pill_w, ty, 1.0 + base_r)
+            _add(acx, ty, 1.1 + base_r)
+            _add(acx - pill_w, ty, 1.1 + base_r)
+        # 2. Directly below anchor along bottom cardinal face
+        for gap_idx, gap in enumerate((10.0, 6.0, 18.0)):
+            by = anchor_rect.bottom() + gap
+            base_r = 0.8 + gap_idx * 0.2
+            _add(acx - pill_w / 2.0, by, base_r)
+            _add(anchor_rect.left(), by, 1.2 + gap_idx * 0.2)
+            _add(anchor_rect.right() - pill_w, by, 1.2 + gap_idx * 0.2)
+            _add(acx, by, 1.3 + gap_idx * 0.2)
+            _add(acx - pill_w, by, 1.3 + gap_idx * 0.2)
+        # 3. Directly beside anchor (right then left) strictly within anchor's vertical span
+        mid_y = acy - pill_h / 2.0
+        side_ys: list[tuple[float, float]] = [(mid_y, 0.0)]
+        if anchor_rect.height() >= pill_h:
+            span = anchor_rect.height() - pill_h
+            side_ys.extend(
+                [
+                    (anchor_rect.top(), 0.2),
+                    (anchor_rect.bottom() - pill_h, 0.2),
+                    (anchor_rect.top() + span * 0.25, 0.15),
+                    (anchor_rect.top() + span * 0.75, 0.15),
+                ]
+            )
+        for gap_idx, gap in enumerate((10.0, 6.0, 2.5)):
+            rx = anchor_rect.right() + gap
+            lx = anchor_rect.left() - pill_w - gap
+            gap_r = 0.9 + gap_idx * 0.35
+            for sy, sy_r in side_ys:
+                _add(rx, sy, gap_r + sy_r)
+                _add(lx, sy, gap_r + sy_r + 0.05)
+        # 3b. Snugly above own ref tag (schematics where tag sits directly above halo)
+        if own_tag_rect is not None:
+            tag_ty = own_tag_rect.top() - pill_h - 6.0
+            _add(acx - pill_w / 2.0, tag_ty, 1.5)
+            _add(anchor_rect.left(), tag_ty, 1.6)
+            _add(anchor_rect.right() - pill_w, tag_ty, 1.6)
+            _add(bounds.right() - 4.0 - pill_w, tag_ty, 1.7)
+        # 4. Stepped rows directly above / below (symmetric so pills choose the nearest clear
+        #    side instead of vaulting over wire ducts; handles stacked/narrow DIN rail terminals).
+        narrow = anchor_rect.width() < pill_w * 0.65
+        step_offsets = (
+            pill_h + 10.0,
+            pill_h + 22.0,
+            2.0 * (pill_h + 10.0),
+            3.0 * (pill_h + 10.0),
+            4.0 * (pill_h + 10.0),
         )
-        for cy, r in y_steps:
-            _add(rx, cy, r)
-            _add(lx, cy, r)
-        # 3. Directly below anchor (rank 1)
-        by = anchor_rect.bottom() + gap
-        _add(anchor_rect.center().x() - pill_w / 2.0, by, 1)
-        _add(anchor_rect.left(), by, 2)
-        _add(anchor_rect.right() - pill_w, by, 2)
-        # 4. Stepped rows above/below (handles tightly packed DIN rail terminals)
-        for row in (1, 2, 3, 4):
-            dy_up = -row * (pill_h + 10.0)
-            dy_dn = row * (pill_h + 10.0)
-            for dx_mul in (0.0, 0.65, -0.65, 1.15, -1.15, 1.7, -1.7):
-                r_step = 2 if dx_mul == 0.0 else 3
-                _add(preferred_x + pill_w * dx_mul, preferred_y + dy_up, r_step)
-                _add(preferred_x + pill_w * dx_mul, preferred_y + dy_dn, r_step + 1)
-        # 5. Further right/left columns for tall stacked schematic chains
-        for col_step in (1, 2):
-            step_x = col_step * (pill_w * 0.7 + gap)
-            for cy in (mid_y, anchor_rect.top(), anchor_rect.bottom() - pill_h):
-                _add(rx + step_x, cy, 3)
-                _add(lx - step_x, cy, 3)
+        for step_idx, dy_step in enumerate(step_offsets):
+            row_r = 2.0 + step_idx * 0.6
+            ty = anchor_rect.top() - pill_h - 10.0 - dy_step
+            by = anchor_rect.bottom() + 10.0 + dy_step
+            xs = [
+                (acx - pill_w / 2.0, 0.0),
+                (anchor_rect.left(), 0.25),
+                (anchor_rect.right() - pill_w, 0.25),
+            ]
+            if narrow:
+                xs.extend([(acx, 0.35), (acx - pill_w, 0.35)])
+            for cx, xr in xs:
+                _add(cx, ty, row_r + xr)
+                _add(cx, by, row_r + xr + 0.05)
     else:
         offsets = (
             (0.0, 0.0),
@@ -605,39 +700,112 @@ def _place_pill_rect(
             (0.0, 3.0 * (pill_h + 10.0)),
         )
         for idx_o, (dx, dy) in enumerate(offsets):
-            _add(preferred_x + dx, preferred_y + dy, 0 if idx_o == 0 else 1)
+            _add(preferred_x + dx, preferred_y + dy, 0.0 if idx_o == 0 else 1.0)
 
-    anchor_pt = anchor_rect.center() if anchor_rect is not None else QPointF(preferred_x + pill_w / 2.0, preferred_y + pill_h / 2.0)
+    anchor_pt = (
+        anchor_rect.center()
+        if anchor_rect is not None
+        else QPointF(preferred_x + pill_w / 2.0, preferred_y + pill_h / 2.0)
+    )
     soft = soft_occupied or []
+    foc_bodies = other_focused_bodies or []
+    all_bodies = other_all_bodies or []
+    tags_other = other_tags or []
+    barriers = barrier_rects or []
+    margin = 4.0
+
     best = QRectF(preferred_x, preferred_y, pill_w, pill_h)
-    best_score = (1e18, 1e18, 1e18, 1e18)
+    best_score = (1e18, 999, 9, 1e18, 1e18, 1e18, 1e18, 1e18)
     for cx, cy, rank in candidates:
         cand = QRectF(cx, cy, pill_w, pill_h)
         sx = 0.0
         sy = 0.0
-        if cand.left() < bounds.left() + 6.0:
-            sx = bounds.left() + 6.0 - cand.left()
-        elif cand.right() > bounds.right() - 6.0:
-            sx = bounds.right() - 6.0 - cand.right()
-        if cand.top() < bounds.top() + 6.0:
-            sy = bounds.top() + 6.0 - cand.top()
-        elif cand.bottom() > bounds.bottom() - 6.0:
-            sy = bounds.bottom() - 6.0 - cand.bottom()
+        if cand.left() < bounds.left() + margin:
+            sx = bounds.left() + margin - cand.left()
+        elif cand.right() > bounds.right() - margin:
+            sx = bounds.right() - margin - cand.right()
+        if cand.top() < bounds.top() + margin:
+            sy = bounds.top() + margin - cand.top()
+        elif cand.bottom() > bounds.bottom() - margin:
+            sy = bounds.bottom() - margin - cand.bottom()
         cand.translate(sx, sy)
+
         hard_pen = 0.0
         for occ in occupied:
             if cand.intersects(occ):
                 inter = cand.intersected(occ)
                 hard_pen += inter.width() * inter.height()
+
+        wrong_owner = 0
+        d_own = 0.0
+        crowd_pen = 0.0
+        cc = cand.center()
+        if anchor_rect is not None:
+            d_own = _rect_edge_distance(cand, anchor_rect)
+            d_ctr_own = _point_rect_distance(cc, anchor_rect)
+            min_foc_body = min((_rect_edge_distance(cand, ob) for ob in foc_bodies), default=1e9)
+            min_foc_ctr = min((_point_rect_distance(cc, ob) for ob in foc_bodies), default=1e9)
+            min_any_body = min((_rect_edge_distance(cand, ob) for ob in all_bodies), default=1e9)
+            if d_own >= min_foc_body:
+                wrong_owner += 4
+            if d_ctr_own >= min_foc_ctr:
+                wrong_owner += 4
+            if not _is_cardinal_aligned(cand, anchor_rect):
+                wrong_owner += 2
+            if d_own >= min_any_body - 0.5 and min_any_body < 12.0:
+                wrong_owner += 2
+            own_x_span = anchor_rect.left() <= cc.x() <= anchor_rect.right()
+            own_y_span = anchor_rect.top() <= cc.y() <= anchor_rect.bottom()
+            cand_above_or_below = cand.bottom() <= anchor_rect.top() + 0.5 or cand.top() >= anchor_rect.bottom() - 0.5
+            cand_left_or_right = cand.right() <= anchor_rect.left() + 0.5 or cand.left() >= anchor_rect.right() - 0.5
+            for ob in all_bodies:
+                d_ob = _rect_edge_distance(cand, ob)
+                if d_ob >= 60.0:
+                    continue
+                if cand_above_or_below and ob.left() <= cc.x() <= ob.right() and not own_x_span:
+                    wrong_owner += 2
+                    break
+                if cand_left_or_right and ob.top() <= cc.y() <= ob.bottom() and not own_y_span:
+                    wrong_owner += 2
+                    break
+            if barriers:
+                p_pill, p_halo = _leader_endpoints(cand, anchor_rect)
+                if math.hypot(p_halo.x() - p_pill.x(), p_halo.y() - p_pill.y()) > 2.0:
+                    for br in barriers:
+                        shrunk = br.adjusted(1.0, 1.0, -1.0, -1.0)
+                        if (
+                            shrunk.width() > 0.0
+                            and shrunk.height() > 0.0
+                            and _segment_intersects_rect(p_pill, p_halo, shrunk)
+                        ):
+                            wrong_owner += 3
+                            break
+            if min_any_body < 24.0:
+                crowd_pen += 24.0 - min_any_body
+            if tags_other:
+                min_ot = min(_rect_edge_distance(cand, ot) for ot in tags_other)
+                if min_ot < 16.0:
+                    crowd_pen += (16.0 - min_ot) * 0.5
+
         soft_pen = 0.0
         if hard_pen == 0.0 and soft:
             for socc in soft:
                 if cand.intersects(socc):
                     inter = cand.intersected(socc)
                     soft_pen += inter.width() * inter.height()
-        cc = cand.center()
-        dist = math.hypot(cc.x() - anchor_pt.x(), cc.y() - anchor_pt.y())
-        score = (round(hard_pen, 2), round(soft_pen, 2), float(rank), dist)
+
+        has_soft = 1 if soft_pen > 0.0 else 0
+        center_dist = math.hypot(cc.x() - anchor_pt.x(), cc.y() - anchor_pt.y())
+        score = (
+            round(hard_pen, 2),
+            wrong_owner,
+            has_soft,
+            float(rank),
+            round(d_own, 1),
+            round(soft_pen, 2),
+            round(crowd_pen, 2),
+            round(center_dist, 1),
+        )
         if score < best_score:
             best_score = score
             best = cand
@@ -784,6 +952,9 @@ def _place_sheet_focus_pills(
     focused_wire_rects_px: list[QRectF] | None = None,
     extra_occupied_px: list[QRectF] | None = None,
 ) -> list[tuple[str, QRectF, QRectF, bool, str]]:
+    from panelcad.core.layout import rail_aabb, tray_aabb
+    from panelcad.render.layout import layout_label_avoid, plan_rail_label
+
     layout_mode = is_layout_sheet(sheet)
     fm_p = QFontMetricsF(pill_font)
     occupied: list[QRectF] = []
@@ -795,7 +966,8 @@ def _place_sheet_focus_pills(
         min(sheet_w_px - 16.0, ww * scale_px_mm),
         min(sheet_h_px - 16.0, wh * scale_px_mm),
     )
-    # Keep pills off the title block, every component symbol, focused halo, ref label, and rail label.
+    # Keep pills off the title block, every component symbol, focused halo, ref label,
+    # DIN rail body/label, and wire duct.
     tb_x, tb_y, tb_w, tb_h = title_block_rect(sheet)
     occupied.append(
         QRectF(
@@ -807,30 +979,56 @@ def _place_sheet_focus_pills(
     )
     if extra_occupied_px:
         occupied.extend(extra_occupied_px)
+    tray_rects_px: list[QRectF] = []
+    if layout_mode:
+        enc_scale = float(sheet.enclosure.draw_scale or 1.0) if sheet.enclosure is not None else 1.0
+        rail_avoid = layout_label_avoid(sheet, catalog, "rail") if sheet.rails else []
+        for tray in sheet.trays:
+            tx, ty, tw, th = tray_aabb(tray)
+            trect = QRectF(tx * scale_px_mm, ty * scale_px_mm, tw * scale_px_mm, th * scale_px_mm)
+            tray_rects_px.append(trect)
+            occupied.append(trect.adjusted(-2.0, -2.0, 2.0, 2.0))
+        for rail in sheet.rails:
+            rx, ry, rw, rh = rail_aabb(rail)
+            rrect = QRectF(rx * scale_px_mm, ry * scale_px_mm, rw * scale_px_mm, rh * scale_px_mm)
+            occupied.append(rrect.adjusted(-2.0, -2.0, 2.0, 2.0))
+            if sheet.enclosure is not None:
+                lx, ly, lw, lh = plan_rail_label(rail, enc_scale, rail_avoid).rect
+                occupied.append(
+                    QRectF(
+                        lx * scale_px_mm,
+                        ly * scale_px_mm,
+                        lw * scale_px_mm,
+                        lh * scale_px_mm,
+                    ).adjusted(-3.0, -3.0, 3.0, 3.0)
+                )
+    focused_tags = {tag for tag, _rpx, _is_fault in focused_boxes_px}
     for _tag, rpx, _is_fault in focused_boxes_px:
-        occupied.append(rpx.adjusted(-4.0, -4.0, 4.0, 4.0))
+        occupied.append(rpx.adjusted(-2.0, -2.0, 2.0, 2.0))
+    body_by_id: dict[str, QRectF] = {}
+    tag_rect_by_id: dict[str, QRectF] = {}
     for comp in sheet.components:
         rmm = _component_sheet_rect(sheet, catalog, comp)
-        occupied.append(
-            QRectF(
-                rmm.left() * scale_px_mm,
-                rmm.top() * scale_px_mm,
-                rmm.width() * scale_px_mm,
-                rmm.height() * scale_px_mm,
-            ).adjusted(-2.0, -2.0, 2.0, 2.0)
+        brect = QRectF(
+            rmm.left() * scale_px_mm,
+            rmm.top() * scale_px_mm,
+            rmm.width() * scale_px_mm,
+            rmm.height() * scale_px_mm,
         )
+        body_by_id[comp.id] = brect
+        occupied.append(brect.adjusted(-2.0, -2.0, 2.0, 2.0))
         if not layout_mode:
             resolved_loc = tag_at.get(comp.id) if tag_at else None
             ref_mm = _component_ref_label_rect(catalog, comp, tag_layout=resolved_loc)
             if ref_mm is not None:
-                occupied.append(
-                    QRectF(
-                        ref_mm.left() * scale_px_mm,
-                        ref_mm.top() * scale_px_mm,
-                        ref_mm.width() * scale_px_mm,
-                        ref_mm.height() * scale_px_mm,
-                    ).adjusted(-6.0, -6.0, 6.0, 6.0)
+                trect = QRectF(
+                    ref_mm.left() * scale_px_mm,
+                    ref_mm.top() * scale_px_mm,
+                    ref_mm.width() * scale_px_mm,
+                    ref_mm.height() * scale_px_mm,
                 )
+                tag_rect_by_id[comp.id] = trect
+                occupied.append(trect.adjusted(-4.0, -4.0, 4.0, 4.0))
     # Place fault pills first, then left-to-right / top-to-bottom so adjacent
     # devices claim their own local space without leapfrogging neighbors.
     ordered = sorted(
@@ -840,8 +1038,12 @@ def _place_sheet_focus_pills(
     placed: list[tuple[str, QRectF, QRectF, bool, str]] = []
     for tag, rpx, is_fault in ordered:
         label = f"{tag} · SUSPECT" if is_fault else f"{tag} · FOCUS"
-        pw_px = fm_p.horizontalAdvance(label) + 18.0
+        pw_px = fm_p.horizontalAdvance(label) + 14.0
         ph_px = fm_p.height() + 8.0
+        other_foc_bodies = [body_by_id[t] for t in focused_tags if t != tag and t in body_by_id]
+        other_all_bodies = [b for cid, b in body_by_id.items() if cid != tag]
+        other_tags = [tr for cid, tr in tag_rect_by_id.items() if cid != tag]
+        barriers = [*tray_rects_px, *other_all_bodies]
         pill_rect = _place_pill_rect(
             rpx.center().x() - pw_px / 2.0,
             rpx.top() - ph_px - (18.0 if not layout_mode else 10.0),
@@ -850,7 +1052,12 @@ def _place_sheet_focus_pills(
             sheet_bounds_px,
             occupied,
             anchor_rect=rpx,
+            own_tag_rect=tag_rect_by_id.get(tag),
             soft_occupied=focused_wire_rects_px,
+            other_focused_bodies=other_foc_bodies,
+            other_all_bodies=other_all_bodies,
+            other_tags=other_tags,
+            barrier_rects=barriers,
         )
         placed.append((tag, rpx, pill_rect, is_fault, label))
     return placed
@@ -1018,8 +1225,6 @@ def _paint_sheet_focus_content(
     qp.save()
     qp.translate(0.0, float(banner_h))
 
-    extra_occupied_px: list[QRectF] = []
-    soft_furniture_px: list[QRectF] = []
     if mode is FocusMode.NORMAL:
         qp.drawImage(0, 0, base_img)
     else:
@@ -1035,13 +1240,11 @@ def _paint_sheet_focus_content(
             qp.setOpacity(spec.enclosure_opacity)
             qp.scale(scale_px_mm, scale_px_mm)
             enc_p = QtPainter(qp, print_paper=True)
-            from panelcad.core.layout import tray_aabb
             from panelcad.render.layout import (
                 draw_enclosure,
                 draw_rail,
                 draw_tray,
                 layout_label_avoid,
-                plan_rail_label,
             )
 
             draw_enclosure(enc_p, sheet.enclosure, page_bounds=working_rect(sheet))
@@ -1051,27 +1254,8 @@ def _paint_sheet_focus_content(
             qp.setOpacity(spec.furniture_opacity)
             for tray in sheet.trays:
                 draw_tray(enc_p, tray, mm_scale=enc_scale, avoid=tray_avoid)
-                tx, ty, tw, th = tray_aabb(tray)
-                soft_furniture_px.append(
-                    QRectF(
-                        tx * scale_px_mm,
-                        ty * scale_px_mm,
-                        tw * scale_px_mm,
-                        th * scale_px_mm,
-                    )
-                )
             for rail in sheet.rails:
                 draw_rail(enc_p, rail, mm_scale=enc_scale, avoid=rail_avoid)
-                r_lbl = plan_rail_label(rail, enc_scale, rail_avoid)
-                rx, ry, rw, rh = r_lbl.rect
-                extra_occupied_px.append(
-                    QRectF(
-                        rx * scale_px_mm,
-                        ry * scale_px_mm,
-                        rw * scale_px_mm,
-                        rh * scale_px_mm,
-                    ).adjusted(-4.0, -4.0, 4.0, 4.0)
-                )
             qp.restore()
 
         # Crisp frame + title block regardless of isolation opacity.
@@ -1277,22 +1461,22 @@ def _paint_sheet_focus_content(
             scale_px_mm=scale_px_mm,
             pill_font=pill_font,
             tag_at=tag_at,
-            focused_wire_rects_px=[*focused_wire_rects_px, *soft_furniture_px],
-            extra_occupied_px=extra_occupied_px,
+            focused_wire_rects_px=focused_wire_rects_px,
         )
-        for _tag, rpx, pill_rect, is_fault, label in placed_pills:
+        # Draw all leader ticks behind pills so a leader never cuts across another pill's label.
+        for _tag, rpx, pill_rect, is_fault, _label in placed_pills:
             col = _COLOR_FAULT if is_fault else _COLOR_FOCUS
-            # Draw a subtle leader tick if the pill was pushed clear of the halo.
-            pc = pill_rect.center()
-            hx = max(rpx.left(), min(pc.x(), rpx.right()))
-            hy = max(rpx.top(), min(pc.y(), rpx.bottom()))
-            px_edge = max(pill_rect.left(), min(hx, pill_rect.right()))
-            py_edge = max(pill_rect.top(), min(hy, pill_rect.bottom()))
-            if ((hx - px_edge) ** 2 + (hy - py_edge) ** 2) ** 0.5 > 12.0:
+            p_pill, p_halo = _leader_endpoints(pill_rect, rpx)
+            if math.hypot(p_halo.x() - p_pill.x(), p_halo.y() - p_pill.y()) > 12.0:
                 qp.save()
-                qp.setPen(QPen(QColor(col.red(), col.green(), col.blue(), 190), 1.5))
-                qp.drawLine(QPointF(px_edge, py_edge), QPointF(hx, hy))
+                qp.setPen(QPen(QColor(col.red(), col.green(), col.blue(), 210), 1.8))
+                qp.drawLine(p_pill, p_halo)
+                qp.setPen(Qt.PenStyle.NoPen)
+                qp.setBrush(QBrush(col))
+                qp.drawEllipse(p_halo, 2.6, 2.6)
                 qp.restore()
+        for _tag, _rpx, pill_rect, is_fault, label in placed_pills:
+            col = _COLOR_FAULT if is_fault else _COLOR_FOCUS
             _draw_pill_px(qp, pill_rect, label, col, pill_font)
 
     qp.restore()
