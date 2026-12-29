@@ -335,6 +335,10 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
         from panelcad.gui import gc_control
 
         gc_control.install()
+        app = QApplication.instance()
+        if app is not None:
+            app.setApplicationName("PanelCAD")
+            app.setApplicationDisplayName("PanelCAD")
         # QProxyStyle() with no base does not delete the application style on the
         # way out; handing it the app style does, and the next window crashes.
         # The proxy must outlive this window. See ``_shared_dock_style``.
@@ -794,10 +798,28 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
 
     def _title(self) -> str:
         name = self.session.project.name
+        sheet_part = ""
+        if not self._on_start_page():
+            try:
+                sheet = self.session.sheet()
+            except (KeyError, AttributeError):
+                sheet = None
+            if sheet is not None:
+                sid = str(getattr(sheet, "id", "") or "").strip()
+                stitle = str(getattr(sheet, "title", "") or "").strip()
+                if sid and stitle and stitle.casefold() != sid.casefold():
+                    sheet_part = f" [{sid}: {stitle}]"
+                elif sid or stitle:
+                    sheet_part = f" [{sid or stitle}]"
         recovered = " — recovered" if getattr(self.session, "recovered", False) else ""
         read_only = " — read-only" if getattr(self.session, "read_only", False) else ""
         path = f" — {self.session.path}" if self.session.path else ""
-        return f"PanelCAD {__version__} — {name}{recovered}{read_only}{path}"
+        return f"PanelCAD {__version__} — {name}{sheet_part}{recovered}{read_only}{path}"
+
+    def _sync_window_title(self) -> None:
+        title = self._title()
+        if self.windowTitle() != title:
+            self.setWindowTitle(title)
 
     def _status(self, text: str) -> None:
         self.statusBar().showMessage(text)
@@ -1156,12 +1178,25 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
                 act.setChecked(wanted)
                 act.blockSignals(False)
 
+    def copy_selection_context(self) -> str:
+        """Copy compact structured context for the selected/hovered item or active sheet."""
+        copied = self.canvas.copy_selection_context()
+        if copied:
+            self._status("Copied selection context to clipboard")
+        return copied
+
     def copy_hover_ref(self) -> str:
-        """Copy the current/pinned sheet-zone reference via shortcut or menu."""
+        """Copy selection context for a selected item or hovered badge/xref, else sheet-zone ref."""
+        if (
+            self.canvas.has_selection_for_context()
+            or self.canvas.hovered_non_ref_item() is not None
+        ):
+            return self.copy_selection_context()
         copied = self.canvas.copy_hover_ref(from_shortcut=True)
         if copied:
             self._status(f"Copied reference: {copied}")
-        return copied
+            return copied
+        return self.copy_selection_context()
 
     def open_settings(self) -> None:
         from panelcad.gui.settings_dialog import SettingsDialog
@@ -1169,7 +1204,9 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
         SettingsDialog(self, self.session).exec()
 
     def _on_start_page(self) -> bool:
-        return self._stack is not None and self._start is not None and self._stack.currentWidget() is self._start
+        stack = getattr(self, "_stack", None)
+        start = getattr(self, "_start", None)
+        return stack is not None and start is not None and stack.currentWidget() is start
 
     def _tool_docks(self) -> list[QDockWidget]:
         """Library, Inspector, AI, BOM, Problems, Power, Quote, and any later dock.
@@ -1198,6 +1235,7 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
             self.review_layers_bar.hide()
         for dock in self._tool_docks():
             dock.hide()
+        self._sync_window_title()
 
     def _show_editor(self) -> None:
         if self._stack is None or self._editor is None:
@@ -1227,6 +1265,7 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
             self.troubleshoot_inspect_wrap.hide()
         else:
             self._apply_mode_ui(mode)
+        self._sync_window_title()
         self._refresh_status_widgets()
         QTimer.singleShot(0, self.canvas, self.canvas.fit_drawing)
 
@@ -1606,6 +1645,7 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
             else:
                 self.canvas.reload()
                 self.sheet_bar.refresh()
+                self._sync_window_title()
         self.canvas.set_findings(self.problems._rows)
         self.canvas.jump_to_finding(row)
         self.problems_wrap.show()
@@ -1712,6 +1752,16 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
             "Copy the current or pinned sheet-zone reference (Ctrl+Shift+C)"
         )
         edit.addAction(self._copy_ref_action)
+        self._copy_context_action = self._act(
+            "Copy selection conte&xt", None, self.copy_selection_context
+        )
+        self._copy_context_action.setStatusTip(
+            "Copy structured context for the selected or hovered canvas item (or active sheet summary) to the clipboard. Ctrl+Shift+C copies selection context when an item is selected."
+        )
+        self._copy_context_action.setToolTip(
+            "Copy structured context for the selected or hovered canvas item (or active sheet summary) to the clipboard. Ctrl+Shift+C copies selection context when an item is selected."
+        )
+        edit.addAction(self._copy_context_action)
         edit.addSeparator()
         edit.addAction(self._act("&Unlock connection points", "U", lambda: self.canvas.set_selected_pins_locked(False)))
         edit.addAction(self._act("&Lock connection points", "Shift+U", lambda: self.canvas.set_selected_pins_locked(True)))
@@ -2948,6 +2998,7 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
         self.canvas.fit_page()
         self.props.show_project(self.session)
         self.bom.refresh()
+        self._sync_window_title()
         self._sync_empty_states()
         self._refresh_command_state()
         self._status(f"sheet {self.session.sheet_index() + 1} / {len(self.session.project.sheets)}  {self.session.sheet().title}")
@@ -3059,6 +3110,7 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
         self.canvas.fit_page()
         self.sheet_bar.refresh()
         self.props.show_project(self.session)
+        self._sync_window_title()
         self._status(f"added sheet {title}")
 
     def rename_sheet(self) -> None:
@@ -3070,6 +3122,7 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
         self.canvas.refresh_frame()
         self.sheet_bar.refresh()
         self.props.show_project(self.session)
+        self._sync_window_title()
         self._sync_ai_page()
 
     def close_sheet(self) -> None:
@@ -3092,6 +3145,7 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
         self.canvas.fit_page()
         self.sheet_bar.refresh()
         self.props.show_project(self.session)
+        self._sync_window_title()
         self._status(f"closed page {title} — Closed button to bring it back")
 
     def reopen_sheet_id(self, sheet_id: str) -> None:
@@ -3104,6 +3158,7 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
         self.sheet_bar.refresh()
         self.props.show_project(self.session)
         self.bom.refresh()
+        self._sync_window_title()
         self._status(f"reopened {self.session.sheet().title}")
 
     def _refresh_closed_menu(self) -> None:
@@ -3182,6 +3237,7 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
         self.sheet_bar.refresh()
         self.props.show_project(self.session)
         self.bom.refresh()
+        self._sync_window_title()
         self._status(f"deleted page {title}")
 
     def rename_sheet_id(self, sheet_id: str) -> None:
@@ -3432,6 +3488,7 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
             self.props.show_project(self.session)
             self.bom.refresh()
             self.sheet_bar.refresh()
+            self._sync_window_title()
             self._status("converted drawing standard")
 
     def thermal_report(self) -> None:
@@ -3548,6 +3605,7 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
         self.canvas.fit_page()
         self.sheet_bar.refresh()
         self.bom.refresh()
+        self._sync_window_title()
         unplaced = list(result.get("unplaced") or [])
         left_off = f", {len(unplaced)} not placed" if unplaced else ""
         if unplaced:
@@ -3572,6 +3630,7 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
         self.canvas.fit_page()
         self.sheet_bar.refresh()
         self.bom.refresh()
+        self._sync_window_title()
         self._status(f"I/O ladder  {result['modules']} cards  {result['field']} field devices")
 
     def set_coil_style(self, style: str) -> None:
@@ -4540,6 +4599,7 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
             QMessageBox.warning(self, "I/O sheets", str(exc))
             return
         self.canvas.reload()
+        self._sync_window_title()
         self._status(f"I/O sheets {', '.join(result.get('sheets') or [])}")
 
     def import_io(self) -> None:
@@ -4956,6 +5016,7 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
             self._refresh_closed_menu()
 
     def _on_drawing_changed(self) -> None:
+        self._sync_window_title()
         self._sync_empty_states()
         self._refresh_command_state()
         if self._switching_sheet:

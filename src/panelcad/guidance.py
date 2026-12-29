@@ -289,6 +289,10 @@ ACTION_TIPS: dict[str, tuple[str, str]] = {
     "Bigger": ("Make the selected part larger.", "devices"),
     "Smaller": ("Make the selected part smaller.", "devices"),
     "Delete selected": ("Remove the selected parts and wires.", "devices"),
+    "Copy selection context": (
+        "Copy structured context for the selected or hovered canvas item (or active sheet summary) to the clipboard. Ctrl+Shift+C copies selection context when an item is selected.",
+        "start",
+    ),
     "Unlock connection points": ("Unlock the terminals so you can drag them onto the real connection.", "devices"),
     "Lock connection points": ("Lock the terminals so they stay put.", "devices"),
     "Reset connection points": ("Put the terminals back on the library positions.", "devices"),
