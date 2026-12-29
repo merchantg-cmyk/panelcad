@@ -52,9 +52,13 @@ class Location:
     line: int
     x: float
     y: float
+    use_zone: bool = False
+
+    def page_zone(self) -> str:
+        return f"{self.sheet_no}-{self.row}{self.col}"
 
     def nema(self) -> str:
-        return str(self.line)
+        return self.page_zone() if self.use_zone else str(self.line)
 
     def iec(self) -> str:
         return f"/{self.sheet_no}.{self.col}"
@@ -233,6 +237,8 @@ def component_rung_y(comp: Component, device: Device | None) -> float:
 
 
 def location_of(project: Project, sheet: Sheet, x: float, y: float) -> Location:
+    from panelcad.core.ladder import sheet_uses_nema_rung_numbers
+
     sheet_no = sheet_number(project.sheets, sheet.id) or 1
     row, col, row_i = zone_at(sheet, x, y)
     return Location(
@@ -244,6 +250,7 @@ def location_of(project: Project, sheet: Sheet, x: float, y: float) -> Location:
         line=nema_line_at(sheet, y, sheet_no, project=project),
         x=float(x),
         y=float(y),
+        use_zone=not sheet_uses_nema_rung_numbers(sheet),
     )
 
 
@@ -872,7 +879,16 @@ def xref_annotations(project: Project, catalog: Catalog, sheet: Sheet | None = N
 def _coil_annotation(
     family: XrefFamily, member: XrefMember, style: str, nc_mark: str
 ) -> XrefAnnotation | None:
-    jump = family.contacts[0] if family.contacts else (family.parents[0] if family.parents else member)
+    other_parents = [
+        item
+        for item in family.parents
+        if not (item.comp.id == member.comp.id and item.sheet.id == member.sheet.id)
+    ]
+    jump = (
+        family.contacts[0]
+        if family.contacts
+        else (other_parents[0] if other_parents else (family.parents[0] if family.parents else member))
+    )
     w = member.device.schematic_width * member.comp.visual_scale()
     h = member.device.schematic_height * member.comp.visual_scale()
     from panelcad.core.route import component_aabb

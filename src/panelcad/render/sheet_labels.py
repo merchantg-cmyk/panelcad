@@ -59,12 +59,12 @@ def _line_number_boxes(
 ) -> list[tuple[str, tuple[float, float, float, float]]]:
     if xref_style(project, sheet) != "nema":
         return []
-    from panelcad.core.ladder import is_three_phase_power_sheet
+    from panelcad.core.ladder import sheet_uses_nema_rung_numbers
     from panelcad.core.xref import occupied_rung_indices, resolve_settings
     from panelcad.core.zones import nema_line_from_index, rung_pitch_mm, rung_y, zone_grid
     from panelcad.render.titleblock import nema_rung_number_anchor
 
-    if is_three_phase_power_sheet(sheet):
+    if not sheet_uses_nema_rung_numbers(sheet):
         return []
 
     settings = resolve_settings(project)

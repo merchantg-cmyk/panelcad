@@ -140,7 +140,7 @@ KNOCKOUT_LEAD_REACH = 12.0
 
 @dataclass(frozen=True)
 class SheetChromeObstacles:
-    """Painted rails, rail headers, frame border, and line-side callouts on one sheet."""
+    """Painted rails, rail headers, frame border, rung strip, and line-side callouts on one sheet."""
 
     rail_boxes: tuple[tuple[float, float, float, float], ...]
     rail_segments: tuple[tuple[Point, Point], ...]
@@ -150,6 +150,7 @@ class SheetChromeObstacles:
     callout_segments: tuple[tuple[Point, Point], ...]
     border_segments: tuple[tuple[Point, Point], ...]
     working_bounds: tuple[float, float, float, float]
+    rung_boxes: tuple[tuple[float, float, float, float], ...] = ()
 
 
 def sheet_chrome_obstacles(
@@ -221,6 +222,26 @@ def sheet_chrome_obstacles(
             if cbox is not None:
                 callout_text_boxes.append(cbox)
 
+    rung_boxes: list[tuple[float, float, float, float]] = []
+    if project is not None:
+        from panelcad.core.ladder import sheet_uses_nema_rung_numbers
+        from panelcad.core.xref import xref_style
+
+        if xref_style(project, sheet) == "nema" and sheet_uses_nema_rung_numbers(sheet):
+            from panelcad.render.titleblock import nema_rung_number_anchor
+
+            num_x, num_align = nema_rung_number_anchor(sheet)
+            if num_align == "end":
+                rung_boxes.append((wx, wy, num_x + 0.3, wy + wh))
+            else:
+                from panelcad.core.zones import sheet_number
+                from panelcad.render.sheet_labels import _line_number_boxes
+
+                sno = sheet_number(project.sheets, sheet.id) or 1
+                rung_boxes.extend(
+                    box for _name, box in _line_number_boxes(project, sheet, catalog, sheet_no=sno)
+                )
+
     return SheetChromeObstacles(
         rail_boxes=tuple(rail_boxes),
         rail_segments=tuple(rail_segments),
@@ -230,6 +251,7 @@ def sheet_chrome_obstacles(
         callout_segments=tuple(callout_segments),
         border_segments=border_segments,
         working_bounds=working_bounds,
+        rung_boxes=tuple(rung_boxes),
     )
 
 
@@ -237,7 +259,12 @@ def _knockout_hits_chrome(
     kb: tuple[float, float, float, float],
     chrome: SheetChromeObstacles,
 ) -> bool:
-    for box in (*chrome.rail_boxes, *chrome.rail_label_boxes, *chrome.callout_text_boxes):
+    for box in (
+        *chrome.rail_boxes,
+        *chrome.rail_label_boxes,
+        *chrome.callout_text_boxes,
+        *chrome.rung_boxes,
+    ):
         if boxes_overlap(kb, box, pad=KNOCKOUT_BOX_PAD):
             return True
     seg_probe = (
@@ -304,6 +331,9 @@ def _box_hits_chrome(
             return True
     for cap_box in chrome.callout_cap_boxes:
         if boxes_overlap(box, cap_box, pad=text_pad):
+            return True
+    for rbox in chrome.rung_boxes:
+        if boxes_overlap(box, rbox, pad=text_pad):
             return True
     return False
 
@@ -770,6 +800,7 @@ class SheetKnockoutContext:
         self._always_segments.extend(chrome.border_segments)
         self._always_segments.extend(chrome.callout_segments)
         self._caption_boxes.extend(chrome.callout_text_boxes)
+        self._caption_boxes.extend(chrome.rung_boxes)
 
         # Pin captions, device tags, and sibling wire marks.
         self._caption_boxes.extend(

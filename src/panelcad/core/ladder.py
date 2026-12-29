@@ -58,6 +58,20 @@ def is_three_phase_power_sheet(sheet: Sheet) -> bool:
     return is_power_sheet(sheet)
 
 
+def sheet_uses_nema_rung_numbers(sheet: Sheet) -> bool:
+    """True when a NEMA sheet prints left-margin ladder rung numbers.
+
+    Control and I/O sheets number rungs (``sheet*100 + rung``). Three-phase
+    vertical power schematics and non-ladder sheets (network, layout, terminal)
+    omit rung numbers and address locations by their printed zone grid
+    (``sheet-ROWCOL``, e.g. ``1-C1``).
+    """
+
+    if getattr(sheet, "kind", "") not in {"schematic", "io"}:
+        return False
+    return not is_three_phase_power_sheet(sheet)
+
+
 def _rails_disabled(sheet: Sheet) -> bool:
     """True when ``sheet`` disables 2-rail single-phase/control ladder rails."""
 

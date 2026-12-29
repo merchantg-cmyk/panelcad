@@ -187,7 +187,7 @@ def marker_rows(
                     "device": end.device,
                     "pin": end.pin,
                     "sheet": end.sheet_id,
-                    "location": end.loc,
+                    "location": end.marker_loc or end.loc,
                     "size": cond.size,
                     "color": cond.color,
                     "type": cond.wire_type,

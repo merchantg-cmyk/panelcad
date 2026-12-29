@@ -153,7 +153,7 @@ def draw_sheet_chrome(
         from panelcad.core.xref import xref_style
 
         nema_lines = xref_style(project, sheet) == "nema"
-    from panelcad.core.ladder import _rails_disabled, is_three_phase_power_sheet
+    from panelcad.core.ladder import _rails_disabled, sheet_uses_nema_rung_numbers
 
     _draw_zones(painter, wx, wy, ww, wh)
     rails_off = _rails_disabled(sheet)
@@ -166,7 +166,7 @@ def draw_sheet_chrome(
         draw_ladder_rails(painter, sheet, project)
     if not rails_off and drawing_style == "iec" and sheet.kind == "schematic":
         draw_iec_rails(painter, sheet, project)
-    if nema_lines and project is not None and not is_three_phase_power_sheet(sheet):
+    if nema_lines and project is not None and sheet_uses_nema_rung_numbers(sheet):
         draw_nema_rung_numbers(painter, project, sheet, catalog, sheet_no=sheet_index + 1)
 
 
@@ -349,11 +349,11 @@ def draw_nema_rung_numbers(
 ) -> None:
     """Line numbers at the left rail: sheet*100 + rung, at 0.5 in pitch."""
 
-    from panelcad.core.ladder import is_three_phase_power_sheet
+    from panelcad.core.ladder import sheet_uses_nema_rung_numbers
     from panelcad.core.xref import occupied_rung_indices, resolve_settings
     from panelcad.core.zones import nema_line_from_index, rung_pitch_mm, rung_y, zone_grid
 
-    if is_three_phase_power_sheet(sheet):
+    if not sheet_uses_nema_rung_numbers(sheet):
         return
 
     settings = resolve_settings(project)
