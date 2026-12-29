@@ -9,6 +9,7 @@ Text is native TEXT, not exploded geometry.
 from __future__ import annotations
 
 import logging
+import math
 import re
 from pathlib import Path
 
@@ -83,6 +84,11 @@ _ALIGN = {
 }
 
 _MOUNT_MM = re.compile(r"(\d+(?:\.\d+)?)\s*mm", re.IGNORECASE)
+
+# PanelCAD text sizes are font em-sizes (matching Qt/SVG), whereas AutoCAD DXF
+# TEXT.height is cap height (~0.716 of em for Arial). Converting em -> cap keeps
+# DXF text widths and heights aligned with PDF/SVG and prevents ~40% inflation.
+_CAP_HEIGHT_RATIO = 0.716
 
 
 def _rgb(color: str) -> tuple[int, int, int]:
@@ -180,6 +186,26 @@ class DxfPainter(Painter):
         self._hatch(pts)
         self._stroke_poly(pts, close=True)
 
+    def rounded_rect(self, x: float, y: float, w: float, h: float, radius: float) -> None:
+        r = min(max(0.0, float(radius)), abs(w) / 2.0, abs(h) / 2.0)
+        if r <= 1e-6:
+            self.rect(x, y, w, h)
+            return
+        # Counter-clockwise in DXF Y-up coordinates: +tan(pi/8) produces a 90 deg CCW arc.
+        bulge = math.tan(math.pi / 8.0)
+        corners = (
+            (x + r, y + h, 0.0),
+            (x + w - r, y + h, bulge),
+            (x + w, y + h - r, 0.0),
+            (x + w, y + r, bulge),
+            (x + w - r, y, 0.0),
+            (x + r, y, bulge),
+            (x, y + r, 0.0),
+            (x, y + h - r, bulge),
+        )
+        pts = [(*self._pt(px, py), 0.0, 0.0, b) for px, py, b in corners]
+        self.msp.add_lwpolyline(pts, format="xyseb", close=True, dxfattribs=self._attribs())
+
     def line(self, x1: float, y1: float, x2: float, y2: float) -> None:
         self.msp.add_line(self._pt(x1, y1), self._pt(x2, y2), dxfattribs=self._attribs())
 
@@ -233,7 +259,7 @@ class DxfPainter(Painter):
         if not text:
             return
         _ = bold
-        height = max(0.8, float(size) * self.unit_scale)
+        height = max(0.55, float(size) * _CAP_HEIGHT_RATIO * self.unit_scale)
         entity = self.msp.add_text(
             text,
             height=height,
@@ -271,15 +297,12 @@ def _layout_transform(sheet: Sheet) -> tuple[tuple[float, float], float, float]:
     return (float(enc.x), float(enc.y)), 1.0 / scale, float(enc.height_mm)
 
 
-def _cutout_diameter_mm(device, component) -> float | None:
-    props = {}
-    if getattr(device, "properties", None):
-        props.update(device.properties)
-    if component is not None and getattr(component, "properties", None):
-        props.update(component.properties)
-    for key in ("mounting", "cutout", "hole", "cutout_mm"):
+def _diameter_from_props(props: dict | None) -> float | None:
+    if not props:
+        return None
+    for key in ("cutout_mm", "hole", "cutout", "mounting"):
         raw = props.get(key)
-        if raw is None:
+        if raw is None or isinstance(raw, (dict, list, bool)):
             continue
         match = _MOUNT_MM.search(str(raw))
         if match:
@@ -293,12 +316,76 @@ def _cutout_diameter_mm(device, component) -> float | None:
     return None
 
 
+def _cutout_diameter_mm(device, component) -> float | None:
+    if component is not None:
+        found = _diameter_from_props(getattr(component, "properties", None))
+        if found is not None:
+            return found
+    return _diameter_from_props(getattr(device, "properties", None))
+
+
+def _explicit_door_cutout(component):
+    from panelcad.core.cutout import catalog_cutout, parse_cutout
+
+    props = getattr(component, "properties", None) or {}
+    raw = props.get("cutout")
+    if isinstance(raw, dict):
+        try:
+            return parse_cutout(raw)
+        except ValueError:
+            return None
+    manufacturer = str(props.get("manufacturer") or "")
+    catalog_no = str(props.get("catalog") or props.get("part_number") or "")
+    if manufacturer and catalog_no:
+        return catalog_cutout(manufacturer, catalog_no)
+    return None
+
+
+def _draw_panel_cutout_shape(
+    painter: Painter,
+    cutout,
+    cx: float,
+    cy: float,
+    scale: float,
+    rotation: int,
+) -> None:
+    from panelcad.core.cutout import local_holes, local_profile
+    from panelcad.core.geometry import rotate_point
+
+    if cutout.shape in {"round", "d"} and cutout.diameter_mm:
+        painter.circle(cx, cy, (float(cutout.diameter_mm) * 0.5) * scale)
+    elif cutout.shape == "rect" and cutout.width_mm and cutout.height_mm:
+        cw = float(cutout.width_mm) * scale
+        ch = float(cutout.height_mm) * scale
+        if int(rotation or 0) % 180 == 90:
+            cw, ch = ch, cw
+        cr = float(cutout.corner_radius_mm or 0.0) * scale
+        if cr > 1e-6 and hasattr(painter, "rounded_rect"):
+            painter.rounded_rect(cx - cw / 2.0, cy - ch / 2.0, cw, ch, cr)
+        elif cr > 1e-6:
+            pts = [
+                (
+                    cx + rotate_point(lx, ly, rotation)[0] * scale,
+                    cy + rotate_point(lx, ly, rotation)[1] * scale,
+                )
+                for lx, ly in local_profile(cutout, include_key=False)
+            ]
+            painter.polyline(pts)
+        else:
+            painter.rect(cx - cw / 2.0, cy - ch / 2.0, cw, ch)
+    for hx, hy, diameter in local_holes(cutout):
+        rx, ry = rotate_point(hx, hy, rotation)
+        painter.circle(cx + rx * scale, cy + ry * scale, (float(diameter) * 0.5) * scale)
+
+
 def draw_door_cutouts(painter: Painter, sheet: Sheet, catalog: Catalog) -> list[str]:
     """True-size punch holes / openings for door-mounted hardware.
 
     Not-ready / generic parts produce no invented cutout. Their tags are
     listed as UNRESOLVED on the TEXT layer (same gate as ``cutout.py``).
     """
+    from panelcad.core.cutout import resolve_cutout
+
     painter.set_layer("CUTOUTS")
     painter.set_stroke("#cc0000", 0.35)
     painter.set_fill(None)
@@ -313,10 +400,28 @@ def draw_door_cutouts(painter: Painter, sheet: Sheet, catalog: Catalog) -> list[
             if occupies_panel_layout(device, component):
                 unresolved.append(component.id)
             continue
+        scale = component.visual_scale()
+        cx = component.x + width / 2.0
+        cy = component.y + height / 2.0
+        rotation = int(component.rotation or 0)
+        explicit = _explicit_door_cutout(component)
+        if explicit is not None:
+            if explicit.unknown or not explicit.shape:
+                unresolved.append(component.id)
+            else:
+                _draw_panel_cutout_shape(painter, explicit, cx, cy, scale, rotation)
+            continue
         hole = _cutout_diameter_mm(device, component)
         if hole and hole > 0:
-            radius = (hole * 0.5) * component.visual_scale()
-            painter.circle(component.x + width / 2.0, component.y + height / 2.0, radius)
+            radius = (hole * 0.5) * scale
+            painter.circle(cx, cy, radius)
+            continue
+        resolved = resolve_cutout(component.library_id, component.properties)
+        if resolved is not None:
+            if resolved.unknown or not resolved.shape:
+                unresolved.append(component.id)
+            else:
+                _draw_panel_cutout_shape(painter, resolved, cx, cy, scale, rotation)
             continue
         fp = effective_footprint(device, component)
         if fp.mount == "door":
