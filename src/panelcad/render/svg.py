@@ -12,6 +12,9 @@ from panelcad.render.painter import Painter
 from panelcad.render.titleblock import draw_sheet_frame
 
 
+_TEXT_SCALE = 100.0
+
+
 class SvgPainter(Painter):
     def __init__(self) -> None:
         self.parts: list[str] = []
@@ -87,10 +90,22 @@ class SvgPainter(Painter):
         if not text:
             return
         anchor = {"start": "start", "middle": "middle", "end": "end"}.get(align, "middle")
-        transform = f' transform="rotate({rotate:.3f} {x:.3f} {y:.3f})"' if rotate else ""
+        # Shape glyphs at 100x size and scale down around (x, y) so SVG renderers
+        # that truncate small unitless font-size values (e.g. QSvgRenderer
+        # quantizing 1.69 mm -> 1 px) keep exact fractional text proportions while
+        # preserving x/y attributes in sheet millimetres.
+        rot_part = f" rotate({rotate:.3f})" if rotate else ""
+        nx = 0.0 if abs(x) < 1e-9 else -x
+        ny = 0.0 if abs(y) < 1e-9 else -y
+        transform = (
+            f' transform="translate({x:.3f} {y:.3f}){rot_part} '
+            f'scale({1.0 / _TEXT_SCALE:g}) translate({nx:.3f} {ny:.3f})"'
+        )
         weight = ' font-weight="bold"' if bold else ""
+        scaled_size = float(size) * _TEXT_SCALE
         self.parts.append(
-            f'<text x="{x:.3f}" y="{y:.3f}" font-size="{size}" font-family="Segoe UI, Helvetica, Arial, sans-serif" '
+            f'<text x="{x:.3f}" y="{y:.3f}" font-size="{scaled_size:.2f}" '
+            f'font-family="Segoe UI, Helvetica, Arial, sans-serif" '
             f'text-anchor="{anchor}" fill="#111111"{weight}{transform}>{escape(text)}</text>'
         )
 
