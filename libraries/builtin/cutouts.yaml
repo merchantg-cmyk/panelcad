@@ -141,16 +141,28 @@ records:
       - iec.operators.pb_no
       - iec.operators.pb_nc
       - iec.operators.pb_illum
+      - iec.operators.pb_mushroom_maintained
       - iec.operators.estop
       - iec.operators.estop_2nc
+      - iec.operators.estop_2nc_v
+      - iec.operators.estop_2nc_right
       - iec.operators.pilot_light
+      - iec.operators.selector_no
+      - iec.operators.selector_key
       - iec.operators.selector_2pos
       - iec.operators.selector_3pos
       - nema.operators.pb_no
       - nema.operators.pb_nc
       - nema.operators.pb_illum
+      - nema.operators.pb_mushroom_maintained
       - nema.operators.estop
+      - nema.operators.estop_2nc
+      - nema.operators.estop_2nc_v
+      - nema.operators.estop_2nc_right
       - nema.operators.pilot_light
+      - nema.operators.selector_no
+      - nema.operators.selector_key
+      - nema.operators.selector_2pos
       - nema.operators.selector_3pos
     cutout: *iec_022
   - catalogs:

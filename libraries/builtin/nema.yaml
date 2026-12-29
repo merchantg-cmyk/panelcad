@@ -105,7 +105,7 @@ devices:
         - circle: [9, 38, 1.2]
         - circle: [19, 38, 1.2]
     panel: { w: 40, h: 40, d: 60, din: false, in_panel: true, mount: door, dims: generic }
-    props: { contact: 2NC, color: red, mounting: 22mm, twist_release: true }
+    props: { contact: 2NC, color: red, twist_release: true }
 
   - id: operators.pilot_light
     name: Pilot light
@@ -2808,7 +2808,7 @@ devices:
         - circle: [36, 18, 1.1]
         - circle: [36, 30, 1.1]
     panel: { w: 40, h: 40, d: 60, din: false, in_panel: true, mount: door, dims: generic }
-    props: { contact: 2NC, color: red, mounting: 22mm, twist_release: true, orientation: vertical }
+    props: { contact: 2NC, color: red, twist_release: true, orientation: vertical }
 
   - id: operators.estop_2nc_right
     name: Emergency stop 2NC (both contacts right)
@@ -2853,7 +2853,7 @@ devices:
         - line: [24, 32, 48, 32]
         - line: [24, 42, 48, 42]
     panel: { w: 40, h: 40, d: 60, din: false, in_panel: true, mount: door, dims: generic }
-    props: { contact: 2NC, color: red, mounting: 22mm, twist_release: true, orientation: right }
+    props: { contact: 2NC, color: red, twist_release: true, orientation: right }
 
   - id: plc.motion_controller
     name: Motion controller (3-axis step/dir)
