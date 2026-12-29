@@ -6,11 +6,31 @@ the enclosure.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Sequence
 
 from panelcad.core.models import Project
 from panelcad.version import __version__
+
+
+@dataclass(frozen=True)
+class _ThermalLayout:
+    header_h: float
+    row_h: float
+    line_h: float
+    row_pad: float
+    text_size: float
+    table_measured: bool
+    assume_gap: float
+    assume_title_size: float
+    assume_title_dy: float
+    assume_title_step: float
+    assume_size: float
+    assume_step: float
+    assume_measured: bool
+    assume_cols: int = 1
+    assume_col_gap: float = 6.0
 
 
 def _metrics():
@@ -38,6 +58,145 @@ def _metrics():
 
 
 TEXT_SIZE = 2.15
+
+
+def _standard_layout() -> _ThermalLayout:
+    m = _metrics()
+    return _ThermalLayout(
+        header_h=m["ROW_H"],
+        row_h=m["ROW_H"],
+        line_h=m["LINE_H"],
+        row_pad=m["ROW_PAD"],
+        text_size=TEXT_SIZE,
+        table_measured=False,
+        assume_gap=3.0,
+        assume_title_size=2.8,
+        assume_title_dy=4.0,
+        assume_title_step=7.0,
+        assume_size=2.25,
+        assume_step=3.35,
+        assume_measured=False,
+        assume_cols=1,
+    )
+
+
+def _one_page_layouts() -> tuple[_ThermalLayout, ...]:
+    std = _standard_layout()
+    compact_assumptions = _ThermalLayout(
+        header_h=std.header_h,
+        row_h=std.row_h,
+        line_h=std.line_h,
+        row_pad=std.row_pad,
+        text_size=std.text_size,
+        table_measured=False,
+        assume_gap=2.5,
+        assume_title_size=2.6,
+        assume_title_dy=3.6,
+        assume_title_step=6.6,
+        assume_size=1.95,
+        assume_step=2.75,
+        assume_measured=True,
+        assume_cols=1,
+    )
+    compact_one_page = _ThermalLayout(
+        header_h=5.4,
+        row_h=5.2,
+        line_h=3.0,
+        row_pad=1.8,
+        text_size=2.0,
+        table_measured=True,
+        assume_gap=2.2,
+        assume_title_size=2.5,
+        assume_title_dy=3.5,
+        assume_title_step=6.4,
+        assume_size=1.90,
+        assume_step=2.65,
+        assume_measured=True,
+        assume_cols=1,
+    )
+    compact_two_col = _ThermalLayout(
+        header_h=5.2,
+        row_h=5.0,
+        line_h=2.9,
+        row_pad=1.6,
+        text_size=1.95,
+        table_measured=True,
+        assume_gap=2.0,
+        assume_title_size=2.4,
+        assume_title_dy=3.3,
+        assume_title_step=6.0,
+        assume_size=1.85,
+        assume_step=2.55,
+        assume_measured=True,
+        assume_cols=2,
+        assume_col_gap=6.0,
+    )
+    return (std, compact_assumptions, compact_one_page, compact_two_col)
+
+
+def _wrap_measured_text(text: str, max_width_mm: float, size_mm: float) -> list[str]:
+    """Word-wrap using actual regular-font advance so measurement and painting agree."""
+
+    from panelcad.render.qt_painter import text_advance_mm
+
+    raw = " ".join(str(text or "").split())
+    if not raw:
+        return [""]
+    budget = max(4.0, float(max_width_mm))
+
+    def width_of(token: str) -> float:
+        return text_advance_mm(token, size_mm, bold=False)
+
+    def split_token(word: str) -> list[str]:
+        parts: list[str] = []
+        while word and width_of(word) > budget:
+            lo, hi, best = 1, len(word), 1
+            while lo <= hi:
+                mid = (lo + hi) // 2
+                if width_of(word[:mid]) <= budget:
+                    best = mid
+                    lo = mid + 1
+                else:
+                    hi = mid - 1
+            parts.append(word[:best])
+            word = word[best:]
+        if word:
+            parts.append(word)
+        return parts or [""]
+
+    lines: list[str] = []
+    current = ""
+    for word in raw.split():
+        for piece in split_token(word):
+            trial = f"{current} {piece}".strip() if current else piece
+            if width_of(trial) <= budget:
+                current = trial
+                continue
+            if current:
+                lines.append(current)
+            current = piece
+    if current:
+        lines.append(current)
+    return lines or [""]
+
+
+def _wrap_cell(text: str, col_w: float, layout: _ThermalLayout) -> list[str]:
+    if layout.table_measured:
+        return _wrap_measured_text(text, max(4.0, col_w - 2.8), layout.text_size)
+    return _metrics()["wrap_lines"](text, col_w, layout.text_size)
+
+
+def _cell_row_height(values: Sequence[str], widths: Sequence[float], layout: _ThermalLayout) -> float:
+    if not layout.table_measured:
+        m = _metrics()
+        if (
+            layout.row_h == m["ROW_H"]
+            and layout.line_h == m["LINE_H"]
+            and layout.row_pad == m["ROW_PAD"]
+        ):
+            return m["wrapped_row_height"](values, widths, layout.text_size)
+    n = max(len(_wrap_cell(str(val or ""), w, layout)) for val, w in zip(values, widths, strict=True))
+    return max(layout.row_h, n * layout.line_h + layout.row_pad)
 
 
 def _content_top() -> float:
@@ -100,12 +259,16 @@ def _row_values(row: dict[str, Any]) -> list[str]:
     ]
 
 
-def _row_heights(report: dict[str, Any], page_w: float) -> list[float]:
-    m = _metrics()
+def _row_heights(
+    report: dict[str, Any],
+    page_w: float,
+    layout: _ThermalLayout | None = None,
+) -> list[float]:
+    active = _standard_layout() if layout is None else layout
     widths = _widths(page_w)
     heights: list[float] = []
     for row in report.get("devices") or []:
-        heights.append(m["wrapped_row_height"](_row_values(row), widths, TEXT_SIZE))
+        heights.append(_cell_row_height(_row_values(row), widths, active))
     return heights
 
 
@@ -164,71 +327,197 @@ def _summary_height(report: dict[str, Any], page_w: float) -> float:
     return height + 2.0
 
 
-def _assumption_height(report: dict[str, Any], page_w: float) -> float:
+def _assumption_columns(
+    report: dict[str, Any],
+    page_w: float,
+    layout: _ThermalLayout | None = None,
+) -> list[list[str]]:
+    active = _standard_layout() if layout is None else layout
     m = _metrics()
     width = page_w - 2 * m["MARGIN_X"]
-    height = 8.0
+    col_w = width if active.assume_cols <= 1 else (width - active.assume_col_gap) / 2.0
+    paragraphs: list[list[str]] = []
     for line in report.get("assumptions") or []:
-        wrapped = m["wrap_lines"](str(line), width, 2.25)
-        height += max(1, len(wrapped)) * 3.35
-    return height + 2.0
+        if active.assume_measured:
+            wrapped = _wrap_measured_text(str(line), max(12.0, col_w - 1.5), active.assume_size)
+        else:
+            wrapped = m["wrap_lines"](str(line), col_w, active.assume_size)
+        paragraphs.append(wrapped or [""])
+    flat = [item for para in paragraphs for item in para]
+    if active.assume_cols <= 1 or len(flat) <= 1:
+        return [flat]
+    total = len(flat)
+    mid = (total + 1) // 2
+    best_cut: int | None = None
+    best_height = mid + 2
+    running = 0
+    for para in paragraphs[:-1]:
+        running += len(para)
+        col_h = max(running, total - running)
+        if col_h <= mid + 1 and col_h < best_height:
+            best_height = col_h
+            best_cut = running
+    cut = mid if best_cut is None else best_cut
+    return [flat[:cut], flat[cut:]]
 
 
-def thermal_spans(report: dict[str, Any], page_w: float, page_h: float) -> list[tuple[int, int]]:
-    """(start, count) row windows. The last window keeps room for assumptions."""
+def _assumption_height(
+    report: dict[str, Any],
+    page_w: float,
+    layout: _ThermalLayout | None = None,
+) -> float:
+    active = _standard_layout() if layout is None else layout
+    cols = _assumption_columns(report, page_w, active)
+    max_lines = max((len(col) for col in cols), default=0)
+    pad = 0.0 if not active.assume_measured else 1.0
+    return active.assume_gap + active.assume_title_step + max_lines * active.assume_step + pad
+
+
+def _plan_thermal_layout(
+    report: dict[str, Any],
+    page_w: float,
+    page_h: float,
+) -> tuple[_ThermalLayout, list[tuple[int, int]], _ThermalLayout]:
+    """Choose layout tier and (start, count) row windows with guaranteed assumptions room."""
 
     devices = list(report.get("devices") or [])
     n = len(devices)
-    heights = _row_heights(report, page_w)
-    assume = _assumption_height(report, page_w)
-    summary_h = _summary_height(report, page_w)
     top = _content_top()
     bottom = _content_bottom(page_h)
-    header = _metrics()["ROW_H"]
-    if n == 0:
-        return [(0, 0)]
+    usable = max(0.0, bottom - top)
+    summary_h = _summary_height(report, page_w)
+    candidates = _one_page_layouts()
 
-    def take(start: int, budget: float) -> int:
+    for layout in candidates:
+        assume = _assumption_height(report, page_w, layout)
+        if n == 0:
+            if summary_h + layout.header_h + 8.0 + assume <= usable + 1e-6:
+                return layout, [(0, 0)], layout
+            continue
+        heights = _row_heights(report, page_w, layout)
+        one_budget = usable - summary_h - layout.header_h - assume
+        if sum(heights) <= one_budget + 1e-6:
+            return layout, [(0, n)], layout
+
+    if n == 0:
+        fallback = candidates[-1]
+        return fallback, [(0, 0)], fallback
+
+    layout = candidates[0]
+    assume_layout = candidates[0]
+    assume = _assumption_height(report, page_w, assume_layout)
+    if assume > usable + 1e-6:
+        for cand in candidates[1:]:
+            cand_h = _assumption_height(report, page_w, cand)
+            assume_layout = cand
+            assume = cand_h
+            if cand_h <= usable + 1e-6:
+                break
+
+    heights = _row_heights(report, page_w, layout)
+    first_budget = usable - summary_h - layout.header_h
+    full_budget = usable - layout.header_h
+    last_budget = full_budget - assume
+
+    def take_fitting(start: int, budget: float) -> int:
         used = 0.0
         index = start
         while index < n and used + heights[index] <= budget + 1e-6:
             used += heights[index]
             index += 1
-        if index == start:
+        if index == start and start < n:
             index = start + 1
         return index
 
-    one_budget = bottom - top - summary_h - header - assume
-    if sum(heights) <= one_budget + 1e-6:
-        return [(0, n)]
-
     pages: list[tuple[int, int]] = []
-    first_budget = bottom - top - summary_h - header
-    end = take(0, first_budget)
-    pages.append((0, end))
-    full_budget = bottom - top - header
-    last_budget = max(header, full_budget - assume)
+    end = take_fitting(0, first_budget)
+    if end >= n:
+        if n > 1 and heights[n - 1] <= last_budget + 1e-6:
+            end = n - 1
+            pages.append((0, end))
+        else:
+            pages.append((0, n))
+            pages.append((n, n))
+            return layout, [(start, stop - start) for start, stop in pages], assume_layout
+    else:
+        pages.append((0, end))
+
     while end < n:
         remaining = sum(heights[end:])
         if remaining <= last_budget + 1e-6:
             pages.append((end, n))
             break
-        nxt = take(end, full_budget)
+        nxt = take_fitting(end, full_budget)
         if nxt >= n:
-            nxt = take(end, last_budget)
-        if nxt <= end:
-            nxt = min(n, end + 1)
-        pages.append((end, nxt))
-        if nxt <= end:
+            if n - end > 1 and heights[n - 1] <= last_budget + 1e-6:
+                nxt = take_fitting(end, last_budget)
+                if nxt >= n:
+                    nxt = n - 1
+                pages.append((end, nxt))
+                end = nxt
+                continue
+            pages.append((end, n))
+            pages.append((n, n))
             break
+        pages.append((end, nxt))
         end = nxt
-    return [(start, stop - start) for start, stop in pages]
+    return layout, [(start, stop - start) for start, stop in pages], assume_layout
+
+
+def thermal_spans(report: dict[str, Any], page_w: float, page_h: float) -> list[tuple[int, int]]:
+    """(start, count) row windows. The last window keeps room for assumptions."""
+
+    _layout, spans, _assume_layout = _plan_thermal_layout(report, page_w, page_h)
+    return spans
 
 
 def _fmt(value: Any, suffix: str = "", digits: int = 2) -> str:
     if value is None:
         return "—"
     return f"{float(value):.{digits}f}{suffix}"
+
+
+def _paint_thermal_row(
+    qp,
+    x: float,
+    y: float,
+    widths: list[float],
+    h: float,
+    values: Sequence[str],
+    *,
+    header: bool,
+    layout: _ThermalLayout,
+    colors: Sequence[str | None] | None = None,
+) -> None:
+    from panelcad.render.print_package import CELL, HEADER, _outline, _row_cells
+
+    if layout == _standard_layout():
+        _row_cells(qp, x, y, widths, h, values, header=header, colors=colors)
+        return
+    cx = x
+    size = 1.85 if header else layout.text_size
+    for index, (w, val) in enumerate(zip(widths, values, strict=True)):
+        _outline(qp, cx, y, w, h, HEADER if header else CELL)
+        color = None if not colors or index >= len(colors) else colors[index]
+        if header:
+            qp.text(cx + 1.4, y + h / 2.0 + 0.75, str(val or ""), size, align="start", color=color)
+        else:
+            lines = _wrap_cell(str(val or ""), w, layout)
+            if len(lines) == 1:
+                qp.text(
+                    cx + 1.4,
+                    y + h / 2.0 + size * 0.35,
+                    lines[0],
+                    size,
+                    align="start",
+                    color=color,
+                )
+            else:
+                ty = y + layout.line_h + layout.row_pad * 0.15
+                for line in lines:
+                    qp.text(cx + 1.4, ty, line, size, align="start", color=color)
+                    ty += layout.line_h
+        cx += w
 
 
 def paint_thermal_page(
@@ -251,41 +540,71 @@ def paint_thermal_page(
         _frame,
         _header,
         _resolved_widths,
-        _row_cells,
-        wrap_lines,
     )
 
     page = PackagePage("thermal", "Enclosure Thermal", page_w, page_h, report="thermal")
     _frame(qp, page_w, page_h)
     y = _header(qp, "ENCLOSURE THERMAL", project, page, page_index, page_count)
     devices = list(report.get("devices") or [])
-    last = row_start + row_count >= len(devices)
+    layout, spans, assume_layout = _plan_thermal_layout(report, page_w, page_h)
+    if (row_start, row_count) in spans:
+        last = (row_start, row_count) == spans[-1]
+    else:
+        last = row_start + row_count >= len(devices)
     if row_start == 0:
         y = _paint_summary(qp, report, y, page_w)
     widths = _resolved_widths(_widths(page_w), page_w)
     x = _metrics()["MARGIN_X"]
-    _row_cells(qp, x, y, widths, _metrics()["ROW_H"], _headers(), header=True)
-    y += _metrics()["ROW_H"]
     window = devices[row_start : row_start + row_count]
-    if not window and row_start == 0:
-        qp.text(x, y + 6.0, "No in-cabinet watt loss.", 2.4, align="start")
-        y += 8.0
-    for row in window:
-        values = _row_values(row)
-        height = _metrics()["wrapped_row_height"](values, widths, TEXT_SIZE)
-        _row_cells(qp, x, y, widths, height, values, header=False, colors=_row_colors(row))
-        y += height
+    has_table = bool(window) or row_start == 0
+    if has_table:
+        _paint_thermal_row(qp, x, y, widths, layout.header_h, _headers(), header=True, layout=layout)
+        y += layout.header_h
+        if not window and row_start == 0:
+            qp.text(x, y + 6.0, "No in-cabinet watt loss.", 2.4, align="start")
+            y += 8.0
+        for row in window:
+            values = _row_values(row)
+            height = _cell_row_height(values, widths, layout)
+            _paint_thermal_row(
+                qp,
+                x,
+                y,
+                widths,
+                height,
+                values,
+                header=False,
+                layout=layout,
+                colors=_row_colors(row),
+            )
+            y += height
     if last:
-        y += 3.0
-        qp.text(x, y + 4.0, "Assumptions", 2.8, align="start")
-        y += 7.0
+        if has_table:
+            y += assume_layout.assume_gap
+        qp.text(
+            x,
+            y + assume_layout.assume_title_dy,
+            "Assumptions",
+            assume_layout.assume_title_size,
+            align="start",
+        )
+        col_top = y + assume_layout.assume_title_step
         width = page_w - 2 * _metrics()["MARGIN_X"]
-        for line in report.get("assumptions") or []:
-            for wrapped in wrap_lines(str(line), width, 2.25):
-                if y > _content_bottom(page_h) - 1.0:
+        cols = _assumption_columns(report, page_w, assume_layout)
+        col_w = (
+            width
+            if assume_layout.assume_cols <= 1
+            else (width - assume_layout.assume_col_gap) / 2.0
+        )
+        limit_y = _content_bottom(page_h) - 0.5
+        for col_idx, col_lines in enumerate(cols):
+            cx = x + col_idx * (col_w + assume_layout.assume_col_gap)
+            cy = col_top
+            for wrapped in col_lines:
+                if cy > limit_y:
                     break
-                qp.text(x, y, wrapped, 2.25, align="start")
-                y += 3.35
+                qp.text(cx, cy, wrapped, assume_layout.assume_size, align="start")
+                cy += assume_layout.assume_step
     _footer(qp, project, page, page_index, page_count)
 
 

@@ -986,6 +986,110 @@ def _component_sheet_rect(sheet: Sheet, catalog: Catalog, comp) -> QRectF:
     return QRectF(minx, miny, w, h)
 
 
+def _drawn_schematic_tag_box_mm(
+    project: Project,
+    sheet: Sheet,
+    comp,
+    dev,
+    *,
+    tag_at: dict[str, tuple[float, float, str, float]] | None,
+    elementary: bool,
+) -> QRectF | None:
+    """Actual sheet-mm ink box of an external schematic device tag drawn by ``draw_device``."""
+    from panelcad.core.block import has_tag_attribute
+    from panelcad.core.ladder import is_aux_library
+    from panelcad.core.panels import schematic_tag_text
+    from panelcad.render.painter import is_control_coil
+    from panelcad.render.qt_painter import text_advance_mm
+
+    if comp.properties.get("ladder_card") or comp.properties.get("ladder_coil"):
+        return None
+    cat = (dev.category or "").lower()
+    if cat.startswith("connection.notes") or cat.startswith("connection.node"):
+        return None
+    if bool(comp.properties.get("hide_tag")) or has_tag_attribute(dev):
+        return None
+    if is_control_coil(dev, comp.library_id):
+        return None
+    if "timer" in cat and int(comp.rotation or 0) in {90, 270}:
+        return None
+
+    ref_align = "middle" if elementary else "start"
+    resolved = tag_at.get(comp.id) if tag_at else None
+    s = comp.visual_scale()
+    if comp.rotation:
+        layout = resolved if resolved is not None else device_ref_layout(dev, comp, ref_align=ref_align)
+    elif is_aux_library(comp.library_id) or comp.properties.get("tag_below"):
+        if resolved is not None and resolved[1] < comp.y + dev.schematic_height * s * 0.5:
+            layout = resolved
+        else:
+            layout = (
+                comp.x + dev.schematic_width * s * 0.5,
+                comp.y + dev.schematic_height * s + 3.2 * s,
+                "middle",
+                2.6,
+            )
+    else:
+        layout = resolved if resolved is not None else device_ref_layout(dev, comp, ref_align=ref_align)
+    if layout is None:
+        return None
+
+    rx, ry, ralign, rsize = layout
+    shown = schematic_tag_text(project, sheet, comp) or comp.id
+    if not shown:
+        return None
+    width = max(0.5, text_advance_mm(shown, float(rsize)))
+    if ralign == "middle":
+        x0, x1 = rx - width * 0.5, rx + width * 0.5
+    elif ralign == "end":
+        x0, x1 = rx - width, rx
+    else:
+        x0, x1 = rx, rx + width
+    ascent = float(rsize) * 0.82
+    has_descender = any(ch in "gjpqy,;" for ch in shown)
+    descent = float(rsize) * 0.24 if has_descender else 0.0
+    return QRectF(x0, ry - ascent, x1 - x0, ascent + descent)
+
+
+def _halo_border_overlaps_rect(
+    halo_mm: QRectF,
+    stroke_w: float,
+    rect: QRectF,
+    *,
+    clearance: float = 0.05,
+) -> bool:
+    """Return True if ``rect`` intersects or touches the halo border stroke."""
+    reach = stroke_w * 0.5 + clearance
+    outer = halo_mm.adjusted(-reach, -reach, reach, reach)
+    if not rect.intersects(outer):
+        return False
+    inner = halo_mm.adjusted(reach, reach, -reach, -reach)
+    if inner.width() > 0.0 and inner.height() > 0.0 and inner.contains(rect):
+        return False
+    return True
+
+
+def _expand_knockout_past_sliced_borders(
+    ko: QRectF,
+    halos: list[tuple[QRectF, float]],
+) -> QRectF:
+    """Ensure a knockout breaks any sliced halo border cleanly without leaving a sliver."""
+    left, top, right, bottom = ko.left(), ko.top(), ko.right(), ko.bottom()
+    for halo, stroke_w in halos:
+        hw = stroke_w * 0.5
+        if right > halo.left() - hw and left < halo.right() + hw:
+            for hy in (halo.top(), halo.bottom()):
+                if top < hy + hw and bottom > hy - hw:
+                    top = min(top, hy - hw - 0.15)
+                    bottom = max(bottom, hy + hw + 0.15)
+        if bottom > halo.top() - hw and top < halo.bottom() + hw:
+            for hx in (halo.left(), halo.right()):
+                if left < hx + hw and right > hx - hw:
+                    left = min(left, hx - hw - 0.15)
+                    right = max(right, hx + hw + 0.15)
+    return QRectF(left, top, right - left, bottom - top)
+
+
 def _component_ref_label_rect(
     catalog: Catalog,
     comp,
@@ -1530,27 +1634,73 @@ def _paint_sheet_focus_content(
     from panelcad.core.panels import schematic_location_caption, schematic_tag_text
 
     focused_boxes_px: list[tuple[str, QRectF, bool]] = []
-    for comp in sheet.components:
-        cid_cf = comp.id.casefold()
-        is_fault = mode is FocusMode.FAULT_PATH and cid_cf in suspect_set
-        is_match = cid_cf in devices_set or is_fault
-        if not is_match:
-            continue
-        dev = catalog.get(comp.library_id)
-        rect_mm = _component_sheet_rect(sheet, catalog, comp)
-        pad = 2.4 if is_fault else 1.8
-        halo_mm = rect_mm.adjusted(-pad, -pad, pad, pad)
-        col = _COLOR_FAULT if is_fault else (_COLOR_NORMAL if mode is FocusMode.NORMAL else _COLOR_FOCUS)
-        if not layout_mode:
-            # Draw highlight halo behind crisp schematic ink & resolved tags so halo lines
-            # never slice through device tags or symbol strokes, and isolate halo QPen/QBrush
-            # so pen color never bleeds into subsequent symbol strokes.
-            qp.save()
+    if not layout_mode:
+        schematic_items: list[tuple[Any, Any, QRectF, QColor, bool, QRectF | None]] = []
+        for comp in sheet.components:
+            cid_cf = comp.id.casefold()
+            is_fault = mode is FocusMode.FAULT_PATH and cid_cf in suspect_set
+            is_match = cid_cf in devices_set or is_fault
+            if not is_match:
+                continue
+            dev = catalog.get(comp.library_id)
+            rect_mm = _component_sheet_rect(sheet, catalog, comp)
+            pad = 2.4 if is_fault else 1.8
+            halo_mm = rect_mm.adjusted(-pad, -pad, pad, pad)
+            col = _COLOR_FAULT if is_fault else (_COLOR_NORMAL if mode is FocusMode.NORMAL else _COLOR_FOCUS)
+            tag_box = _drawn_schematic_tag_box_mm(
+                project,
+                sheet,
+                comp,
+                dev,
+                tag_at=tag_at,
+                elementary=elementary,
+            )
+            schematic_items.append((comp, dev, halo_mm, col, is_fault, tag_box))
+            rect_px = QRectF(
+                halo_mm.left() * scale_px_mm,
+                halo_mm.top() * scale_px_mm,
+                halo_mm.width() * scale_px_mm,
+                halo_mm.height() * scale_px_mm,
+            )
+            focused_boxes_px.append((comp.id, rect_px, is_fault))
+
+        # Knock out highlight halos where they would slice or crowd a focused base tag,
+        # keeping the tag on clean paper contrast in every Focus Mode.
+        halo_strokes = [
+            (other_halo, 0.9 if other_fault else 0.7)
+            for _oc, _od, other_halo, _ocol, other_fault, _otb in schematic_items
+        ]
+        tag_knockouts: list[QRectF] = []
+        for _comp, _dev, _halo, _col, _is_fault, tag_box in schematic_items:
+            if tag_box is None:
+                continue
+            if any(
+                _halo_border_overlaps_rect(other_halo, stroke_w, tag_box)
+                for other_halo, stroke_w in halo_strokes
+            ):
+                ko = tag_box.adjusted(-0.5, -0.4, 0.5, 0.35)
+                tag_knockouts.append(_expand_knockout_past_sliced_borders(ko, halo_strokes))
+
+        # Pass 1: all schematic highlight halos behind crisp device ink & base tags.
+        qp.save()
+        if tag_knockouts:
+            pw_mm, ph_mm = sheet.page.dimensions()
+            clip_path = QPainterPath()
+            clip_path.addRect(QRectF(-100.0, -100.0, pw_mm + 200.0, ph_mm + 200.0))
+            for ko in tag_knockouts:
+                hole = QPainterPath()
+                hole.addRect(ko)
+                clip_path = clip_path.subtracted(hole)
+            qp.setClipPath(clip_path)
+        for _comp, _dev, halo_mm, col, is_fault, _tag_box in schematic_items:
             qp.setPen(QPen(col, 0.9 if is_fault else 0.7))
             qp.setBrush(QBrush(QColor(col.red(), col.green(), col.blue(), 34 if is_fault else 20)))
             qp.drawRect(halo_mm)
-            qp.restore()
-            if mode is not FocusMode.NORMAL:
+        qp.restore()
+
+        # Pass 2: crisp foreground schematic symbols & resolved tags on top of all halos.
+        if mode is not FocusMode.NORMAL:
+            for comp, dev, _halo_mm, _col, _is_fault, _tag_box in schematic_items:
                 fg_p.set_fill(None)
                 fg_p.set_stroke("#111111", 0.45)
                 draw_device(
@@ -1563,7 +1713,18 @@ def _paint_sheet_focus_content(
                     tag_text=schematic_tag_text(project, sheet, comp),
                     location_text=schematic_location_caption(project, sheet, comp),
                 )
-        else:
+    else:
+        for comp in sheet.components:
+            cid_cf = comp.id.casefold()
+            is_fault = mode is FocusMode.FAULT_PATH and cid_cf in suspect_set
+            is_match = cid_cf in devices_set or is_fault
+            if not is_match:
+                continue
+            dev = catalog.get(comp.library_id)
+            rect_mm = _component_sheet_rect(sheet, catalog, comp)
+            pad = 2.4 if is_fault else 1.8
+            halo_mm = rect_mm.adjusted(-pad, -pad, pad, pad)
+            col = _COLOR_FAULT if is_fault else (_COLOR_NORMAL if mode is FocusMode.NORMAL else _COLOR_FOCUS)
             if mode is not FocusMode.NORMAL:
                 draw_panel_device(
                     fg_p,
@@ -1578,13 +1739,13 @@ def _paint_sheet_focus_content(
             qp.setBrush(QBrush(QColor(col.red(), col.green(), col.blue(), 34 if is_fault else 20)))
             qp.drawRect(halo_mm)
             qp.restore()
-        rect_px = QRectF(
-            halo_mm.left() * scale_px_mm,
-            halo_mm.top() * scale_px_mm,
-            halo_mm.width() * scale_px_mm,
-            halo_mm.height() * scale_px_mm,
-        )
-        focused_boxes_px.append((comp.id, rect_px, is_fault))
+            rect_px = QRectF(
+                halo_mm.left() * scale_px_mm,
+                halo_mm.top() * scale_px_mm,
+                halo_mm.width() * scale_px_mm,
+                halo_mm.height() * scale_px_mm,
+            )
+            focused_boxes_px.append((comp.id, rect_px, is_fault))
 
     # Terminal landing rings on schematic sheets
     if not layout_mode and mode is not FocusMode.NORMAL:
