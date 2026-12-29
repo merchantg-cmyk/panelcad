@@ -59,14 +59,18 @@ def _line_number_boxes(
 ) -> list[tuple[str, tuple[float, float, float, float]]]:
     if xref_style(project, sheet) != "nema":
         return []
-    from panelcad.core.ladder import RAIL_INSET
+    from panelcad.core.ladder import is_three_phase_power_sheet
     from panelcad.core.xref import occupied_rung_indices, resolve_settings
     from panelcad.core.zones import nema_line_from_index, rung_pitch_mm, rung_y, zone_grid
+    from panelcad.render.titleblock import nema_rung_number_anchor
+
+    if is_three_phase_power_sheet(sheet):
+        return []
 
     settings = resolve_settings(project)
     pitch = rung_pitch_mm(project)
     grid = zone_grid(sheet)
-    left = grid.wx + RAIL_INSET
+    num_x, num_align = nema_rung_number_anchor(sheet)
     if str(getattr(settings, "rung_numbers", "used")) == "all":
         indexes = list(range(1, grid.max_rung_index(pitch) + 1))
     else:
@@ -75,7 +79,7 @@ def _line_number_boxes(
     for index in indexes:
         line = nema_line_from_index(sheet_no, index)
         yy = rung_y(sheet, index, pitch=pitch)
-        box = text_box(left - 2.1, yy + 0.7, str(line), 2.0, "end")
+        box = text_box(num_x, yy + 0.7, str(line), 2.0, num_align)
         if box is not None:
             out.append((f"line:{line}", box))
     return out
