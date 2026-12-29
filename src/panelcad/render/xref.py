@@ -66,9 +66,22 @@ NEAR_TRY = tuple(
     )
 )
 MODEST_TRY = tuple(
-    (float(dx), dy)
-    for dx in range(-40, 48, 8)
-    for dy in (0.0, 8.0, 16.0, 28.0, 40.0, -12.0, -24.0, -40.0)
+    sorted(
+        (
+            (float(dx), float(dy))
+            for dx in range(-40, 44, 4)
+            for dy in (0.0, 4.0, 8.0, 12.0, 16.0, 18.0, 20.0, 24.0, 28.0, 36.0, 40.0, -8.0, -12.0, -24.0, -40.0)
+        ),
+        key=lambda item: (0 if item[1] >= -1.0 else 1, abs(item[0]) + abs(item[1]), abs(item[0])),
+    )
+)
+_RIGHT_TUCK_TRY = (
+    (-2.0, 3.6),
+    (-2.8, 3.6),
+    (-3.0, 3.6),
+    (-2.0, 5.4),
+    (-2.8, 5.4),
+    (-3.0, 5.4),
 )
 
 
@@ -717,7 +730,10 @@ def _place_xref_labels(
         else:
             tries = CLEAR_TRY + MODEST_TRY
             if ann.prefer == "right":
-                tries = tuple(item for item in tries if item[0] >= 0) + tries
+                right_first = tuple(item for item in CLEAR_TRY if item[0] >= 0)
+                tuck = _RIGHT_TUCK_TRY if ann.kind == "coil" else ()
+                rest_right = tuple(item for item in MODEST_TRY if item[0] >= 0)
+                tries = right_first + tuck + rest_right + tries
             elif ann.prefer == "left":
                 tries = tuple(item for item in tries if item[0] <= 0) + tries
         chosen = (ann.anchor_x, ann.anchor_y, align)

@@ -1189,9 +1189,6 @@ def _connected_end(
     the field device.
     """
 
-    from panelcad.core.xref import component_rung_y
-    from panelcad.core.zones import nema_line_at, sheet_number
-
     landed = _lands_project(project, plc_ref, pin_id)
     token = _pin_end(plc_ref, pin_id)
     sheets = list(project.sheets)
@@ -1244,17 +1241,34 @@ def _connected_end(
     if chosen is not None:
         _wire_sheet, _wire, dev_sheet, comp, device, far_pin, via_terminal = chosen
         device_id, function, tag = _connected_identity(comp, device, far_pin)
-        rung_y = component_rung_y(comp, device)
-        line = str(nema_line_at(dev_sheet, rung_y, sheet_number(sheets, dev_sheet.id), project=project))
+        line = _io_connected_loc(project, sheets, dev_sheet, comp, device)
         return device_id, function, wire_no, dev_sheet.id, line, tag, via_terminal
     if terminal_fallback is not None:
         _wire_sheet, _wire, dev_sheet, comp, device, _far_pin = terminal_fallback
         term_ref = comp.id
-        rung_y = component_rung_y(comp, device)
-        line = str(nema_line_at(dev_sheet, rung_y, sheet_number(sheets, dev_sheet.id), project=project))
+        line = _io_connected_loc(project, sheets, dev_sheet, comp, device)
         piece = _tag_piece(term_ref) or term_ref
         return f"Field (via {term_ref})", "", wire_no, dev_sheet.id, line, f"Field_{piece}", term_ref
     return "", "", wire_no, "", "", "", ""
+
+
+def _io_connected_loc(
+    project: Project,
+    sheets: list[Sheet],
+    dev_sheet: Sheet,
+    comp: Component,
+    device: Device | None,
+) -> str:
+    """Rung line on ladder/IO sheets, or printed zone-grid location on NEMA non-rung sheets."""
+
+    from panelcad.core.ladder import sheet_uses_nema_rung_numbers
+    from panelcad.core.xref import component_location, component_rung_y, xref_style
+    from panelcad.core.zones import nema_line_at, sheet_number
+
+    if xref_style(project, dev_sheet) == "nema" and not sheet_uses_nema_rung_numbers(dev_sheet):
+        return component_location(project, dev_sheet, comp, device).page_zone()
+    rung_y = component_rung_y(comp, device)
+    return str(nema_line_at(dev_sheet, rung_y, sheet_number(sheets, dev_sheet.id), project=project))
 
 
 def io_rows(project: Project, catalog: Catalog) -> list[dict[str, str]]:
@@ -1352,7 +1366,8 @@ def io_rows(project: Project, catalog: Catalog) -> list[dict[str, str]]:
                     if wire_no:
                         parts.append(f"wire {wire_no}")
                     if dev_sheet and line:
-                        parts.append(f"sheet {dev_sheet} line {line}")
+                        loc_kind = "zone" if "-" in line else "line"
+                        parts.append(f"sheet {dev_sheet} {loc_kind} {line}")
                     description = ", ".join(parts)
                 rows.append(
                     {

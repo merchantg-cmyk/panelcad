@@ -93,6 +93,7 @@ class _End:
     line: str
     column: str
     loc: str
+    marker_loc: str
     kind: str
     passthrough: bool
     identity: str
@@ -317,15 +318,14 @@ def _merged_spec(
     )
 
 
-def _locate(project: Project, sheet: Sheet, x: float, y: float) -> tuple[str, str, str]:
+def _locate(project: Project, sheet: Sheet, x: float, y: float) -> tuple[str, str, str, str]:
     loc = location_of(project, sheet, x, y)
     line = str(loc.line)
     column = str(loc.col)
-    if xref_style(project, sheet) == "iec":
-        shown = f"{sheet.id} {loc.iec()}"
-    else:
-        shown = f"{sheet.id} {line}"
-    return line, column, shown
+    style = xref_style(project, sheet)
+    shown = f"{sheet.id} {loc.display(style)}"
+    marker_loc = f"{sheet.id} {loc.iec()}" if style == "iec" else f"{sheet.id} {line}"
+    return line, column, shown, marker_loc
 
 
 def _describe(
@@ -342,7 +342,7 @@ def _describe(
         wx, wy, ww, _wh = working_rect(sheet)
         x = wx + 6.0 if rail_side(text, hot, ret) == "left" else wx + ww - 6.0
         y = float(sibling_y) if sibling_y is not None else wy + 30.0
-        line, column, shown = _locate(project, sheet, x, y)
+        line, column, shown, marker_loc = _locate(project, sheet, x, y)
         name = split_end(text)[0] or text
         return _End(
             display=name,
@@ -352,6 +352,7 @@ def _describe(
             line=line,
             column=column,
             loc=shown,
+            marker_loc=marker_loc,
             kind="rail",
             passthrough=False,
             identity=name.upper(),
@@ -396,7 +397,7 @@ def _describe(
             x, y = pin_world(comp, pin_def)
         else:
             x, y = float(comp.x), float(comp.y)
-    line, column, shown = _locate(project, sheet, x, y)
+    line, column, shown, marker_loc = _locate(project, sheet, x, y)
     link = ""
     if comp is not None and passthrough:
         link = str(comp.properties.get("link") or "").strip()
@@ -408,6 +409,7 @@ def _describe(
         line=line,
         column=column,
         loc=shown,
+        marker_loc=marker_loc,
         kind=kind,
         passthrough=passthrough,
         identity=identity or text.upper(),

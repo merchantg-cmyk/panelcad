@@ -153,7 +153,7 @@ def draw_sheet_chrome(
         from panelcad.core.xref import xref_style
 
         nema_lines = xref_style(project, sheet) == "nema"
-    from panelcad.core.ladder import _rails_disabled
+    from panelcad.core.ladder import _rails_disabled, sheet_uses_nema_rung_numbers
 
     _draw_zones(painter, wx, wy, ww, wh)
     rails_off = _rails_disabled(sheet)
@@ -166,7 +166,7 @@ def draw_sheet_chrome(
         draw_ladder_rails(painter, sheet, project)
     if not rails_off and drawing_style == "iec" and sheet.kind == "schematic":
         draw_iec_rails(painter, sheet, project)
-    if nema_lines and project is not None:
+    if nema_lines and project is not None and sheet_uses_nema_rung_numbers(sheet):
         draw_nema_rung_numbers(painter, project, sheet, catalog, sheet_no=sheet_index + 1)
 
 
@@ -314,6 +314,31 @@ def _io_sheet_rung_ys(sheet: Sheet) -> list[float] | None:
     return sorted(ys)
 
 
+def nema_rung_number_anchor(sheet: Sheet) -> tuple[float, str]:
+    """Return ``(x, align)`` for left-margin NEMA rung numbers on *sheet*.
+
+    Standard ladders reserve ``[wx, wx + RAIL_INSET]`` to the left of the L1
+    rail, so rung numbers right-align at ``wx + RAIL_INSET - 2.1``. Hand-drawn
+    I/O sheets paint their 24V supply bus inside that strip (``io_bus_xs()[0]``),
+    so rung numbers left-align cleanly to the right of that bus instead of
+    straddling the rail ink.
+    """
+
+    from panelcad.core.ladder import RAIL_INSET
+    from panelcad.core.layout import is_generated_io_sheet, is_io_sheet
+    from panelcad.core.zones import zone_grid
+
+    grid = zone_grid(sheet)
+    default_x = grid.wx + RAIL_INSET - 2.1
+    if is_io_sheet(sheet) and not is_generated_io_sheet(sheet):
+        from panelcad.render.io_ladder import io_bus_xs
+
+        supply_x, _zero_x = io_bus_xs()
+        if grid.wx <= supply_x <= default_x + 0.5:
+            return (supply_x + 1.5, "start")
+    return (default_x, "end")
+
+
 def draw_nema_rung_numbers(
     painter: Painter,
     project: Project,
@@ -324,21 +349,24 @@ def draw_nema_rung_numbers(
 ) -> None:
     """Line numbers at the left rail: sheet*100 + rung, at 0.5 in pitch."""
 
-    from panelcad.core.ladder import RAIL_INSET
+    from panelcad.core.ladder import sheet_uses_nema_rung_numbers
     from panelcad.core.xref import occupied_rung_indices, resolve_settings
     from panelcad.core.zones import nema_line_from_index, rung_pitch_mm, rung_y, zone_grid
+
+    if not sheet_uses_nema_rung_numbers(sheet):
+        return
 
     settings = resolve_settings(project)
     pitch = rung_pitch_mm(project)
     grid = zone_grid(sheet)
-    left = grid.wx + RAIL_INSET
+    num_x, num_align = nema_rung_number_anchor(sheet)
     io_ys = _io_sheet_rung_ys(sheet)
     if io_ys is not None:
         painter.set_layer("TITLEBLOCK")
         painter.set_fill(INK)
         for index, yy in enumerate(io_ys, start=1):
             line = sheet_no * 100 + index
-            painter.text(left - 2.1, yy + 0.7, str(line), RUNG_NUMBER_MM, align="end")
+            painter.text(num_x, yy + 0.7, str(line), RUNG_NUMBER_MM, align=num_align)
         painter.set_fill(None)
         return
     if str(getattr(settings, "rung_numbers", "used")) == "all":
@@ -350,7 +378,7 @@ def draw_nema_rung_numbers(
     for index in indexes:
         line = nema_line_from_index(sheet_no, index)
         yy = rung_y(sheet, index, pitch=pitch)
-        painter.text(left - 2.1, yy + 0.7, str(line), RUNG_NUMBER_MM, align="end")
+        painter.text(num_x, yy + 0.7, str(line), RUNG_NUMBER_MM, align=num_align)
     painter.set_fill(None)
 
 

@@ -1189,6 +1189,12 @@ def _tidy_non_layout_ladder_sheet(session: Any, sheet: Any, std: str, block: dic
 
     wx, wy, ww, _wh = working_rect(sheet)
     _tx, ty, _tw, _th = title_block_rect(sheet)
+    from panelcad.core.ladder import RAIL_INSET
+    from panelcad.core.layout import is_generated_io_sheet, is_io_sheet
+    from panelcad.render.wiring import route_sheet_wires
+
+    min_x = None
+    max_ink_x = None
     min_y = None
     max_y = None
     for comp in sheet.components:
@@ -1197,8 +1203,39 @@ def _tidy_non_layout_ladder_sheet(session: Any, sheet: Any, std: str, block: dic
         except KeyError:
             continue
         ink = schematic_ink_rect(dev, comp.x, comp.y, comp.id, component=comp)
+        min_x = ink[0] if min_x is None else min(min_x, ink[0])
+        max_ink_x = ink[2] if max_ink_x is None else max(max_ink_x, ink[2])
         min_y = ink[1] if min_y is None else min(min_y, ink[1])
         max_y = ink[3] if max_y is None else max(max_y, ink[3])
+    # Reserve the left NEMA rung-number margin (wx .. wx + RAIL_INSET) when
+    # converting a non-ladder sheet whose components or left-margin wires sit
+    # inside that strip. Hand-drawn I/O sheets anchor rung numbers clear of
+    # their painted 24V supply bus in titleblock.nema_rung_number_anchor().
+    hand_io = is_io_sheet(sheet) and not is_generated_io_sheet(sheet)
+    min_left = min_x
+    if not hand_io and min_left is not None:
+        try:
+            routes = route_sheet_wires(sheet, session.catalog, project=session.project)
+            for pts in routes.values():
+                for pt in pts:
+                    min_left = min(min_left, float(pt.x))
+        except (KeyError, ValueError, IndexError):
+            pass
+    target_left = wx + RAIL_INSET
+    if min_left is not None and max_ink_x is not None and min_left < target_left - 0.1:
+        max_dx = (wx + ww - 2.0) - max_ink_x
+        if max_dx > 0.5:
+            need_dx = target_left - min_left
+            dx = round(min(max_dx, float(int(need_dx + 0.999))), 1)
+            if dx > 0.0:
+                for comp in sheet.components:
+                    comp.x = round(float(comp.x) + dx, 1)
+                for wire in sheet.wires:
+                    if wire.points:
+                        wire.points = [
+                            Point(x=round(float(pt.x) + dx, 1), y=float(pt.y))
+                            for pt in wire.points
+                        ]
     if min_y is not None and max_y is not None:
         dy = 0.0
         if min_y < wy + 0.5:
@@ -1690,6 +1727,18 @@ def _swap_one(
     mapping = ai_mapping if ai_mapping is not None else pin_map(comp.library_id, target)
     target_pins = {pin.id for pin in device.pins}
     wired = _wired_pins(session.project, comp.id, sheet.id)
+    extras = extra_pins(comp.library_id, target)
+    if (
+        comp.library_id == "iec.operators.estop"
+        and target_standard(target) == "NEMA/ANSI"
+        and ({"21", "22"} & wired)
+        and "nema.operators.estop_2nc" in session.catalog.devices
+    ):
+        new_lib = "nema.operators.estop_2nc"
+        device = session.catalog.get(new_lib)
+        mapping = {}
+        target_pins = {pin.id for pin in device.pins}
+        extras = set()
     legacy_ol_map: dict[str, str] = {}
     if (
         comp.library_id == "nema.protection.overload"
@@ -1710,7 +1759,6 @@ def _swap_one(
         mapped = effective_mapping.get(pin, pin)
         if mapped not in target_pins:
             blocked.append(pin)
-    extras = extra_pins(comp.library_id, target)
     blocked.extend(pin for pin in wired if pin in extras and pin not in blocked)
     if blocked:
         name = _device_label(session, comp.library_id)
@@ -1730,10 +1778,27 @@ def _swap_one(
         return
     source_lib = comp.library_id
     comp.library_id = new_lib
+    is_layout = str(getattr(sheet, "kind", "") or "") in _LAYOUT_KINDS
     if legacy_ol_map:
-        _remap_pins(session.project, comp, legacy_ol_map, target_pins, [])
+        _remap_pins(
+            session.project,
+            comp,
+            legacy_ol_map,
+            target_pins,
+            [],
+            sheet_id=sheet.id,
+            record_rewrites=False,
+        )
     if mapping:
-        _remap_pins(session.project, comp, mapping, target_pins, rewrites)
+        _remap_pins(
+            session.project,
+            comp,
+            mapping,
+            target_pins,
+            rewrites,
+            sheet_id=sheet.id,
+            record_rewrites=not is_layout,
+        )
     elif not legacy_ol_map:
         _drop_unknown_hidden(comp, target_pins)
     _remap_contact_properties(session.project, comp, target)
@@ -1853,24 +1918,34 @@ def _remap_pins(
     mapping: dict[str, str],
     target_pins: set[str],
     rewrites: list[dict[str, str]],
+    *,
+    sheet_id: str | None = None,
+    record_rewrites: bool = True,
 ) -> None:
     prefix = comp.id + "."
     for sheet in project.sheets:
-        for wire in sheet.wires:
-            wire.frm = _remap_end(wire.frm, prefix, mapping)
-            wire.to = _remap_end(wire.to, prefix, mapping)
+        if sheet_id is None or sheet.id == sheet_id:
+            for wire in sheet.wires:
+                wire.frm = _remap_end(wire.frm, prefix, mapping)
+                wire.to = _remap_end(wire.to, prefix, mapping)
         for other in sheet.components:
             if str(other.properties.get("dest_ref") or "") != comp.id:
                 continue
+            dest_sheet = str(other.properties.get("dest_sheet") or "")
+            if sheet_id is not None:
+                if dest_sheet and dest_sheet != sheet_id:
+                    continue
+                if not dest_sheet and sheet.id != sheet_id:
+                    continue
             dest_pin = str(other.properties.get("dest_pin") or "")
             if dest_pin in mapping:
                 other.properties["dest_pin"] = mapping[dest_pin]
             link = other.properties.get("link")
             if isinstance(link, str) and link:
-                other.properties["link"] = _remap_link(link, comp.id, mapping)
+                other.properties["link"] = _remap_link(link, comp.id, mapping, sheet_id=sheet_id)
     link = comp.properties.get("link")
     if isinstance(link, str) and link:
-        comp.properties["link"] = _remap_link(link, comp.id, mapping)
+        comp.properties["link"] = _remap_link(link, comp.id, mapping, sheet_id=sheet_id)
     labels = comp.properties.get("pin_labels")
     if isinstance(labels, dict):
         remapped: dict[str, Any] = {}
@@ -1898,9 +1973,10 @@ def _remap_pins(
             if new_key in target_pins:
                 moved[new_key] = value
         comp.pin_overrides = moved
-    for old, new in mapping.items():
-        if old != new:
-            rewrites.append({"ref": comp.id, "pin": new, "was": old})
+    if record_rewrites:
+        for old, new in mapping.items():
+            if old != new:
+                rewrites.append({"ref": comp.id, "pin": new, "was": old})
 
 
 def _drop_unknown_hidden(comp: Any, target_pins: set[str]) -> None:
@@ -1924,12 +2000,21 @@ def _remap_end(end: str, prefix: str, mapping: dict[str, str]) -> str:
     return text
 
 
-def _remap_link(link: str, ref: str, mapping: dict[str, str]) -> str:
+def _remap_link(
+    link: str,
+    ref: str,
+    mapping: dict[str, str],
+    *,
+    sheet_id: str | None = None,
+) -> str:
     parts = []
     for piece in str(link).split("|"):
         if ":" in piece:
-            sheet_id, end = piece.split(":", 1)
-            parts.append(f"{sheet_id}:{_remap_end(end, ref + '.', mapping)}")
+            piece_sheet, end = piece.split(":", 1)
+            if sheet_id is None or piece_sheet == sheet_id:
+                parts.append(f"{piece_sheet}:{_remap_end(end, ref + '.', mapping)}")
+            else:
+                parts.append(piece)
         else:
             parts.append(_remap_end(piece, ref + ".", mapping))
     return "|".join(parts)
