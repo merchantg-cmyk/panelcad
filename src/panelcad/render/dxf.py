@@ -27,7 +27,7 @@ from panelcad.library.panel import (
     is_layout_ready,
     occupies_panel_layout,
 )
-from panelcad.render.contents import draw_sheet_body
+from panelcad.render.contents import draw_sheet_body, resolve_sheet_numbering
 from panelcad.render.layout import omitted_unconfirmed_layout_refs
 from panelcad.render.painter import Painter
 from panelcad.render.titleblock import TITLE_H, draw_revision_table, draw_sheet_frame
@@ -142,6 +142,9 @@ class DxfPainter(Painter):
 
     def layout_is_true_scale(self) -> bool:
         return self._true_scale
+
+    def paper_color(self) -> str | None:
+        return None
 
     def set_layer(self, name: str) -> None:
         self._layer = name if name in LAYERS else (name or "0")
@@ -509,14 +512,17 @@ def sheet_to_dxf(
     sheet: Sheet,
     catalog: Catalog,
     project: Project | None = None,
-    sheet_index: int = 0,
-    sheet_count: int = 1,
+    sheet_index: int | None = None,
+    sheet_count: int | None = None,
     base_dir: Path | None = None,
     *,
     warnings_out: list[str] | None = None,
 ) -> Path:
     if project is None:
         project = Project(name=sheet.title or sheet.id, sheets=[sheet])
+    resolved_index, resolved_count = resolve_sheet_numbering(
+        sheet, project, sheet_index, sheet_count
+    )
     _page_w, page_h = sheet.page.dimensions()
     layout = is_layout_sheet(sheet) and sheet.enclosure is not None
     omitted = omitted_unconfirmed_layout_refs(sheet, catalog) if layout else []
@@ -538,8 +544,8 @@ def sheet_to_dxf(
             painter,
             project,
             sheet,
-            sheet_index=sheet_index,
-            sheet_count=sheet_count,
+            sheet_index=resolved_index,
+            sheet_count=resolved_count,
             base_dir=base_dir,
             catalog=catalog,
         )
@@ -551,6 +557,7 @@ def sheet_to_dxf(
         coil_style=coil,
         drawing_style=style,
         project=project,
+        sheet_no=resolved_index + 1,
     )
     from panelcad.render.clouds import draw_revision_clouds
 

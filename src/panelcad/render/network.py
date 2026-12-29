@@ -312,10 +312,12 @@ def draw_network_node(
     w, h = w * s, h * s
     layout = port_layout(ports, w, h)
     fill = _KIND_FILL.get(medium if medium != "mixed" else "", "#e3f2fd")
+    painter.set_layer("DEVICES")
     painter.set_fill(fill)
     painter.set_stroke("#1b1b1b", 0.45)
     painter.rect(component.x, component.y, w, h)
     painter.set_fill(None)
+    painter.set_layer("TEXT")
     painter.text(component.x + w / 2.0, component.y + 8.0, component.id, 3.2, align="middle")
     name = str(component.properties.get("tag") or component.properties.get("catalog") or device.name)
     name_lines, name_size = _fit_cell_text(
@@ -345,16 +347,21 @@ def draw_network_node(
         )
     if see_at is not None:
         sx, sy, salign, ssize, stext = see_at
+        painter.set_layer("XREF")
         painter.text(sx, sy, stext, ssize, align=salign)
     elif see:
         sx, sy, size, align = network_see_origin(device, component, ports)
+        painter.set_layer("XREF")
         painter.text(sx, sy, see, size, align=align)
     for p in ports:
         lx, ly = layout[p.id]
         px, py = component.x + lx, component.y + ly
+        painter.set_layer("DEVICES_DETAIL")
+        painter.set_stroke("#1b1b1b", 0.45)
         painter.set_fill(_KIND_FILL.get(p.kind, "#eceff1"))
         painter.circle(px, py, 2.0)
         painter.set_fill(None)
+        painter.set_layer("TEXT")
         label = (p.label or p.id)
         if p.side == "left":
             painter.text(px + 4, py + 1.2, label, 2.0, align="start")
@@ -370,6 +377,7 @@ def draw_network_sheet(painter: Painter, sheet: Sheet, catalog: Catalog, project
         medium = sheet.network.medium
         header = network_sheet_header(sheet)
         if header:
+            painter.set_layer("TEXT")
             painter.text(20, 22, header, 4.0, align="start")
     from panelcad.render.painter import draw_wire_caption
     from panelcad.render.wire_labels import bundle_spec_plan, place_wire_marks
@@ -384,14 +392,15 @@ def draw_network_sheet(painter: Painter, sheet: Sheet, catalog: Catalog, project
         device = catalog.get(comp.library_id)
         draw_network_node(painter, device, comp, medium, see_at=see_layouts.get(comp.id))
     color = _KIND_INK.get(medium, "#0b4ea2")
-    painter.set_stroke(color, 0.55)
-    painter.set_fill(None)
     marks = place_wire_marks(sheet, catalog, routes, ladder=False, project=project)
     specs = bundle_spec_plan(sheet, routes, ladder=False)
     for wire in sheet.wires:
         pts = routes.get(wire.id) or []
         if not pts:
             continue
+        painter.set_layer("WIRES")
+        painter.set_stroke(color, 0.55)
+        painter.set_fill(None)
         painter.polyline([(p.x, p.y) for p in pts])
         draw_wire_caption(
             painter,

@@ -76,6 +76,10 @@ class Painter(ABC):
         """True when layout geometry is written 1:1 (DXF), not page-scaled."""
         return False
 
+    def paper_color(self) -> str | None:
+        """Active surface paper color for masking undercoats, or None to skip."""
+        return "#ffffff"
+
 
 def draw_primitive(
     painter: Painter,
