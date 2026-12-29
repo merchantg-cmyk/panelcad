@@ -5,6 +5,7 @@ network sheet header deduplication, and network node card subtitle fitting.
 from __future__ import annotations
 
 import os
+import unicodedata
 from pathlib import Path
 
 import pytest
@@ -28,6 +29,18 @@ def _qt_app():
 
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     return QApplication.instance() or QApplication([])
+
+
+def _norm_pdf_text(text: str) -> str:
+    """Normalize PDF text so font ligatures (e.g. U+FB01) compare equal to plain text."""
+
+    return unicodedata.normalize("NFKC", text)
+
+
+def _has_ellipsis(text: str) -> bool:
+    """Return True if raw or NFKC-normalized text contains an ellipsis."""
+
+    return "…" in text or "..." in _norm_pdf_text(text)
 
 
 def _pdf_spans_mm(pdf_path: Path, page_index: int = 0) -> list[dict[str, float | str]]:
@@ -143,15 +156,15 @@ def test_portrait_titleblock_descriptions_fit_without_ellipsis_or_border_clippin
 
     tb_top = ph - MARGIN - TITLE_H
     tb_spans = [sp for sp in spans if float(sp["y0"]) >= tb_top - 0.5]
-    assert all("…" not in str(sp["text"]) for sp in tb_spans), [
-        sp["text"] for sp in tb_spans if "…" in str(sp["text"])
-    ]
-    assert all("..." not in str(sp["text"]) for sp in tb_spans), [
-        sp["text"] for sp in tb_spans if "..." in str(sp["text"])
+    assert all(not _has_ellipsis(str(sp["text"])) for sp in tb_spans), [
+        sp["text"] for sp in tb_spans if _has_ellipsis(str(sp["text"]))
     ]
 
-    matches = [sp for sp in tb_spans if str(sp["text"]) == expected_text]
-    assert len(matches) == 1, f"Missing full text {expected_text!r} in {[sp['text'] for sp in tb_spans]}"
+    norm_expected = _norm_pdf_text(expected_text)
+    matches = [sp for sp in tb_spans if _norm_pdf_text(str(sp["text"])) == norm_expected]
+    assert len(matches) == 1, (
+        f"Missing full text {expected_text!r} in {[_norm_pdf_text(str(sp['text'])) for sp in tb_spans]}"
+    )
     sp = matches[0]
 
     inner_w = pw - 2 * MARGIN
@@ -199,8 +212,8 @@ def test_portrait_titleblock_very_long_description_and_revision_wrap_cleanly(tmp
     pw, ph = sheet.page.dimensions()
     tb_top = ph - MARGIN - TITLE_H
     tb_spans = [sp for sp in spans if float(sp["y0"]) >= tb_top - 0.5]
-    assert all("…" not in str(sp["text"]) for sp in tb_spans), [
-        sp["text"] for sp in tb_spans if "…" in str(sp["text"])
+    assert all(not _has_ellipsis(str(sp["text"])) for sp in tb_spans), [
+        sp["text"] for sp in tb_spans if _has_ellipsis(str(sp["text"]))
     ]
 
     inner_w = pw - 2 * MARGIN
@@ -216,14 +229,18 @@ def test_portrait_titleblock_very_long_description_and_revision_wrap_cleanly(tmp
         for sp in tb_spans
         if center_left <= float(sp["x0"]) <= center_right
         and desc_top <= float(sp["y0"]) <= desc_bot
-        and str(sp["text"]) != "DESCRIPTION"
+        and _norm_pdf_text(str(sp["text"])) != _norm_pdf_text("DESCRIPTION")
     ]
     assert len(desc_spans) == 2, f"Expected 2 wrapped lines for long DESCRIPTION, got {desc_spans}"
-    assert " ".join(str(sp["text"]) for sp in sorted(desc_spans, key=lambda x: float(x["y0"]))) == long_desc
+    joined_desc = " ".join(
+        _norm_pdf_text(str(sp["text"])) for sp in sorted(desc_spans, key=lambda x: float(x["y0"]))
+    )
+    assert joined_desc == _norm_pdf_text(long_desc)
     desc_label = next(
         sp
         for sp in tb_spans
-        if str(sp["text"]) == "DESCRIPTION" and center_left <= float(sp["x0"]) <= center_right
+        if _norm_pdf_text(str(sp["text"])) == _norm_pdf_text("DESCRIPTION")
+        and center_left <= float(sp["x0"]) <= center_right
     )
     for sp in desc_spans:
         assert float(sp["x0"]) >= center_left + 0.5
@@ -250,7 +267,10 @@ def test_portrait_titleblock_very_long_description_and_revision_wrap_cleanly(tmp
         and rev_row_top <= float(sp["y0"]) <= rev_row_bot
     ]
     assert len(rev_spans) == 2, f"Expected 2 wrapped lines for long revision note, got {rev_spans}"
-    assert " ".join(str(sp["text"]) for sp in sorted(rev_spans, key=lambda x: float(x["y0"]))) == long_rev
+    joined_rev = " ".join(
+        _norm_pdf_text(str(sp["text"])) for sp in sorted(rev_spans, key=lambda x: float(x["y0"]))
+    )
+    assert joined_rev == _norm_pdf_text(long_rev)
     for sp in rev_spans:
         assert float(sp["x0"]) >= rev_left + 0.5
         assert float(sp["x1"]) <= rev_right - 0.5
@@ -312,7 +332,7 @@ def test_titleblock_extreme_description_never_crosses_cell_border(tmp_path: Path
         for sp in spans
         if center_left - 1.0 <= float(sp["x0"]) <= center_right + 1.0
         and desc_top <= float(sp["y0"]) <= desc_bot
-        and str(sp["text"]) != "DESCRIPTION"
+        and _norm_pdf_text(str(sp["text"])) != _norm_pdf_text("DESCRIPTION")
     ]
     assert desc_spans
     for sp in desc_spans:
@@ -341,8 +361,8 @@ def test_dol_serial_network_header_deduplicates_matching_name_and_protocol(tmp_p
     serial_pdf = tmp_path / "dol_serial.pdf"
     sheet_to_pdf(serial_sheet, session.catalog, serial_pdf, project=session.project)
     header_spans = [sp for sp in _pdf_spans_mm(serial_pdf, 0) if float(sp["y0"]) < 30.0]
-    header_texts = [str(sp["text"]) for sp in header_spans]
-    assert "Modbus RTU" in header_texts, header_texts
+    header_texts = [_norm_pdf_text(str(sp["text"])) for sp in header_spans]
+    assert _norm_pdf_text("Modbus RTU") in header_texts, header_texts
     assert not any("·" in t for t in header_texts), header_texts
 
     # Distinct name and protocol still render together with the middle dot separator.
@@ -416,10 +436,11 @@ def test_dol_network_node_subtitles_render_full_names_inside_cards(tmp_path: Pat
             w = NODE_W * comp.visual_scale()
             card_left = comp.x
             card_right = comp.x + w
+            norm_expected_sub = _norm_pdf_text(expected_sub)
             hits = [
                 sp
                 for sp in spans
-                if str(sp["text"]) == expected_sub
+                if _norm_pdf_text(str(sp["text"])) == norm_expected_sub
                 and card_left <= float(sp["x0"])
                 and float(sp["x1"]) <= card_right
             ]
@@ -427,7 +448,7 @@ def test_dol_network_node_subtitles_render_full_names_inside_cards(tmp_path: Pat
             sp = hits[0]
             assert float(sp["x0"]) >= card_left + 3.0, sp
             assert float(sp["x1"]) <= card_right - 3.0, sp
-            assert "…" not in str(sp["text"])
+            assert not _has_ellipsis(str(sp["text"]))
 
 
 def test_network_node_extreme_subtitle_stays_inside_card_and_clears_ports(tmp_path: Path) -> None:
@@ -478,4 +499,20 @@ def test_titleblock_draw_sheet_frame_headless_no_crash() -> None:
     texts = [t[2] for t in rec.texts]
     assert sheet.description in texts
     assert "Motor starter control, power, and I/O sheets" in texts
-    assert all("…" not in t for t in texts)
+    assert all(not _has_ellipsis(t) for t in texts)
+
+
+def test_pdf_text_normalization_handles_ligatures_without_hiding_ellipses() -> None:
+    """NFKC normalization matches PDF font ligatures while preserving strict truncation checks."""
+
+    expected = "480V VFD & 24VDC PLC backplate layout — verified catalog footprints (mm)"
+    ligated = "480V VFD & 24VDC PLC backplate layout — veri\ufb01ed catalog footprints (mm)"
+    truncated_unicode = "480V VFD & 24VDC PLC backplate layout — veri\ufb01ed catalog footprin\u2026"
+    truncated_ascii = "480V VFD & 24VDC PLC backplate layout — veri\ufb01ed catalog footprin..."
+
+    assert _norm_pdf_text(ligated) == _norm_pdf_text(expected)
+    assert _norm_pdf_text("o\ufb00line pro\ufb01le \ufb02ow o\ufb03ce ba\ufb04e") == "offline profile flow office baffle"
+    assert not _has_ellipsis(ligated)
+    assert _has_ellipsis(truncated_unicode)
+    assert _has_ellipsis(truncated_ascii)
+    assert _norm_pdf_text(truncated_unicode) != _norm_pdf_text(expected)
