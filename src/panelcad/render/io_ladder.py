@@ -165,17 +165,21 @@ def draw_io_card(
     s = component.visual_scale()
     w, h = CARD_W * s, (HDR + n * RUNG + FOOT) * s
     x, y = component.x, component.y
+    painter.set_layer("DEVICES")
     painter.set_stroke("#1b1b1b", 0.45)
     painter.set_fill("#fff8e1")
     painter.rect(x, y, w, h)
     painter.set_fill(None)
+    painter.set_layer("DEVICES_DETAIL")
     painter.set_fill("#d9e4f2")
     painter.rect(x, y, w, 14.0 * s)
     painter.set_fill(None)
     tag = str(component.properties.get("catalog") or component.properties.get("tag") or device.name)
+    painter.set_layer("TEXT")
     painter.text(x + w / 2.0, y + 5.0 * s, component.id, 2.8, align="middle")
     painter.text(x + w / 2.0, y + 10.5 * s, tag[:18], 1.9, align="middle")
     laid = io_pin_layout(device)
+    painter.set_layer("DEVICES_DETAIL")
     painter.set_stroke("#c5b48a", 0.25)
     for p in ins + outs:
         lx, ly = laid[p.id]
@@ -184,6 +188,7 @@ def draw_io_card(
     for p in ins + outs:
         lx, ly = laid[p.id]
         px, py = x + lx * s, y + ly * s
+        painter.set_layer("DEVICES_DETAIL")
         painter.set_fill("#111111")
         painter.set_stroke("#1b1b1b", 0.4)
         painter.circle(px, py, 0.8)
@@ -193,6 +198,7 @@ def draw_io_card(
         from panelcad.core.pins import pin_caption
 
         cap = pin_caption(p, component)
+        painter.set_layer("TEXT")
         painter.text(tx, py - 0.6, cap, 2.0, align=side)
         if unused and p.id in unused:
             inner = px + (10.0 if p in ins else -10.0)
@@ -259,6 +265,7 @@ def draw_io_sheet(
     *,
     coil_style: str = "circle",
     project=None,
+    sheet_no: int = 1,
 ) -> None:
     modules = [c for c in sheet.components if is_io_module(catalog.get(c.library_id))]
     others = [c for c in sheet.components if c not in modules]
@@ -280,7 +287,9 @@ def draw_io_sheet(
         from panelcad.render.label_avoid import resolve_labels
 
         try:
-            resolved = resolve_labels(project, catalog, sheet, ladder=False, captions=False)
+            resolved = resolve_labels(
+                project, catalog, sheet, ladder=False, sheet_no=sheet_no, captions=False
+            )
         except (KeyError, ValueError, IndexError):
             resolved = None
     tag_at = resolved.tags if resolved is not None else {}
@@ -302,13 +311,16 @@ def draw_io_sheet(
                 callout = live
         s = c.visual_scale()
         if callout:
+            painter.set_layer("XREF" if "offpage" in (c.library_id or "") else "TEXT")
             painter.text(c.x + device.schematic_width * s + 2.0, c.y + 4.0, callout, 2.2, align="start")
+        painter.set_layer("DEVICES")
         for pin in device.pins:
             wx, wy = pin_world(c, pin)
             painter.set_fill("#111111")
             painter.circle(wx, wy, 0.7)
             painter.set_fill(None)
 
+    painter.set_layer("WIRES")
     painter.set_stroke("#0b4ea2", 0.45)
     painter.set_fill(None)
     from panelcad.render.painter import draw_wire_caption
@@ -351,6 +363,7 @@ def draw_io_sheet(
         strokes = visible.get(wire.id) or []
         if not pts:
             continue
+        painter.set_layer("WIRES")
         painter.set_stroke("#0b4ea2", 0.45)
         painter.set_fill(None)
         for drawn in strokes:
@@ -369,11 +382,15 @@ def draw_io_sheet(
         sheet, catalog, project=project, routes=routes, net_rail_plan=net_rail_plan
     )
     painter.set_fill(None)
+    painter.set_layer("WIRES")
     painter.set_stroke("#c0392b", 0.75)
     painter.line(supply_x, sup_top, supply_x, sup_bot)
+    painter.set_layer("TEXT")
     painter.text(supply_x, sup_top - 4.0, "24V", 2.4, align="middle")
+    painter.set_layer("WIRES")
     painter.set_stroke("#2c3e50", 0.75)
     painter.line(zero_x, ret_top, zero_x, ret_bot)
+    painter.set_layer("TEXT")
     painter.text(zero_x, ret_top - 4.0, "0V", 2.4, align="middle")
     pin_pts: list[tuple[float, float, str]] = []
     for c in modules:
@@ -387,6 +404,7 @@ def draw_io_sheet(
         for pin in device.pins:
             px, py = pin_world(c, pin)
             pin_pts.append((px, py, c.id))
+    painter.set_layer("WIRES")
     painter.set_stroke("#111111", 0.2)
     painter.set_fill("#111111")
     dots = list(junction_points(routes, pin_pts, wire_nets=sheet_wire_nets(sheet)))

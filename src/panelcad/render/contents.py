@@ -19,6 +19,33 @@ from panelcad.render.unused_poles import (
 )
 
 
+def resolve_sheet_numbering(
+    sheet: Sheet,
+    project: Any,
+    sheet_index: int | None,
+    sheet_count: int | None,
+) -> tuple[int, int]:
+    """Resolve 0-based sheet index and total sheet count from ``project`` when omitted."""
+
+    idx = sheet_index
+    count = sheet_count
+    sheets = list(getattr(project, "sheets", None) or []) if project is not None else []
+    if sheets:
+        if idx is None:
+            for i, candidate in enumerate(sheets):
+                if candidate is sheet:
+                    idx = i
+                    break
+            if idx is None:
+                for i, candidate in enumerate(sheets):
+                    if candidate.id == sheet.id:
+                        idx = i
+                        break
+        if count is None:
+            count = len(sheets)
+    return (0 if idx is None else int(idx), 1 if count is None else int(count))
+
+
 def draw_sheet_body(
     painter: Painter,
     sheet: Sheet,
@@ -47,7 +74,14 @@ def draw_sheet_body(
     # older card painter is only for a hand-drawn I/O page.
     generated_io = is_generated_io_sheet(sheet)
     if is_io_sheet(sheet) and not generated_io:
-        draw_io_sheet(painter, sheet, catalog, coil_style=coil_style, project=project)
+        draw_io_sheet(
+            painter,
+            sheet,
+            catalog,
+            coil_style=coil_style,
+            project=project,
+            sheet_no=sheet_no,
+        )
         return
     if sheet.kind == "terminal":
         from panelcad.render.terminal_strip import draw_terminal_sheet
@@ -229,10 +263,12 @@ def draw_sheet_body(
         # All paper first. A run's paper laid after its neighbour's colour cut a
         # white seam into every joint of a heater drawn as arcs.
         # Draw on DEVICES so symbol-internal pole overlays never pollute the DXF WIRES layer.
-        painter.set_layer("DEVICES")
-        for run in runs:
-            painter.set_stroke("#ffffff", 0.75)
-            painter.polyline(run.points)
+        undercoat = painter.paper_color()
+        if undercoat:
+            painter.set_layer("DEVICES")
+            for run in runs:
+                painter.set_stroke(undercoat, 0.75)
+                painter.polyline(run.points)
         for run in runs:
             painter.set_layer("DEVICES")
             if run.pen.outline:

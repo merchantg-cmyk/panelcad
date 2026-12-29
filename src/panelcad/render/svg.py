@@ -7,7 +7,7 @@ from xml.sax.saxutils import escape
 
 from panelcad.core.models import Project, Sheet
 from panelcad.library.catalog import Catalog
-from panelcad.render.contents import draw_sheet_body
+from panelcad.render.contents import draw_sheet_body, resolve_sheet_numbering
 from panelcad.render.painter import Painter
 from panelcad.render.titleblock import draw_sheet_frame
 
@@ -40,6 +40,9 @@ class SvgPainter(Painter):
             f'<rect x="{x:.3f}" y="{y:.3f}" width="{w:.3f}" height="{h:.3f}" '
             f'fill="#f7f4ea" stroke="none" />'
         )
+
+    def paper_color(self) -> str | None:
+        return "#f7f4ea"
 
     def line(self, x1: float, y1: float, x2: float, y2: float) -> None:
         self.parts.append(
@@ -126,8 +129,8 @@ def sheet_to_svg(
     sheet: Sheet,
     catalog: Catalog,
     project: Project | None = None,
-    sheet_index: int = 0,
-    sheet_count: int = 1,
+    sheet_index: int | None = None,
+    sheet_count: int | None = None,
     title: str = "",
     base_dir: Path | None = None,
 ) -> str:
@@ -135,12 +138,15 @@ def sheet_to_svg(
     painter = SvgPainter()
     if project is None:
         project = Project(name=title or sheet.title or sheet.id, sheets=[sheet])
+    resolved_index, resolved_count = resolve_sheet_numbering(
+        sheet, project, sheet_index, sheet_count
+    )
     draw_sheet_frame(
         painter,
         project,
         sheet,
-        sheet_index=sheet_index,
-        sheet_count=sheet_count,
+        sheet_index=resolved_index,
+        sheet_count=resolved_count,
         base_dir=base_dir,
         catalog=catalog,
     )
@@ -150,7 +156,14 @@ def sheet_to_svg(
     coil = getattr(project.title_block, "coil_style", "circle") or "circle"
     style = sheet_drawing_style(sheet, project)
     draw_sheet_body(
-        painter, sheet, catalog, base_dir=base_dir, coil_style=coil, drawing_style=style, project=project
+        painter,
+        sheet,
+        catalog,
+        base_dir=base_dir,
+        coil_style=coil,
+        drawing_style=style,
+        project=project,
+        sheet_no=resolved_index + 1,
     )
     from panelcad.render.clouds import draw_revision_clouds
 
