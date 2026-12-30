@@ -42,6 +42,9 @@ SCREW = "#222222"
 JUMPER = "#c45c26"
 PE_MARK = "#2e5a32"
 STOP_MARK = "#4a4a4a"
+STOP_MARK_STROKE = 0.7
+STOP_BAR_INSET_RATIO = 0.16
+WIRE_BAND_MARGIN = 1.2
 _KIND_WORD = {"end_plate": "END", "end_stop": "STOP", "partition": "PART"}
 
 # Preferred block, millimetres at scale 1. A real strip is a row of narrow
@@ -438,10 +441,16 @@ def _hrect(x: float, y: float, text: str, size: float, align: str) -> tuple[floa
     return (left, top, width, height)
 
 
+def _vbaseline(cx: float, size: float) -> float:
+    """Baseline X that centres a rotate=-90 ink box symmetrically on ``cx``."""
+
+    return cx + max(0.9, float(size)) * 0.325
+
+
 def _vrect(cx: float, cy: float, text: str, size: float) -> tuple[float, float, float, float]:
     size = max(0.9, float(size))
     length = _adv(text, size)
-    ink = size * 1.05
+    ink = size * 1.15
     return (cx - ink / 2.0, cy - length / 2.0, ink, length)
 
 
@@ -482,7 +491,7 @@ def _legend_layout(scale: float, width: float) -> tuple[float, list[tuple[str, f
 def _wire_metrics(labels: list[str], scale: float, block_w: float) -> tuple[float, float]:
     size = max(0.9, WIRE_SIZE * scale)
     limit = max(1.2, block_w - 0.55)
-    while size > 0.9 and size * 1.05 > limit:
+    while size > 0.9 and size * 1.15 > limit:
         size = max(0.9, size - 0.05)
     longest = 0.0
     for label in labels:
@@ -495,7 +504,8 @@ def _wire_metrics(labels: list[str], scale: float, block_w: float) -> tuple[floa
         for label in labels:
             if label:
                 longest = max(longest, _adv(label, size))
-    band = max(5.2 * scale, longest + 1.15 * max(scale, 0.45))
+    margin = WIRE_BAND_MARGIN * max(scale, 0.45)
+    band = max(5.6 * scale, longest + 2.0 * margin)
     return size, band
 
 
@@ -504,7 +514,7 @@ def _tag_size(tags: list[str], scale: float, block_h: float, screw_clear: float,
     size = min(max(floor, TAG_SIZE * scale), max(floor, block_w * 0.62))
     room = max(floor, block_h - 2.0 * screw_clear - 0.8 * scale)
     longest = max(tags, key=len) if tags else "X"
-    while size > floor + 1e-6 and (_adv(longest, size) > room or size * 1.05 > block_w - 0.45):
+    while size > floor + 1e-6 and (_adv(longest, size) > room or size * 1.15 > block_w - 0.45):
         size = max(floor, size - 0.05)
     return size
 
@@ -543,7 +553,7 @@ def _build(groups: list[dict[str, Any]], project: Project, sheet: Sheet, scale: 
     rail_h = RAIL_H * scale
     rail_lip = RAIL_LIP * scale
     rail_label_size = max(1.15, RAIL_LABEL * scale)
-    rail_band = rail_lip * 2.0 + rail_h + rail_label_size + 1.15 * scale
+    rail_band = rail_lip * 2.0 + rail_h + rail_label_size * 1.15 + 1.45 * scale
     nmax = max(1, int(content_w / bw)) if bw > 0 else 1
     title_max_w = max(content_w, width - 2.0)
 
@@ -736,7 +746,7 @@ def _emit(placed: list[dict[str, Any]], project: Project, sheet: Sheet, **m: Any
         external_top = cursor_y
         external_mid = external_top + float(m["wire_band"]) / 2.0
         cursor_y += float(m["wire_band"])
-        rail_top = cursor_y
+        rail_vis_top = cursor_y
         by_ref: dict[str, dict[str, Any]] = {}
         for index, item in enumerate(segment["items"]):
             x = bx0 + index * bw
@@ -771,17 +781,28 @@ def _emit(placed: list[dict[str, Any]], project: Project, sheet: Sheet, **m: Any
             by_ref[item["ref"]] = block
             cx = x + bw / 2.0
             word = _KIND_WORD.get(item["kind"], "")
+            pad_y = max(0.8 * m["scale"], 0.6)
+            tag_size = float(m["tag_size"])
+            tag_half = _adv(item["ref"], tag_size) / 2.0
             tag_cy = block_top + bh / 2.0
             if item["pe"] and ground:
                 top_mark = min(line[1] for line in ground)
-                half = _adv(item["ref"], m["tag_size"]) / 2.0
-                tag_cy = min(tag_cy, top_mark - half - 0.45 * m["scale"])
+                tag_cy = min(tag_cy, top_mark - tag_half - 0.45 * m["scale"])
+                min_pe_cy = block_top + pad_y + tag_half
+                if min_pe_cy <= block_top + bh - pad_y - tag_half:
+                    tag_cy = max(tag_cy, min_pe_cy)
             elif word:
                 tag_cy = block_top + bh * 0.36
+                lo_cy = block_top + pad_y + tag_half
+                hi_cy = block_top + bh - pad_y - tag_half
+                if lo_cy <= hi_cy:
+                    tag_cy = min(max(tag_cy, lo_cy), hi_cy)
+                else:
+                    tag_cy = block_top + bh / 2.0
             if item["internal"]:
                 _label(
                     texts,
-                    cx,
+                    _vbaseline(cx, m["wire_size"]),
                     internal_mid,
                     item["internal"],
                     m["wire_size"],
@@ -793,7 +814,7 @@ def _emit(placed: list[dict[str, Any]], project: Project, sheet: Sheet, **m: Any
             if item["external"]:
                 _label(
                     texts,
-                    cx,
+                    _vbaseline(cx, m["wire_size"]),
                     external_mid,
                     item["external"],
                     m["wire_size"],
@@ -802,30 +823,49 @@ def _emit(placed: list[dict[str, Any]], project: Project, sheet: Sheet, **m: Any
                     "field",
                     _vrect(cx, external_mid, item["external"], m["wire_size"]),
                 )
+            tag_rect = _vrect(cx, tag_cy, item["ref"], tag_size)
             _label(
                 texts,
-                cx,
+                _vbaseline(cx, tag_size),
                 tag_cy,
                 item["ref"],
-                m["tag_size"],
+                tag_size,
                 "middle",
                 -90.0,
                 "tag",
-                _vrect(cx, tag_cy, item["ref"], m["tag_size"]),
+                tag_rect,
             )
             if word:
-                word_size = min(float(m["tag_size"]), max(MIN_TAG_MM, 2.0 * m["scale"]))
-                word_cy = block_top + bh * 0.72
+                word_size = min(tag_size, max(MIN_TAG_MM, 2.0 * m["scale"]))
+                word_half = _adv(word, word_size) / 2.0
+                max_word_cy = block_top + bh - pad_y - word_half
+                min_word_cy = block_top + pad_y + word_half
+                word_cy = min(max_word_cy, max(min_word_cy, block_top + bh * 0.72))
                 word_rect = _vrect(cx, word_cy, word, word_size)
-                tag_rect = _vrect(cx, tag_cy, item["ref"], m["tag_size"])
                 guard = 0
-                while guard < 8 and rects_overlap(word_rect, tag_rect, gap=0.3):
+                while guard < 12 and rects_overlap(word_rect, tag_rect, gap=0.3):
                     guard += 1
                     word_size = max(1.2, word_size - 0.1)
-                    word_cy = min(block_top + bh - 1.5, word_cy + 0.4)
+                    word_half = _adv(word, word_size) / 2.0
+                    max_word_cy = block_top + bh - pad_y - word_half
+                    word_cy = min(max_word_cy, word_cy + 0.4 * m["scale"])
                     word_rect = _vrect(cx, word_cy, word, word_size)
-                if not rects_overlap(word_rect, tag_rect, gap=0.2):
-                    _label(texts, cx, word_cy, word, word_size, "middle", -90.0, "mark", word_rect)
+                inside_y = (
+                    word_rect[1] >= block_top + pad_y - 1e-6
+                    and word_rect[1] + word_rect[3] <= block_top + bh - pad_y + 1e-6
+                )
+                if inside_y and not rects_overlap(word_rect, tag_rect, gap=0.2):
+                    _label(
+                        texts,
+                        _vbaseline(cx, word_size),
+                        word_cy,
+                        word,
+                        word_size,
+                        "middle",
+                        -90.0,
+                        "mark",
+                        word_rect,
+                    )
         pending_jumpers: list[dict[str, Any]] = []
         for jumper in segment["jumpers"]:
             members = [by_ref[ref] for ref in jumper["refs"] if ref in by_ref]
@@ -867,12 +907,13 @@ def _emit(placed: list[dict[str, Any]], project: Project, sheet: Sheet, **m: Any
         _spread_jumper_labels(pending_jumpers, jumpers)
         lip = float(m["rail_lip"])
         body = float(m["rail_h"])
+        rail_y = rail_vis_top + lip
         extend = min(0.45 * m["scale"], 0.8)
         rail_x = max(m["x0"] - 0.2, bx0 - extend)
         rail_w = min(blocks_w + extend * 2.0, (sx + box_w) - rail_x)
         rail = {
             "x": rail_x,
-            "y": rail_top,
+            "y": rail_y,
             "w": max(bw, rail_w),
             "h": body,
             "lip": lip,
@@ -880,7 +921,7 @@ def _emit(placed: list[dict[str, Any]], project: Project, sheet: Sheet, **m: Any
             "label": m["rail_name"],
         }
         rails.append(rail)
-        label_y = rail_top + lip * 2.0 + body + float(m["rail_label_size"]) * 0.95
+        label_y = rail_vis_top + lip * 2.0 + body + 0.9 * m["scale"] + float(m["rail_label_size"]) * 0.85
         _label(
             texts,
             rail_x + rail["w"] / 2.0,
@@ -1001,12 +1042,13 @@ def _ground_lines(
 def _stop_lines(
     x: float, y: float, w: float, h: float, scale: float
 ) -> list[tuple[float, float, float, float]]:
-    """Two clamp bars on an end stop."""
+    """Two clamp bars on an end stop, inset near the block sides."""
 
     pad = max(2.4 * scale, h * 0.08)
+    inset = w * STOP_BAR_INSET_RATIO
     return [
-        (x + w * 0.35, y + pad, x + w * 0.35, y + h - pad),
-        (x + w * 0.65, y + pad, x + w * 0.65, y + h - pad),
+        (x + inset, y + pad, x + inset, y + h - pad),
+        (x + w - inset, y + pad, x + w - inset, y + h - pad),
     ]
 
 
@@ -1052,7 +1094,7 @@ def _pages_fit(pages: list[dict[str, Any]], sheet: Sheet) -> bool:
             if block["x"] + block["w"] > right + 0.6 or block["y"] + block["h"] > bottom + 0.8:
                 return False
         for rail in scene.get("rails") or []:
-            if rail["y"] + rail["h"] + rail.get("lip", 0.0) * 2.0 > bottom + 0.8:
+            if rail["y"] + rail["h"] + rail.get("lip", 0.0) > bottom + 0.8:
                 return False
     return True
 
@@ -1111,7 +1153,7 @@ def _ink_block(painter: Painter, block: dict[str, Any]) -> None:
     painter.rect(float(block["x"]), float(block["y"]), float(block["w"]), float(block["h"]))
     if block.get("marks"):
         painter.set_fill(None)
-        painter.set_stroke(STOP_MARK, 0.7)
+        painter.set_stroke(STOP_MARK, STOP_MARK_STROKE)
         for x1, y1, x2, y2 in block["marks"]:
             painter.line(float(x1), float(y1), float(x2), float(y2))
     if block.get("ground"):
