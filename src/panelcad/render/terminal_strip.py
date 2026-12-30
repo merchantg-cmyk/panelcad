@@ -148,6 +148,8 @@ def model_block_refs(project: Project, catalog: Catalog) -> list[str]:
     refs: list[str] = []
     for name in _strip_names(project, catalog):
         items, _jumpers = _load_strip(project, catalog, name, None)
+        if not _has_terminals(items):
+            continue
         refs.extend(str(item.get("ref") or "") for item in items)
     return refs
 
@@ -184,7 +186,8 @@ def layout_physical_pages(
 
     groups = _collect_groups(project, catalog, sheet)
     if not groups:
-        return [_empty_scene(project, sheet, _empty_message(sheet))]
+        has_assigned = bool(_assignments(project, catalog, sheet))
+        return [_empty_scene(project, sheet, _empty_message(sheet, has_assigned_strips=has_assigned))]
     floor = min_readable_scale()
     scale = 1.0
     pages = _build(groups, project, sheet, scale)
@@ -251,8 +254,8 @@ def rects_overlap(
     return ax < bx + bw + gap and bx < ax + aw + gap and ay < by + bh + gap and by < ay + ah + gap
 
 
-def _empty_message(sheet: Sheet) -> str:
-    if str(sheet.strip or "").strip():
+def _empty_message(sheet: Sheet, *, has_assigned_strips: bool = False) -> str:
+    if str(sheet.strip or "").strip() or has_assigned_strips:
         return _EMPTY_NAMED
     return _EMPTY_OPEN
 
@@ -390,11 +393,17 @@ def _load_strip(project: Project, catalog: Catalog, name: str, part: int | None)
     return items, jumpers
 
 
+def _has_terminals(items: list[dict[str, Any]]) -> bool:
+    """True when a strip layout contains at least one real terminal block."""
+
+    return any(item.get("kind") == "terminal" for item in items)
+
+
 def _collect_groups(project: Project, catalog: Catalog, sheet: Sheet) -> list[dict[str, Any]]:
     groups: list[dict[str, Any]] = []
     for name, part in _assignments(project, catalog, sheet):
         items, jumpers = _load_strip(project, catalog, name, part)
-        if not items:
+        if not _has_terminals(items):
             continue
         groups.append(
             {
@@ -1101,8 +1110,10 @@ def _pages_fit(pages: list[dict[str, Any]], sheet: Sheet) -> bool:
 
 def _empty_scene(project: Project, sheet: Sheet, message: str) -> dict[str, Any]:
     left, top, width, height = working_rect(sheet)
+    strip_name = str(sheet.strip or "").strip()
+    title = f"Terminal strip {strip_name}" if strip_name else "Terminal strip"
     texts: list[dict[str, Any]] = []
-    _label(texts, left + 2.0, top + 8.0, "Terminal strip", 4.2, "start", 0.0, "title", _hrect(left + 2.0, top + 8.0, "Terminal strip", 4.2, "start"))
+    _label(texts, left + 2.0, top + 8.0, title, 4.2, "start", 0.0, "title", _hrect(left + 2.0, top + 8.0, title, 4.2, "start"))
     _label(texts, left + 2.0, top + 16.0, message, 2.6, "start", 0.0, "note", _hrect(left + 2.0, top + 16.0, message, 2.6, "start"))
     legend_size, legend_lines = _legend_layout(1.0, width)
     legend_h = legend_size * 1.28 * max(1, len(legend_lines)) + 1.6
