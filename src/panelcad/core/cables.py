@@ -92,6 +92,7 @@ class _Leg:
     kind: str
     ground: bool = False
     panel_device: str = ""
+    drive: bool = False
 
 
 @dataclass
@@ -466,12 +467,17 @@ def propose_cables(
         if leg.field_ref in skip:
             continue
         groups.setdefault(leg.field_ref, []).append(leg)
-    order = sorted(groups, key=lambda ref: _group_key(groups[ref]))
+    bounded: dict[str, list[_Leg]] = {}
+    for ref, group in groups.items():
+        kept = _boundary_legs(group)
+        if kept:
+            bounded[ref] = kept
+    order = sorted(bounded, key=lambda ref: _group_key(bounded[ref]))
     tray = route if route is not None else _only_tray(project)
     standard = _standard(project)
     created: list[Cable] = []
     for ref in order:
-        built = _build_group(project, catalog, _boundary_legs(groups[ref]), spare_n, standard)
+        built = _build_group(project, catalog, bounded[ref], spare_n, standard)
         tag = next_cable_tag(project)
         cable_type = _describe(built.spec, built.gauge)
         part_number, part_source = library_part_for(parts, cable_type)
@@ -903,10 +909,24 @@ def gauge_label(text: str, standard: str = "NEMA/ANSI") -> str:
 
 
 def _boundary_legs(legs: list[_Leg]) -> list[_Leg]:
-    """A terminal strip is the field boundary. Drive pins are used only with no strip."""
+    """Keep strip legs plus direct panel-device legs on uncovered field pins.
+
+    A terminal strip is the field boundary; when a strip leg already lands a
+    field pin (or feeds a motor in place of a drive), the strip wins. Drive
+    output legs are used when a motor has no strip. Direct-only groups with
+    neither a strip nor a drive output are omitted.
+    """
 
     stripped = [leg for leg in legs if leg.strip]
-    return stripped or list(legs)
+    driven = [leg for leg in legs if leg.drive]
+    direct = [leg for leg in legs if not leg.strip and not leg.drive]
+    if stripped:
+        covered = {leg.field_pin.upper() for leg in stripped}
+        extra = [leg for leg in direct if leg.field_pin.upper() not in covered]
+        return stripped + extra
+    if driven:
+        return driven
+    return []
 
 
 def _spare_land(cid: str, color: str = "") -> CableConductor:
@@ -1083,6 +1103,69 @@ def _as_drive_leg(
             kind="motor",
             ground=ground,
             panel_device=dev_ref,
+            drive=True,
+        )
+    return None
+
+
+def _is_panel_device(comp: Any, device: Any) -> bool:
+    """True when the component is a panel-side device, not a terminal, mark, or field device."""
+
+    if comp is None or device is None:
+        return False
+    from panelcad.core.electrical import is_drawing_only_mark, symbol_role
+
+    if symbol_role(device) == "terminal":
+        return False
+    if is_drawing_only_mark(device, comp):
+        return False
+    return field_kind(device, comp) is None
+
+
+def _as_direct_leg(
+    sheet_id: str,
+    sheet_index: int,
+    wire: Wire,
+    a_ref: str,
+    a_pin: str,
+    a: tuple[Any, Any, Any],
+    b_ref: str,
+    b_pin: str,
+    b: tuple[Any, Any, Any],
+) -> _Leg | None:
+    """A direct wire between a panel-mounted device pin and a field device."""
+
+    pairs = (
+        (a_ref, a_pin, a, b_ref, b_pin, b),
+        (b_ref, b_pin, b, a_ref, a_pin, a),
+    )
+    for dev_ref, dev_pin, dev, field_ref, field_pin, field_item in pairs:
+        _sheet, comp, device = dev
+        if not _is_panel_device(comp, device):
+            continue
+        _field_sheet, field_comp, field_device = field_item
+        kind = field_kind(field_device, field_comp)
+        if not kind:
+            continue
+        if kind == "motor" and _device_is_vfd(device):
+            continue
+        ground = dev_pin.upper() in _GROUND_PINS or field_pin.upper() in _GROUND_PINS
+        return _Leg(
+            sheet_id=sheet_id,
+            sheet_index=sheet_index,
+            wire=wire,
+            terminal_ref=f"{dev_ref}.{dev_pin}",
+            terminal_pin=dev_pin,
+            strip="",
+            level=dev_pin,
+            y=float(comp.y),
+            x=float(comp.x),
+            field_ref=field_ref,
+            field_pin=field_pin,
+            kind=kind,
+            ground=ground,
+            panel_device=dev_ref,
+            drive=False,
         )
     return None
 
@@ -1097,8 +1180,8 @@ def _build_group(
     kind = legs[0].kind
     signal = [leg for leg in legs if not leg.ground]
     grounds = [leg for leg in legs if leg.ground]
-    signal.sort(key=lambda leg: (leg.sheet_index, leg.y, leg.x, leg.terminal_ref))
-    vfd = kind == "motor" and (any(leg.panel_device for leg in legs) or _group_is_vfd(project, catalog, legs))
+    signal.sort(key=lambda leg: (leg.sheet_index, 0 if leg.strip else 1, leg.y, leg.x, leg.terminal_ref))
+    vfd = kind == "motor" and (any(leg.drive for leg in legs) or _group_is_vfd(project, catalog, legs))
     extra = _extra_conductors(kind, spares)
     gauge = _pick_gauge(project, catalog, signal or legs, kind, standard)
     spec = _spec_for(kind, vfd, len(signal), extra)
@@ -1190,7 +1273,7 @@ def _assign(
                 )
             )
         else:
-            strips = {leg.strip for leg in signal} or {leg.strip for leg in grounds}
+            strips = {leg.strip for leg in signal if leg.strip} or {leg.strip for leg in grounds if leg.strip}
             used = set(terminals)
             claimed = _claim_ground(project, catalog, strips, used)
             panel = claimed or ""
@@ -1361,6 +1444,8 @@ def _gauges_on_device(project: Project, catalog: Any, legs: list[_Leg], standard
 
     found: list[str] = []
     for leg in legs:
+        if not leg.strip:
+            continue
         other = "A" if leg.terminal_pin.upper() == "B" else "B" if leg.terminal_pin.upper() == "A" else ""
         if not other:
             continue
@@ -1437,14 +1522,15 @@ def _collect_legs(project: Project, catalog: Any) -> list[_Leg]:
     for sheet_index, sheet in enumerate(project.sheets):
         if sheet.kind not in {"schematic", "io"}:
             continue
+        local = {comp.id: (sheet, comp, _device(catalog, comp)) for comp in sheet.components}
         for wire in sheet.wires:
             try:
                 a_ref, a_pin = parse_pin_ref(str(wire.frm))
                 b_ref, b_pin = parse_pin_ref(str(wire.to))
             except ValueError:
                 continue
-            a = index.get(a_ref)
-            b = index.get(b_ref)
+            a = local.get(a_ref) or index.get(a_ref)
+            b = local.get(b_ref) or index.get(b_ref)
             if a is None or b is None:
                 continue
             a_term = terminal_identity(a[1], a[2])
@@ -1464,7 +1550,9 @@ def _collect_legs(project: Project, catalog: Any) -> list[_Leg]:
                 field_ref, field_pin = a_ref, a_pin
                 strip, level = b_term
             else:
-                drive = _as_drive_leg(
+                if a_term and b_term:
+                    continue
+                leg = _as_drive_leg(
                     sheet.id,
                     sheet_index,
                     wire,
@@ -1475,12 +1563,24 @@ def _collect_legs(project: Project, catalog: Any) -> list[_Leg]:
                     b_pin,
                     b,
                 )
-                if drive is None:
+                if leg is None:
+                    leg = _as_direct_leg(
+                        sheet.id,
+                        sheet_index,
+                        wire,
+                        a_ref,
+                        a_pin,
+                        a,
+                        b_ref,
+                        b_pin,
+                        b,
+                    )
+                if leg is None:
                     continue
                 key = (sheet.id, wire.id)
                 if key not in seen:
                     seen.add(key)
-                    legs.append(drive)
+                    legs.append(leg)
                 continue
             key = (sheet.id, wire.id)
             if key in seen:
@@ -1520,6 +1620,8 @@ def _upstream_is_vfd(project: Project, index: dict[str, Any], leg: _Leg) -> bool
     from panelcad.core.electrical import terminal_identity
     from panelcad.core.pin_geometry import parse_pin_ref
 
+    if not leg.strip:
+        return False
     other = "A" if leg.terminal_pin.upper() == "B" else "B" if leg.terminal_pin.upper() == "A" else ""
     if not other:
         return False
