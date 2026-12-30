@@ -2,7 +2,10 @@
 
 import json
 import logging
+import os
+import stat
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
@@ -218,7 +221,7 @@ def test_reexport_never_deletes_unrelated_files(tmp_path: Path):
     assert (folder / "svg" / f"{ids[1]}.svg").read_text(encoding="utf-8") == "user svg"
 
 
-def test_prune_refuses_traversal_and_symlinks(tmp_path: Path):
+def test_prune_refuses_traversal_and_symlinks(tmp_path: Path, monkeypatch):
     from panelcad.io.exchange import _sha256, _unlink_package_file
 
     root = tmp_path / "pack"
@@ -226,24 +229,275 @@ def test_prune_refuses_traversal_and_symlinks(tmp_path: Path):
     outside = tmp_path / "outside.svg"
     outside.write_text("x", encoding="utf-8")
     (root / "troubleshoot.json").write_text("{}", encoding="utf-8")
-    (root / "svg" / "link.svg").symlink_to(outside)
-    digest = _sha256(outside)  # hashes match, so only the path checks protect
-    listed = dict.fromkeys(
-        ["svg/../../outside.svg", "../outside.svg", "troubleshoot.json", "svg/link.svg"], digest
+    (root / "svg" / "keep.svg").write_text("x", encoding="utf-8")
+    digest = _sha256(outside)  # hashes match, so only path/link checks protect
+
+    # Traversal, backslash, absolute (including drive-letter and UNC), and
+    # protected-file checks ALWAYS run unconditionally before symlink creation.
+    refused = dict.fromkeys(
+        [
+            "svg/../../outside.svg",
+            "../outside.svg",
+            "svg/../outside.svg",
+            "..\\outside.svg",
+            "svg\\..\\outside.svg",
+            "svg/..\\outside.svg",
+            "svg\\keep.svg",
+            str(outside),
+            outside.as_posix(),
+            "/outside/file.svg",
+            "C:\\outside\\file.svg",
+            "C:/outside/file.svg",
+            "C:outside.svg",
+            "\\\\server\\share\\outside.svg",
+            "//server/share/outside.svg",
+            "troubleshoot.json",
+        ],
+        digest,
     )
-    listed["troubleshoot.json"] = _sha256(root / "troubleshoot.json")
-    for rel in listed:
-        _unlink_package_file(root, rel, listed)
+    refused["troubleshoot.json"] = _sha256(root / "troubleshoot.json")
+    with patch("panelcad.io.exchange._sha256", side_effect=AssertionError("read refused path")):
+        for rel in refused:
+            _unlink_package_file(root, rel, refused)
     assert outside.exists()
     assert (root / "troubleshoot.json").exists()
-    assert (root / "svg" / "link.svg").is_symlink()
-    ext = tmp_path / "ext"
-    ext.mkdir()
-    (ext / "a.svg").write_text("x", encoding="utf-8")
-    (root / "svg").rename(root / "svg_old")
-    (root / "svg").symlink_to(ext, target_is_directory=True)
-    _unlink_package_file(root, "svg/a.svg", {"svg/a.svg": _sha256(ext / "a.svg")})
-    assert (ext / "a.svg").exists()
+    assert (root / "svg" / "keep.svg").exists()
+
+    # Positive control: ordinary unchanged package files are deleted, while edited files stay.
+    bom_file = root / "bom.csv"
+    bom_file.write_text("item,qty\n", encoding="utf-8")
+    stale_svg = root / "svg" / "stale.svg"
+    stale_svg.write_text("<svg/>", encoding="utf-8")
+    edited_svg = root / "svg" / "edited.svg"
+    edited_svg.write_text("edited", encoding="utf-8")
+    _unlink_package_file(root, "bom.csv", {"bom.csv": _sha256(bom_file)})
+    _unlink_package_file(root, "svg/stale.svg", {"svg/stale.svg": _sha256(stale_svg)})
+    _unlink_package_file(root, "svg/edited.svg", {"svg/edited.svg": "0" * 64})
+    assert not bom_file.exists()
+    assert not stale_svg.exists()
+    assert edited_svg.exists()
+
+    # Real symlinks when permitted (Linux or Windows with Developer Mode).
+    # On Windows without Developer Mode (WinError 1314), exercise the exact
+    # target and ancestor symlink-refusal branches via Path.is_symlink.
+    link_target = root / "svg" / "link.svg"
+    try:
+        link_target.symlink_to(outside)
+    except OSError as exc:
+        if getattr(exc, "winerror", None) != 1314:
+            raise
+        sym_target = root / "svg" / "sym_target.svg"
+        sym_target.write_text("x", encoding="utf-8")
+        sym_digest = _sha256(sym_target)
+        real_is_symlink = Path.is_symlink
+
+        with patch("panelcad.io.exchange._sha256", side_effect=AssertionError("read symlink")):
+            monkeypatch.setattr(
+                Path,
+                "is_symlink",
+                lambda self: self == sym_target or real_is_symlink(self),
+            )
+            _unlink_package_file(root, "svg/sym_target.svg", {"svg/sym_target.svg": sym_digest})
+            assert sym_target.exists()
+
+            monkeypatch.setattr(
+                Path,
+                "is_symlink",
+                lambda self: self == (root / "svg") or real_is_symlink(self),
+            )
+            _unlink_package_file(root, "svg/sym_target.svg", {"svg/sym_target.svg": sym_digest})
+            assert sym_target.exists()
+
+        monkeypatch.setattr(Path, "is_symlink", real_is_symlink)
+        _unlink_package_file(root, "svg/sym_target.svg", {"svg/sym_target.svg": sym_digest})
+        assert not sym_target.exists()
+    else:
+        with patch("panelcad.io.exchange._sha256", side_effect=AssertionError("read symlink")):
+            _unlink_package_file(root, "svg/link.svg", {"svg/link.svg": digest})
+        assert outside.exists()
+        assert link_target.is_symlink()
+
+        ext = tmp_path / "ext"
+        ext.mkdir()
+        (ext / "a.svg").write_text("x", encoding="utf-8")
+        ext_digest = _sha256(ext / "a.svg")
+        (root / "svg").rename(root / "svg_old")
+        (root / "svg").symlink_to(ext, target_is_directory=True)
+        with patch("panelcad.io.exchange._sha256", side_effect=AssertionError("read symlink")):
+            _unlink_package_file(root, "svg/a.svg", {"svg/a.svg": ext_digest})
+        assert (ext / "a.svg").exists()
+
+
+def test_prune_refuses_windows_junction_and_reparse_points(tmp_path: Path, monkeypatch):
+    from panelcad.io.exchange import _sha256, _unlink_package_file
+
+    reparse_flag = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x0400)
+    real_lstat = os.lstat
+
+    def _lstat_with_reparse(flagged: Path):
+        def _fake_lstat(path, *args, **kwargs):
+            st = real_lstat(path, *args, **kwargs)
+            if Path(path) == flagged:
+                return SimpleNamespace(
+                    st_mode=st.st_mode,
+                    st_file_attributes=getattr(st, "st_file_attributes", 0) | reparse_flag,
+                    st_reparse_tag=0,
+                )
+            return st
+
+        return _fake_lstat
+
+    # Reparse-point attribute refusal (st_file_attributes) works on every platform.
+    root = tmp_path / "pack"
+    (root / "dxf").mkdir(parents=True)
+    plain = root / "dxf" / "sheet.dxf"
+    plain.write_text("dxf-body", encoding="utf-8")
+    plain_digest = _sha256(plain)
+
+    with patch("panelcad.io.exchange._sha256", side_effect=AssertionError("read reparse point")):
+        monkeypatch.setattr(os, "lstat", _lstat_with_reparse(plain))
+        _unlink_package_file(root, "dxf/sheet.dxf", {"dxf/sheet.dxf": plain_digest})
+        assert plain.exists()
+
+        monkeypatch.setattr(os, "lstat", _lstat_with_reparse(root / "dxf"))
+        _unlink_package_file(root, "dxf/sheet.dxf", {"dxf/sheet.dxf": plain_digest})
+        assert plain.exists()
+
+    monkeypatch.setattr(os, "lstat", real_lstat)
+    _unlink_package_file(root, "dxf/sheet.dxf", {"dxf/sheet.dxf": plain_digest})
+    assert not plain.exists()
+
+    # On Windows, create real NTFS directory junctions (no admin / Developer Mode needed)
+    # and prove both os.path.isjunction (3.12+) and lstat reparse-point checks refuse them.
+    if os.name == "nt":
+        import _winapi
+
+        ext = tmp_path / "outside_dir"
+        ext.mkdir()
+        outside_svg = ext / "a.svg"
+        outside_svg.write_text("keep-outside", encoding="utf-8")
+        outside_digest = _sha256(outside_svg)
+        outside_bom = ext / "bom.csv"
+        outside_bom.write_text("keep-bom", encoding="utf-8")
+        bom_digest = _sha256(outside_bom)
+
+        junction = root / "svg"
+        _winapi.CreateJunction(str(ext), str(junction))
+        try:
+            if hasattr(os.path, "isjunction"):
+                assert os.path.isjunction(junction)
+            assert os.lstat(junction).st_file_attributes & reparse_flag
+
+            with patch("panelcad.io.exchange._sha256", side_effect=AssertionError("read junction")):
+                _unlink_package_file(root, "svg/a.svg", {"svg/a.svg": outside_digest})
+            assert outside_svg.exists()
+            assert outside_svg.read_text(encoding="utf-8") == "keep-outside"
+
+            # Exercise the Python 3.11 lstat fallback when os.path.isjunction is absent.
+            with monkeypatch.context() as mp:
+                mp.setattr(os.path, "isjunction", None, raising=False)
+                with patch("panelcad.io.exchange._sha256", side_effect=AssertionError("read junction")):
+                    _unlink_package_file(root, "svg/a.svg", {"svg/a.svg": outside_digest})
+            assert outside_svg.exists()
+        finally:
+            os.rmdir(junction)
+        assert not os.path.lexists(junction)
+        assert outside_svg.exists()
+
+        # Also refuse when the package root itself is a real junction.
+        root_junction = tmp_path / "pack_junction"
+        _winapi.CreateJunction(str(ext), str(root_junction))
+        try:
+            with patch("panelcad.io.exchange._sha256", side_effect=AssertionError("read junction")):
+                _unlink_package_file(root_junction, "bom.csv", {"bom.csv": bom_digest})
+            assert outside_bom.exists()
+        finally:
+            os.rmdir(root_junction)
+        assert not os.path.lexists(root_junction)
+        assert outside_bom.exists()
+
+
+def test_previous_package_files_filters_traversal_and_refuses_links(tmp_path: Path, monkeypatch):
+    from panelcad.io.exchange import MANIFEST_NAME, _parse_package_relpath, _previous_package_files
+
+    assert _parse_package_relpath("bom.csv") == ("bom.csv",)
+    assert _parse_package_relpath("svg/power.svg") == ("svg", "power.svg")
+    for bad in (
+        "",
+        ".",
+        "..",
+        "../outside.svg",
+        "svg/../../outside.svg",
+        "..\\outside.svg",
+        "svg\\..\\outside.svg",
+        "svg/..\\outside.svg",
+        "svg\\a.svg",
+        "/outside/file.svg",
+        "//server/share/file.svg",
+        "\\\\server\\share\\file.svg",
+        "C:\\outside\\file.svg",
+        "C:/outside/file.svg",
+        "C:outside.svg",
+        "svg/C:a.svg",
+        "bom.csv:stream",
+        ".hidden.csv",
+        "svg/.hidden.svg",
+        "svg//a.svg",
+        "bom.csv\x00.txt",
+    ):
+        assert _parse_package_relpath(bad) is None, bad
+
+    root = tmp_path / "pack"
+    root.mkdir()
+    entries = {
+        "bom.csv": "aaa",
+        "svg/power.svg": "bbb",
+        "../outside.svg": "ccc",
+        "..\\outside.svg": "ddd",
+        "svg/../../outside.svg": "eee",
+        "C:\\outside\\a.svg": "fff",
+        "C:/outside/a.svg": "ggg",
+        "C:outside.svg": "hhh",
+        "\\\\server\\share\\a.svg": "iii",
+        "/outside/a.svg": "jjj",
+        "svg\\power.svg": "kkk",
+    }
+    manifest_path = root / MANIFEST_NAME
+    manifest_path.write_text(
+        json.dumps(
+            {
+                "format": "panelcad-package",
+                "written": list(entries),
+                "written_sha256": entries,
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert _previous_package_files(root) == {"bom.csv": "aaa", "svg/power.svg": "bbb"}
+
+    # Symlinked manifest.json must be refused before reading file contents.
+    real_is_symlink = Path.is_symlink
+    monkeypatch.setattr(
+        Path,
+        "is_symlink",
+        lambda self: self == manifest_path or real_is_symlink(self),
+    )
+    with patch.object(Path, "read_text", side_effect=AssertionError("read symlinked manifest")):
+        assert _previous_package_files(root) == {}
+    monkeypatch.setattr(Path, "is_symlink", real_is_symlink)
+
+    if os.name == "nt":
+        import _winapi
+
+        root_junction = tmp_path / "manifest_junction"
+        _winapi.CreateJunction(str(root), str(root_junction))
+        try:
+            with patch.object(Path, "read_text", side_effect=AssertionError("read via junction")):
+                assert _previous_package_files(root_junction) == {}
+        finally:
+            os.rmdir(root_junction)
+        assert not os.path.lexists(root_junction)
+        assert manifest_path.exists()
 
 
 def test_print_failure_keeps_unlisted_print_pdf(tmp_path: Path):
