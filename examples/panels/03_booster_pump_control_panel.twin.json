@@ -2127,8 +2127,8 @@
           "terminal": "2",
           "wire": "11",
           "page_zone": "1-B1",
-          "meter_leads": "wire 11 to 0VDC",
-          "expected": "480 V"
+          "meter_leads": "wire 11 to wire 12",
+          "expected": "480 VAC"
         },
         {
           "order": 23,
@@ -2137,8 +2137,8 @@
           "terminal": "T1",
           "wire": "14",
           "page_zone": "1-C1",
-          "meter_leads": "wire 14 to 0VDC",
-          "expected": "480 V"
+          "meter_leads": "wire 14 to wire 15",
+          "expected": "480 VAC"
         },
         {
           "order": 24,
@@ -2147,8 +2147,8 @@
           "terminal": "2",
           "wire": "17",
           "page_zone": "1-E1",
-          "meter_leads": "wire 17 to 0VDC",
-          "expected": "480 V"
+          "meter_leads": "wire 17 to wire 18",
+          "expected": "480 VAC"
         },
         {
           "order": 25,
@@ -2157,8 +2157,8 @@
           "terminal": "U1",
           "wire": "17",
           "page_zone": "1-G1",
-          "meter_leads": "wire 17 to 0VDC",
-          "expected": "480 V"
+          "meter_leads": "wire 17 to wire 18",
+          "expected": "480 VAC"
         },
         {
           "order": 26,
@@ -2167,8 +2167,8 @@
           "terminal": "4",
           "wire": "12",
           "page_zone": "1-B1",
-          "meter_leads": "wire 12 to 0VDC",
-          "expected": "480 V"
+          "meter_leads": "wire 12 to wire 13",
+          "expected": "480 VAC"
         },
         {
           "order": 27,
@@ -2177,8 +2177,8 @@
           "terminal": "T2",
           "wire": "15",
           "page_zone": "1-C1",
-          "meter_leads": "wire 15 to 0VDC",
-          "expected": "480 V"
+          "meter_leads": "wire 15 to wire 16",
+          "expected": "480 VAC"
         },
         {
           "order": 28,
@@ -2187,8 +2187,8 @@
           "terminal": "4",
           "wire": "18",
           "page_zone": "1-E1",
-          "meter_leads": "wire 18 to 0VDC",
-          "expected": "480 V"
+          "meter_leads": "wire 18 to wire 19",
+          "expected": "480 VAC"
         },
         {
           "order": 29,
@@ -2197,8 +2197,8 @@
           "terminal": "V1",
           "wire": "18",
           "page_zone": "1-G1",
-          "meter_leads": "wire 18 to 0VDC",
-          "expected": "480 V"
+          "meter_leads": "wire 18 to wire 19",
+          "expected": "480 VAC"
         },
         {
           "order": 30,
@@ -2207,8 +2207,8 @@
           "terminal": "6",
           "wire": "13",
           "page_zone": "1-B1",
-          "meter_leads": "wire 13 to 0VDC",
-          "expected": "480 V"
+          "meter_leads": "wire 13 to wire 11",
+          "expected": "480 VAC"
         },
         {
           "order": 31,
@@ -2217,8 +2217,8 @@
           "terminal": "T3",
           "wire": "16",
           "page_zone": "1-C1",
-          "meter_leads": "wire 16 to 0VDC",
-          "expected": "480 V"
+          "meter_leads": "wire 16 to wire 14",
+          "expected": "480 VAC"
         },
         {
           "order": 32,
@@ -2227,8 +2227,8 @@
           "terminal": "6",
           "wire": "19",
           "page_zone": "1-E1",
-          "meter_leads": "wire 19 to 0VDC",
-          "expected": "480 V"
+          "meter_leads": "wire 19 to wire 17",
+          "expected": "480 VAC"
         },
         {
           "order": 33,
@@ -2237,8 +2237,8 @@
           "terminal": "W1",
           "wire": "19",
           "page_zone": "1-G1",
-          "meter_leads": "wire 19 to 0VDC",
-          "expected": "480 V"
+          "meter_leads": "wire 19 to wire 17",
+          "expected": "480 VAC"
         }
       ]
     },
@@ -2372,8 +2372,8 @@
           "terminal": "2",
           "wire": "11",
           "page_zone": "1-B1",
-          "meter_leads": "wire 11 to 0VDC",
-          "expected": "480 V"
+          "meter_leads": "wire 11 to wire 12",
+          "expected": "480 VAC"
         },
         {
           "order": 13,
@@ -2382,8 +2382,8 @@
           "terminal": "T1",
           "wire": "14",
           "page_zone": "1-C1",
-          "meter_leads": "wire 14 to 0VDC",
-          "expected": "480 V"
+          "meter_leads": "wire 14 to wire 15",
+          "expected": "480 VAC"
         },
         {
           "order": 14,
@@ -2392,8 +2392,8 @@
           "terminal": "2",
           "wire": "17",
           "page_zone": "1-E1",
-          "meter_leads": "wire 17 to 0VDC",
-          "expected": "480 V"
+          "meter_leads": "wire 17 to wire 18",
+          "expected": "480 VAC"
         },
         {
           "order": 15,
@@ -2402,8 +2402,8 @@
           "terminal": "U1",
           "wire": "17",
           "page_zone": "1-G1",
-          "meter_leads": "wire 17 to 0VDC",
-          "expected": "480 V"
+          "meter_leads": "wire 17 to wire 18",
+          "expected": "480 VAC"
         },
         {
           "order": 16,
@@ -2412,8 +2412,8 @@
           "terminal": "4",
           "wire": "12",
           "page_zone": "1-B1",
-          "meter_leads": "wire 12 to 0VDC",
-          "expected": "480 V"
+          "meter_leads": "wire 12 to wire 13",
+          "expected": "480 VAC"
         },
         {
           "order": 17,
@@ -2422,8 +2422,8 @@
           "terminal": "T2",
           "wire": "15",
           "page_zone": "1-C1",
-          "meter_leads": "wire 15 to 0VDC",
-          "expected": "480 V"
+          "meter_leads": "wire 15 to wire 16",
+          "expected": "480 VAC"
         },
         {
           "order": 18,
@@ -2432,8 +2432,8 @@
           "terminal": "4",
           "wire": "18",
           "page_zone": "1-E1",
-          "meter_leads": "wire 18 to 0VDC",
-          "expected": "480 V"
+          "meter_leads": "wire 18 to wire 19",
+          "expected": "480 VAC"
         },
         {
           "order": 19,
@@ -2442,8 +2442,8 @@
           "terminal": "V1",
           "wire": "18",
           "page_zone": "1-G1",
-          "meter_leads": "wire 18 to 0VDC",
-          "expected": "480 V"
+          "meter_leads": "wire 18 to wire 19",
+          "expected": "480 VAC"
         },
         {
           "order": 20,
@@ -2452,8 +2452,8 @@
           "terminal": "6",
           "wire": "13",
           "page_zone": "1-B1",
-          "meter_leads": "wire 13 to 0VDC",
-          "expected": "480 V"
+          "meter_leads": "wire 13 to wire 11",
+          "expected": "480 VAC"
         },
         {
           "order": 21,
@@ -2462,8 +2462,8 @@
           "terminal": "T3",
           "wire": "16",
           "page_zone": "1-C1",
-          "meter_leads": "wire 16 to 0VDC",
-          "expected": "480 V"
+          "meter_leads": "wire 16 to wire 14",
+          "expected": "480 VAC"
         },
         {
           "order": 22,
@@ -2472,8 +2472,8 @@
           "terminal": "6",
           "wire": "19",
           "page_zone": "1-E1",
-          "meter_leads": "wire 19 to 0VDC",
-          "expected": "480 V"
+          "meter_leads": "wire 19 to wire 17",
+          "expected": "480 VAC"
         },
         {
           "order": 23,
@@ -2482,8 +2482,8 @@
           "terminal": "W1",
           "wire": "19",
           "page_zone": "1-G1",
-          "meter_leads": "wire 19 to 0VDC",
-          "expected": "480 V"
+          "meter_leads": "wire 19 to wire 17",
+          "expected": "480 VAC"
         },
         {
           "order": 24,
@@ -2737,8 +2737,8 @@
           "terminal": "2",
           "wire": "21",
           "page_zone": "1-B3",
-          "meter_leads": "wire 21 to 0VDC",
-          "expected": "480 V"
+          "meter_leads": "wire 21 to wire 22",
+          "expected": "480 VAC"
         },
         {
           "order": 23,
@@ -2747,8 +2747,8 @@
           "terminal": "T1",
           "wire": "24",
           "page_zone": "1-C3",
-          "meter_leads": "wire 24 to 0VDC",
-          "expected": "480 V"
+          "meter_leads": "wire 24 to wire 25",
+          "expected": "480 VAC"
         },
         {
           "order": 24,
@@ -2757,8 +2757,8 @@
           "terminal": "2",
           "wire": "27",
           "page_zone": "1-E3",
-          "meter_leads": "wire 27 to 0VDC",
-          "expected": "480 V"
+          "meter_leads": "wire 27 to wire 28",
+          "expected": "480 VAC"
         },
         {
           "order": 25,
@@ -2767,8 +2767,8 @@
           "terminal": "U1",
           "wire": "27",
           "page_zone": "1-G3",
-          "meter_leads": "wire 27 to 0VDC",
-          "expected": "480 V"
+          "meter_leads": "wire 27 to wire 28",
+          "expected": "480 VAC"
         },
         {
           "order": 26,
@@ -2777,8 +2777,8 @@
           "terminal": "4",
           "wire": "22",
           "page_zone": "1-B3",
-          "meter_leads": "wire 22 to 0VDC",
-          "expected": "480 V"
+          "meter_leads": "wire 22 to wire 23",
+          "expected": "480 VAC"
         },
         {
           "order": 27,
@@ -2787,8 +2787,8 @@
           "terminal": "T2",
           "wire": "25",
           "page_zone": "1-C3",
-          "meter_leads": "wire 25 to 0VDC",
-          "expected": "480 V"
+          "meter_leads": "wire 25 to wire 26",
+          "expected": "480 VAC"
         },
         {
           "order": 28,
@@ -2797,8 +2797,8 @@
           "terminal": "4",
           "wire": "28",
           "page_zone": "1-E3",
-          "meter_leads": "wire 28 to 0VDC",
-          "expected": "480 V"
+          "meter_leads": "wire 28 to wire 29",
+          "expected": "480 VAC"
         },
         {
           "order": 29,
@@ -2807,8 +2807,8 @@
           "terminal": "V1",
           "wire": "28",
           "page_zone": "1-G3",
-          "meter_leads": "wire 28 to 0VDC",
-          "expected": "480 V"
+          "meter_leads": "wire 28 to wire 29",
+          "expected": "480 VAC"
         },
         {
           "order": 30,
@@ -2817,8 +2817,8 @@
           "terminal": "6",
           "wire": "23",
           "page_zone": "1-B3",
-          "meter_leads": "wire 23 to 0VDC",
-          "expected": "480 V"
+          "meter_leads": "wire 23 to wire 21",
+          "expected": "480 VAC"
         },
         {
           "order": 31,
@@ -2827,8 +2827,8 @@
           "terminal": "T3",
           "wire": "26",
           "page_zone": "1-C3",
-          "meter_leads": "wire 26 to 0VDC",
-          "expected": "480 V"
+          "meter_leads": "wire 26 to wire 24",
+          "expected": "480 VAC"
         },
         {
           "order": 32,
@@ -2837,8 +2837,8 @@
           "terminal": "6",
           "wire": "29",
           "page_zone": "1-E3",
-          "meter_leads": "wire 29 to 0VDC",
-          "expected": "480 V"
+          "meter_leads": "wire 29 to wire 27",
+          "expected": "480 VAC"
         },
         {
           "order": 33,
@@ -2847,8 +2847,8 @@
           "terminal": "W1",
           "wire": "29",
           "page_zone": "1-G3",
-          "meter_leads": "wire 29 to 0VDC",
-          "expected": "480 V"
+          "meter_leads": "wire 29 to wire 27",
+          "expected": "480 VAC"
         }
       ]
     },
@@ -2982,8 +2982,8 @@
           "terminal": "2",
           "wire": "21",
           "page_zone": "1-B3",
-          "meter_leads": "wire 21 to 0VDC",
-          "expected": "480 V"
+          "meter_leads": "wire 21 to wire 22",
+          "expected": "480 VAC"
         },
         {
           "order": 13,
@@ -2992,8 +2992,8 @@
           "terminal": "T1",
           "wire": "24",
           "page_zone": "1-C3",
-          "meter_leads": "wire 24 to 0VDC",
-          "expected": "480 V"
+          "meter_leads": "wire 24 to wire 25",
+          "expected": "480 VAC"
         },
         {
           "order": 14,
@@ -3002,8 +3002,8 @@
           "terminal": "2",
           "wire": "27",
           "page_zone": "1-E3",
-          "meter_leads": "wire 27 to 0VDC",
-          "expected": "480 V"
+          "meter_leads": "wire 27 to wire 28",
+          "expected": "480 VAC"
         },
         {
           "order": 15,
@@ -3012,8 +3012,8 @@
           "terminal": "U1",
           "wire": "27",
           "page_zone": "1-G3",
-          "meter_leads": "wire 27 to 0VDC",
-          "expected": "480 V"
+          "meter_leads": "wire 27 to wire 28",
+          "expected": "480 VAC"
         },
         {
           "order": 16,
@@ -3022,8 +3022,8 @@
           "terminal": "4",
           "wire": "22",
           "page_zone": "1-B3",
-          "meter_leads": "wire 22 to 0VDC",
-          "expected": "480 V"
+          "meter_leads": "wire 22 to wire 23",
+          "expected": "480 VAC"
         },
         {
           "order": 17,
@@ -3032,8 +3032,8 @@
           "terminal": "T2",
           "wire": "25",
           "page_zone": "1-C3",
-          "meter_leads": "wire 25 to 0VDC",
-          "expected": "480 V"
+          "meter_leads": "wire 25 to wire 26",
+          "expected": "480 VAC"
         },
         {
           "order": 18,
@@ -3042,8 +3042,8 @@
           "terminal": "4",
           "wire": "28",
           "page_zone": "1-E3",
-          "meter_leads": "wire 28 to 0VDC",
-          "expected": "480 V"
+          "meter_leads": "wire 28 to wire 29",
+          "expected": "480 VAC"
         },
         {
           "order": 19,
@@ -3052,8 +3052,8 @@
           "terminal": "V1",
           "wire": "28",
           "page_zone": "1-G3",
-          "meter_leads": "wire 28 to 0VDC",
-          "expected": "480 V"
+          "meter_leads": "wire 28 to wire 29",
+          "expected": "480 VAC"
         },
         {
           "order": 20,
@@ -3062,8 +3062,8 @@
           "terminal": "6",
           "wire": "23",
           "page_zone": "1-B3",
-          "meter_leads": "wire 23 to 0VDC",
-          "expected": "480 V"
+          "meter_leads": "wire 23 to wire 21",
+          "expected": "480 VAC"
         },
         {
           "order": 21,
@@ -3072,8 +3072,8 @@
           "terminal": "T3",
           "wire": "26",
           "page_zone": "1-C3",
-          "meter_leads": "wire 26 to 0VDC",
-          "expected": "480 V"
+          "meter_leads": "wire 26 to wire 24",
+          "expected": "480 VAC"
         },
         {
           "order": 22,
@@ -3082,8 +3082,8 @@
           "terminal": "6",
           "wire": "29",
           "page_zone": "1-E3",
-          "meter_leads": "wire 29 to 0VDC",
-          "expected": "480 V"
+          "meter_leads": "wire 29 to wire 27",
+          "expected": "480 VAC"
         },
         {
           "order": 23,
@@ -3092,8 +3092,8 @@
           "terminal": "W1",
           "wire": "29",
           "page_zone": "1-G3",
-          "meter_leads": "wire 29 to 0VDC",
-          "expected": "480 V"
+          "meter_leads": "wire 29 to wire 27",
+          "expected": "480 VAC"
         },
         {
           "order": 24,
@@ -3137,8 +3137,8 @@
           "terminal": "H1",
           "wire": "30",
           "page_zone": "1-A8",
-          "meter_leads": "wire 30 to 0VDC",
-          "expected": "480 V"
+          "meter_leads": "wire 30 to wire 31",
+          "expected": "480 VAC"
         },
         {
           "order": 2,
@@ -3147,8 +3147,8 @@
           "terminal": "2",
           "wire": "30",
           "page_zone": "1-B6",
-          "meter_leads": "wire 30 to 0VDC",
-          "expected": "480 V"
+          "meter_leads": "wire 30 to wire 31",
+          "expected": "480 VAC"
         },
         {
           "order": 3,
@@ -3157,8 +3157,8 @@
           "terminal": "H2",
           "wire": "31",
           "page_zone": "1-A8",
-          "meter_leads": "wire 31 to 0VDC",
-          "expected": "480 V"
+          "meter_leads": "wire 31 to wire 30",
+          "expected": "480 VAC"
         },
         {
           "order": 4,
@@ -3167,8 +3167,8 @@
           "terminal": "2",
           "wire": "31",
           "page_zone": "1-C6",
-          "meter_leads": "wire 31 to 0VDC",
-          "expected": "480 V"
+          "meter_leads": "wire 31 to wire 30",
+          "expected": "480 VAC"
         },
         {
           "order": 5,
@@ -3177,7 +3177,7 @@
           "terminal": "X1",
           "wire": "100",
           "page_zone": "1-A8",
-          "meter_leads": "wire 100 to 0VDC",
+          "meter_leads": "wire 100 to wire 100N",
           "expected": "120 VAC"
         },
         {
@@ -3187,7 +3187,7 @@
           "terminal": "1",
           "wire": "100",
           "page_zone": "1-B10",
-          "meter_leads": "wire 100 to 0VDC",
+          "meter_leads": "wire 100 to wire 100N",
           "expected": "120 VAC"
         },
         {
@@ -3197,7 +3197,7 @@
           "terminal": "X2",
           "wire": "100N",
           "page_zone": "1-A8",
-          "meter_leads": "wire 100N to 0VDC",
+          "meter_leads": "wire 100 to wire 100N",
           "expected": "120 VAC"
         },
         {
@@ -3207,7 +3207,7 @@
           "terminal": "A",
           "wire": "100N",
           "page_zone": "1-D11",
-          "meter_leads": "wire 100N to 0VDC",
+          "meter_leads": "wire 100 to wire 100N",
           "expected": "120 VAC"
         },
         {
@@ -3217,7 +3217,7 @@
           "terminal": "B",
           "wire": "100N",
           "page_zone": "1-D11",
-          "meter_leads": "wire 100N to 0VDC",
+          "meter_leads": "wire 100 to wire 100N",
           "expected": "120 VAC"
         },
         {
@@ -3227,7 +3227,7 @@
           "terminal": "N",
           "wire": "100N",
           "page_zone": "1-B13",
-          "meter_leads": "wire 100N to 0VDC",
+          "meter_leads": "wire 101 to wire 100N",
           "expected": "120 VAC"
         }
       ]
@@ -3252,7 +3252,7 @@
           "terminal": "L",
           "wire": "101",
           "page_zone": "1-B13",
-          "meter_leads": "wire 101 to 0VDC",
+          "meter_leads": "wire 101 to wire 100N",
           "expected": "120 VAC"
         },
         {
@@ -3262,7 +3262,7 @@
           "terminal": "2",
           "wire": "101",
           "page_zone": "1-B10",
-          "meter_leads": "wire 101 to 0VDC",
+          "meter_leads": "wire 101 to wire 100N",
           "expected": "120 VAC"
         },
         {
@@ -3272,7 +3272,7 @@
           "terminal": "N",
           "wire": "100N",
           "page_zone": "1-B13",
-          "meter_leads": "wire 100N to 0VDC",
+          "meter_leads": "wire 101 to wire 100N",
           "expected": "120 VAC"
         },
         {
@@ -3282,7 +3282,7 @@
           "terminal": "X2",
           "wire": "100N",
           "page_zone": "1-A8",
-          "meter_leads": "wire 100N to 0VDC",
+          "meter_leads": "wire 100 to wire 100N",
           "expected": "120 VAC"
         },
         {
@@ -3292,7 +3292,7 @@
           "terminal": "A",
           "wire": "100N",
           "page_zone": "1-D11",
-          "meter_leads": "wire 100N to 0VDC",
+          "meter_leads": "wire 100 to wire 100N",
           "expected": "120 VAC"
         },
         {
@@ -3302,7 +3302,7 @@
           "terminal": "B",
           "wire": "100N",
           "page_zone": "1-D11",
-          "meter_leads": "wire 100N to 0VDC",
+          "meter_leads": "wire 100 to wire 100N",
           "expected": "120 VAC"
         },
         {
@@ -3312,8 +3312,8 @@
           "terminal": "PE",
           "wire": "PE",
           "page_zone": "1-B13",
-          "meter_leads": "wire PE to 0VDC",
-          "expected": "?"
+          "meter_leads": "wire PE to earth ground",
+          "expected": "0 V"
         },
         {
           "order": 8,
@@ -3322,8 +3322,8 @@
           "terminal": "A",
           "wire": "PE",
           "page_zone": "1-E9",
-          "meter_leads": "wire PE to 0VDC",
-          "expected": "?"
+          "meter_leads": "wire PE to earth ground",
+          "expected": "0 V"
         },
         {
           "order": 9,
@@ -3332,8 +3332,8 @@
           "terminal": "A",
           "wire": "PE",
           "page_zone": "1-E11",
-          "meter_leads": "wire PE to 0VDC",
-          "expected": "?"
+          "meter_leads": "wire PE to earth ground",
+          "expected": "0 V"
         },
         {
           "order": 10,
@@ -3342,8 +3342,8 @@
           "terminal": "B",
           "wire": "PE",
           "page_zone": "1-E11",
-          "meter_leads": "wire PE to 0VDC",
-          "expected": "?"
+          "meter_leads": "wire PE to earth ground",
+          "expected": "0 V"
         },
         {
           "order": 11,
