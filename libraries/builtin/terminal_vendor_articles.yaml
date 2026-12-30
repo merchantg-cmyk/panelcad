@@ -4,7 +4,7 @@
 #
 # Every article below was checked against the vendor product page in the
 # comment (2026-10-07). They are catalog equivalents for the generic IEC
-# symbols, not a claim the drawing already specified that brand.
+# and NEMA symbols, not a claim the drawing already specified that brand.
 
 library: vendor_articles
 version: "0.1"
@@ -65,6 +65,10 @@ vendor_articles:
     phoenix: *phx_x_2p5
     wago: *wago_x_2p5
     weidmueller: *wmc_x_2p5
+  nema.terminals.x_2p5:
+    phoenix: *phx_x_2p5
+    wago: *wago_x_2p5
+    weidmueller: *wmc_x_2p5
   terminals.x_2p5:
     phoenix: *phx_x_2p5
     wago: *wago_x_2p5
@@ -74,12 +78,24 @@ vendor_articles:
     phoenix: *phx_pe_4
     wago: *wago_pe_4
     weidmueller: *wmc_pe_4
+  nema.terminals.pe:
+    phoenix: *phx_pe_4
+    wago: *wago_pe_4
+    weidmueller: *wmc_pe_4
   terminals.pe_4:
+    phoenix: *phx_pe_4
+    wago: *wago_pe_4
+    weidmueller: *wmc_pe_4
+  terminals.pe:
     phoenix: *phx_pe_4
     wago: *wago_pe_4
     weidmueller: *wmc_pe_4
 
   iec.accessories.end_plate:
+    phoenix: *phx_end_plate
+    wago: *wago_end_plate
+    weidmueller: *wmc_end_plate
+  nema.accessories.end_plate:
     phoenix: *phx_end_plate
     wago: *wago_end_plate
     weidmueller: *wmc_end_plate
@@ -92,12 +108,20 @@ vendor_articles:
     phoenix: *phx_end_stop
     wago: *wago_end_stop
     weidmueller: *wmc_end_stop
+  nema.accessories.end_stop:
+    phoenix: *phx_end_stop
+    wago: *wago_end_stop
+    weidmueller: *wmc_end_stop
   accessories.end_stop:
     phoenix: *phx_end_stop
     wago: *wago_end_stop
     weidmueller: *wmc_end_stop
 
   iec.accessories.partition:
+    phoenix: *phx_partition
+    wago: *wago_partition
+    weidmueller: *wmc_partition
+  nema.accessories.partition:
     phoenix: *phx_partition
     wago: *wago_partition
     weidmueller: *wmc_partition

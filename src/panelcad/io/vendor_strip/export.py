@@ -161,9 +161,14 @@ def vendor_format(
     }
 
 
-def _find(project: Project, ref: str) -> Component | None:
+def _find(project: Project, ref: str, sheet_id: str = "") -> Component | None:
     if not ref:
         return None
+    if sheet_id:
+        try:
+            return project.sheet(sheet_id).component(ref)
+        except KeyError:
+            pass
     for sheet in project.sheets:
         for comp in sheet.components:
             if comp.id == ref:
@@ -184,7 +189,7 @@ def export_rows(project: Project, catalog: Catalog, strip: str, vendor: str = "p
     rows: list[dict[str, str]] = []
     for position, item in enumerate(layout["items"], start=1):
         ref = str(item.get("ref") or "")
-        comp = _find(project, ref)
+        comp = _find(project, ref, sheet_id=str(item.get("sheet") or ""))
         library_id = str(item.get("library_id") or (comp.library_id if comp is not None else ""))
         mapped = map_article(catalog, comp, name, library_id=library_id, table=table)
         kind = str(item.get("kind") or "")

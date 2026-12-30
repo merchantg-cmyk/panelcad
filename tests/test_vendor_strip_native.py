@@ -11,6 +11,7 @@ from typer.testing import CliRunner
 from panelcad import Session
 from panelcad.cli.agent import Agent
 from panelcad.cli.main import app
+from panelcad.core.models import Device, PinDef
 from panelcad.io.vendor_strip.xmlcheck import (
     PHOENIX_NS,
     WAGO_NS,
@@ -72,14 +73,28 @@ def test_component_part_number_overrides_library_map(tmp_path: Path):
 @pytest.mark.confirm_generic_layout
 def test_unmapped_article_is_warned(tmp_path: Path):
     session = Session.create("Custom")
-    session.place("nema.terminals.pe", ref="X1-1", x=40, y=40)
+    session.catalog.devices["custom.terminals.unmapped"] = Device(
+        library_id="custom.terminals.unmapped",
+        id="terminals.unmapped",
+        name="Custom unmapped terminal",
+        category="connection.terminal",
+        ref_prefix="X",
+        tags=["terminal"],
+        schematic_width=16.0,
+        schematic_height=24.0,
+        pins=[
+            PinDef(id="A", x=0.0, y=12.0, side="left"),
+            PinDef(id="B", x=16.0, y=12.0, side="right"),
+        ],
+    )
+    session.place("custom.terminals.unmapped", ref="X1-1", x=40, y=40)
     session.open_terminal_strip("X1")
     result = session.export_terminal_strip(tmp_path / "phoenix.csv", "X1", "phoenix")
     assert result["unmapped"] >= 1
     refs = {item["ref"] for item in result["warnings"]}
     assert "X1-1" in refs
     text = (tmp_path / "phoenix.csv").read_text(encoding="utf-8")
-    assert "nema.terminals.pe" in text
+    assert "custom.terminals.unmapped" in text
 
 
 @pytest.mark.confirm_generic_layout
