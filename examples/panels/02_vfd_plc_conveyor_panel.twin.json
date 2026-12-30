@@ -1,7 +1,7 @@
 {
   "format": "panelcad-digital-twin",
   "schema": "1.0",
-  "generator": "panelcad/0.5.31",
+  "generator": "panelcad/0.5.32",
   "example_id": "02_vfd_plc_conveyor_panel",
   "project": {
     "name": "VFD + PLC Conveyor Panel",

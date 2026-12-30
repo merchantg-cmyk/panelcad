@@ -7,6 +7,9 @@ Usage (from the repo root):
     python scripts/build-release.py --output-dir dist --artifacts-dir /opt/cursor/artifacts
 
 The version is read from src/panelcad/version.py (must match pyproject.toml).
+Before downloading runtime assets or writing artifacts, the build runs
+scripts/check_release_sync.py against the checkout's own source to verify
+version metadata and examples/panels/*.twin.json manifests.
 The zip is meant to be copied as a single file onto a Windows PC: extract it,
 then double-click Install-PanelCAD.cmd. That installs or upgrades
 %USERPROFILE%\\PanelCAD without wiping user drawings or the venv.
@@ -145,7 +148,7 @@ PUBLIC_ZIP_EXCLUDE = (
     "tests/fixtures/public_prints/images/",
 )
 CRLF_SUFFIXES = {".cmd", ".ps1", ".bat"}
-EXEC_NAMES = {"check", "setup.sh", "build-release.py"}
+EXEC_NAMES = {"check", "setup.sh", "build-release.py", "check_release_sync.py"}
 ENDPOINT_REL = "src/panelcad/diag/_report_endpoint.txt"
 BOT_REL = "src/panelcad/diag/_report_bot.txt"
 FEED_REL = "src/panelcad/update/_release_feed.txt"
@@ -742,6 +745,35 @@ def _electrical_entries(runtime: Path) -> list[tuple[str, Path]]:
     return files
 
 
+def _release_sync_tools(root: Path):
+    """Load the release sync guard from ``root`` (or beside this script)."""
+
+    import importlib.util
+
+    candidate = root / "scripts" / "check_release_sync.py"
+    path = (
+        candidate
+        if candidate.is_file()
+        else Path(__file__).resolve().parent / "check_release_sync.py"
+    )
+    spec = importlib.util.spec_from_file_location("_panelcad_release_sync", path)
+    if spec is None or spec.loader is None:
+        raise SystemExit(f"Missing {path}")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def check_release_sync(root: Path) -> None:
+    """Fail fast if version metadata or example twin manifests are out of sync."""
+
+    tools = _release_sync_tools(root)
+    report = tools.check_release_sync(root)
+    if not report.ok:
+        raise SystemExit(tools.format_report(report))
+
+
 def build_release(
     root: Path,
     output_dir: Path,
@@ -757,6 +789,7 @@ def build_release(
         raise SystemExit(
             "Release is missing PanelCAD icon assets:\n  " + "\n  ".join(missing)
         )
+    check_release_sync(root)
     version = read_version(root)
     py_version = read_pyproject_version(root)
     if py_version and py_version != version:
