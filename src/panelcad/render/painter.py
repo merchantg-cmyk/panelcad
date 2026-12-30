@@ -185,40 +185,58 @@ def draw_control_coil(
         return False
     if int(component.rotation or 0) in {90, 270}:
         return _draw_vertical_coil(painter, device, component)
+    from panelcad.core.pin_geometry import pin_world
+
     s = component.visual_scale()
     w = device.schematic_width * s
-    pin_y = 14.0 * s
-    for pin in device.pins:
-        if str(pin.id).upper() == "A1":
-            pin_y = pin.y * s
-            break
-    cx = component.x + w * 0.5
-    cy = component.y + pin_y
-    half = min(w, device.schematic_height * s) * 0.32
+    if len(device.pins) >= 2:
+        pins = {str(pin.id).upper(): pin for pin in device.pins}
+        a1 = pins.get("A1") or next((p for p in device.pins if p.side == "left"), device.pins[0])
+        a2 = pins.get("A2") or next((p for p in device.pins if p.side == "right"), device.pins[-1])
+        x1, y1 = pin_world(component, a1)
+        x2, y2 = pin_world(component, a2)
+        left_x, right_x = (x1, x2) if x1 <= x2 else (x2, x1)
+        cx = (left_x + right_x) * 0.5
+        cy = (y1 + y2) * 0.5
+        span = max(right_x - left_x, w)
+    else:
+        pin_y = 14.0 * s
+        for pin in device.pins:
+            if str(pin.id).upper() == "A1":
+                pin_y = pin.y * s
+                break
+        left_x = component.x
+        right_x = component.x + w
+        cx = component.x + w * 0.5
+        cy = component.y + pin_y
+        span = w
+    half = min(span, device.schematic_height * s) * 0.32
     painter.set_layer("DEVICES")
     painter.set_stroke("#111111", 0.5)
     painter.set_fill("#f7f4ea")
     if device.standard == "IEC":
-        half_w = min(w * 0.286, 8.0 * s)
+        half_w = min(span * 0.286, 8.0 * s)
         half_h = min(device.schematic_height * s * 0.215, 6.0 * s)
         painter.rect(cx - half_w, cy - half_h, half_w * 2.0, half_h * 2.0)
+        painter.set_fill(None)
+        painter.line(left_x, cy, cx - half_w, cy)
+        painter.line(cx + half_w, cy, right_x, cy)
         painter.set_layer("TEXT")
         painter.set_fill("#111111")
         painter.text(cx, cy + 1.1 * s, component.id, COIL_TAG_MM, align="middle")
         painter.set_fill(None)
-        painter.line(component.x, cy, cx - half_w, cy)
-        painter.line(cx + half_w, cy, component.x + w, cy)
         return True
     if coil_style == "square":
         painter.rect(cx - half, cy - half, half * 2.0, half * 2.0)
     else:
         painter.circle(cx, cy, half)
+    painter.set_fill(None)
+    painter.line(left_x, cy, cx - half, cy)
+    painter.line(cx + half, cy, right_x, cy)
     painter.set_layer("TEXT")
     painter.set_fill("#111111")
     painter.text(cx, cy + 1.1 * s, component.id, COIL_TAG_MM, align="middle")
     painter.set_fill(None)
-    painter.line(component.x, cy, cx - half, cy)
-    painter.line(cx + half, cy, component.x + w, cy)
     return True
 
 

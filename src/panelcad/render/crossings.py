@@ -136,9 +136,15 @@ def _arc(cx: float, cy: float, radius: float, direction: float) -> list[tuple[fl
 
 
 def _dedupe(pts: list[tuple[float, float]]) -> list[tuple[float, float]]:
-    out: list[tuple[float, float]] = []
-    for point in pts:
-        if out and hypot(point[0] - out[-1][0], point[1] - out[-1][1]) < 0.05:
+    if not pts:
+        return []
+    out: list[tuple[float, float]] = [pts[0]]
+    last_idx = len(pts) - 1
+    for idx in range(1, len(pts)):
+        point = pts[idx]
+        if hypot(point[0] - out[-1][0], point[1] - out[-1][1]) < 0.05:
+            if idx == last_idx and len(out) >= 2:
+                out[-1] = point
             continue
         out.append(point)
     return out

@@ -149,9 +149,15 @@ def collapse_collinear(
 ) -> list[tuple[float, float]]:
     """Drop near-duplicate vertices and axis-aligned collinear interior points."""
 
-    dedup: list[tuple[float, float]] = []
-    for point in pts:
-        if dedup and hypot(point[0] - dedup[-1][0], point[1] - dedup[-1][1]) < tol:
+    if not pts:
+        return []
+    dedup: list[tuple[float, float]] = [pts[0]]
+    last_idx = len(pts) - 1
+    for idx in range(1, len(pts)):
+        point = pts[idx]
+        if hypot(point[0] - dedup[-1][0], point[1] - dedup[-1][1]) < tol:
+            if idx == last_idx and len(dedup) >= 2:
+                dedup[-1] = point
             continue
         dedup.append(point)
     if len(dedup) < 3:
