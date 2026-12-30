@@ -120,6 +120,13 @@ def _stored_price(props: dict[str, Any] | None) -> dict[str, Any] | None:
     }
 
 
+def _is_bom_accessory_row(bom: dict[str, Any], catalog: Catalog) -> bool:
+    """True for derived BOM accessory rows (such as I/O module RTBs) that reuse a parent tag."""
+
+    library_id = str(bom.get("library_id") or "").strip()
+    return library_id.casefold() == "accessory" and library_id not in catalog.devices
+
+
 def _component_price(project: Project, refs: list[str]) -> dict[str, Any] | None:
     wanted = set(refs)
     for sheet in project.sheets:
@@ -305,9 +312,10 @@ def _price_parts(
                     "source": "price_list",
                     "note": note,
                 }
-        if chosen is None:
+        is_bom_accessory = _is_bom_accessory_row(bom, catalog)
+        if chosen is None and not is_bom_accessory:
             chosen = _component_price(project, refs)
-        if chosen is None:
+        if chosen is None and not is_bom_accessory:
             chosen = _library_symbol_price(catalog, str(bom.get("library_id") or ""))
         if chosen is None:
             for number in (str(bom.get("catalog") or ""), str(bom.get("part_number") or "")):
