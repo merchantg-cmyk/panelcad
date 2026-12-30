@@ -144,7 +144,7 @@ def test_dxf_door_cutouts_and_operators(tmp_path: Path):
     circles = [entity for entity in doc.modelspace().query("CIRCLE") if entity.dxf.layer == "CUTOUTS"]
     assert len(circles) >= 3
     radii = sorted(float(entity.dxf.radius) for entity in circles)
-    assert any(abs(radius - 11.0) < 0.15 for radius in radii)
+    assert any(abs(radius - 11.15) < 0.05 for radius in radii)
     assert any(entity.dxf.layer == "DEVICES" for entity in doc.modelspace())
 
 
