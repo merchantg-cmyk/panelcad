@@ -567,6 +567,7 @@ def number_wires(
     overwrite: bool = False,
     scheme: str | None = None,
     catalog: Catalog | None = None,
+    sync_cables: bool = True,
 ) -> dict[str, Any]:
     """Full project renumber. Locked and conventional numbers are never overwritten.
 
@@ -575,7 +576,14 @@ def number_wires(
     """
     from panelcad.core.wire_numbering import number_wires as _number
 
-    return _number(project, catalog, start=start, overwrite=overwrite, scheme=scheme)
+    return _number(
+        project,
+        catalog,
+        start=start,
+        overwrite=overwrite,
+        scheme=scheme,
+        sync_cables=sync_cables,
+    )
 
 
 def wire_number_conflicts(project: Project, catalog: Any | None = None) -> list[str]:

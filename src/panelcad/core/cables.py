@@ -648,6 +648,94 @@ def next_cable_tag(project: Project) -> str:
     return f"{prefix}{number}"
 
 
+def _wire_display_number(wire: Wire) -> str:
+    """Displayed wire number on a cable conductor: ``wire.number``, or ``wire.net`` when blank."""
+
+    return str(wire.number or "").strip() or str(wire.net or "").strip()
+
+
+def snapshot_cable_wire_numbers(project: Project) -> dict[tuple[str, str], str]:
+    """Capture ``(sheet_id, wire_id) -> displayed_number`` for cable-linked wires.
+
+    Returns an empty dict when the project has no cables or no wire-linked
+    conductors, so projects without cables do no extra work.
+    """
+
+    if not project.cables:
+        return {}
+    referenced: set[str] = set()
+    for cable in project.cables:
+        for land in cable.assignments:
+            if land.spare or land.shield:
+                continue
+            wid = str(land.wire_id or "").strip()
+            if wid:
+                referenced.add(wid)
+    if not referenced:
+        return {}
+    snap: dict[tuple[str, str], str] = {}
+    for sheet in project.sheets:
+        for wire in sheet.wires:
+            if wire.id in referenced:
+                snap[(sheet.id, wire.id)] = _wire_display_number(wire)
+    return snap
+
+
+def reconcile_cable_wire_numbers(
+    project: Project,
+    before: dict[tuple[str, str], str],
+) -> int:
+    """Sync cable conductor ``wire_number`` values whose linked wire changed.
+
+    Only updates non-spare, non-shield conductors with a ``wire_id`` that still
+    hold the wire's previous displayed number (leaving user-customized values
+    in the cable editor untouched). When ``land.sheet`` is empty, a wire is
+    matched only if its ``wire_id`` is unique across the project.
+    """
+
+    if not project.cables or not before:
+        return 0
+    by_sheet_wire: dict[tuple[str, str], Wire] = {}
+    by_wire_id: dict[str, list[tuple[str, Wire]]] = {}
+    for sheet in project.sheets:
+        for wire in sheet.wires:
+            by_sheet_wire[(sheet.id, wire.id)] = wire
+            by_wire_id.setdefault(wire.id, []).append((sheet.id, wire))
+    before_counts: dict[str, int] = {}
+    for _sheet_id, wid in before:
+        before_counts[wid] = before_counts.get(wid, 0) + 1
+
+    updated = 0
+    for cable in project.cables:
+        for land in cable.assignments:
+            if land.spare or land.shield:
+                continue
+            wid = str(land.wire_id or "").strip()
+            if not wid:
+                continue
+            sheet_id = str(land.sheet or "").strip()
+            wire: Wire | None = None
+            key: tuple[str, str] | None = None
+            if sheet_id:
+                key = (sheet_id, wid)
+                wire = by_sheet_wire.get(key)
+            else:
+                matches = by_wire_id.get(wid) or []
+                if len(matches) == 1 and before_counts.get(wid) == 1:
+                    matched_sheet, wire = matches[0]
+                    key = (matched_sheet, wid)
+            if wire is None or key is None or key not in before:
+                continue
+            old_num = before[key]
+            new_num = _wire_display_number(wire)
+            if new_num == old_num:
+                continue
+            if str(land.wire_number or "").strip() == old_num:
+                land.wire_number = new_num
+                updated += 1
+    return updated
+
+
 def sync_wire_markers(project: Project, *, managed_tags: set[str] | None = None) -> None:
     """Optional schematic cable tag: the wire's ``cable`` marker, already drawn."""
 
@@ -1163,7 +1251,7 @@ def _from_leg(leg: _Leg, cid: str, color: str, role: str, *, spare: bool) -> Cab
         field_terminal=f"{leg.field_ref}.{leg.field_pin}",
         sheet=leg.sheet_id,
         wire_id=leg.wire.id,
-        wire_number=str(leg.wire.number or leg.wire.net or "").strip(),
+        wire_number=_wire_display_number(leg.wire),
         role=role,
         spare=spare,
     )
