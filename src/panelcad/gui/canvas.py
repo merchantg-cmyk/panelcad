@@ -5,7 +5,7 @@ import math
 from collections import OrderedDict
 
 from PySide6.QtCore import QEvent, QPoint, QPointF, QRectF, Qt, QTimer, Signal
-from shiboken6 import isValid as _qt_is_valid
+from shiboken6 import getCppPointer as _qt_get_cpp_pointer, isValid as _qt_is_valid
 from PySide6.QtGui import (
     QBrush,
     QColor,
@@ -129,7 +129,35 @@ _log = logging.getLogger(__name__)
 
 def _qt_item_alive(item: object | None) -> bool:
     """True when *item* is non-None and its underlying C++ Qt object still exists."""
-    return item is not None and bool(_qt_is_valid(item))
+    if item is None:
+        return False
+    try:
+        return bool(_qt_is_valid(item))
+    except (RuntimeError, TypeError):
+        return False
+
+
+def _scene_identity_key(scene: object) -> tuple[str, int]:
+    """Stable deduplication key for a scene wrapper, safe on deleted C++ objects."""
+    if _qt_item_alive(scene):
+        try:
+            ptr = _qt_get_cpp_pointer(scene)
+            if ptr:
+                return ("cpp", int(ptr[0]))
+        except (RuntimeError, TypeError, IndexError):
+            pass
+    return ("py", id(scene))
+
+
+def _scene_live_views(scene: QGraphicsScene) -> list[QGraphicsView]:
+    """Return all live QGraphicsView instances currently displaying *scene*."""
+    views_fn = getattr(scene, "views", None)
+    if not callable(views_fn):
+        return []
+    try:
+        return [view for view in views_fn() if _qt_item_alive(view)]
+    except RuntimeError:
+        return []
 
 
 class SchematicView(QGraphicsView):
@@ -406,15 +434,24 @@ class SchematicView(QGraphicsView):
 
         if not self._scene_is_cached(self.scene) or cap <= 1:
             return
-        if self._spare_scenes:
+        while self._spare_scenes:
             scene, items = self._spare_scenes.pop()
+            if not _qt_item_alive(scene) or _scene_live_views(scene):
+                items.clear()
+                continue
             self.scene = scene
             self._items = items
             self.setScene(scene)
             return
         if len(self._sheet_scenes) >= cap:
-            for sid, slot in self._sheet_scenes.items():
+            for sid, slot in list(self._sheet_scenes.items()):
                 if slot.scene is self.scene:
+                    continue
+                if not _qt_item_alive(slot.scene):
+                    self._sheet_scenes.pop(sid, None)
+                    slot.items.clear()
+                    continue
+                if _scene_live_views(slot.scene):
                     continue
                 self._sheet_scenes.pop(sid)
                 self.scene = slot.scene
@@ -556,6 +593,48 @@ class SchematicView(QGraphicsView):
         if removed:
             self._trim_spare_scenes()
 
+    def _active_viewport_scenes(self) -> tuple[QGraphicsScene, ...]:
+        """Return live scene(s) currently active on this viewport (attribute and C++ view)."""
+
+        active: list[QGraphicsScene] = []
+        seen: set[tuple[str, int]] = set()
+        if _qt_item_alive(self):
+            try:
+                attached = QGraphicsView.scene(self)
+            except RuntimeError:
+                attached = None
+            if _qt_item_alive(attached):
+                key = _scene_identity_key(attached)
+                seen.add(key)
+                active.append(attached)
+        current = getattr(self, "scene", None)
+        if _qt_item_alive(current):
+            key = _scene_identity_key(current)
+            if key not in seen:
+                seen.add(key)
+                active.append(current)
+        return tuple(active)
+
+    def _dispose_detached_scene(
+        self,
+        scene: QGraphicsScene | None,
+        *,
+        active_keys: set[tuple[str, int]] | None = None,
+    ) -> None:
+        """Clear and schedule ``deleteLater()`` on a detached, still-valid scene."""
+
+        if not _qt_item_alive(scene):
+            return
+        if active_keys is None:
+            active_keys = {_scene_identity_key(s) for s in self._active_viewport_scenes()}
+        if _scene_identity_key(scene) in active_keys:
+            return
+        if _scene_live_views(scene):
+            return
+        scene.blockSignals(True)
+        scene.clear()
+        scene.deleteLater()
+
     def _destroy_sheet_scene(self, slot: _SheetScene) -> None:
         scene = slot.scene
         items = slot.items
@@ -565,19 +644,15 @@ class SchematicView(QGraphicsView):
         if scene is None:
             return
         self._spare_scenes = [(kept, bag) for kept, bag in self._spare_scenes if kept is not scene]
-        if scene is self.scene:
-            return
-        scene.clear()
-        scene.deleteLater()
+        self._dispose_detached_scene(scene)
 
-    def _trim_spare_scenes(self) -> None:
-        while self._spare_scenes:
+    def _trim_spare_scenes(self, keep: int = 0) -> None:
+        limit = max(0, int(keep))
+        active_keys = {_scene_identity_key(s) for s in self._active_viewport_scenes()}
+        while len(self._spare_scenes) > limit:
             scene, items = self._spare_scenes.pop()
             items.clear()
-            if scene is self.scene:
-                continue
-            scene.clear()
-            scene.deleteLater()
+            self._dispose_detached_scene(scene, active_keys=active_keys)
 
     def _drop_stale_sheet_scenes(self, stamp: str) -> None:
         stale = [sid for sid, slot in self._sheet_scenes.items() if slot.stamp != stamp]
@@ -597,26 +672,39 @@ class SchematicView(QGraphicsView):
                 self._sheet_scenes[sid] = slot
                 self._sheet_scenes.move_to_end(sid)
                 if len(self._sheet_scenes) == 1:
-                    return
+                    break
                 continue
             self._release_sheet_scene(slot)
+        self._trim_spare_scenes(keep=max(0, cap - len(self._sheet_scenes)))
 
     def release_scenes(self) -> None:
-        """Drop every Python reference to scene items, then clear the scenes.
+        """Drop every Python reference to scene items, clear scenes, and schedule deletion.
 
-        Called when the window closes, before Qt frees the canvas. Same order
-        as ``_release_sheet_scene``: lists first, then ``scene.clear()``, so
-        no item wrapper outlives the C++ item it points at.
+        Called when the window closes, before Qt frees the canvas, or when
+        discarding cached sheet scenes. Item lists are cleared before
+        ``scene.clear()`` so no item wrapper outlives its C++ item. Detached
+        released scenes schedule ``deleteLater()``, while the active viewport
+        scene and any scene still attached to another view are preserved.
         """
 
         self.drop_open_gesture()
+        active_scenes = self._active_viewport_scenes()
+        active_keys = {_scene_identity_key(scene) for scene in active_scenes}
         scenes: list[QGraphicsScene] = []
+        seen_keys: set[tuple[str, int]] = set()
 
-        def keep(scene) -> None:
-            if scene is not None and all(scene is not known for known in scenes):
-                scenes.append(scene)
+        def keep(scene: QGraphicsScene | None) -> None:
+            if scene is None:
+                return
+            key = _scene_identity_key(scene)
+            if key in seen_keys:
+                return
+            seen_keys.add(key)
+            scenes.append(scene)
 
-        keep(self.scene)
+        for active_scene in active_scenes:
+            keep(active_scene)
+        keep(getattr(self, "scene", None))
         for slot in list(self._sheet_scenes.values()):
             keep(slot.scene)
             slot.items.clear()
@@ -642,27 +730,56 @@ class SchematicView(QGraphicsView):
         self._pull_pts = None
         self._pull_press_view = None
         self._pull_press_scene = None
+        self._slide_pin = None
+        self._hover_wire = None
+        self._middle_hit_device = None
+        self._middle_hit_wire = None
         self._wire_preview = None
         self._cloud_preview = None
         self._cloud_origin = None
+        self._zip_tie_preview = None
+        self._zip_tie_origin = None
         self._zone_overlay = None
         self._pin_captions_item = None
         self._obstacles_overlay = None
         self._last_hover_view_pos = None
         self._a11y_nodes.clear()
+        self_key = _scene_identity_key(self)
         for scene in scenes:
+            if not _qt_item_alive(scene):
+                continue
+            views = _scene_live_views(scene)
+            if any(_scene_identity_key(view) != self_key for view in views):
+                continue
+            key = _scene_identity_key(scene)
+            if key in active_keys or any(_scene_identity_key(view) == self_key for view in views):
+                prev_blocked = scene.blockSignals(True)
+                try:
+                    scene.clear()
+                finally:
+                    if _qt_item_alive(scene):
+                        scene.blockSignals(prev_blocked)
+                continue
             scene.blockSignals(True)
             scene.clear()
+            scene.deleteLater()
 
     def _release_sheet_scene(self, slot: _SheetScene) -> None:
         scene = slot.scene
         items = slot.items
         slot.items = []
         slot.scene = None  # type: ignore[assignment]
-        if scene is None or scene is self.scene:
-            items.clear()
-            return
         items.clear()
+        if not _qt_item_alive(scene):
+            return
+        active_keys = {_scene_identity_key(s) for s in self._active_viewport_scenes()}
+        if _scene_identity_key(scene) in active_keys:
+            return
+        if _scene_live_views(scene):
+            return
+        key = _scene_identity_key(scene)
+        if any(_scene_identity_key(kept) == key for kept, _bag in self._spare_scenes):
+            return
         scene.clear()
         self._spare_scenes.append((scene, items))
 
@@ -1203,7 +1320,8 @@ class SchematicView(QGraphicsView):
         self._cancel_wire_end_drag(resync=False)
         self._moved_since_press = False
         self._dragged_ids.clear()
-        self.unsetCursor()
+        if _qt_item_alive(self):
+            self.unsetCursor()
 
     def drop_open_gesture(self) -> None:
         """Cancel a drag still under the cursor. Do not record it as an undo step.
@@ -2391,7 +2509,8 @@ class SchematicView(QGraphicsView):
         drag = self._wire_end_drag
         self._clear_wire_end_visuals()
         self._wire_end_drag = None
-        self.unsetCursor()
+        if _qt_item_alive(self):
+            self.unsetCursor()
         if resync and drag is not None:
             self._sync_wire_handles()
             self.status.emit(self._status_text())
