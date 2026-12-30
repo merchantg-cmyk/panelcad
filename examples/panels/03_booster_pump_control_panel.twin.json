@@ -1296,7 +1296,7 @@
     {
       "id": "X1-PE",
       "strip": "X1",
-      "terminal": "1",
+      "terminal": "PE",
       "sheet": "power",
       "part_number": "2004-1207",
       "wires": [
@@ -1879,20 +1879,20 @@
       "wire_number": "PE",
       "net": "",
       "from": "PE1:A",
-      "to": "X1:1",
+      "to": "X1:PE",
       "from_sheet": "power",
       "to_sheet": "power",
-      "crossing": "X1:1",
+      "crossing": "X1:PE",
       "voltage": "?"
     },
     {
       "wire_number": "PE",
       "net": "",
-      "from": "X1:1",
+      "from": "X1:PE",
       "to": "G1:PE",
       "from_sheet": "power",
       "to_sheet": "power",
-      "crossing": "X1:1",
+      "crossing": "X1:PE",
       "voltage": "?"
     }
   ],
