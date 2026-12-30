@@ -7,9 +7,12 @@ pins at its ends. An end that could be two pins stays unconnected.
 
 from __future__ import annotations
 
+import math
 import re
 from pathlib import Path
 from typing import Any
+
+from panelcad.core.cache import FingerprintCache
 
 PT_TO_MM = 25.4 / 72.0
 MATCH_MIN = 0.72
@@ -1824,6 +1827,8 @@ def _refine_landed_origin(
     height = float(symbol.schematic_height)
     cx, cy = center
     best: tuple[float, float, float, float] | None = None
+    indexes = _score_indexes(pool, curves)
+    geom = _local_symbol_geom(symbol, 1.0, False)
 
     def consider(trial: tuple[float, float]) -> None:
         nonlocal best
@@ -1832,7 +1837,9 @@ def _refine_landed_origin(
         if not _all_pins_land(symbol, trial[0], trial[1], anchor, lines, claimed, center, others):
             return
         held = None if best is None else best[0] - 0.02
-        score = _ink_score(symbol, trial[0], trial[1], pool, curves, 1.0, limit=held)
+        score = _ink_score(
+            symbol, trial[0], trial[1], pool, curves, 1.0, limit=held, _geom=geom, _indexes=indexes
+        )
         gap = _wire_pin_gap(symbol, trial[0], trial[1], lines)
         if best is None or score > best[0] + 0.02 or (score >= best[0] - 0.02 and gap + 0.4 < best[1]):
             best = (score, gap, trial[0], trial[1])
@@ -2500,7 +2507,7 @@ def _search_pin_landing(
         height = float(getattr(device, "schematic_height", 0) or 0)
         if width < 4.0 or height < 4.0 or width > 160.0 or height > 160.0:
             continue
-        peak = _best_pin_origin(device, cx, cy, width, height, nearest, nearest_wire)
+        peak = _best_pin_origin(device, cx, cy, width, height, nearest, nearest_wire, _wire_subset=True)
         if peak is None:
             continue
         found.append(peak)
@@ -2533,23 +2540,73 @@ def _best_pin_origin(
     height: float,
     nearest: Any,
     nearest_wire: Any = None,
+    *,
+    _wire_subset: bool = False,
 ) -> tuple[tuple[int, int, float], float, float, Any] | None:
     pins = list(device.pins)
+    n_pins = len(pins)
     # Half the pins, and never fewer than two.
-    needed = max(2, (len(pins) + 1) // 2)
+    needed = max(2, (n_pins + 1) // 2)
+    pin_coords = tuple((float(pin.x), float(pin.y)) for pin in pins)
+    near_xy = getattr(nearest, "dist_xy", None)
+    wire_xy = getattr(nearest_wire, "dist_xy", None) if nearest_wire is not None else None
+    pin_break = PIN_BREAK_MM
+    pin_snap = PIN_SNAP_MM
+    _hypot = math.hypot
     best: tuple[tuple[int, int, float], float, float] | None = None
 
     def consider(ox: float, oy: float) -> None:
         nonlocal best
-        if not _tag_near_symbol(cx, cy, ox, oy, width, height):
+        if not ((ox - 6.0) <= cx <= (ox + width + 6.0) and (oy - 8.0) <= cy <= (oy + height + 8.0)):
             return
-        wired, tight, snapped, error = _pin_fit(pins, ox, oy, nearest, nearest_wire)
-        if tight < needed:
-            return
+        if near_xy is not None:
+            wired = 0
+            tight = 0
+            snapped = 0
+            error = 0.0
+            remaining = n_pins
+            if _wire_subset:
+                for px_off, py_off in pin_coords:
+                    remaining -= 1
+                    px = ox + px_off
+                    py = oy + py_off
+                    dist = near_xy(px, py)
+                    if dist <= pin_break:
+                        snapped += 1
+                        tight += 1
+                        error += dist
+                        if wire_xy is not None and wire_xy(px, py) <= pin_break:
+                            wired += 1
+                    else:
+                        if tight + remaining < needed:
+                            return
+                        if dist <= pin_snap:
+                            snapped += 1
+            else:
+                for px_off, py_off in pin_coords:
+                    remaining -= 1
+                    px = ox + px_off
+                    py = oy + py_off
+                    dist = near_xy(px, py)
+                    wdist = wire_xy(px, py) if wire_xy is not None else 1e9
+                    on_wire = wdist <= pin_break
+                    if dist <= pin_snap or on_wire:
+                        snapped += 1
+                    if dist <= pin_break or on_wire:
+                        tight += 1
+                        error += dist if dist <= pin_break else wdist
+                        if on_wire:
+                            wired += 1
+                    elif tight + remaining < needed:
+                        return
+        else:
+            wired, tight, snapped, error = _pin_fit(pins, ox, oy, nearest, nearest_wire)
+            if tight < needed:
+                return
         # Wired terminals first: an unwired contact dot must not steal the origin.
         # Then more terminals, fewer unmatched extra pins, a tighter fit, and the symbol nearest the tag.
-        dist = _dist((cx, cy), (ox, oy))
-        key = (wired, tight, snapped, -len(pins), -round(error, 2), -round(dist, 1))
+        dist = _hypot(cx - ox, cy - oy)
+        key = (wired, tight, snapped, -n_pins, -round(error, 2), -round(dist, 1))
         if best is None or key > best[0]:
             best = (key, ox, oy)
 
@@ -2591,12 +2648,13 @@ def _pin_fit(
     for pin in pins:
         point = (ox + float(pin.x), oy + float(pin.y))
         dist = float(nearest(point))
-        on_wire = nearest_wire is not None and float(nearest_wire(point)) <= PIN_BREAK_MM
+        wdist = float(nearest_wire(point)) if nearest_wire is not None else 1e9
+        on_wire = wdist <= PIN_BREAK_MM
         if dist <= PIN_SNAP_MM or on_wire:
             snapped += 1
         if dist <= PIN_BREAK_MM or on_wire:
             tight += 1
-            error += dist if dist <= PIN_BREAK_MM else float(nearest_wire(point))
+            error += dist if dist <= PIN_BREAK_MM else wdist
             if on_wire:
                 wired += 1
     return wired, tight, snapped, error
@@ -2632,20 +2690,94 @@ def _terminal_targets(
     return wired, points
 
 
-def _nearest_target(points: list[tuple[float, float]]):
-    cell = 3.0
-    buckets: dict[tuple[int, int], list[tuple[float, float]]] = {}
-    for point in points:
-        key = (int(point[0] // cell), int(point[1] // cell))
-        buckets.setdefault(key, []).append(point)
+class _TargetIndex:
+    """Fast 3 mm neighborhood nearest-point index for ``_pin_fit``."""
 
-    def nearest(point: tuple[float, float]) -> float:
-        # Squared distance picks the same neighbour as ``_dist`` (sqrt is increasing).
-        # The returned length is still ``_dist`` of that neighbour.
-        px, py = point
+    def __init__(self, points: list[tuple[float, float]], cell: float = 3.0) -> None:
+        self._cell = cell
+        self._grid: list[list[tuple[float, float]] | None] = []
+        self._base_ix = 0
+        self._base_iy = 0
+        self._nx = 0
+        self._ny = 0
+        self._buckets: dict[tuple[int, int], list[tuple[float, float]]] | None = None
+        uniq = list(dict.fromkeys(points))
+        if not uniq:
+            return
+        cells_pts: list[tuple[int, int, float, float]] = []
+        min_ix = 10**9
+        max_ix = -(10**9)
+        min_iy = 10**9
+        max_iy = -(10**9)
+        for px, py in uniq:
+            ix = int(px // cell)
+            iy = int(py // cell)
+            if ix < min_ix:
+                min_ix = ix
+            if ix > max_ix:
+                max_ix = ix
+            if iy < min_iy:
+                min_iy = iy
+            if iy > max_iy:
+                max_iy = iy
+            cells_pts.append((ix, iy, px, py))
+        base_ix = min_ix - 1
+        base_iy = min_iy - 1
+        nx = max_ix - min_ix + 3
+        ny = max_iy - min_iy + 3
+        if nx * ny <= 150_000:
+            grid: list[list[tuple[float, float]] | None] = [None] * (nx * ny)
+            for ix, iy, px, py in cells_pts:
+                pt = (px, py)
+                ri_c = ix - base_ix
+                rj_c = iy - base_iy
+                for dri in (-1, 0, 1):
+                    base = (ri_c + dri) * ny
+                    for drj in (-1, 0, 1):
+                        pos = base + (rj_c + drj)
+                        bucket = grid[pos]
+                        if bucket is None:
+                            grid[pos] = [pt]
+                        else:
+                            bucket.append(pt)
+            self._grid = grid
+            self._base_ix = base_ix
+            self._base_iy = base_iy
+            self._nx = nx
+            self._ny = ny
+        else:
+            buckets: dict[tuple[int, int], list[tuple[float, float]]] = {}
+            for ix, iy, px, py in cells_pts:
+                buckets.setdefault((ix, iy), []).append((px, py))
+            self._buckets = buckets
+
+    def dist_xy(self, px: float, py: float) -> float:
+        grid = self._grid
+        if grid:
+            cell = self._cell
+            ri = int(px // cell) - self._base_ix
+            if ri < 0 or ri >= self._nx:
+                return 1e9
+            rj = int(py // cell) - self._base_iy
+            if rj < 0 or rj >= self._ny:
+                return 1e9
+            pts = grid[ri * self._ny + rj]
+            if pts is None:
+                return 1e9
+            best_d = 1e18
+            for ox, oy in pts:
+                ddx = px - ox
+                ddy = py - oy
+                d2 = ddx * ddx + ddy * ddy
+                if d2 < best_d:
+                    best_d = d2
+            return math.sqrt(best_d)
+        buckets = self._buckets
+        if buckets is None:
+            return 1e9
+        cell = self._cell
         ix, iy = int(px // cell), int(py // cell)
         best_d = 1e18
-        best: tuple[float, float] | None = None
         for dx in (-1, 0, 1):
             col = ix + dx
             for dy in (-1, 0, 1):
@@ -2655,12 +2787,16 @@ def _nearest_target(points: list[tuple[float, float]]):
                     d2 = ddx * ddx + ddy * ddy
                     if d2 < best_d:
                         best_d = d2
-                        best = (ox, oy)
-        if best is None:
+        if best_d >= 1e18:
             return 1e9
-        return _dist(point, best)
+        return math.sqrt(best_d)
 
-    return nearest
+    def __call__(self, point: tuple[float, float]) -> float:
+        return self.dist_xy(point[0], point[1])
+
+
+def _nearest_target(points: list[tuple[float, float]]) -> _TargetIndex:
+    return _TargetIndex(points)
 
 
 def _break_pin_tie(
@@ -2975,18 +3111,28 @@ def _search_around_tag(
 
     cx, cy = center
     drawn = _drawn_circles(curves)
+    indexes = _score_indexes(lines, curves)
     best: tuple[float, Any, float, float, float] | None = None
     for device in candidates:
         width = float(getattr(device, "schematic_width", 0) or 0)
         height = float(getattr(device, "schematic_height", 0) or 0)
         if width < 4.0 or height < 4.0 or width > 80.0 or height > 80.0:
             continue
+        geom = _local_symbol_geom(device, 1.0, False)
         seeds = _circle_origins(device, drawn, cx, cy, width, height)
         peak_score = -1.0
         peak = (cx - width * 0.5, cy - height * 0.5)
         for ox, oy in seeds:
             score = _ink_score(
-                device, ox, oy, lines, curves, 1.0, limit=peak_score if peak_score > 0 else None
+                device,
+                ox,
+                oy,
+                lines,
+                curves,
+                1.0,
+                limit=peak_score if peak_score > 0 else None,
+                _geom=geom,
+                _indexes=indexes,
             )
             if score > peak_score:
                 peak_score = score
@@ -2999,7 +3145,15 @@ def _search_around_tag(
             for ox in _steps(cx - width, cx + 4.0, step):
                 for oy in _steps(cy - height - 6.0, cy + 8.0, step):
                     score = _ink_score(
-                        device, ox, oy, lines, curves, 1.0, limit=peak_score if peak_score > 0 else None
+                        device,
+                        ox,
+                        oy,
+                        lines,
+                        curves,
+                        1.0,
+                        limit=peak_score if peak_score > 0 else None,
+                        _geom=geom,
+                        _indexes=indexes,
                     )
                     if score > peak_score:
                         peak_score = score
@@ -3007,7 +3161,9 @@ def _search_around_tag(
         for ox in _steps(peak[0] - 2.4, peak[0] + 2.4, 0.8):
             for oy in _steps(peak[1] - 2.4, peak[1] + 2.4, 0.8):
                 held = None if best is None else best[0] - 0.002
-                score = _ink_score(device, ox, oy, lines, curves, 1.0, limit=held)
+                score = _ink_score(
+                    device, ox, oy, lines, curves, 1.0, limit=held, _geom=geom, _indexes=indexes
+                )
                 best = _keep_ink(best, score, device, ox, oy, 1.0, standard)
     return best
 
@@ -3086,17 +3242,21 @@ def _search_ink(
     # left edge. A seed on the tag itself drops the symbol that was drawn.
     xs = _steps(left - 1.5, left + 26.0, 1.5)
     ys = _steps(base_y + 1.0, base_y + 16.0, 1.5)
-    peaks: list[tuple[float, Any, float, float]] = []
+    indexes = _score_indexes(pool, curve_pool)
+    peaks: list[tuple[float, Any, float, float, _LocalGeom]] = []
     # Identical symbols score the same. Keep the one under this tag, not the next device.
     anchor = (left, base_y + 4.0)
     for device in candidates:
+        geom = _local_symbol_geom(device, scale, False)
         best_score = -1.0
         best_at = (left, base_y + 3.5)
         best_dist = 1e18
         for ox in xs:
             for oy in ys:
                 held = None if best_score <= 0.02 else best_score - 0.02
-                score = _ink_score(device, ox, oy, pool, curve_pool, scale, limit=held)
+                score = _ink_score(
+                    device, ox, oy, pool, curve_pool, scale, limit=held, _geom=geom, _indexes=indexes
+                )
                 dist = (ox - anchor[0]) ** 2 + (oy - anchor[1]) ** 2
                 # A copy one pitch away can score a hair higher. Stay with this tag
                 # unless the other origin is a clearly better drawing of the symbol.
@@ -3104,15 +3264,17 @@ def _search_ink(
                     best_score = score
                     best_at = (ox, oy)
                     best_dist = dist
-        peaks.append((best_score, device, best_at[0], best_at[1]))
+        peaks.append((best_score, device, best_at[0], best_at[1], geom))
     peaks.sort(key=lambda item: item[0], reverse=True)
     short = [row for row in peaks if row[0] >= 0.3][:6] or peaks[:4]
     best: tuple[float, Any, float, float, float] | None = None
-    for _score, device, px, py in short:
+    for _score, device, px, py, geom in short:
         for ox in _steps(px - 1.6, px + 1.6, 0.4):
             for oy in _steps(py - 1.6, py + 1.6, 0.4):
                 held = None if best is None else best[0] - 0.002
-                score = _ink_score(device, ox, oy, pool, curve_pool, scale, limit=held)
+                score = _ink_score(
+                    device, ox, oy, pool, curve_pool, scale, limit=held, _geom=geom, _indexes=indexes
+                )
                 best = _keep_ink(best, score, device, ox, oy, scale, standard, near=anchor)
     return best
 
@@ -3151,12 +3313,14 @@ def _search_ink_mirrored(
         return None
     bxs = _steps(left - 1.5, left + 18.0, 2.5)
     ys = _steps(base_y + 1.0, base_y + 14.0, 2.5)
-    peaks: list[tuple[float, Any, float, float]] = []
+    indexes = _score_indexes(pool, curve_pool)
+    peaks: list[tuple[float, Any, float, float, _LocalGeom]] = []
     anchor = (left, base_y + 4.0)
     for device in asym:
         width = float(getattr(device, "schematic_width", 0) or 0) * scale
         if width <= 0.0:
             continue
+        geom = _local_symbol_geom(device, scale, True)
         best_score = -1.0
         best_at = (left + width, base_y + 3.5)
         best_dist = 1e18
@@ -3164,13 +3328,24 @@ def _search_ink_mirrored(
             ox = bx + width
             for oy in ys:
                 held = None if best_score <= 0.02 else best_score - 0.02
-                score = _ink_score(device, ox, oy, pool, curve_pool, scale, limit=held, mirror=True)
+                score = _ink_score(
+                    device,
+                    ox,
+                    oy,
+                    pool,
+                    curve_pool,
+                    scale,
+                    limit=held,
+                    mirror=True,
+                    _geom=geom,
+                    _indexes=indexes,
+                )
                 dist = (bx - anchor[0]) ** 2 + (oy - anchor[1]) ** 2
                 if score > best_score + 0.02 or (score >= best_score - 0.02 and dist < best_dist):
                     best_score = score
                     best_at = (ox, oy)
                     best_dist = dist
-        peaks.append((best_score, device, best_at[0], best_at[1]))
+        peaks.append((best_score, device, best_at[0], best_at[1], geom))
     if not peaks:
         return None
     peaks.sort(key=lambda item: item[0], reverse=True)
@@ -3178,13 +3353,24 @@ def _search_ink_mirrored(
     if not short:
         return None
     best: tuple[float, Any, float, float, float] | None = None
-    for _score, device, px, py in short:
+    for _score, device, px, py, geom in short:
         width = float(getattr(device, "schematic_width", 0) or 0) * scale
         near = (anchor[0] + width, anchor[1])
         for ox in _steps(px - 2.0, px + 2.0, 0.5):
             for oy in _steps(py - 2.0, py + 2.0, 0.5):
                 held = None if best is None else best[0] - 0.002
-                score = _ink_score(device, ox, oy, pool, curve_pool, scale, limit=held, mirror=True)
+                score = _ink_score(
+                    device,
+                    ox,
+                    oy,
+                    pool,
+                    curve_pool,
+                    scale,
+                    limit=held,
+                    mirror=True,
+                    _geom=geom,
+                    _indexes=indexes,
+                )
                 best = _keep_ink(best, score, device, ox, oy, scale, standard, near=near)
     return best
 
@@ -3208,13 +3394,17 @@ def _search_scaled(
     standard: str,
 ) -> tuple[float, Any, float, float, float] | None:
     best: tuple[float, Any, float, float, float] | None = None
+    indexes = _score_indexes(pool, curve_pool)
     bx = box[0] if box else left
     by = box[1] if box else base_y
     for device, scale in scaled_devices:
+        geom = _local_symbol_geom(device, scale, False)
         for ox in (left - 1.0, left - 0.5, left, left + 0.5, bx - 0.5, bx, bx + 0.5):
             for oy in (by - 0.5, by, by + 0.5, base_y + 1.0, base_y + 1.5, base_y + 2.0):
                 held = None if best is None else best[0] - 1e-6
-                score = _ink_score(device, ox, oy, pool, curve_pool, scale, limit=held)
+                score = _ink_score(
+                    device, ox, oy, pool, curve_pool, scale, limit=held, _geom=geom, _indexes=indexes
+                )
                 best = _keep_ink(best, score, device, ox, oy, scale, standard)
     return best
 
@@ -5469,19 +5659,56 @@ def _on_pin(point: tuple[float, float], pins: list[dict[str, Any]]) -> bool:
     return any(_dist(point, (float(pin["x"]), float(pin["y"]))) <= PIN_BREAK_MM for pin in pins)
 
 
+# Precomputed stroke entry:
+# (idx, ax, ay, bx, by, dx, dy, inv_len_sq, sminx, smaxx, sminy, smaxy)
+_SegEntry = tuple[int, float, float, float, float, float, float, float, float, float, float, float]
+# Precomputed curve entry: (minx, maxx, miny, maxy, tuple_of_(px, py))
+_CurveInfo = tuple[float, float, float, float, tuple[tuple[float, float], ...]]
+# Local unshifted symbol geometry at origin (0, 0):
+# (local_segs: (ax, ay, bx, by, minx, maxx, miny, maxy), local_circles: (cx, cy, r), seg_bbox)
+_LocalGeom = tuple[
+    tuple[tuple[float, float, float, float, float, float, float, float], ...],
+    tuple[tuple[float, float, float], ...],
+    tuple[float, float, float, float] | None,
+]
+
+_SYMBOL_GEOM_CACHE: FingerprintCache[_LocalGeom] = FingerprintCache(
+    name="importer.vectors.symbol_geom",
+    maxsize=2048,
+)
+
 # Reused while one search scores the same stroke lists at many origins.
-_SCORE_CACHE: dict[tuple[int, int], tuple[Any, Any, list[dict[str, Any]]]] = {}
+_SCORE_CACHE: dict[
+    tuple[int, int, int, int],
+    tuple[Any, Any, list[_CurveInfo], list[dict[str, Any]], list[dict[str, Any]]],
+] = {}
+
+
+def _precompute_curves(curves: list[dict[str, Any]]) -> list[_CurveInfo]:
+    out: list[_CurveInfo] = []
+    for stroke in curves:
+        points = stroke.get("points") or []
+        if not points:
+            continue
+        pts = tuple((float(p[0]), float(p[1])) for p in points)
+        xs = [p[0] for p in pts]
+        ys = [p[1] for p in pts]
+        out.append((min(xs), max(xs), min(ys), max(ys), pts))
+    return out
 
 
 def _score_indexes(
     lines: list[dict[str, Any]],
     curves: list[dict[str, Any]],
-) -> tuple[Any, Any, list[dict[str, Any]]]:
-    key = (id(lines), id(curves))
+) -> tuple[Any, Any, list[_CurveInfo]]:
+    key = (id(lines), len(lines), id(curves), len(curves))
     cached = _SCORE_CACHE.get(key)
-    if cached is not None:
-        return cached
-    ends = [((float(stroke["a"][0]), float(stroke["a"][1])), (float(stroke["b"][0]), float(stroke["b"][1]))) for stroke in lines]
+    if cached is not None and cached[3] is lines and cached[4] is curves:
+        return (cached[0], cached[1], cached[2])
+    ends = [
+        ((float(stroke["a"][0]), float(stroke["a"][1])), (float(stroke["b"][0]), float(stroke["b"][1])))
+        for stroke in lines
+    ]
     body = [
         ((float(stroke["a"][0]), float(stroke["a"][1])), (float(stroke["b"][0]), float(stroke["b"][1])))
         for stroke in lines
@@ -5518,60 +5745,857 @@ def _score_indexes(
                     ends.append((pm, p1))
     if len(_SCORE_CACHE) > 6:
         _SCORE_CACHE.clear()
-    cached = (_SegIndex(ends), _SegIndex(body), curves)
-    _SCORE_CACHE[key] = cached
-    return cached
+    end_idx = _EndIndex(ends)
+    body_idx = _SegIndex(body)
+    curve_info = _precompute_curves(curves)
+    _SCORE_CACHE[key] = (end_idx, body_idx, curve_info, lines, curves)
+    return (end_idx, body_idx, curve_info)
+
+
+# Compact endpoint entry: (ax, ay, bx, by, sminx, smaxx, sminy, smaxy)
+_EndEntry = tuple[float, float, float, float, float, float, float, float]
+
+
+class _EndIndex:
+    """Strokes bucketed solely by their min-corner (sminx, sminy) on a flat grid.
+
+    Since ``_segment_gap(seg, stroke) <= tol`` implies ``|seg_minx - sminx| <= tol``
+    and ``|seg_miny - sminy| <= tol``, each stroke lives in exactly one cell —
+    no duplicate hits across cells and no long-wire pollution in middle cells.
+    """
+
+    def __init__(
+        self,
+        segments: list[tuple[tuple[float, float], tuple[float, float]]],
+        cell: float = 8.0,
+    ) -> None:
+        self.cell = cell
+        inv_cell = 1.0 / cell
+        self._inv_cell = inv_cell
+        self._grid: list[list[_EndEntry] | None] = []
+        self._nx = 0
+        self._ny = 0
+        self._x0 = 0.0
+        self._y0 = 0.0
+        self._fallback: dict[int, dict[int, list[_EndEntry]]] | None = None
+        if not segments:
+            return
+        _floor = math.floor
+        items: list[tuple[int, int, _EndEntry]] = []
+        min_ix = 10**9
+        max_ix = -(10**9)
+        min_iy = 10**9
+        max_iy = -(10**9)
+        for a, b in segments:
+            ax, ay = a[0], a[1]
+            bx, by = b[0], b[1]
+            if ax <= bx:
+                sminx, smaxx = ax, bx
+            else:
+                sminx, smaxx = bx, ax
+            if ay <= by:
+                sminy, smaxy = ay, by
+            else:
+                sminy, smaxy = by, ay
+            ix = _floor(sminx * inv_cell)
+            iy = _floor(sminy * inv_cell)
+            if ix < min_ix:
+                min_ix = ix
+            if ix > max_ix:
+                max_ix = ix
+            if iy < min_iy:
+                min_iy = iy
+            if iy > max_iy:
+                max_iy = iy
+            items.append((ix, iy, (ax, ay, bx, by, sminx, smaxx, sminy, smaxy)))
+        nx = max_ix - min_ix + 1
+        ny = max_iy - min_iy + 1
+        if nx * ny <= 100_000:
+            grid: list[list[_EndEntry] | None] = [None] * (nx * ny)
+            for ix, iy, entry in items:
+                pos = (ix - min_ix) * ny + (iy - min_iy)
+                bucket = grid[pos]
+                if bucket is None:
+                    grid[pos] = [entry]
+                else:
+                    bucket.append(entry)
+            self._grid = grid
+            self._nx = nx
+            self._ny = ny
+            self._x0 = min_ix * cell
+            self._y0 = min_iy * cell
+        else:
+            fb: dict[int, dict[int, list[_EndEntry]]] = {}
+            for ix, iy, entry in items:
+                col = fb.get(ix)
+                if col is None:
+                    fb[ix] = {iy: [entry]}
+                else:
+                    bucket = col.get(iy)
+                    if bucket is None:
+                        col[iy] = [entry]
+                    else:
+                        bucket.append(entry)
+            self._fallback = fb
+
+    def any_in(self, x0: float, y0: float, x1: float, y1: float) -> bool:
+        grid = self._grid
+        if grid:
+            inv_cell = self._inv_cell
+            ux1 = (x1 - self._x0) * inv_cell
+            if ux1 < 0.0:
+                return False
+            uy1 = (y1 - self._y0) * inv_cell
+            if uy1 < 0.0:
+                return False
+            ux0 = (x0 - self._x0) * inv_cell
+            nx = self._nx
+            ix0 = 0 if ux0 <= 0.0 else int(ux0)
+            if ix0 >= nx:
+                return False
+            uy0 = (y0 - self._y0) * inv_cell
+            ny = self._ny
+            iy0 = 0 if uy0 <= 0.0 else int(uy0)
+            if iy0 >= ny:
+                return False
+            ix1 = int(ux1)
+            if ix1 >= nx:
+                ix1 = nx - 1
+            iy1 = int(uy1)
+            if iy1 >= ny:
+                iy1 = ny - 1
+            for ix in range(ix0, ix1 + 1):
+                base = ix * ny
+                for iy in range(iy0, iy1 + 1):
+                    if grid[base + iy] is not None:
+                        return True
+            return False
+        fb = self._fallback
+        if fb is None:
+            return False
+        inv_cell = self._inv_cell
+        _floor = math.floor
+        for ix in range(_floor(x0 * inv_cell), _floor(x1 * inv_cell) + 1):
+            col = fb.get(ix)
+            if col is None:
+                continue
+            for iy in range(_floor(y0 * inv_cell), _floor(y1 * inv_cell) + 1):
+                if iy in col:
+                    return True
+        return False
+
+    def best_end_gap(
+        self,
+        p0x: float,
+        p0y: float,
+        p1x: float,
+        p1y: float,
+        seg_minx: float,
+        seg_maxx: float,
+        seg_miny: float,
+        seg_maxy: float,
+        margin: float,
+        tol: float,
+    ) -> float | None:
+        del margin
+        grid = self._grid
+        if grid:
+            inv_cell = self._inv_cell
+            limit_eps = tol + 1e-12
+            ux1 = (seg_minx + limit_eps - self._x0) * inv_cell
+            if ux1 < 0.0:
+                return None
+            uy1 = (seg_miny + limit_eps - self._y0) * inv_cell
+            if uy1 < 0.0:
+                return None
+            ux0 = (seg_minx - limit_eps - self._x0) * inv_cell
+            nx = self._nx
+            ix0 = 0 if ux0 <= 0.0 else int(ux0)
+            if ix0 >= nx:
+                return None
+            uy0 = (seg_miny - limit_eps - self._y0) * inv_cell
+            ny = self._ny
+            iy0 = 0 if uy0 <= 0.0 else int(uy0)
+            if iy0 >= ny:
+                return None
+            ix1 = int(ux1)
+            if ix1 >= nx:
+                ix1 = nx - 1
+            iy1 = int(uy1)
+            if iy1 >= ny:
+                iy1 = ny - 1
+            _hypot = math.hypot
+            best: float | None = None
+            for ix in range(ix0, ix1 + 1):
+                base = ix * ny
+                for iy in range(iy0, iy1 + 1):
+                    bucket = grid[base + iy]
+                    if bucket is None:
+                        continue
+                    for ax, ay, bx, by, sminx, smaxx, sminy, smaxy in bucket:
+                        dx_lo = seg_minx - sminx
+                        if dx_lo < 0.0:
+                            dx_lo = -dx_lo
+                        if dx_lo > limit_eps:
+                            continue
+                        dx_hi = seg_maxx - smaxx
+                        if dx_hi < 0.0:
+                            dx_hi = -dx_hi
+                        if dx_lo + dx_hi > limit_eps:
+                            continue
+                        dy_lo = seg_miny - sminy
+                        if dy_lo < 0.0:
+                            dy_lo = -dy_lo
+                        if dy_lo > limit_eps:
+                            continue
+                        dy_hi = seg_maxy - smaxy
+                        if dy_hi < 0.0:
+                            dy_hi = -dy_hi
+                        if dy_lo + dy_hi > limit_eps:
+                            continue
+                        fx0 = p0x - ax
+                        fy0 = p0y - ay
+                        if -limit_eps <= fx0 <= limit_eps and -limit_eps <= fy0 <= limit_eps:
+                            fx1 = p1x - bx
+                            fy1 = p1y - by
+                            if -limit_eps <= fx1 <= limit_eps and -limit_eps <= fy1 <= limit_eps:
+                                d = _hypot(fx0, fy0) + _hypot(fx1, fy1)
+                                if d <= tol and (best is None or d < best):
+                                    best = d
+                                    if d == 0.0:
+                                        return 0.0
+                                    limit_eps = d + 1e-12
+                        bx0 = p0x - bx
+                        by0 = p0y - by
+                        if -limit_eps <= bx0 <= limit_eps and -limit_eps <= by0 <= limit_eps:
+                            bx1 = p1x - ax
+                            by1 = p1y - ay
+                            if -limit_eps <= bx1 <= limit_eps and -limit_eps <= by1 <= limit_eps:
+                                d = _hypot(bx0, by0) + _hypot(bx1, by1)
+                                if d <= tol and (best is None or d < best):
+                                    best = d
+                                    if d == 0.0:
+                                        return 0.0
+                                    limit_eps = d + 1e-12
+            return best
+        fb = self._fallback
+        if fb is None:
+            return None
+        inv_cell = self._inv_cell
+        _floor = math.floor
+        _hypot = math.hypot
+        best = None
+        limit_eps = tol + 1e-12
+        ix0 = _floor((seg_minx - limit_eps) * inv_cell)
+        ix1 = _floor((seg_minx + limit_eps) * inv_cell)
+        iy0 = _floor((seg_miny - limit_eps) * inv_cell)
+        iy1 = _floor((seg_miny + limit_eps) * inv_cell)
+        for ix in range(ix0, ix1 + 1):
+            col = fb.get(ix)
+            if col is None:
+                continue
+            for iy in range(iy0, iy1 + 1):
+                bucket = col.get(iy)
+                if bucket is None:
+                    continue
+                for ax, ay, bx, by, sminx, smaxx, sminy, smaxy in bucket:
+                    dx_lo = abs(seg_minx - sminx)
+                    if dx_lo > limit_eps or dx_lo + abs(seg_maxx - smaxx) > limit_eps:
+                        continue
+                    dy_lo = abs(seg_miny - sminy)
+                    if dy_lo > limit_eps or dy_lo + abs(seg_maxy - smaxy) > limit_eps:
+                        continue
+                    d1 = _hypot(p0x - ax, p0y - ay) + _hypot(p1x - bx, p1y - by)
+                    d2 = _hypot(p0x - bx, p0y - by) + _hypot(p1x - ax, p1y - ay)
+                    d = d1 if d1 <= d2 else d2
+                    if d <= tol and (best is None or d < best):
+                        best = d
+                        if d == 0.0:
+                            return 0.0
+                        limit_eps = d + 1e-12
+        return best
 
 
 class _SegIndex:
     """Strokes bucketed by the cells their bounding box touches."""
 
-    def __init__(self, segments: list[tuple[tuple[float, float], tuple[float, float]]], cell: float = 8.0) -> None:
+    def __init__(
+        self,
+        segments: list[tuple[tuple[float, float], tuple[float, float]]],
+        cell: float = 8.0,
+    ) -> None:
         self.cell = cell
-        self.buckets: dict[tuple[int, int], list[tuple[tuple[float, float], tuple[float, float]]]] = {}
-        for segment in segments:
-            x0 = min(segment[0][0], segment[1][0])
-            x1 = max(segment[0][0], segment[1][0])
-            y0 = min(segment[0][1], segment[1][1])
-            y1 = max(segment[0][1], segment[1][1])
-            ix0, ix1 = int(x0 // cell), int(x1 // cell)
-            iy0, iy1 = int(y0 // cell), int(y1 // cell)
-            for ix in range(ix0, ix1 + 1):
-                for iy in range(iy0, iy1 + 1):
-                    self.buckets.setdefault((ix, iy), []).append(segment)
+        inv_cell = 1.0 / cell
+        self._inv_cell = inv_cell
+        self._segments = segments
+        self._stamp = 0
+        self._seen = [0] * len(segments)
+        self._grid: list[list[_SegEntry] | None] = []
+        self._nx = 0
+        self._ny = 0
+        self._x0 = 0.0
+        self._y0 = 0.0
+        self._buckets_x: dict[int, dict[int, list[_SegEntry]]] = {}
+        if not segments:
+            return
+        _floor = math.floor
+        entries: list[tuple[int, int, int, int, _SegEntry]] = []
+        min_ix = 10**9
+        max_ix = -(10**9)
+        min_iy = 10**9
+        max_iy = -(10**9)
+        for idx, segment in enumerate(segments):
+            a, b = segment
+            ax, ay = a[0], a[1]
+            bx, by = b[0], b[1]
+            dx = bx - ax
+            dy = by - ay
+            len_sq = dx * dx + dy * dy
+            inv_len_sq = (1.0 / len_sq) if len_sq > 1e-9 else 0.0
+            if ax <= bx:
+                sminx, smaxx = ax, bx
+            else:
+                sminx, smaxx = bx, ax
+            if ay <= by:
+                sminy, smaxy = ay, by
+            else:
+                sminy, smaxy = by, ay
+            entry: _SegEntry = (idx, ax, ay, bx, by, dx, dy, inv_len_sq, sminx, smaxx, sminy, smaxy)
+            ix0 = _floor(sminx * inv_cell)
+            ix1 = _floor(smaxx * inv_cell)
+            iy0 = _floor(sminy * inv_cell)
+            iy1 = _floor(smaxy * inv_cell)
+            if ix0 < min_ix:
+                min_ix = ix0
+            if ix1 > max_ix:
+                max_ix = ix1
+            if iy0 < min_iy:
+                min_iy = iy0
+            if iy1 > max_iy:
+                max_iy = iy1
+            entries.append((ix0, ix1, iy0, iy1, entry))
+        nx = max_ix - min_ix + 1
+        ny = max_iy - min_iy + 1
+        if nx * ny <= 100_000:
+            grid: list[list[_SegEntry] | None] = [None] * (nx * ny)
+            for ix0, ix1, iy0, iy1, entry in entries:
+                for ix in range(ix0 - min_ix, ix1 - min_ix + 1):
+                    base = ix * ny
+                    for iy in range(iy0 - min_iy, iy1 - min_iy + 1):
+                        pos = base + iy
+                        bucket = grid[pos]
+                        if bucket is None:
+                            grid[pos] = [entry]
+                        else:
+                            bucket.append(entry)
+            self._grid = grid
+            self._nx = nx
+            self._ny = ny
+            self._x0 = min_ix * cell
+            self._y0 = min_iy * cell
+        else:
+            buckets_x = self._buckets_x
+            for ix0, ix1, iy0, iy1, entry in entries:
+                for ix in range(ix0, ix1 + 1):
+                    col = buckets_x.get(ix)
+                    if col is None:
+                        col = {}
+                        buckets_x[ix] = col
+                    for iy in range(iy0, iy1 + 1):
+                        bucket = col.get(iy)
+                        if bucket is None:
+                            col[iy] = [entry]
+                        else:
+                            bucket.append(entry)
 
     def near(
         self,
         segment: tuple[tuple[float, float], tuple[float, float]],
         margin: float,
     ) -> list[tuple[tuple[float, float], tuple[float, float]]]:
-        x0 = min(segment[0][0], segment[1][0]) - margin
-        x1 = max(segment[0][0], segment[1][0]) + margin
-        y0 = min(segment[0][1], segment[1][1]) - margin
-        y1 = max(segment[0][1], segment[1][1]) + margin
-        cell = self.cell
-        found: list[tuple[tuple[float, float], tuple[float, float]]] = []
-        seen: set[int] = set()
-        for ix in range(int(x0 // cell), int(x1 // cell) + 1):
-            for iy in range(int(y0 // cell), int(y1 // cell) + 1):
-                for item in self.buckets.get((ix, iy), ()):
-                    marker = id(item)
-                    if marker in seen:
+        a, b = segment
+        ax, ay = a[0], a[1]
+        bx, by = b[0], b[1]
+        x0 = (ax if ax <= bx else bx) - margin
+        x1 = (bx if ax <= bx else ax) + margin
+        y0 = (ay if ay <= by else by) - margin
+        y1 = (by if ay <= by else ay) + margin
+        segs = self._segments
+        grid = self._grid
+        if grid:
+            inv_cell = self._inv_cell
+            ux1 = (x1 - self._x0) * inv_cell
+            if ux1 < 0.0:
+                return []
+            uy1 = (y1 - self._y0) * inv_cell
+            if uy1 < 0.0:
+                return []
+            ux0 = (x0 - self._x0) * inv_cell
+            nx = self._nx
+            ix0 = 0 if ux0 <= 0.0 else int(ux0)
+            if ix0 >= nx:
+                return []
+            uy0 = (y0 - self._y0) * inv_cell
+            ny = self._ny
+            iy0 = 0 if uy0 <= 0.0 else int(uy0)
+            if iy0 >= ny:
+                return []
+            ix1 = int(ux1)
+            if ix1 >= nx:
+                ix1 = nx - 1
+            iy1 = int(uy1)
+            if iy1 >= ny:
+                iy1 = ny - 1
+            if ix0 == ix1 and iy0 == iy1:
+                bucket = grid[ix0 * ny + iy0]
+                if bucket is None:
+                    return []
+                return [segs[entry[0]] for entry in bucket]
+            stamp = self._stamp + 1
+            self._stamp = stamp
+            seen = self._seen
+            found: list[tuple[tuple[float, float], tuple[float, float]]] = []
+            for ix in range(ix0, ix1 + 1):
+                base = ix * ny
+                for iy in range(iy0, iy1 + 1):
+                    bucket = grid[base + iy]
+                    if bucket is None:
                         continue
-                    seen.add(marker)
-                    found.append(item)
+                    for entry in bucket:
+                        idx = entry[0]
+                        if seen[idx] == stamp:
+                            continue
+                        seen[idx] = stamp
+                        found.append(segs[idx])
+            return found
+        buckets_x = self._buckets_x
+        if not buckets_x:
+            return []
+        inv_cell = self._inv_cell
+        _floor = math.floor
+        ix0 = _floor(x0 * inv_cell)
+        ix1 = _floor(x1 * inv_cell)
+        iy0 = _floor(y0 * inv_cell)
+        iy1 = _floor(y1 * inv_cell)
+        if ix0 == ix1 and iy0 == iy1:
+            col = buckets_x.get(ix0)
+            if col is None:
+                return []
+            bucket = col.get(iy0)
+            if bucket is None:
+                return []
+            return [segs[entry[0]] for entry in bucket]
+        stamp = self._stamp + 1
+        self._stamp = stamp
+        seen = self._seen
+        found = []
+        for ix in range(ix0, ix1 + 1):
+            col = buckets_x.get(ix)
+            if col is None:
+                continue
+            for iy in range(iy0, iy1 + 1):
+                bucket = col.get(iy)
+                if bucket is None:
+                    continue
+                for entry in bucket:
+                    idx = entry[0]
+                    if seen[idx] == stamp:
+                        continue
+                    seen[idx] = stamp
+                    found.append(segs[idx])
         return found
 
     def any_in(self, x0: float, y0: float, x1: float, y1: float) -> bool:
         """True when a stroke cell meets this box. Same cells ``near`` would walk."""
 
-        cell = self.cell
-        buckets = self.buckets
-        for ix in range(int(x0 // cell), int(x1 // cell) + 1):
-            for iy in range(int(y0 // cell), int(y1 // cell) + 1):
-                if buckets.get((ix, iy)):
+        grid = self._grid
+        if grid:
+            inv_cell = self._inv_cell
+            ux1 = (x1 - self._x0) * inv_cell
+            if ux1 < 0.0:
+                return False
+            uy1 = (y1 - self._y0) * inv_cell
+            if uy1 < 0.0:
+                return False
+            ux0 = (x0 - self._x0) * inv_cell
+            nx = self._nx
+            ix0 = 0 if ux0 <= 0.0 else int(ux0)
+            if ix0 >= nx:
+                return False
+            uy0 = (y0 - self._y0) * inv_cell
+            ny = self._ny
+            iy0 = 0 if uy0 <= 0.0 else int(uy0)
+            if iy0 >= ny:
+                return False
+            ix1 = int(ux1)
+            if ix1 >= nx:
+                ix1 = nx - 1
+            iy1 = int(uy1)
+            if iy1 >= ny:
+                iy1 = ny - 1
+            for ix in range(ix0, ix1 + 1):
+                base = ix * ny
+                for iy in range(iy0, iy1 + 1):
+                    if grid[base + iy] is not None:
+                        return True
+            return False
+        buckets_x = self._buckets_x
+        if not buckets_x:
+            return False
+        inv_cell = self._inv_cell
+        _floor = math.floor
+        ix0 = _floor(x0 * inv_cell)
+        ix1 = _floor(x1 * inv_cell)
+        iy0 = _floor(y0 * inv_cell)
+        iy1 = _floor(y1 * inv_cell)
+        for ix in range(ix0, ix1 + 1):
+            col = buckets_x.get(ix)
+            if col is None:
+                continue
+            for iy in range(iy0, iy1 + 1):
+                if iy in col:
                     return True
         return False
+
+    def best_body_cover(
+        self,
+        p0x: float,
+        p0y: float,
+        p1x: float,
+        p1y: float,
+        seg_minx: float,
+        seg_maxx: float,
+        seg_miny: float,
+        seg_maxy: float,
+        margin: float,
+        cover: float,
+        best: float | None,
+    ) -> float | None:
+        del margin
+        if best is not None and best <= 0.0:
+            return best
+        limit = cover if (best is None or cover < best) else best
+        limit_pad = limit + 1e-9
+        limit_sq = limit * limit + 1e-11
+        _sqrt = math.sqrt
+        grid = self._grid
+        if grid:
+            inv_cell = self._inv_cell
+            # Any stroke covering both p0 and p1 within ``limit`` must intersect
+            # the tiny box ``[p0x - limit, p0x + limit] x [p0y - limit, p0y + limit]``.
+            ux1 = (p0x + limit_pad - self._x0) * inv_cell
+            if ux1 < 0.0:
+                return best
+            uy1 = (p0y + limit_pad - self._y0) * inv_cell
+            if uy1 < 0.0:
+                return best
+            ux0 = (p0x - limit_pad - self._x0) * inv_cell
+            nx = self._nx
+            ix0 = 0 if ux0 <= 0.0 else int(ux0)
+            if ix0 >= nx:
+                return best
+            uy0 = (p0y - limit_pad - self._y0) * inv_cell
+            ny = self._ny
+            iy0 = 0 if uy0 <= 0.0 else int(uy0)
+            if iy0 >= ny:
+                return best
+            ix1 = int(ux1)
+            if ix1 >= nx:
+                ix1 = nx - 1
+            iy1 = int(uy1)
+            if iy1 >= ny:
+                iy1 = ny - 1
+            if ix0 == ix1 and iy0 == iy1:
+                bucket = grid[ix0 * ny + iy0]
+                if bucket is None:
+                    return best
+                for _idx, ax, ay, bx, by, dx, dy, inv_len_sq, sminx, smaxx, sminy, smaxy in bucket:
+                    if (
+                        seg_minx < sminx - limit_pad
+                        or seg_maxx > smaxx + limit_pad
+                        or seg_miny < sminy - limit_pad
+                        or seg_maxy > smaxy + limit_pad
+                    ):
+                        continue
+                    if inv_len_sq == 0.0:
+                        rx = p0x - ax
+                        ry = p0y - ay
+                        d0_sq = rx * rx + ry * ry
+                        if d0_sq > limit_sq:
+                            continue
+                        rx = p1x - ax
+                        ry = p1y - ay
+                        d1_sq = rx * rx + ry * ry
+                    else:
+                        rx0 = p0x - ax
+                        ry0 = p0y - ay
+                        t = (rx0 * dx + ry0 * dy) * inv_len_sq
+                        if t <= 0.0:
+                            d0_sq = rx0 * rx0 + ry0 * ry0
+                        elif t >= 1.0:
+                            ex = p0x - bx
+                            ey = p0y - by
+                            d0_sq = ex * ex + ey * ey
+                        else:
+                            ex = rx0 - t * dx
+                            ey = ry0 - t * dy
+                            d0_sq = ex * ex + ey * ey
+                        if d0_sq > limit_sq:
+                            continue
+                        rx1 = p1x - ax
+                        ry1 = p1y - ay
+                        t = (rx1 * dx + ry1 * dy) * inv_len_sq
+                        if t <= 0.0:
+                            d1_sq = rx1 * rx1 + ry1 * ry1
+                        elif t >= 1.0:
+                            ex = p1x - bx
+                            ey = p1y - by
+                            d1_sq = ex * ex + ey * ey
+                        else:
+                            ex = rx1 - t * dx
+                            ey = ry1 - t * dy
+                            d1_sq = ex * ex + ey * ey
+                    along_sq = d0_sq if d0_sq >= d1_sq else d1_sq
+                    if along_sq > limit_sq:
+                        continue
+                    along = _sqrt(along_sq)
+                    if along <= cover and (best is None or along < best):
+                        best = along
+                        if along == 0.0:
+                            return 0.0
+                        if along < limit:
+                            limit = along
+                            limit_pad = along + 1e-9
+                            limit_sq = along * along + 1e-11
+                return best
+            stamp = self._stamp + 1
+            self._stamp = stamp
+            seen = self._seen
+            for ix in range(ix0, ix1 + 1):
+                base = ix * ny
+                for iy in range(iy0, iy1 + 1):
+                    bucket = grid[base + iy]
+                    if bucket is None:
+                        continue
+                    for idx, ax, ay, bx, by, dx, dy, inv_len_sq, sminx, smaxx, sminy, smaxy in bucket:
+                        if seen[idx] == stamp:
+                            continue
+                        seen[idx] = stamp
+                        if (
+                            seg_minx < sminx - limit_pad
+                            or seg_maxx > smaxx + limit_pad
+                            or seg_miny < sminy - limit_pad
+                            or seg_maxy > smaxy + limit_pad
+                        ):
+                            continue
+                        if inv_len_sq == 0.0:
+                            rx = p0x - ax
+                            ry = p0y - ay
+                            d0_sq = rx * rx + ry * ry
+                            if d0_sq > limit_sq:
+                                continue
+                            rx = p1x - ax
+                            ry = p1y - ay
+                            d1_sq = rx * rx + ry * ry
+                        else:
+                            rx0 = p0x - ax
+                            ry0 = p0y - ay
+                            t = (rx0 * dx + ry0 * dy) * inv_len_sq
+                            if t <= 0.0:
+                                d0_sq = rx0 * rx0 + ry0 * ry0
+                            elif t >= 1.0:
+                                ex = p0x - bx
+                                ey = p0y - by
+                                d0_sq = ex * ex + ey * ey
+                            else:
+                                ex = rx0 - t * dx
+                                ey = ry0 - t * dy
+                                d0_sq = ex * ex + ey * ey
+                            if d0_sq > limit_sq:
+                                continue
+                            rx1 = p1x - ax
+                            ry1 = p1y - ay
+                            t = (rx1 * dx + ry1 * dy) * inv_len_sq
+                            if t <= 0.0:
+                                d1_sq = rx1 * rx1 + ry1 * ry1
+                            elif t >= 1.0:
+                                ex = p1x - bx
+                                ey = p1y - by
+                                d1_sq = ex * ex + ey * ey
+                            else:
+                                ex = rx1 - t * dx
+                                ey = ry1 - t * dy
+                                d1_sq = ex * ex + ey * ey
+                        along_sq = d0_sq if d0_sq >= d1_sq else d1_sq
+                        if along_sq > limit_sq:
+                            continue
+                        along = _sqrt(along_sq)
+                        if along <= cover and (best is None or along < best):
+                            best = along
+                            if along == 0.0:
+                                return 0.0
+                            if along < limit:
+                                limit = along
+                                limit_pad = along + 1e-9
+                                limit_sq = along * along + 1e-11
+            return best
+        buckets_x = self._buckets_x
+        if not buckets_x:
+            return best
+        inv_cell = self._inv_cell
+        _floor = math.floor
+        ix0 = _floor((p0x - limit_pad) * inv_cell)
+        ix1 = _floor((p0x + limit_pad) * inv_cell)
+        iy0 = _floor((p0y - limit_pad) * inv_cell)
+        iy1 = _floor((p0y + limit_pad) * inv_cell)
+        stamp = self._stamp + 1
+        self._stamp = stamp
+        seen = self._seen
+        for ix in range(ix0, ix1 + 1):
+            col = buckets_x.get(ix)
+            if col is None:
+                continue
+            for iy in range(iy0, iy1 + 1):
+                bucket = col.get(iy)
+                if bucket is None:
+                    continue
+                for idx, ax, ay, bx, by, dx, dy, inv_len_sq, sminx, smaxx, sminy, smaxy in bucket:
+                    if seen[idx] == stamp:
+                        continue
+                    seen[idx] = stamp
+                    if (
+                        seg_minx < sminx - limit_pad
+                        or seg_maxx > smaxx + limit_pad
+                        or seg_miny < sminy - limit_pad
+                        or seg_maxy > smaxy + limit_pad
+                    ):
+                        continue
+                    if inv_len_sq == 0.0:
+                        d0_sq = (p0x - ax) ** 2 + (p0y - ay) ** 2
+                        if d0_sq > limit_sq:
+                            continue
+                        d1_sq = (p1x - ax) ** 2 + (p1y - ay) ** 2
+                    else:
+                        rx0 = p0x - ax
+                        ry0 = p0y - ay
+                        t = (rx0 * dx + ry0 * dy) * inv_len_sq
+                        if t <= 0.0:
+                            d0_sq = rx0 * rx0 + ry0 * ry0
+                        elif t >= 1.0:
+                            d0_sq = (p0x - bx) ** 2 + (p0y - by) ** 2
+                        else:
+                            d0_sq = (rx0 - t * dx) ** 2 + (ry0 - t * dy) ** 2
+                        if d0_sq > limit_sq:
+                            continue
+                        rx1 = p1x - ax
+                        ry1 = p1y - ay
+                        t = (rx1 * dx + ry1 * dy) * inv_len_sq
+                        if t <= 0.0:
+                            d1_sq = rx1 * rx1 + ry1 * ry1
+                        elif t >= 1.0:
+                            d1_sq = (p1x - bx) ** 2 + (p1y - by) ** 2
+                        else:
+                            d1_sq = (rx1 - t * dx) ** 2 + (ry1 - t * dy) ** 2
+                    along_sq = d0_sq if d0_sq >= d1_sq else d1_sq
+                    if along_sq > limit_sq:
+                        continue
+                    along = _sqrt(along_sq)
+                    if along <= cover and (best is None or along < best):
+                        best = along
+                        if along == 0.0:
+                            return 0.0
+                        if along < limit:
+                            limit = along
+                            limit_pad = along + 1e-9
+                            limit_sq = along * along + 1e-11
+        return best
+
+
+def _local_symbol_geom(device: Any, scale: float = 1.0, mirror: bool = False) -> _LocalGeom:
+    fp = (
+        tuple(
+            (
+                prim.type,
+                prim.x,
+                prim.y,
+                prim.x2,
+                prim.y2,
+                prim.w,
+                prim.h,
+                prim.r,
+                prim.start,
+                prim.sweep,
+                tuple((float(px), float(py)) for px, py in prim.points) if prim.points else (),
+            )
+            for prim in device.primitives
+            if prim.type in ("line", "rect", "polyline", "arc", "circle")
+        ),
+        float(scale),
+        bool(mirror),
+    )
+    cached = _SYMBOL_GEOM_CACHE.get(fp)
+    if cached is not None:
+        return cached
+    segs_raw: list[tuple[float, float, float, float]] = []
+    circles: list[tuple[float, float, float]] = []
+    s = scale
+    sx = -s if mirror else s
+    for prim in device.primitives:
+        ptype = prim.type
+        if ptype == "line":
+            segs_raw.append((prim.x * sx, prim.y * s, prim.x2 * sx, prim.y2 * s))
+        elif ptype == "rect":
+            x0, x1 = prim.x * sx, (prim.x + prim.w) * sx
+            x, w = (min(x0, x1), abs(x1 - x0))
+            y, h = prim.y * s, prim.h * s
+            segs_raw.append((x, y, x + w, y))
+            segs_raw.append((x + w, y, x + w, y + h))
+            segs_raw.append((x + w, y + h, x, y + h))
+            segs_raw.append((x, y + h, x, y))
+        elif ptype == "polyline" and len(prim.points) >= 2:
+            pts = [(px * sx, py * s) for px, py in prim.points]
+            for a, b in zip(pts, pts[1:], strict=False):
+                segs_raw.append((a[0], a[1], b[0], b[1]))
+        elif ptype == "arc" and prim.r > 0 and abs(prim.sweep) > 1e-6:
+            from panelcad.core.primitives import arc_polyline
+
+            pts = [
+                (px * sx, py * s)
+                for px, py in arc_polyline(prim.x, prim.y, prim.r, prim.start, prim.sweep)
+            ]
+            if len(pts) >= 3:
+                mid = len(pts) // 2
+                segs_raw.append((pts[0][0], pts[0][1], pts[mid][0], pts[mid][1]))
+                segs_raw.append((pts[mid][0], pts[mid][1], pts[-1][0], pts[-1][1]))
+            elif len(pts) == 2:
+                segs_raw.append((pts[0][0], pts[0][1], pts[-1][0], pts[-1][1]))
+        elif ptype == "circle" and prim.r > 0:
+            circles.append((prim.x * sx, prim.y * s, prim.r * s))
+    local_segs = tuple(
+        (
+            ax,
+            ay,
+            bx,
+            by,
+            ax if ax <= bx else bx,
+            bx if ax <= bx else ax,
+            ay if ay <= by else by,
+            by if ay <= by else ay,
+        )
+        for ax, ay, bx, by in segs_raw
+    )
+    if local_segs:
+        seg_bbox: tuple[float, float, float, float] | None = (
+            min(seg[4] for seg in local_segs),
+            min(seg[6] for seg in local_segs),
+            max(seg[5] for seg in local_segs),
+            max(seg[7] for seg in local_segs),
+        )
+    else:
+        seg_bbox = None
+    result: _LocalGeom = (local_segs, tuple(circles), seg_bbox)
+    _SYMBOL_GEOM_CACHE[fp] = result
+    return result
 
 
 def _ink_score(
@@ -5584,6 +6608,8 @@ def _ink_score(
     limit: float | None = None,
     *,
     mirror: bool = False,
+    _geom: _LocalGeom | None = None,
+    _indexes: tuple[Any, Any, list[_CurveInfo]] | None = None,
 ) -> float:
     """How well the symbol at this origin matches the ink.
 
@@ -5593,56 +6619,118 @@ def _ink_score(
     score cannot pick a different winner.
     """
 
-    expected = _symbol_segments(device, ox, oy, scale, mirror=mirror)
-    circles = _symbol_circles(device, ox, oy, scale, mirror=mirror)
-    if not expected and not circles:
+    local_segs, local_circles, seg_bbox = (
+        _geom if _geom is not None else _local_symbol_geom(device, scale, mirror)
+    )
+    n_segs = len(local_segs)
+    n_circles = len(local_circles)
+    if not n_segs and not n_circles:
         return 0.0
     # A conductor is not symbol ink. A lead may share a wire's endpoints, but
     # it must not count as drawn just because it lies along the rung.
-    end_index, body_index, _curves = _score_indexes(lines, curves)
-    hits = 0
-    slack = 0.0
-    total = len(expected) + len(circles)
+    end_index, body_index, curve_info = (
+        _indexes if _indexes is not None else _score_indexes(lines, curves)
+    )
     tol = 2.7 if scale >= 0.9 else max(0.8, 2.7 * scale)
     # A library lead is often the middle of a longer symbol stroke. The
     # endpoints do not coincide, but the lead still lies on that stroke.
     cover = 1.35 if scale >= 0.9 else max(0.6, 1.35 * scale)
-    margin = max(tol, cover) + 0.6
-    if _symbol_neighborhood_empty(end_index, body_index, expected, circles, curves, margin, scale):
-        return 0.0
-    segments_left = len(expected)
-    for seg in expected:
+    margin = (tol if tol >= cover else cover) + 0.6
+    circle_tol = max(0.35, 1.8 * scale)
+    if seg_bbox is not None:
+        has_ink = end_index.any_in(
+            seg_bbox[0] + ox - margin,
+            seg_bbox[1] + oy - margin,
+            seg_bbox[2] + ox + margin,
+            seg_bbox[3] + oy + margin,
+        ) or body_index.any_in(
+            seg_bbox[0] + ox - margin,
+            seg_bbox[1] + oy - margin,
+            seg_bbox[2] + ox + margin,
+            seg_bbox[3] + oy + margin,
+        )
+    else:
+        has_ink = False
+    if not has_ink:
+        if not n_circles or not curve_info:
+            return 0.0
+        if not _circles_might_hit_precomp(local_circles, ox, oy, curve_info, circle_tol):
+            return 0.0
+    hits = 0
+    slack = 0.0
+    total = n_segs + n_circles
+    denom = total if total > 1 else 1
+    segments_left = n_segs
+    best_end = end_index.best_end_gap
+    best_body = body_index.best_body_cover
+    for ax, ay, bx, by, lminx, lmaxx, lminy, lmaxy in local_segs:
         segments_left -= 1
-        best: float | None = None
-        for stroke in end_index.near(seg, margin):
-            end_gap = _segment_gap(seg, stroke)
-            if end_gap <= tol and (best is None or end_gap < best):
-                best = end_gap
-        for stroke in body_index.near(seg, margin):
-            along = max(_point_seg(seg[0], stroke[0], stroke[1]), _point_seg(seg[1], stroke[0], stroke[1]))
-            if along <= cover and (best is None or along < best):
-                best = along
+        p0x = ox + ax
+        p0y = oy + ay
+        p1x = ox + bx
+        p1y = oy + by
+        sminx = ox + lminx
+        smaxx = ox + lmaxx
+        sminy = oy + lminy
+        smaxy = oy + lmaxy
+        best = best_end(p0x, p0y, p1x, p1y, sminx, smaxx, sminy, smaxy, margin, tol)
+        if best is None or best > 0.0:
+            best = best_body(p0x, p0y, p1x, p1y, sminx, smaxx, sminy, smaxy, margin, cover, best)
         if best is not None:
             hits += 1
             slack += best
-        if limit is not None and _optimistic(hits, segments_left, len(circles), total, slack) < limit:
-            return _optimistic(hits, segments_left, len(circles), total, slack)
-    circles_left = len(circles)
-    circle_tol = max(0.35, 1.8 * scale)
-    for cx, cy, radius in circles:
-        circles_left -= 1
-        if _circle_hit(cx, cy, radius, curves, tol=circle_tol):
-            hits += 1
-        if limit is not None and _optimistic(hits, 0, circles_left, total, slack) < limit:
-            return _optimistic(hits, 0, circles_left, total, slack)
+        if limit is not None:
+            opt = (hits + segments_left + n_circles) / denom - (slack if slack < 40.0 else 40.0) * 0.004
+            if opt < limit:
+                return opt
+    circles_left = n_circles
+    if n_circles and curve_info:
+        for lcx, lcy, radius in local_circles:
+            circles_left -= 1
+            if _circle_hit_precomp(ox + lcx, oy + lcy, radius, curve_info, tol=circle_tol):
+                hits += 1
+            if limit is not None:
+                opt = (hits + circles_left) / denom - (slack if slack < 40.0 else 40.0) * 0.004
+                if opt < limit:
+                    return opt
+    elif n_circles and limit is not None:
+        while circles_left > 0:
+            circles_left -= 1
+            opt = (hits + circles_left) / denom - (slack if slack < 40.0 else 40.0) * 0.004
+            if opt < limit:
+                return opt
     # A one-millimetre shift still touches every stroke. The tighter origin wins.
-    return hits / max(total, 1) - min(slack, 40.0) * 0.004
+    return hits / denom - (slack if slack < 40.0 else 40.0) * 0.004
 
 
 def _optimistic(hits: int, segments_left: int, circles_left: int, total: int, slack: float) -> float:
     """Highest score still possible. Extra matches cannot raise the slack already counted."""
 
     return (hits + segments_left + circles_left) / max(total, 1) - min(slack, 40.0) * 0.004
+
+
+def _circles_might_hit_precomp(
+    local_circles: tuple[tuple[float, float, float], ...],
+    ox: float,
+    oy: float,
+    curve_info: list[_CurveInfo],
+    tol: float,
+) -> bool:
+    for lcx, lcy, radius in local_circles:
+        cx = ox + lcx
+        cy = oy + lcy
+        reach = radius + tol
+        x_lo = cx - reach
+        x_hi = cx + reach
+        y_lo = cy - reach
+        y_hi = cy + reach
+        for cminx, cmaxx, cminy, cmaxy, pts in curve_info:
+            if len(pts) < 2:
+                continue
+            if cmaxx < x_lo or cminx > x_hi or cmaxy < y_lo or cminy > y_hi:
+                continue
+            return True
+    return False
 
 
 def _symbol_neighborhood_empty(
@@ -5718,37 +6806,8 @@ def _symbol_segments(
     *,
     mirror: bool = False,
 ) -> list[tuple[tuple[float, float], tuple[float, float]]]:
-    found = []
-    s = scale
-    sx = -s if mirror else s
-    for prim in device.primitives:
-        if prim.type == "line":
-            found.append(((ox + prim.x * sx, oy + prim.y * s), (ox + prim.x2 * sx, oy + prim.y2 * s)))
-        elif prim.type == "rect":
-            x0, x1 = ox + prim.x * sx, ox + (prim.x + prim.w) * sx
-            x, w = (min(x0, x1), abs(x1 - x0))
-            y, h = oy + prim.y * s, prim.h * s
-            corners = [(x, y), (x + w, y), (x + w, y + h), (x, y + h)]
-            found.extend(zip(corners, corners[1:] + corners[:1], strict=True))
-        elif prim.type == "polyline" and len(prim.points) >= 2:
-            pts = [(ox + px * sx, oy + py * s) for px, py in prim.points]
-            found.extend(zip(pts, pts[1:], strict=False))
-        elif prim.type == "arc" and prim.r > 0 and abs(prim.sweep) > 1e-6:
-            # One chord per arc primitive so multi-arc heater symbols do not
-            # drown out the body and terminal strokes with 16x tessellation weight.
-            from panelcad.core.primitives import arc_polyline
-
-            pts = [
-                (ox + px * sx, oy + py * s)
-                for px, py in arc_polyline(prim.x, prim.y, prim.r, prim.start, prim.sweep)
-            ]
-            if len(pts) >= 3:
-                mid = len(pts) // 2
-                found.append((pts[0], pts[mid]))
-                found.append((pts[mid], pts[-1]))
-            elif len(pts) == 2:
-                found.append((pts[0], pts[-1]))
-    return found
+    local_segs, _local_circles, _bbox = _local_symbol_geom(device, scale, mirror)
+    return [((ox + ax, oy + ay), (ox + bx, oy + by)) for ax, ay, bx, by, *_ in local_segs]
 
 
 def _symbol_circles(
@@ -5759,23 +6818,64 @@ def _symbol_circles(
     *,
     mirror: bool = False,
 ) -> list[tuple[float, float, float]]:
-    sx = -scale if mirror else scale
-    return [
-        (ox + prim.x * sx, oy + prim.y * scale, prim.r * scale)
-        for prim in device.primitives
-        if prim.type == "circle" and prim.r > 0
-    ]
+    _local_segs, local_circles, _bbox = _local_symbol_geom(device, scale, mirror)
+    return [(ox + cx, oy + cy, radius) for cx, cy, radius in local_circles]
+
+
+def _circle_hit_precomp(
+    cx: float,
+    cy: float,
+    radius: float,
+    curve_info: list[_CurveInfo],
+    tol: float = 1.8,
+) -> bool:
+    near = 0
+    quads = 0
+    need_quads = 3 if radius > tol * 0.5 else 1
+    reach = radius + tol
+    x_lo = cx - reach
+    x_hi = cx + reach
+    y_lo = cy - reach
+    y_hi = cy + reach
+    r_hi = reach + 1e-9
+    hi_sq = r_hi * r_hi
+    r_lo = radius - tol - 1e-9
+    lo_sq = r_lo * r_lo if r_lo > 0.0 else 0.0
+    _hypot = math.hypot
+    for cminx, cmaxx, cminy, cmaxy, pts in curve_info:
+        if cmaxx < x_lo or cminx > x_hi or cmaxy < y_lo or cminy > y_hi:
+            continue
+        for px, py in pts:
+            dx = px - cx
+            dy = py - cy
+            d2 = dx * dx + dy * dy
+            if d2 > hi_sq or d2 < lo_sq:
+                continue
+            if abs(_hypot(dx, dy) - radius) <= tol:
+                near += 1
+                quads |= 1 << ((0 if dx >= 0 else 1) + (0 if dy >= 0 else 2))
+                if near >= 4 and quads.bit_count() >= need_quads:
+                    return True
+    return False
 
 
 def _circle_hit(cx: float, cy: float, radius: float, curves: list[dict[str, Any]], tol: float = 1.8) -> bool:
     near = 0
     quads = 0
     need_quads = 3 if radius > tol * 0.5 else 1
+    r_hi = radius + tol + 1e-9
+    hi_sq = r_hi * r_hi
+    r_lo = radius - tol - 1e-9
+    lo_sq = r_lo * r_lo if r_lo > 0.0 else 0.0
+    _hypot = math.hypot
     for stroke in curves:
         for point in stroke.get("points") or []:
             dx = float(point[0]) - cx
             dy = float(point[1]) - cy
-            if abs((dx * dx + dy * dy) ** 0.5 - radius) <= tol:
+            d2 = dx * dx + dy * dy
+            if d2 > hi_sq or d2 < lo_sq:
+                continue
+            if abs(_hypot(dx, dy) - radius) <= tol:
                 near += 1
                 quads |= 1 << ((0 if dx >= 0 else 1) + (0 if dy >= 0 else 2))
                 if near >= 4 and quads.bit_count() >= need_quads:
@@ -5813,22 +6913,34 @@ def _point_chain(x: float, y: float, chain: list[tuple[tuple[float, float], tupl
 
 
 def _point_seg(p: tuple[float, float], a: tuple[float, float], b: tuple[float, float]) -> float:
-    dx, dy = b[0] - a[0], b[1] - a[1]
+    ax, ay = a
+    dx = b[0] - ax
+    dy = b[1] - ay
     length = dx * dx + dy * dy
+    px, py = p
     if length <= 1e-9:
-        return _dist(p, a)
-    t = max(0.0, min(1.0, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / length))
-    return _dist(p, (a[0] + t * dx, a[1] + t * dy))
+        return math.hypot(px - ax, py - ay)
+    t = ((px - ax) * dx + (py - ay) * dy) / length
+    if t <= 0.0:
+        return math.hypot(px - ax, py - ay)
+    if t >= 1.0:
+        return math.hypot(px - b[0], py - b[1])
+    return math.hypot(px - (ax + t * dx), py - (ay + t * dy))
 
 
-def _segment_gap(a: tuple[tuple[float, float], tuple[float, float]], b: tuple[tuple[float, float], tuple[float, float]]) -> float:
-    forward = _dist(a[0], b[0]) + _dist(a[1], b[1])
-    backward = _dist(a[0], b[1]) + _dist(a[1], b[0])
-    return min(forward, backward)
+def _segment_gap(
+    a: tuple[tuple[float, float], tuple[float, float]],
+    b: tuple[tuple[float, float], tuple[float, float]],
+) -> float:
+    (a0x, a0y), (a1x, a1y) = a
+    (b0x, b0y), (b1x, b1y) = b
+    forward = math.hypot(a0x - b0x, a0y - b0y) + math.hypot(a1x - b1x, a1y - b1y)
+    backward = math.hypot(a0x - b1x, a0y - b1y) + math.hypot(a1x - b0x, a1y - b0y)
+    return forward if forward <= backward else backward
 
 
 def _dist(a: tuple[float, float], b: tuple[float, float]) -> float:
-    return ((a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2) ** 0.5
+    return math.hypot(a[0] - b[0], a[1] - b[1])
 
 
 def _span(a: list[float], b: list[float]) -> float:

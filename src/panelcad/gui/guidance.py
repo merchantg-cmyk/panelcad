@@ -1379,7 +1379,10 @@ class WhatsThisController(QObject):
     def eventFilter(self, watched, event) -> bool:
         if not self.active:
             return False
-        if event.type() == QEvent.Type.KeyPress and event.key() == Qt.Key.Key_Escape:
+        kind = event.type()
+        if kind == QEvent.Type.KeyPress:
+            if event.key() != Qt.Key.Key_Escape:
+                return False
             target = watched if isinstance(watched, QWidget) else None
             if target is None:
                 return False
@@ -1392,7 +1395,7 @@ class WhatsThisController(QObject):
                 return False
             self.leave()
             return True
-        if event.type() != QEvent.Type.MouseButtonPress:
+        if kind != QEvent.Type.MouseButtonPress:
             return False
         if event.button() != Qt.MouseButton.LeftButton:
             return False

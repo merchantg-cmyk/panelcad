@@ -3819,19 +3819,40 @@ def box_route_distance(
 
     if len(pts) < 2:
         return 1e9
+    bx0, by0, bx1, by1 = box
     best = 1e9
     corners = (
-        (box[0], box[1]),
-        (box[2], box[1]),
-        (box[0], box[3]),
-        (box[2], box[3]),
+        (bx0, by0),
+        (bx1, by0),
+        (bx0, by1),
+        (bx1, by1),
     )
+    _p2s = point_to_segment_dist
     for a, b in zip(pts, pts[1:]):
-        if _segment_meets_box(a, b, box):
-            return 0.0
-        best = min(best, _point_box_distance(a.x, a.y, box), _point_box_distance(b.x, b.y, box))
+        ax, ay = a.x, a.y
+        bx, by = b.x, b.y
+        sx0, sx1 = (ax, bx) if ax <= bx else (bx, ax)
+        sy0, sy1 = (ay, by) if ay <= by else (by, ay)
+        # Fast axis-aligned lower bound between segment AABB and box.
+        gx = bx0 - sx1 if sx1 < bx0 else (sx0 - bx1 if sx0 > bx1 else 0.0)
+        gy = by0 - sy1 if sy1 < by0 else (sy0 - by1 if sy0 > by1 else 0.0)
+        if gx >= best or gy >= best:
+            continue
+        if gx == 0.0 and gy == 0.0:
+            if _segment_meets_box(a, b, box):
+                return 0.0
+        elif gx * gx + gy * gy >= best * best:
+            continue
+        da = _point_box_distance(ax, ay, box)
+        if da < best:
+            best = da
+        db = _point_box_distance(bx, by, box)
+        if db < best:
+            best = db
         for x, y in corners:
-            best = min(best, point_to_segment_dist(x, y, a.x, a.y, b.x, b.y))
+            dc = _p2s(x, y, ax, ay, bx, by)
+            if dc < best:
+                best = dc
     return best
 
 
@@ -3842,20 +3863,36 @@ def _point_box_distance(x: float, y: float, box: tuple[float, float, float, floa
 
 
 def _segment_meets_box(a: Point, b: Point, box: tuple[float, float, float, float]) -> bool:
-    # The stroke lies inside its bounds, so a miss there is a miss.
-    if not boxes_overlap((min(a.x, b.x), min(a.y, b.y), max(a.x, b.x), max(a.y, b.y)), box):
+    ax = a.x
+    bx = b.x
+    if ax <= bx:
+        sx0, sx1 = ax, bx
+    else:
+        sx0, sx1 = bx, ax
+    bx0, by0, bx1, by1 = box
+    if sx1 <= bx0 or bx1 <= sx0:
+        return False
+    ay = a.y
+    by = b.y
+    if ay <= by:
+        sy0, sy1 = ay, by
+    else:
+        sy0, sy1 = by, ay
+    if sy1 <= by0 or by1 <= sy0:
         return False
     # Axis-aligned overlap of the bounds is not enough for a diagonal.
     # Power routes are orthogonal, so a bounds hit is a real hit.
-    if abs(a.x - b.x) <= 0.4 or abs(a.y - b.y) <= 0.4:
+    if sx1 - sx0 <= 0.4 or sy1 - sy0 <= 0.4:
         return True
-    steps = 8
-    for i in range(steps + 1):
-        t = i / steps
-        x = a.x + (b.x - a.x) * t
-        y = a.y + (b.y - a.y) * t
-        if box[0] <= x <= box[2] and box[1] <= y <= box[3]:
-            return True
+    dx = bx - ax
+    dy = by - ay
+    for i in range(9):
+        t = i * 0.125
+        x = ax + dx * t
+        if bx0 <= x <= bx1:
+            y = ay + dy * t
+            if by0 <= y <= by1:
+                return True
     return False
 
 

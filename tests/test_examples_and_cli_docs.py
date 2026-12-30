@@ -30,11 +30,18 @@ def _app() -> QApplication:
     return QApplication.instance() or QApplication([])
 
 
+@pytest.fixture(scope="module")
+def _example_sessions() -> dict[str, Session]:
+    """Read-only shipped example sessions loaded once per module."""
+
+    return {spec.id: Session.open(example_panel_path(spec.id)) for spec in EXAMPLE_PANELS}
+
+
 @pytest.mark.parametrize("spec", EXAMPLE_PANELS, ids=lambda s: s.id)
-def test_example_panel_valid_zero_errors_and_layout_quality(spec) -> None:
+def test_example_panel_valid_zero_errors_and_layout_quality(spec, _example_sessions) -> None:
     path = example_panel_path(spec.id)
     assert path.is_file(), f"missing {path}"
-    session = Session.open(path)
+    session = _example_sessions[spec.id]
     assert session.validate() == []
 
     findings = run_checks(session.project, session.catalog)
@@ -179,11 +186,11 @@ def test_every_cli_command_documented_in_cli_md_exits_zero_on_help() -> None:
 
 
 @pytest.mark.parametrize("spec", EXAMPLE_PANELS, ids=lambda s: s.id)
-def test_example_twin_manifests_in_sync_with_projects(spec) -> None:
+def test_example_twin_manifests_in_sync_with_projects(spec, _example_sessions) -> None:
     proj_path = example_panel_path(spec.id)
     manifest_path = example_manifest_path(spec.id)
     assert manifest_path.is_file(), f"missing committed manifest {manifest_path}"
-    session = Session.open(proj_path)
+    session = _example_sessions[spec.id]
     fresh = build_digital_twin_manifest(session.project, session.catalog, example_id=spec.id)
     committed = json.loads(manifest_path.read_text(encoding="utf-8"))
     assert committed == fresh, f"{manifest_path.name} is out of sync with {proj_path.name}"

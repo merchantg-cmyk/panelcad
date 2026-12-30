@@ -964,10 +964,15 @@ def _fast_clone_io_module(mod: Any) -> Any:
 def _detach_catalog(source: Catalog) -> Catalog:
     """A new device dict. Editing one session does not change the next."""
 
+    shared_keys = getattr(source, "_shared_device_keys", None)
+    if shared_keys is None:
+        shared_keys = {}
+        source._shared_device_keys = shared_keys
     copy = Catalog()
     copy._devices = _LazyDeviceDict(
         source.devices, _fast_clone_device, on_change=copy._bump_version
     )
+    copy._devices._shared_keys = shared_keys
     copy._loaded_files_data = _TrackedList(source._loaded_files, copy._bump_version)
     copy._device_files_data = _TrackedDict(source._device_files, copy._bump_version)
     copy._ref_prefix_maps = _TrackedPrefixMap(source.ref_prefix_maps, copy._bump_version)

@@ -2498,9 +2498,14 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
         style change walks.
         """
 
-        if getattr(self, "_closing", True) or not self.isVisible():
+        kind = event.type()
+        if (
+            kind != QEvent.Type.Show
+            and kind != QEvent.Type.ShowToParent
+            and kind != QEvent.Type.Resize
+        ):
             return False
-        if event.type() not in {QEvent.Type.Show, QEvent.Type.ShowToParent, QEvent.Type.Resize}:
+        if getattr(self, "_closing", True) or not self.isVisible():
             return False
         if not _qt_alive(watched) or not isinstance(watched, QTabBar):
             return False

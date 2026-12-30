@@ -42,31 +42,38 @@ def _in_y_corridor(
     y_top, y_bot = y_bounds
     if y_bot <= y_top:
         return True
-    a, b = points[0], points[-1]
+    a_y, b_y = points[0].y, points[-1].y
     eps = 1e-4
     touch_eps = 0.4
-    lo_hard = min(y_top, a.y, b.y) - eps
-    hi_hard = max(y_bot, a.y, b.y) + eps
+    lo_hard = (y_top if y_top <= a_y else a_y)
+    if b_y < lo_hard:
+        lo_hard = b_y
+    lo_hard -= eps
+    hi_hard = (y_bot if y_bot >= a_y else a_y)
+    if b_y > hi_hard:
+        hi_hard = b_y
+    hi_hard += eps
     for p in points:
-        if p.y < lo_hard or p.y > hi_hard:
+        py = p.y
+        if py < lo_hard or py > hi_hard:
             return False
-    clean = _clean_ortho_points(points)
+    clean = _clean_ortho_xy(points)
     lo_in = y_top + clear - eps
     hi_in = y_bot - clear + eps
-    a_near_top = y_top + touch_eps < a.y < lo_in
-    b_near_top = y_top + touch_eps < b.y < lo_in
-    a_near_bot = hi_in < a.y < y_bot - touch_eps
-    b_near_bot = hi_in < b.y < y_bot - touch_eps
-    for p in clean[1:-1]:
-        if p.y < lo_in:
-            if not ((a_near_top and abs(p.y - a.y) <= 0.05) or (b_near_top and abs(p.y - b.y) <= 0.05)):
+    a_near_top = y_top + touch_eps < a_y < lo_in
+    b_near_top = y_top + touch_eps < b_y < lo_in
+    a_near_bot = hi_in < a_y < y_bot - touch_eps
+    b_near_bot = hi_in < b_y < y_bot - touch_eps
+    for _px, py in clean[1:-1]:
+        if py < lo_in:
+            if not ((a_near_top and abs(py - a_y) <= 0.05) or (b_near_top and abs(py - b_y) <= 0.05)):
                 return False
-        if p.y > hi_in:
-            if not ((a_near_bot and abs(p.y - a.y) <= 0.05) or (b_near_bot and abs(p.y - b.y) <= 0.05)):
+        if py > hi_in:
+            if not ((a_near_bot and abs(py - a_y) <= 0.05) or (b_near_bot and abs(py - b_y) <= 0.05)):
                 return False
-    for p0, p1 in zip(clean, clean[1:]):
-        if abs(p0.y - p1.y) <= 0.2 and abs(p0.x - p1.x) > 0.2:
-            y = (p0.y + p1.y) * 0.5
+    for (x0, y0), (x1, y1) in zip(clean, clean[1:]):
+        if abs(y0 - y1) <= 0.2 and abs(x0 - x1) > 0.2:
+            y = (y0 + y1) * 0.5
             if y <= y_top + touch_eps or y >= y_bot - touch_eps:
                 return False
     return True
@@ -113,24 +120,29 @@ def expand_rect(rect: Rect, pad: float) -> Rect:
 
 
 def _segment_hits_rect(x0: float, y0: float, x1: float, y1: float, rect: Rect) -> bool:
-    rx0, ry0, rx1, ry1 = rect
-    if rx1 < rx0:
-        rx0, rx1 = rx1, rx0
-    if ry1 < ry0:
-        ry0, ry1 = ry1, ry0
     eps = 0.15
-    if abs(y0 - y1) <= eps:
-        y = y0
-        if y < ry0 - eps or y > ry1 + eps:
+    dy = y0 - y1
+    if -eps <= dy <= eps:
+        rx0, ry0, rx1, ry1 = rect
+        if ry1 < ry0:
+            ry0, ry1 = ry1, ry0
+        if y0 < ry0 - eps or y0 > ry1 + eps:
             return False
+        if rx1 < rx0:
+            rx0, rx1 = rx1, rx0
         a, b = (x0, x1) if x0 <= x1 else (x1, x0)
-        return not (b <= rx0 + eps or a >= rx1 - eps)
-    if abs(x0 - x1) <= eps:
-        x = x0
-        if x < rx0 - eps or x > rx1 + eps:
+        return b > rx0 + eps and a < rx1 - eps
+    dx = x0 - x1
+    if -eps <= dx <= eps:
+        rx0, ry0, rx1, ry1 = rect
+        if rx1 < rx0:
+            rx0, rx1 = rx1, rx0
+        if x0 < rx0 - eps or x0 > rx1 + eps:
             return False
+        if ry1 < ry0:
+            ry0, ry1 = ry1, ry0
         a, b = (y0, y1) if y0 <= y1 else (y1, y0)
-        return not (b <= ry0 + eps or a >= ry1 - eps)
+        return b > ry0 + eps and a < ry1 - eps
     return False
 
 
@@ -273,13 +285,87 @@ def _copy_pts(points: list[Point]) -> list[Point]:
 def _dedupe_pts(points: list[Point]) -> list[Point]:
     if not points:
         return points
-    out = [Point(x=points[0].x, y=points[0].y)]
+    p0 = points[0]
+    px, py = p0.x, p0.y
+    out = [Point(x=px, y=py)]
     for p in points[1:]:
-        prev = out[-1]
-        if abs(prev.x - p.x) < 1e-6 and abs(prev.y - p.y) < 1e-6:
-            continue
-        out.append(Point(x=p.x, y=p.y))
+        nx, ny = p.x, p.y
+        dx = px - nx
+        if -1e-6 < dx < 1e-6:
+            dy = py - ny
+            if -1e-6 < dy < 1e-6:
+                continue
+        out.append(Point(x=nx, y=ny))
+        px, py = nx, ny
     return out
+
+
+_ORTHO_TOL = 1e-3
+
+
+def _clean_ortho_xy(
+    points: list[Point], *, tol: float = _ORTHO_TOL
+) -> list[tuple[float, float]]:
+    """Read-only tuple equivalent of ``_clean_ortho_points`` with zero ``Point`` allocations."""
+
+    if not points:
+        return []
+    p0 = points[0]
+    a0 = (p0.x, p0.y)
+    pn = points[-1]
+    b0 = (pn.x, pn.y)
+    px, py = a0
+    pts: list[tuple[float, float]] = [a0]
+    for p in points[1:]:
+        nx, ny = p.x, p.y
+        if -1e-6 < px - nx < 1e-6 and -1e-6 < py - ny < 1e-6:
+            continue
+        pts.append((nx, ny))
+        px, py = nx, ny
+    changed = True
+    while changed and len(pts) >= 3:
+        changed = False
+        simp: list[tuple[float, float]] = [pts[0]]
+        ax, ay = pts[0]
+        for nx, ny in pts[1:-1]:
+            if -tol <= ax - nx <= tol and -tol <= ay - ny <= tol:
+                changed = True
+                continue
+            simp.append((nx, ny))
+            ax, ay = nx, ny
+        lx, ly = pts[-1]
+        if -tol <= ax - lx <= tol and -tol <= ay - ly <= tol and len(simp) >= 2:
+            simp[-1] = pts[-1]
+            changed = True
+        else:
+            simp.append(pts[-1])
+        out: list[tuple[float, float]] = [simp[0]]
+        n_simp = len(simp)
+        for idx in range(1, n_simp - 1):
+            ax, ay = out[-1]
+            bx, by = simp[idx]
+            cx, cy = simp[idx + 1]
+            if (-tol <= ay - by <= tol and -tol <= by - cy <= tol) or (
+                -tol <= ax - bx <= tol and -tol <= bx - cx <= tol
+            ):
+                changed = True
+                continue
+            out.append((bx, by))
+        out.append(simp[-1])
+        dedup: list[tuple[float, float]] = [out[0]]
+        px, py = out[0]
+        for nx, ny in out[1:]:
+            if -1e-6 < px - nx < 1e-6 and -1e-6 < py - ny < 1e-6:
+                continue
+            dedup.append((nx, ny))
+            px, py = nx, ny
+        if len(dedup) != len(out):
+            changed = True
+        pts = dedup
+    if pts:
+        pts[0] = a0
+        pts[-1] = b0
+    return pts
 
 
 def _restore_ortho(points: list[Point]) -> list[Point]:
@@ -344,49 +430,12 @@ def nearest_run(points: list[Point], x: float, y: float, max_dist: float = 4.0) 
     return best
 
 
-_ORTHO_TOL = 1e-3
-
-
 def _clean_ortho_points(points: list[Point], *, tol: float = _ORTHO_TOL) -> list[Point]:
     """Drop duplicate vertices and strictly collinear interior vertices."""
 
     if not points:
         return points
-    a0 = Point(x=points[0].x, y=points[0].y)
-    b0 = Point(x=points[-1].x, y=points[-1].y)
-    pts = _dedupe_pts(points)
-    changed = True
-    while changed and len(pts) >= 3:
-        changed = False
-        simp: list[Point] = [pts[0]]
-        for p in pts[1:-1]:
-            a = simp[-1]
-            if abs(a.x - p.x) <= tol and abs(a.y - p.y) <= tol:
-                changed = True
-                continue
-            simp.append(p)
-        if abs(simp[-1].x - pts[-1].x) <= tol and abs(simp[-1].y - pts[-1].y) <= tol and len(simp) >= 2:
-            simp[-1] = pts[-1]
-            changed = True
-        else:
-            simp.append(pts[-1])
-        out: list[Point] = [simp[0]]
-        for idx in range(1, len(simp) - 1):
-            a, b, c = out[-1], simp[idx], simp[idx + 1]
-            col_h = abs(a.y - b.y) <= tol and abs(b.y - c.y) <= tol
-            col_v = abs(a.x - b.x) <= tol and abs(b.x - c.x) <= tol
-            if col_h or col_v:
-                changed = True
-                continue
-            out.append(b)
-        out.append(simp[-1])
-        pts = _dedupe_pts(out)
-        if len(pts) != len(out):
-            changed = True
-    if pts:
-        pts[0] = a0
-        pts[-1] = b0
-    return pts
+    return [Point(x=x, y=y) for x, y in _clean_ortho_xy(points, tol=tol)]
 
 
 def nearest_corner(points: list[Point], x: float, y: float, max_dist: float = 4.0) -> int | None:
@@ -1007,13 +1056,39 @@ def path_hits_obstacles(
             start = 1
         if end > start and _is_stub_seg(points[n - 2], points[n - 1]):
             end -= 1
+    obs_list = obstacles if isinstance(obstacles, (list, tuple)) else list(obstacles)
+    if not obs_list:
+        return False
+    eps = 0.15
     for idx in range(start, end):
         a = points[idx]
         b = points[idx + 1]
         ax, ay, bx, by = a.x, a.y, b.x, b.y
-        for rect in obstacles:
-            if _segment_hits_rect(ax, ay, bx, by, rect):
-                return True
+        dy = ay - by
+        if -eps <= dy <= eps:
+            lo, hi = (ax, bx) if ax <= bx else (bx, ax)
+            for rx0, ry0, rx1, ry1 in obs_list:
+                if ry1 < ry0:
+                    ry0, ry1 = ry1, ry0
+                if ay < ry0 - eps or ay > ry1 + eps:
+                    continue
+                if rx1 < rx0:
+                    rx0, rx1 = rx1, rx0
+                if hi > rx0 + eps and lo < rx1 - eps:
+                    return True
+        else:
+            dx = ax - bx
+            if -eps <= dx <= eps:
+                lo, hi = (ay, by) if ay <= by else (by, ay)
+                for rx0, ry0, rx1, ry1 in obs_list:
+                    if rx1 < rx0:
+                        rx0, rx1 = rx1, rx0
+                    if ax < rx0 - eps or ax > rx1 + eps:
+                        continue
+                    if ry1 < ry0:
+                        ry0, ry1 = ry1, ry0
+                    if hi > ry0 + eps and lo < ry1 - eps:
+                        return True
     return False
 
 
@@ -1149,19 +1224,39 @@ def touches_foreign(
     """True when any real vertex/endpoint of *points* or *foreign_paths* touches the other."""
     if not foreign_paths or len(points) < 2:
         return False
-    clean_p = _clean_ortho_points(points)
+    clean_p = _clean_ortho_xy(points)
     if len(clean_p) < 2:
         return False
+    pad = end_tol if end_tol >= tol else tol
+    p_minx = min(pt[0] for pt in clean_p) - pad
+    p_maxx = max(pt[0] for pt in clean_p) + pad
+    p_miny = min(pt[1] for pt in clean_p) - pad
+    p_maxy = max(pt[1] for pt in clean_p) + pad
+    _p2s = point_to_segment_dist
     for other in foreign_paths:
-        clean_o = _clean_ortho_points(other)
+        clean_o = _clean_ortho_xy(other)
         if len(clean_o) < 2:
+            continue
+        o_minx = min(pt[0] for pt in clean_o)
+        o_maxx = max(pt[0] for pt in clean_o)
+        if o_maxx < p_minx or o_minx > p_maxx:
+            continue
+        o_miny = min(pt[1] for pt in clean_o)
+        o_maxy = max(pt[1] for pt in clean_o)
+        if o_maxy < p_miny or o_miny > p_maxy:
             continue
         for src, dst in ((clean_p, clean_o), (clean_o, clean_p)):
             last_idx = len(src) - 1
-            for idx, pt in enumerate(src):
+            for idx, (px, py) in enumerate(src):
                 limit = end_tol if (idx == 0 or idx == last_idx) else tol
-                for a, b in zip(dst, dst[1:]):
-                    if point_to_segment_dist(pt.x, pt.y, a.x, a.y, b.x, b.y) <= limit:
+                for (ax, ay), (bx, by) in zip(dst, dst[1:]):
+                    sx0, sx1 = (ax, bx) if ax <= bx else (bx, ax)
+                    if px < sx0 - limit or px > sx1 + limit:
+                        continue
+                    sy0, sy1 = (ay, by) if ay <= by else (by, ay)
+                    if py < sy0 - limit or py > sy1 + limit:
+                        continue
+                    if _p2s(px, py, ax, ay, bx, by) <= limit:
                         return True
     return False
 
@@ -1175,16 +1270,30 @@ def _hits_foreign_pins(
     """True when any segment of *points* passes within *tol* of a foreign pin."""
     if not foreign_pins or len(points) < 2:
         return False
-    clean_p = _clean_ortho_points(points)
+    clean_p = _clean_ortho_xy(points)
     if len(clean_p) < 2:
         return False
-    ax, ay = clean_p[0].x, clean_p[0].y
-    bx, by = clean_p[-1].x, clean_p[-1].y
+    ax, ay = clean_p[0]
+    bx, by = clean_p[-1]
+    segs = [
+        (x0, y0, x1, y1, (x0 if x0 <= x1 else x1) - tol, (x1 if x0 <= x1 else x0) + tol, (y0 if y0 <= y1 else y1) - tol, (y1 if y0 <= y1 else y0) + tol)
+        for (x0, y0), (x1, y1) in zip(clean_p, clean_p[1:])
+    ]
+    p_minx = min(s[4] for s in segs)
+    p_maxx = max(s[5] for s in segs)
+    p_miny = min(s[6] for s in segs)
+    p_maxy = max(s[7] for s in segs)
+    _hypot = math.hypot
+    _p2s = point_to_segment_dist
     for px, py in foreign_pins:
-        if math.hypot(px - ax, py - ay) <= 0.25 or math.hypot(px - bx, py - by) <= 0.25:
+        if px < p_minx or px > p_maxx or py < p_miny or py > p_maxy:
             continue
-        for a, b in zip(clean_p, clean_p[1:]):
-            if point_to_segment_dist(px, py, a.x, a.y, b.x, b.y) <= tol:
+        if _hypot(px - ax, py - ay) <= 0.25 or _hypot(px - bx, py - by) <= 0.25:
+            continue
+        for x0, y0, x1, y1, sx0, sx1, sy0, sy1 in segs:
+            if px < sx0 or px > sx1 or py < sy0 or py > sy1:
+                continue
+            if _p2s(px, py, x0, y0, x1, y1) <= tol:
                 return True
     return False
 
@@ -1203,60 +1312,62 @@ def _count_crossings(
     """
     if not foreign_paths or len(points) < 2:
         return 0
-    clean_pts = _clean_ortho_points(points)
+    clean_pts = _clean_ortho_xy(points)
     if len(clean_pts) < 2:
         return 0
     tol = 0.4
     my_h: list[tuple[float, float, float]] = []
     my_v: list[tuple[float, float, float]] = []
-    for a, b in zip(clean_pts, clean_pts[1:]):
-        if abs(a.y - b.y) <= 0.05 and abs(a.x - b.x) > 0.05:
-            my_h.append((a.y, min(a.x, b.x), max(a.x, b.x)))
-        elif abs(a.x - b.x) <= 0.05 and abs(a.y - b.y) > 0.05:
-            my_v.append((a.x, min(a.y, b.y), max(a.y, b.y)))
+    for (ax, ay), (bx, by) in zip(clean_pts, clean_pts[1:]):
+        if abs(ay - by) <= 0.05 and abs(ax - bx) > 0.05:
+            my_h.append((ay, ax if ax <= bx else bx, bx if ax <= bx else ax))
+        elif abs(ax - bx) <= 0.05 and abs(ay - by) > 0.05:
+            my_v.append((ax, ay if ay <= by else by, by if ay <= by else ay))
     if not my_h and not my_v:
         return 0
-    clean_foreign = [_clean_ortho_points(other) for other in foreign_paths]
+    clean_foreign = [_clean_ortho_xy(other) for other in foreign_paths]
     existing: set[tuple[float, float]] = set()
     if same_paths:
         sh: list[tuple[float, float, float]] = []
         sv: list[tuple[float, float, float]] = []
         for sp in same_paths:
-            clean_sp = _clean_ortho_points(sp)
-            for a, b in zip(clean_sp, clean_sp[1:]):
-                if abs(a.y - b.y) <= 0.05 and abs(a.x - b.x) > 0.05:
-                    sh.append((a.y, min(a.x, b.x), max(a.x, b.x)))
-                elif abs(a.x - b.x) <= 0.05 and abs(a.y - b.y) > 0.05:
-                    sv.append((a.x, min(a.y, b.y), max(a.y, b.y)))
+            clean_sp = _clean_ortho_xy(sp)
+            for (ax, ay), (bx, by) in zip(clean_sp, clean_sp[1:]):
+                if abs(ay - by) <= 0.05 and abs(ax - bx) > 0.05:
+                    sh.append((ay, ax if ax <= bx else bx, bx if ax <= bx else ax))
+                elif abs(ax - bx) <= 0.05 and abs(ay - by) > 0.05:
+                    sv.append((ax, ay if ay <= by else by, by if ay <= by else ay))
         for other in clean_foreign:
-            for c, d in zip(other, other[1:]):
-                if abs(c.y - d.y) <= 0.05 and abs(c.x - d.x) > 0.05:
-                    oy, ox0, ox1 = c.y, min(c.x, d.x), max(c.x, d.x)
+            for (cx, cy), (dx, dy) in zip(other, other[1:]):
+                if abs(cy - dy) <= 0.05 and abs(cx - dx) > 0.05:
+                    ox0, ox1 = (cx, dx) if cx <= dx else (dx, cx)
                     for vx, vy0, vy1 in sv:
-                        if ox0 + tol < vx < ox1 - tol and vy0 + tol < oy < vy1 - tol:
-                            existing.add((round(vx, 1), round(oy, 1)))
-                elif abs(c.x - d.x) <= 0.05 and abs(c.y - d.y) > 0.05:
-                    ox, oy0, oy1 = c.x, min(c.y, d.y), max(c.y, d.y)
+                        if ox0 + tol < vx < ox1 - tol and vy0 + tol < cy < vy1 - tol:
+                            existing.add((round(vx, 1), round(cy, 1)))
+                elif abs(cx - dx) <= 0.05 and abs(cy - dy) > 0.05:
+                    oy0, oy1 = (cy, dy) if cy <= dy else (dy, cy)
                     for hy, hx0, hx1 in sh:
-                        if hx0 + tol < ox < hx1 - tol and oy0 + tol < hy < oy1 - tol:
-                            existing.add((round(ox, 1), round(hy, 1)))
+                        if hx0 + tol < cx < hx1 - tol and oy0 + tol < hy < oy1 - tol:
+                            existing.add((round(cx, 1), round(hy, 1)))
     hits = 0
     for other in clean_foreign:
         if len(other) < 2:
             continue
-        for c, d in zip(other, other[1:]):
-            if abs(c.y - d.y) <= 0.05 and abs(c.x - d.x) > 0.05:
-                oy, ox0, ox1 = c.y, min(c.x, d.x), max(c.x, d.x)
-                for vx, vy0, vy1 in my_v:
-                    if ox0 + tol < vx < ox1 - tol and vy0 + tol < oy < vy1 - tol:
-                        if not existing or (round(vx, 1), round(oy, 1)) not in existing:
-                            hits += 1
-            elif abs(c.x - d.x) <= 0.05 and abs(c.y - d.y) > 0.05:
-                ox, oy0, oy1 = c.x, min(c.y, d.y), max(c.y, d.y)
-                for hy, hx0, hx1 in my_h:
-                    if hx0 + tol < ox < hx1 - tol and oy0 + tol < hy < oy1 - tol:
-                        if not existing or (round(ox, 1), round(hy, 1)) not in existing:
-                            hits += 1
+        for (cx, cy), (dx, dy) in zip(other, other[1:]):
+            if abs(cy - dy) <= 0.05 and abs(cx - dx) > 0.05:
+                if my_v:
+                    ox0, ox1 = (cx, dx) if cx <= dx else (dx, cx)
+                    for vx, vy0, vy1 in my_v:
+                        if ox0 + tol < vx < ox1 - tol and vy0 + tol < cy < vy1 - tol:
+                            if not existing or (round(vx, 1), round(cy, 1)) not in existing:
+                                hits += 1
+            elif abs(cx - dx) <= 0.05 and abs(cy - dy) > 0.05:
+                if my_h:
+                    oy0, oy1 = (cy, dy) if cy <= dy else (dy, cy)
+                    for hy, hx0, hx1 in my_h:
+                        if hx0 + tol < cx < hx1 - tol and oy0 + tol < hy < oy1 - tol:
+                            if not existing or (round(cx, 1), round(hy, 1)) not in existing:
+                                hits += 1
     return hits
 
 
@@ -2289,124 +2400,6 @@ def _astar(
         free.add((ei + di, ej + dj))
 
     lane_boxes = list(lanes or [])
-    obs_cells: set[tuple[int, int]] = set()
-    near_obs_cells: set[tuple[int, int]] = set()
-    for x0, y0, x1, y1 in obstacles:
-        ci0 = max(i0, int(math.ceil((x0 - 1e-9) / GRID)))
-        ci1 = min(i1, int(math.floor((x1 + 1e-9) / GRID)))
-        cj0 = max(j0, int(math.ceil((y0 - 1e-9) / GRID)))
-        cj1 = min(j1, int(math.floor((y1 + 1e-9) / GRID)))
-        if ci0 <= ci1 and cj0 <= cj1:
-            for ci in range(ci0, ci1 + 1):
-                for cj in range(cj0, cj1 + 1):
-                    obs_cells.add((ci, cj))
-            # Soft 1-cell clearance ring around each symbol (ignores full-sheet title block),
-            # plus a 9 mm top tag band so horizontal detours leave room for device tags.
-            if (x1 - x0) < 200.0 and (y1 - y0) < 120.0:
-                n_i0, n_i1 = max(i0, ci0 - 1), min(i1, ci1 + 1)
-                n_j0, n_j1 = max(j0, cj0 - 1), min(j1, cj1 + 1)
-                tag_j0 = max(j0, int(math.ceil((y0 - 9.0) / GRID)))
-                for ci in range(n_i0, n_i1 + 1):
-                    near_obs_cells.add((ci, n_j0))
-                    near_obs_cells.add((ci, n_j1))
-                for ci in range(ci0, ci1 + 1):
-                    for cj in range(tag_j0, cj0):
-                        near_obs_cells.add((ci, cj))
-                for cj in range(n_j0, n_j1 + 1):
-                    near_obs_cells.add((n_i0, cj))
-                    near_obs_cells.add((n_i1, cj))
-    obs_cells -= free
-    near_obs_cells -= obs_cells
-    near_obs_cells -= free
-
-    lane_h_cells: set[tuple[int, int]] = set()
-    lane_v_cells: set[tuple[int, int]] = set()
-    for x0, y0, x1, y1 in lane_boxes:
-        ci0 = max(i0, int(math.ceil((x0 - 1e-9) / GRID)))
-        ci1 = min(i1, int(math.floor((x1 + 1e-9) / GRID)))
-        cj0 = max(j0, int(math.ceil((y0 - 1e-9) / GRID)))
-        cj1 = min(j1, int(math.floor((y1 + 1e-9) / GRID)))
-        if ci0 <= ci1 and cj0 <= cj1:
-            target_set = lane_h_cells if (x1 - x0) >= (y1 - y0) else lane_v_cells
-            for ci in range(ci0, ci1 + 1):
-                for cj in range(cj0, cj1 + 1):
-                    target_set.add((ci, cj))
-    lane_h_cells -= free
-    lane_v_cells -= free
-
-    foreign_v_at: dict[int, list[tuple[float, float]]] = {}
-    foreign_h_at: dict[int, list[tuple[float, float]]] = {}
-    foreign_v_near: dict[int, list[tuple[float, float, float]]] = {}
-    foreign_h_near: dict[int, list[tuple[float, float, float]]] = {}
-    foreign_end_pts: list[tuple[float, float]] = list(foreign_pins or [])
-    foreign_end_cells: set[tuple[int, int]] = set()
-    foreign_near_end_cells: set[tuple[int, int]] = set()
-    if foreign_paths:
-        for raw_path in foreign_paths:
-            path = _clean_ortho_points(raw_path)
-            if len(path) < 2:
-                continue
-            foreign_end_pts.append((path[0].x, path[0].y))
-            foreign_end_pts.append((path[-1].x, path[-1].y))
-            for pa, pb in zip(path, path[1:]):
-                if abs(pa.x - pb.x) <= 0.1 and abs(pa.y - pb.y) > 0.5:
-                    fx = (pa.x + pb.x) * 0.5
-                    ci = int(round(fx / GRID))
-                    y0, y1 = (pa.y, pb.y) if pa.y <= pb.y else (pb.y, pa.y)
-                    foreign_v_at.setdefault(ci, []).append((y0 - 0.15, y1 + 0.15))
-                    lo_i = int(math.floor((fx - LANE_GAP) / GRID))
-                    hi_i = int(math.ceil((fx + LANE_GAP) / GRID))
-                    for bi in range(lo_i, hi_i + 1):
-                        foreign_v_near.setdefault(bi, []).append((fx, y0, y1))
-                elif abs(pa.y - pb.y) <= 0.1 and abs(pa.x - pb.x) > 0.5:
-                    fy = (pa.y + pb.y) * 0.5
-                    cj = int(round(fy / GRID))
-                    x0, x1 = (pa.x, pb.x) if pa.x <= pb.x else (pb.x, pa.x)
-                    foreign_h_at.setdefault(cj, []).append((x0 - 0.15, x1 + 0.15))
-                    lo_j = int(math.floor((fy - LANE_GAP) / GRID))
-                    hi_j = int(math.ceil((fy + LANE_GAP) / GRID))
-                    for bj in range(lo_j, hi_j + 1):
-                        foreign_h_near.setdefault(bj, []).append((fy, x0, x1))
-
-    own_cells = {_cell(ax, ay), _cell(bx, by), (si, sj), (ei, ej)}
-    for fx, fy in foreign_end_pts:
-        if math.hypot(fx - ax, fy - ay) <= 0.25 or math.hypot(fx - bx, fy - by) <= 0.25:
-            continue
-        ci_lo = max(i0, int(math.floor((fx - 2.6) / GRID)))
-        ci_hi = min(i1, int(math.ceil((fx + 2.6) / GRID)))
-        cj_lo = max(j0, int(math.floor((fy - 2.6) / GRID)))
-        cj_hi = min(j1, int(math.ceil((fy + 2.6) / GRID)))
-        for ci in range(ci_lo, ci_hi + 1):
-            for cj in range(cj_lo, cj_hi + 1):
-                if (ci, cj) in own_cells:
-                    continue
-                d = math.hypot(ci * GRID - fx, cj * GRID - fy)
-                if d <= 1.6:
-                    foreign_end_cells.add((ci, cj))
-                elif d <= 2.6:
-                    foreign_near_end_cells.add((ci, cj))
-    obs_cells |= foreign_end_cells
-
-    same_h_cells: set[tuple[int, int]] = set()
-    same_v_cells: set[tuple[int, int]] = set()
-    if same_paths:
-        for raw_sp in same_paths:
-            sp = _clean_ortho_points(raw_sp)
-            for pa, pb in zip(sp, sp[1:]):
-                if abs(pa.y - pb.y) <= 0.1 and abs(pa.x - pb.x) > 0.5:
-                    cj = int(round(pa.y / GRID))
-                    ci0 = max(i0, int(round(min(pa.x, pb.x) / GRID)))
-                    ci1 = min(i1, int(round(max(pa.x, pb.x) / GRID)))
-                    for ci in range(ci0, ci1 + 1):
-                        same_h_cells.add((ci, cj))
-                elif abs(pa.x - pb.x) <= 0.1 and abs(pa.y - pb.y) > 0.5:
-                    ci = int(round(pa.x / GRID))
-                    cj0 = max(j0, int(round(min(pa.y, pb.y) / GRID)))
-                    cj1 = min(j1, int(round(max(pa.y, pb.y) / GRID)))
-                    for cj in range(cj0, cj1 + 1):
-                        same_v_cells.add((ci, cj))
-
-    dirs = ((1, 0), (-1, 0), (0, 1), (0, -1))
     side_dir = {"right": 0, "left": 1, "bottom": 2, "top": 3}
     opp_dir = (1, 0, 3, 2)
     start_rev = opp_dir[side_dir[a_side]]
@@ -2422,88 +2415,577 @@ def _astar(
         abs(egy - ey) > 1e-6 if b_side in ("left", "right") else abs(egx - ex) > 1e-6
     )
     has_foreign = bool(foreign_paths)
-    heap: list[tuple[float, float, int, int, int | None]] = [
-        (float(abs(si - ei) + abs(sj - ej)), 0.0, si, sj, None)
-    ]
-    came: dict[tuple[int, int], tuple[int, int]] = {}
-    best = {(si, sj): 0.0}
-    found = False
-    while heap:
-        _f, g, i, j, pdir = heapq.heappop(heap)
-        if g > best.get((i, j), 1e9) + 1e-9:
-            continue
-        if i == ei and j == ej:
-            found = True
-            break
-        for d, (di, dj) in enumerate(dirs):
-            ni, nj = i + di, j + dj
-            if ni < i0 or ni > i1 or nj < j0 or nj > j1:
-                continue
-            ncell = (ni, nj)
-            if ncell in obs_cells:
-                continue
-            if dj == 0:
-                if lane_h_cells and ncell in lane_h_cells:
-                    continue
-            else:
-                if lane_v_cells and ncell in lane_v_cells:
-                    continue
-            step_turn = TURN if pdir is not None and pdir != d else 0.0
-            if start_off_perp and pdir is None and d == start_rev:
-                step_turn += TURN * 10.0
-            if end_off_perp and ni == ei and nj == ej and d == end_rev:
-                step_turn += TURN * 10.0
-            step_cross = 0.0
-            if has_foreign:
-                if dj == 0:
-                    ny = nj * GRID
-                    if not (same_h_cells and ncell in same_h_cells):
-                        v_list = foreign_v_at.get(ni)
-                        if v_list:
-                            for lo, hi in v_list:
-                                if lo < ny < hi:
-                                    step_cross += ASTAR_CROSS_COST
-                    h_list = foreign_h_near.get(nj)
-                    if h_list:
-                        nx = ni * GRID
-                        for fy, x0, x1 in h_list:
-                            if abs(ny - fy) < LANE_GAP - 1e-6 and x0 - 0.5 <= nx <= x1 + 0.5:
-                                step_cross += ASTAR_PARALLEL_COST
-                                break
-                else:
-                    nx = ni * GRID
-                    if not (same_v_cells and ncell in same_v_cells):
-                        h_list2 = foreign_h_at.get(nj)
-                        if h_list2:
-                            for lo, hi in h_list2:
-                                if lo < nx < hi:
-                                    step_cross += ASTAR_CROSS_COST
-                    v_list2 = foreign_v_near.get(ni)
-                    if v_list2:
-                        ny = nj * GRID
-                        for fx, y0, y1 in v_list2:
-                            if abs(nx - fx) < LANE_GAP - 1e-6 and y0 - 0.5 <= ny <= y1 + 0.5:
-                                step_cross += ASTAR_PARALLEL_COST
-                                break
-            step_hug = 1.5 if ncell in near_obs_cells else 0.0
-            if foreign_near_end_cells and ncell in foreign_near_end_cells:
-                step_hug += 16.0
-            ng = g + 1.0 + step_turn + step_cross + step_hug
-            prev = best.get(ncell)
-            if prev is not None and ng >= prev - 1e-9:
-                continue
-            best[ncell] = ng
-            came[ncell] = (i, j)
-            heapq.heappush(heap, (ng + abs(ni - ei) + abs(nj - ej), ng, ni, nj, d))
 
-    if not found:
-        return None
-    cells = [(ei, ej)]
-    cur = (ei, ej)
-    while cur != (si, sj):
-        cur = came[cur]
-        cells.append(cur)
-    cells.reverse()
+    nx_cells = i1 - i0 + 1
+    ny_cells = j1 - j0 + 1
+    grid_size = nx_cells * ny_cells
+    inv_grid = 1.0 / GRID
+    _ceil = math.ceil
+    _floor = math.floor
+    _hypot = math.hypot
+    _heappop = heapq.heappop
+    _heappush = heapq.heappush
+
+    if grid_size <= 2_000_000:
+        # Bitmask cell flags:
+        # 1=obs, 2=near_obs, 16=same_h, 32=same_v, 64=foreign_near_end, 128=free
+        flags = bytearray(grid_size)
+        cost_h = [1.0] * grid_size
+        cost_v = [1.0] * grid_size
+        for fi, fj in free:
+            if i0 <= fi <= i1 and j0 <= fj <= j1:
+                flags[(fi - i0) * ny_cells + (fj - j0)] = 128
+
+        for x0, y0, x1, y1 in obstacles:
+            ci0 = int(_ceil((x0 - 1e-9) * inv_grid))
+            if ci0 < i0:
+                ci0 = i0
+            ci1 = int(_floor((x1 + 1e-9) * inv_grid))
+            if ci1 > i1:
+                ci1 = i1
+            cj0 = int(_ceil((y0 - 1e-9) * inv_grid))
+            if cj0 < j0:
+                cj0 = j0
+            cj1 = int(_floor((y1 + 1e-9) * inv_grid))
+            if cj1 > j1:
+                cj1 = j1
+            if ci0 <= ci1 and cj0 <= cj1:
+                rj0 = cj0 - j0
+                rj1 = cj1 - j0 + 1
+                for ri in range(ci0 - i0, ci1 - i0 + 1):
+                    base = ri * ny_cells
+                    for idx in range(base + rj0, base + rj1):
+                        if not (flags[idx] & 128):
+                            flags[idx] |= 1
+                            cost_h[idx] = 0.0
+                            cost_v[idx] = 0.0
+                # Soft 1-cell clearance ring around each symbol (ignores full-sheet title block),
+                # plus a 9 mm top tag band so horizontal detours leave room for device tags.
+                if (x1 - x0) < 200.0 and (y1 - y0) < 120.0:
+                    ni0 = ci0 - 1 if ci0 > i0 else i0
+                    ni1 = ci1 + 1 if ci1 < i1 else i1
+                    nj0 = cj0 - 1 if cj0 > j0 else j0
+                    nj1 = cj1 + 1 if cj1 < j1 else j1
+                    tag_j0 = int(_ceil((y0 - 9.0) * inv_grid))
+                    if tag_j0 < j0:
+                        tag_j0 = j0
+                    rnj0 = nj0 - j0
+                    rnj1 = nj1 - j0
+                    for ri in range(ni0 - i0, ni1 - i0 + 1):
+                        base = ri * ny_cells
+                        idx_t = base + rnj0
+                        if not (flags[idx_t] & 131):
+                            flags[idx_t] |= 2
+                            cost_h[idx_t] += 1.5
+                            cost_v[idx_t] += 1.5
+                        idx_b = base + rnj1
+                        if not (flags[idx_b] & 131):
+                            flags[idx_b] |= 2
+                            cost_h[idx_b] += 1.5
+                            cost_v[idx_b] += 1.5
+                    if tag_j0 < cj0:
+                        rtj0 = tag_j0 - j0
+                        for ri in range(ci0 - i0, ci1 - i0 + 1):
+                            base = ri * ny_cells
+                            for idx in range(base + rtj0, base + rj0):
+                                if not (flags[idx] & 131):
+                                    flags[idx] |= 2
+                                    cost_h[idx] += 1.5
+                                    cost_v[idx] += 1.5
+                    base_l = (ni0 - i0) * ny_cells
+                    base_r = (ni1 - i0) * ny_cells
+                    for rj in range(rnj0, rnj1 + 1):
+                        idx_l = base_l + rj
+                        if not (flags[idx_l] & 131):
+                            flags[idx_l] |= 2
+                            cost_h[idx_l] += 1.5
+                            cost_v[idx_l] += 1.5
+                        idx_r = base_r + rj
+                        if not (flags[idx_r] & 131):
+                            flags[idx_r] |= 2
+                            cost_h[idx_r] += 1.5
+                            cost_v[idx_r] += 1.5
+
+        for x0, y0, x1, y1 in lane_boxes:
+            ci0 = int(_ceil((x0 - 1e-9) * inv_grid))
+            if ci0 < i0:
+                ci0 = i0
+            ci1 = int(_floor((x1 + 1e-9) * inv_grid))
+            if ci1 > i1:
+                ci1 = i1
+            cj0 = int(_ceil((y0 - 1e-9) * inv_grid))
+            if cj0 < j0:
+                cj0 = j0
+            cj1 = int(_floor((y1 + 1e-9) * inv_grid))
+            if cj1 > j1:
+                cj1 = j1
+            if ci0 <= ci1 and cj0 <= cj1:
+                target_cost = cost_h if (x1 - x0) >= (y1 - y0) else cost_v
+                rj0 = cj0 - j0
+                rj1 = cj1 - j0 + 1
+                for ri in range(ci0 - i0, ci1 - i0 + 1):
+                    base = ri * ny_cells
+                    for idx in range(base + rj0, base + rj1):
+                        if not (flags[idx] & 128):
+                            target_cost[idx] = 0.0
+
+        if same_paths:
+            for raw_sp in same_paths:
+                sp_xy = _clean_ortho_xy(raw_sp)
+                for (pax, pay), (pbx, pby) in zip(sp_xy, sp_xy[1:]):
+                    if abs(pay - pby) <= 0.1 and abs(pax - pbx) > 0.5:
+                        cj = int(round(pay * inv_grid))
+                        if j0 <= cj <= j1:
+                            rj = cj - j0
+                            ci0 = max(i0, int(round((pax if pax <= pbx else pbx) * inv_grid)))
+                            ci1 = min(i1, int(round((pbx if pax <= pbx else pax) * inv_grid)))
+                            for ci in range(ci0, ci1 + 1):
+                                flags[(ci - i0) * ny_cells + rj] |= 16
+                    elif abs(pax - pbx) <= 0.1 and abs(pay - pby) > 0.5:
+                        ci = int(round(pax * inv_grid))
+                        if i0 <= ci <= i1:
+                            base = (ci - i0) * ny_cells
+                            cj0 = max(j0, int(round((pay if pay <= pby else pby) * inv_grid)))
+                            cj1 = min(j1, int(round((pby if pay <= pby else pay) * inv_grid)))
+                            for cj in range(cj0, cj1 + 1):
+                                flags[base + (cj - j0)] |= 32
+
+        foreign_end_pts: list[tuple[float, float]] = list(foreign_pins or [])
+        par_cost = ASTAR_PARALLEL_COST
+        lane_gap_eps = LANE_GAP - 1e-6
+        grid_step = GRID
+        if foreign_paths:
+            par_flags = bytearray(grid_size)
+            for raw_path in foreign_paths:
+                path_xy = _clean_ortho_xy(raw_path)
+                if len(path_xy) < 2:
+                    continue
+                foreign_end_pts.append(path_xy[0])
+                foreign_end_pts.append(path_xy[-1])
+                for (pax, pay), (pbx, pby) in zip(path_xy, path_xy[1:]):
+                    if abs(pax - pbx) <= 0.1 and abs(pay - pby) > 0.5:
+                        fx = (pax + pbx) * 0.5
+                        ci = int(round(fx * inv_grid))
+                        y0, y1 = (pay, pby) if pay <= pby else (pby, pay)
+                        if i0 <= ci <= i1:
+                            y_lo = y0 - 0.15
+                            y_hi = y1 + 0.15
+                            cj0 = max(j0, int(_floor(y_lo * inv_grid)))
+                            cj1 = min(j1, int(_ceil(y_hi * inv_grid)))
+                            base = (ci - i0) * ny_cells
+                            for cj in range(cj0, cj1 + 1):
+                                ny_mm = cj * grid_step
+                                if y_lo < ny_mm < y_hi:
+                                    idx = base + (cj - j0)
+                                    if cost_h[idx] and not (flags[idx] & 16):
+                                        cost_h[idx] += ASTAR_CROSS_COST
+                        lo_i = max(i0, int(_floor((fx - LANE_GAP) * inv_grid)))
+                        hi_i = min(i1, int(_ceil((fx + LANE_GAP) * inv_grid)))
+                        yp0 = y0 - 0.5
+                        yp1 = y1 + 0.5
+                        cj0_p = max(j0, int(_floor(yp0 * inv_grid)))
+                        cj1_p = min(j1, int(_ceil(yp1 * inv_grid)))
+                        for bi in range(lo_i, hi_i + 1):
+                            if abs(bi * grid_step - fx) >= lane_gap_eps:
+                                continue
+                            base = (bi - i0) * ny_cells
+                            for cj in range(cj0_p, cj1_p + 1):
+                                ny_mm = cj * grid_step
+                                if yp0 <= ny_mm <= yp1:
+                                    idx = base + (cj - j0)
+                                    if cost_v[idx] and not (par_flags[idx] & 2):
+                                        par_flags[idx] |= 2
+                                        cost_v[idx] += par_cost
+                    elif abs(pay - pby) <= 0.1 and abs(pax - pbx) > 0.5:
+                        fy = (pay + pby) * 0.5
+                        cj = int(round(fy * inv_grid))
+                        x0, x1 = (pax, pbx) if pax <= pbx else (pbx, pax)
+                        if j0 <= cj <= j1:
+                            x_lo = x0 - 0.15
+                            x_hi = x1 + 0.15
+                            ci0 = max(i0, int(_floor(x_lo * inv_grid)))
+                            ci1 = min(i1, int(_ceil(x_hi * inv_grid)))
+                            rj = cj - j0
+                            for ci in range(ci0, ci1 + 1):
+                                nx_mm = ci * grid_step
+                                if x_lo < nx_mm < x_hi:
+                                    idx = (ci - i0) * ny_cells + rj
+                                    if cost_v[idx] and not (flags[idx] & 32):
+                                        cost_v[idx] += ASTAR_CROSS_COST
+                        lo_j = max(j0, int(_floor((fy - LANE_GAP) * inv_grid)))
+                        hi_j = min(j1, int(_ceil((fy + LANE_GAP) * inv_grid)))
+                        xp0 = x0 - 0.5
+                        xp1 = x1 + 0.5
+                        ci0_p = max(i0, int(_floor(xp0 * inv_grid)))
+                        ci1_p = min(i1, int(_ceil(xp1 * inv_grid)))
+                        for bj in range(lo_j, hi_j + 1):
+                            if abs(bj * grid_step - fy) >= lane_gap_eps:
+                                continue
+                            rj = bj - j0
+                            for ci in range(ci0_p, ci1_p + 1):
+                                nx_mm = ci * grid_step
+                                if xp0 <= nx_mm <= xp1:
+                                    idx = (ci - i0) * ny_cells + rj
+                                    if cost_h[idx] and not (par_flags[idx] & 1):
+                                        par_flags[idx] |= 1
+                                        cost_h[idx] += par_cost
+
+        own_cells = {_cell(ax, ay), _cell(bx, by), (si, sj), (ei, ej)}
+        for fx, fy in foreign_end_pts:
+            if _hypot(fx - ax, fy - ay) <= 0.25 or _hypot(fx - bx, fy - by) <= 0.25:
+                continue
+            ci_lo = max(i0, int(_floor((fx - 2.6) * inv_grid)))
+            ci_hi = min(i1, int(_ceil((fx + 2.6) * inv_grid)))
+            cj_lo = max(j0, int(_floor((fy - 2.6) * inv_grid)))
+            cj_hi = min(j1, int(_ceil((fy + 2.6) * inv_grid)))
+            for ci in range(ci_lo, ci_hi + 1):
+                base = (ci - i0) * ny_cells
+                dx_mm = ci * grid_step - fx
+                for cj in range(cj_lo, cj_hi + 1):
+                    if (ci, cj) in own_cells:
+                        continue
+                    d = _hypot(dx_mm, cj * grid_step - fy)
+                    idx = base + (cj - j0)
+                    if d <= 1.6:
+                        flags[idx] |= 1
+                        cost_h[idx] = 0.0
+                        cost_v[idx] = 0.0
+                    elif d <= 2.6 and not (flags[idx] & 65):
+                        flags[idx] |= 64
+                        if cost_h[idx]:
+                            cost_h[idx] += 16.0
+                        if cost_v[idx]:
+                            cost_v[idx] += 16.0
+
+        sri, srj = si - i0, sj - j0
+        eri, erj = ei - i0, ej - j0
+        sidx = sri * ny_cells + srj
+        eidx = eri * ny_cells + erj
+        best_arr = [1e30] * grid_size
+        best_arr[sidx] = 0.0
+        came_arr = [-1] * grid_size
+        turn_cost = TURN
+        turn10 = TURN * 10.0
+        nx_lim = nx_cells - 1
+        ny_lim = ny_cells - 1
+        eidx_pen = eidx if end_off_perp else -1
+        found = sidx == eidx
+        heap_f: list[tuple[float, float, int, int]] = []
+        if not found:
+            cur_h = (sri - eri if sri >= eri else eri - sri) + (srj - erj if srj >= erj else erj - srj)
+            # Expand start cell once so pdir in the main loop is always in 0..3.
+            if sri < nx_lim:
+                nidx = sidx + ny_cells
+                c = cost_h[nidx]
+                if c:
+                    ng = c + (turn10 if (start_off_perp and start_rev == 0) else 0.0)
+                    if nidx == eidx_pen and end_rev == 0:
+                        ng += turn10
+                    best_arr[nidx] = ng
+                    came_arr[nidx] = sidx
+                    nh = cur_h + 1 if sri >= eri else cur_h - 1
+                    _heappush(heap_f, (ng + nh, ng, nidx, 0))
+            if sri > 0:
+                nidx = sidx - ny_cells
+                c = cost_h[nidx]
+                if c:
+                    ng = c + (turn10 if (start_off_perp and start_rev == 1) else 0.0)
+                    if nidx == eidx_pen and end_rev == 1:
+                        ng += turn10
+                    best_arr[nidx] = ng
+                    came_arr[nidx] = sidx
+                    nh = cur_h - 1 if sri > eri else cur_h + 1
+                    _heappush(heap_f, (ng + nh, ng, nidx, 1))
+            if srj < ny_lim:
+                nidx = sidx + 1
+                c = cost_v[nidx]
+                if c:
+                    ng = c + (turn10 if (start_off_perp and start_rev == 2) else 0.0)
+                    if nidx == eidx_pen and end_rev == 2:
+                        ng += turn10
+                    best_arr[nidx] = ng
+                    came_arr[nidx] = sidx
+                    nh = cur_h + 1 if srj >= erj else cur_h - 1
+                    _heappush(heap_f, (ng + nh, ng, nidx, 2))
+            if srj > 0:
+                nidx = sidx - 1
+                c = cost_v[nidx]
+                if c:
+                    ng = c + (turn10 if (start_off_perp and start_rev == 3) else 0.0)
+                    if nidx == eidx_pen and end_rev == 3:
+                        ng += turn10
+                    best_arr[nidx] = ng
+                    came_arr[nidx] = sidx
+                    nh = cur_h - 1 if srj > erj else cur_h + 1
+                    _heappush(heap_f, (ng + nh, ng, nidx, 3))
+
+        while heap_f:
+            _f, g, idx, pdir = _heappop(heap_f)
+            if g > best_arr[idx] + 1e-9:
+                continue
+            if idx == eidx:
+                found = True
+                break
+            ri = idx // ny_cells
+            rj = idx - ri * ny_cells
+            cur_h = (ri - eri if ri >= eri else eri - ri) + (rj - erj if rj >= erj else erj - rj)
+            # Direction 0: (+1, 0)
+            if pdir != 1 and ri < nx_lim:
+                nidx = idx + ny_cells
+                c = cost_h[nidx]
+                if c:
+                    ng = g + c if pdir == 0 else g + c + turn_cost
+                    if nidx == eidx_pen and end_rev == 0:
+                        ng += turn10
+                    if ng < best_arr[nidx] - 1e-9:
+                        best_arr[nidx] = ng
+                        came_arr[nidx] = idx
+                        nh = cur_h + 1 if ri >= eri else cur_h - 1
+                        _heappush(heap_f, (ng + nh, ng, nidx, 0))
+            # Direction 1: (-1, 0)
+            if pdir != 0 and ri > 0:
+                nidx = idx - ny_cells
+                c = cost_h[nidx]
+                if c:
+                    ng = g + c if pdir == 1 else g + c + turn_cost
+                    if nidx == eidx_pen and end_rev == 1:
+                        ng += turn10
+                    if ng < best_arr[nidx] - 1e-9:
+                        best_arr[nidx] = ng
+                        came_arr[nidx] = idx
+                        nh = cur_h - 1 if ri > eri else cur_h + 1
+                        _heappush(heap_f, (ng + nh, ng, nidx, 1))
+            # Direction 2: (0, +1)
+            if pdir != 3 and rj < ny_lim:
+                nidx = idx + 1
+                c = cost_v[nidx]
+                if c:
+                    ng = g + c if pdir == 2 else g + c + turn_cost
+                    if nidx == eidx_pen and end_rev == 2:
+                        ng += turn10
+                    if ng < best_arr[nidx] - 1e-9:
+                        best_arr[nidx] = ng
+                        came_arr[nidx] = idx
+                        nh = cur_h + 1 if rj >= erj else cur_h - 1
+                        _heappush(heap_f, (ng + nh, ng, nidx, 2))
+            # Direction 3: (0, -1)
+            if pdir != 2 and rj > 0:
+                nidx = idx - 1
+                c = cost_v[nidx]
+                if c:
+                    ng = g + c if pdir == 3 else g + c + turn_cost
+                    if nidx == eidx_pen and end_rev == 3:
+                        ng += turn10
+                    if ng < best_arr[nidx] - 1e-9:
+                        best_arr[nidx] = ng
+                        came_arr[nidx] = idx
+                        nh = cur_h - 1 if rj > erj else cur_h + 1
+                        _heappush(heap_f, (ng + nh, ng, nidx, 3))
+        if not found:
+            return None
+        cells: list[tuple[int, int]] = []
+        cur_idx = eidx
+        while cur_idx != sidx:
+            cri = cur_idx // ny_cells
+            cells.append((cri + i0, cur_idx - cri * ny_cells + j0))
+            cur_idx = came_arr[cur_idx]
+        cells.append((si, sj))
+        cells.reverse()
+    else:
+        obs_cells: set[tuple[int, int]] = set()
+        near_obs_cells: set[tuple[int, int]] = set()
+        for x0, y0, x1, y1 in obstacles:
+            ci0 = max(i0, int(_ceil((x0 - 1e-9) * inv_grid)))
+            ci1 = min(i1, int(_floor((x1 + 1e-9) * inv_grid)))
+            cj0 = max(j0, int(_ceil((y0 - 1e-9) * inv_grid)))
+            cj1 = min(j1, int(_floor((y1 + 1e-9) * inv_grid)))
+            if ci0 <= ci1 and cj0 <= cj1:
+                for ci in range(ci0, ci1 + 1):
+                    for cj in range(cj0, cj1 + 1):
+                        obs_cells.add((ci, cj))
+                if (x1 - x0) < 200.0 and (y1 - y0) < 120.0:
+                    n_i0, n_i1 = max(i0, ci0 - 1), min(i1, ci1 + 1)
+                    n_j0, n_j1 = max(j0, cj0 - 1), min(j1, cj1 + 1)
+                    tag_j0 = max(j0, int(_ceil((y0 - 9.0) * inv_grid)))
+                    for ci in range(n_i0, n_i1 + 1):
+                        near_obs_cells.add((ci, n_j0))
+                        near_obs_cells.add((ci, n_j1))
+                    for ci in range(ci0, ci1 + 1):
+                        for cj in range(tag_j0, cj0):
+                            near_obs_cells.add((ci, cj))
+                    for cj in range(n_j0, n_j1 + 1):
+                        near_obs_cells.add((n_i0, cj))
+                        near_obs_cells.add((n_i1, cj))
+        obs_cells -= free
+        near_obs_cells -= obs_cells
+        near_obs_cells -= free
+
+        lane_h_cells: set[tuple[int, int]] = set()
+        lane_v_cells: set[tuple[int, int]] = set()
+        for x0, y0, x1, y1 in lane_boxes:
+            ci0 = max(i0, int(_ceil((x0 - 1e-9) * inv_grid)))
+            ci1 = min(i1, int(_floor((x1 + 1e-9) * inv_grid)))
+            cj0 = max(j0, int(_ceil((y0 - 1e-9) * inv_grid)))
+            cj1 = min(j1, int(_floor((y1 + 1e-9) * inv_grid)))
+            if ci0 <= ci1 and cj0 <= cj1:
+                target_set = lane_h_cells if (x1 - x0) >= (y1 - y0) else lane_v_cells
+                for ci in range(ci0, ci1 + 1):
+                    for cj in range(cj0, cj1 + 1):
+                        target_set.add((ci, cj))
+        lane_h_cells -= free
+        lane_v_cells -= free
+
+        foreign_v_at: dict[int, list[tuple[float, float]]] = {}
+        foreign_h_at: dict[int, list[tuple[float, float]]] = {}
+        foreign_v_near: dict[int, list[tuple[float, float, float]]] = {}
+        foreign_h_near: dict[int, list[tuple[float, float, float]]] = {}
+        foreign_end_pts_fb: list[tuple[float, float]] = list(foreign_pins or [])
+        foreign_end_cells: set[tuple[int, int]] = set()
+        foreign_near_end_cells: set[tuple[int, int]] = set()
+        if foreign_paths:
+            for raw_path in foreign_paths:
+                path_xy = _clean_ortho_xy(raw_path)
+                if len(path_xy) < 2:
+                    continue
+                foreign_end_pts_fb.append(path_xy[0])
+                foreign_end_pts_fb.append(path_xy[-1])
+                for (pax, pay), (pbx, pby) in zip(path_xy, path_xy[1:]):
+                    if abs(pax - pbx) <= 0.1 and abs(pay - pby) > 0.5:
+                        fx = (pax + pbx) * 0.5
+                        ci = int(round(fx * inv_grid))
+                        y0, y1 = (pay, pby) if pay <= pby else (pby, pay)
+                        foreign_v_at.setdefault(ci, []).append((y0 - 0.15, y1 + 0.15))
+                        for bi in range(int(_floor((fx - LANE_GAP) * inv_grid)), int(_ceil((fx + LANE_GAP) * inv_grid)) + 1):
+                            foreign_v_near.setdefault(bi, []).append((fx, y0, y1))
+                    elif abs(pay - pby) <= 0.1 and abs(pax - pbx) > 0.5:
+                        fy = (pay + pby) * 0.5
+                        cj = int(round(fy * inv_grid))
+                        x0, x1 = (pax, pbx) if pax <= pbx else (pbx, pax)
+                        foreign_h_at.setdefault(cj, []).append((x0 - 0.15, x1 + 0.15))
+                        for bj in range(int(_floor((fy - LANE_GAP) * inv_grid)), int(_ceil((fy + LANE_GAP) * inv_grid)) + 1):
+                            foreign_h_near.setdefault(bj, []).append((fy, x0, x1))
+
+        own_cells = {_cell(ax, ay), _cell(bx, by), (si, sj), (ei, ej)}
+        for fx, fy in foreign_end_pts_fb:
+            if _hypot(fx - ax, fy - ay) <= 0.25 or _hypot(fx - bx, fy - by) <= 0.25:
+                continue
+            ci_lo = max(i0, int(_floor((fx - 2.6) * inv_grid)))
+            ci_hi = min(i1, int(_ceil((fx + 2.6) * inv_grid)))
+            cj_lo = max(j0, int(_floor((fy - 2.6) * inv_grid)))
+            cj_hi = min(j1, int(_ceil((fy + 2.6) * inv_grid)))
+            for ci in range(ci_lo, ci_hi + 1):
+                for cj in range(cj_lo, cj_hi + 1):
+                    if (ci, cj) in own_cells:
+                        continue
+                    d = _hypot(ci * GRID - fx, cj * GRID - fy)
+                    if d <= 1.6:
+                        foreign_end_cells.add((ci, cj))
+                    elif d <= 2.6:
+                        foreign_near_end_cells.add((ci, cj))
+        obs_cells |= foreign_end_cells
+
+        same_h_cells: set[tuple[int, int]] = set()
+        same_v_cells: set[tuple[int, int]] = set()
+        if same_paths:
+            for raw_sp in same_paths:
+                sp_xy = _clean_ortho_xy(raw_sp)
+                for (pax, pay), (pbx, pby) in zip(sp_xy, sp_xy[1:]):
+                    if abs(pay - pby) <= 0.1 and abs(pax - pbx) > 0.5:
+                        cj = int(round(pay * inv_grid))
+                        ci0 = max(i0, int(round(min(pax, pbx) * inv_grid)))
+                        ci1 = min(i1, int(round(max(pax, pbx) * inv_grid)))
+                        for ci in range(ci0, ci1 + 1):
+                            same_h_cells.add((ci, cj))
+                    elif abs(pax - pbx) <= 0.1 and abs(pay - pby) > 0.5:
+                        ci = int(round(pax * inv_grid))
+                        cj0 = max(j0, int(round(min(pay, pby) * inv_grid)))
+                        cj1 = min(j1, int(round(max(pay, pby) * inv_grid)))
+                        for cj in range(cj0, cj1 + 1):
+                            same_v_cells.add((ci, cj))
+
+        dirs = ((1, 0), (-1, 0), (0, 1), (0, -1))
+        heap: list[tuple[float, float, int, int, int | None]] = [
+            (float(abs(si - ei) + abs(sj - ej)), 0.0, si, sj, None)
+        ]
+        came: dict[tuple[int, int], tuple[int, int]] = {}
+        best = {(si, sj): 0.0}
+        found = False
+        while heap:
+            _f, g, i, j, pdir = _heappop(heap)
+            if g > best.get((i, j), 1e9) + 1e-9:
+                continue
+            if i == ei and j == ej:
+                found = True
+                break
+            for d, (di, dj) in enumerate(dirs):
+                ni, nj = i + di, j + dj
+                if ni < i0 or ni > i1 or nj < j0 or nj > j1:
+                    continue
+                ncell = (ni, nj)
+                if ncell in obs_cells:
+                    continue
+                if dj == 0:
+                    if lane_h_cells and ncell in lane_h_cells:
+                        continue
+                else:
+                    if lane_v_cells and ncell in lane_v_cells:
+                        continue
+                step_turn = TURN if pdir is not None and pdir != d else 0.0
+                if start_off_perp and pdir is None and d == start_rev:
+                    step_turn += TURN * 10.0
+                if end_off_perp and ni == ei and nj == ej and d == end_rev:
+                    step_turn += TURN * 10.0
+                step_cross = 0.0
+                if has_foreign:
+                    if dj == 0:
+                        ny = nj * GRID
+                        if not (same_h_cells and ncell in same_h_cells):
+                            v_list = foreign_v_at.get(ni)
+                            if v_list:
+                                for lo, hi in v_list:
+                                    if lo < ny < hi:
+                                        step_cross += ASTAR_CROSS_COST
+                        h_list = foreign_h_near.get(nj)
+                        if h_list:
+                            nx = ni * GRID
+                            for fy, x0, x1 in h_list:
+                                if abs(ny - fy) < LANE_GAP - 1e-6 and x0 - 0.5 <= nx <= x1 + 0.5:
+                                    step_cross += ASTAR_PARALLEL_COST
+                                    break
+                    else:
+                        nx = ni * GRID
+                        if not (same_v_cells and ncell in same_v_cells):
+                            h_list2 = foreign_h_at.get(nj)
+                            if h_list2:
+                                for lo, hi in h_list2:
+                                    if lo < nx < hi:
+                                        step_cross += ASTAR_CROSS_COST
+                        v_list2 = foreign_v_near.get(ni)
+                        if v_list2:
+                            ny = nj * GRID
+                            for fx, y0, y1 in v_list2:
+                                if abs(nx - fx) < LANE_GAP - 1e-6 and y0 - 0.5 <= ny <= y1 + 0.5:
+                                    step_cross += ASTAR_PARALLEL_COST
+                                    break
+                step_hug = 1.5 if ncell in near_obs_cells else 0.0
+                if foreign_near_end_cells and ncell in foreign_near_end_cells:
+                    step_hug += 16.0
+                ng = g + 1.0 + step_turn + step_cross + step_hug
+                prev = best.get(ncell)
+                if prev is not None and ng >= prev - 1e-9:
+                    continue
+                best[ncell] = ng
+                came[ncell] = (i, j)
+                _heappush(heap, (ng + abs(ni - ei) + abs(nj - ej), ng, ni, nj, d))
+
+        if not found:
+            return None
+        cells = [(ei, ej)]
+        cur = (ei, ej)
+        while cur != (si, sj):
+            cur = came[cur]
+            cells.append(cur)
+        cells.reverse()
     gx0, gy0 = _xy(*cells[0])
     gx1, gy1 = _xy(*cells[-1])
 
