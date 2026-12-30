@@ -647,6 +647,7 @@ def assign_wire_numbers(
     start: int | None = None,
     overwrite: bool = False,
     scheme: str | None = None,
+    sync_cables: bool = True,
 ) -> dict[str, Any]:
     """Assign numbers to wire networks.
 
@@ -665,6 +666,12 @@ def assign_wire_numbers(
             "start": settings.start,
             "mode": mode,
         }
+
+    cable_before: dict[tuple[str, str], str] = {}
+    if sync_cables and project.cables:
+        from panelcad.core.cables import snapshot_cable_wire_numbers
+
+        cable_before = snapshot_cable_wire_numbers(project)
 
     use_scheme = normalize_scheme(scheme, default=settings.scheme)
     use_start = max(1, int(start if start is not None else settings.start))
@@ -739,6 +746,10 @@ def assign_wire_numbers(
             if not is_protected(wire, extras):
                 wire.number = chosen
                 assigned += 1
+    if assigned and cable_before:
+        from panelcad.core.cables import reconcile_cable_wire_numbers
+
+        reconcile_cable_wire_numbers(project, cable_before)
     return {
         "assigned": assigned,
         "nets": len(networks),
@@ -755,6 +766,7 @@ def number_wires(
     start: int = 1,
     overwrite: bool = False,
     scheme: str | None = None,
+    sync_cables: bool = True,
 ) -> dict[str, Any]:
     """Full renumber. Locked and conventional numbers are never overwritten."""
 
@@ -765,6 +777,7 @@ def number_wires(
         start=start,
         overwrite=overwrite,
         scheme=scheme,
+        sync_cables=sync_cables,
     )
 
 

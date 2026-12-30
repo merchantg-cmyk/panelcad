@@ -357,6 +357,7 @@ class Session(
         self._history_lock = 0
         self._command_name = ""
         self._command_before: dict[str, Any] | None = None
+        self._cable_sync_stack: list[tuple[Project, dict[tuple[str, str], str]]] = []
         # Called with no arguments after the undo or redo list changes, so a
         # window can turn its Undo/Redo buttons on or off.
         self._history_watchers: list[Callable[[], Any]] = []
@@ -607,6 +608,9 @@ class Session(
         if self._restoring:
             return False
         label = str(name or "edit")
+        from panelcad.core.cables import snapshot_cable_wire_numbers
+
+        self._cable_sync_stack.append((self.project, snapshot_cable_wire_numbers(self.project)))
         if self._history_lock:
             self._history_lock += 1
             if self._command_name in {"", "edit"} and label not in {"", "edit"}:
@@ -617,11 +621,29 @@ class Session(
         self._history_lock += 1
         return True
 
-    def end_command(self) -> None:
+    def end_command(self, *, _sync_cables: bool = True) -> None:
         """Close one command level. The outer close pushes a step only if the drawing changed."""
 
         if self._restoring or not self._history_lock:
             return
+        entry = self._cable_sync_stack.pop() if self._cable_sync_stack else None
+        if _sync_cables and entry is not None:
+            snap_project, snap = entry
+            if snap_project is self.project:
+                if snap:
+                    from panelcad.core.cables import reconcile_cable_wire_numbers
+
+                    reconcile_cable_wire_numbers(self.project, snap)
+                if self._cable_sync_stack and self.project.cables:
+                    from panelcad.core.cables import snapshot_cable_wire_numbers
+
+                    current = snapshot_cable_wire_numbers(self.project)
+                    for parent_proj, parent_snap in self._cable_sync_stack:
+                        if parent_proj is not self.project:
+                            continue
+                        for key, cur_val in current.items():
+                            if key not in parent_snap or (key in snap and snap[key] != cur_val):
+                                parent_snap[key] = cur_val
         self._history_lock -= 1
         if self._history_lock:
             return
@@ -629,6 +651,7 @@ class Session(
         name = self._command_name or "edit"
         self._command_before = None
         self._command_name = ""
+        self._cable_sync_stack.clear()
         if before is not None and self._drawing_changed(before):
             self._push_undo(before, name)
             self._invalidate_sheet_cache()
@@ -638,12 +661,15 @@ class Session(
 
         if self._restoring or not self._history_lock:
             return
+        if self._cable_sync_stack:
+            self._cable_sync_stack.pop()
         self._history_lock -= 1
         if self._history_lock:
             return
         before = self._command_before
         self._command_before = None
         self._command_name = ""
+        self._cable_sync_stack.clear()
         if before is not None and self._snapshot_changed(before):
             self._restore_history(before)
 
@@ -683,7 +709,7 @@ class Session(
             if opened:
                 if failed:
                     if nested:
-                        self.end_command()
+                        self.end_command(_sync_cables=False)
                         self._command_name = prev_name
                         if inner_before is not None and self._snapshot_changed(inner_before):
                             self._restore_history(inner_before)
@@ -743,6 +769,7 @@ class Session(
         self._history_lock = 0
         self._command_before = None
         self._command_name = ""
+        self._cable_sync_stack.clear()
         if before is not None and self._snapshot_changed(before):
             self._restore_history(before)
 
@@ -806,7 +833,13 @@ class Session(
         try:
             # The patch shares unchanged dicts with older steps. Copy before
             # the model reads them so a later edit cannot rewrite history.
+            old_project = self.project
             self.project = Project.model_validate(copy.deepcopy(snap["project"]))
+            if self._cable_sync_stack:
+                self._cable_sync_stack = [
+                    (self.project if p is old_project else p, data)
+                    for p, data in self._cable_sync_stack
+                ]
             aid = str(snap.get("active_sheet_id") or "")
             if aid and any(s.id == aid for s in self.project.sheets):
                 self.active_sheet_id = aid
@@ -3371,7 +3404,7 @@ class Session(
             if opened:
                 if failed:
                     if nested:
-                        self.end_command()
+                        self.end_command(_sync_cables=False)
                         self._command_name = prev_name
                         if inner_before is not None and self._snapshot_changed(inner_before):
                             self._restore_history(inner_before)
@@ -4603,7 +4636,12 @@ class Session(
             return None
         from panelcad.core.wire_numbering import assign_wire_numbers
 
-        return assign_wire_numbers(self.project, self.catalog, mode="incremental")
+        return assign_wire_numbers(
+            self.project,
+            self.catalog,
+            mode="incremental",
+            sync_cables=not self._cable_sync_stack,
+        )
 
     def wire_numbering(self) -> dict[str, Any]:
         from panelcad.core.wire_numbering import settings_payload
@@ -4653,6 +4691,7 @@ class Session(
             overwrite=overwrite,
             scheme=scheme,
             catalog=self.catalog,
+            sync_cables=not self._cable_sync_stack,
         )
 
     def wire_list_rows(self) -> list[dict[str, str]]:
@@ -8697,7 +8736,7 @@ def _install_activity_notes() -> None:
                         if failed and not nested:
                             self._cancel_command()
                         else:
-                            self.end_command()
+                            self.end_command(_sync_cables=not failed)
                 try:
                     self.emit(name, fmt(self, result, args, kwargs))
                 except Exception:
