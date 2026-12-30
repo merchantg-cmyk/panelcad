@@ -207,18 +207,23 @@ def _rail_end(
     stored,
     *,
     iec: bool,
+    project: Project | None = None,
 ) -> tuple[float, float, Side]:
     """Rail landing. A stored click overrides the free axis (Y on a ladder, X on IEC)."""
 
-    from panelcad.core.ladder import iec_rail_point, rail_point
+    from panelcad.core.ladder import iec_rail_point, rail_geometry, rail_point
 
+    geom = rail_geometry(sheet, project) if stored is not None else None
     if iec:
         x, y, side = iec_rail_point(sheet, ref, along, hot, ret)
         if stored is not None:
             x = float(stored.x)
+            if geom is not None and geom.kind == "iec":
+                x = min(max(x, geom.left), geom.right)
         return x, y, side
     x, y, side = rail_point(sheet, ref, along, hot, ret)
-    if is_io_sheet(sheet) and not is_generated_io_sheet(sheet):
+    hand_io = is_io_sheet(sheet) and not is_generated_io_sheet(sheet)
+    if hand_io:
         # A packed I/O sheet paints its own supply and 0V buses, not the ladder
         # rails at the border. Land on the bus that is drawn.
         from panelcad.render.io_ladder import io_bus_xs
@@ -227,6 +232,8 @@ def _rail_end(
         x = supply_x if side == "right" else zero_x
     if stored is not None:
         y = float(stored.y)
+        if geom is not None and geom.kind == "ladder" and not hand_io:
+            y = min(max(y, geom.top), geom.bottom)
     return x, y, side
 
 
@@ -243,8 +250,8 @@ def wire_ends(
     b_rail = endpoint_is_rail(sheet, wire.to, project)
     if (a_rail or b_rail) and is_iec_column_sheet(sheet, project):
         if a_rail and b_rail:
-            ax, ay, a_side = _rail_end(sheet, wire.frm, 40.0, hot, ret, wire.from_at, iec=True)
-            bx, by, b_side = _rail_end(sheet, wire.to, 80.0, hot, ret, wire.to_at, iec=True)
+            ax, ay, a_side = _rail_end(sheet, wire.frm, 40.0, hot, ret, wire.from_at, iec=True, project=project)
+            bx, by, b_side = _rail_end(sheet, wire.to, 80.0, hot, ret, wire.to_at, iec=True, project=project)
             return ax, ay, a_side, bx, by, b_side
         device_ref = wire.to if a_rail else wire.frm
         cid, pid = parse_pin_ref(device_ref)
@@ -258,14 +265,14 @@ def wire_ends(
             # are not the same vertical (that shorted L+ to 0V).
             rail_x = wire.points[0].x if a_rail else wire.points[-1].x
         if a_rail:
-            ax, ay, a_side = _rail_end(sheet, wire.frm, rail_x, hot, ret, wire.from_at, iec=True)
+            ax, ay, a_side = _rail_end(sheet, wire.frm, rail_x, hot, ret, wire.from_at, iec=True, project=project)
             return ax, ay, a_side, px, py, side
-        bx, by, b_side = _rail_end(sheet, wire.to, rail_x, hot, ret, wire.to_at, iec=True)
+        bx, by, b_side = _rail_end(sheet, wire.to, rail_x, hot, ret, wire.to_at, iec=True, project=project)
         return px, py, side, bx, by, b_side
     if a_rail or b_rail:
         if a_rail and b_rail:
-            ax, ay, a_side = _rail_end(sheet, wire.frm, 40.0, hot, ret, wire.from_at, iec=False)
-            bx, by, b_side = _rail_end(sheet, wire.to, 40.0, hot, ret, wire.to_at, iec=False)
+            ax, ay, a_side = _rail_end(sheet, wire.frm, 40.0, hot, ret, wire.from_at, iec=False, project=project)
+            bx, by, b_side = _rail_end(sheet, wire.to, 40.0, hot, ret, wire.to_at, iec=False, project=project)
             return ax, ay, a_side, bx, by, b_side
         device_ref = wire.to if a_rail else wire.frm
         cid, pid = parse_pin_ref(device_ref)
@@ -274,9 +281,9 @@ def wire_ends(
         px, py = pin_world(comp, resolve_pin(dev, comp, pid))
         side = _side_from_port(sheet, catalog, device_ref) or "left"
         if a_rail:
-            ax, ay, a_side = _rail_end(sheet, wire.frm, py, hot, ret, wire.from_at, iec=False)
+            ax, ay, a_side = _rail_end(sheet, wire.frm, py, hot, ret, wire.from_at, iec=False, project=project)
             return ax, ay, a_side, px, py, side
-        bx, by, b_side = _rail_end(sheet, wire.to, py, hot, ret, wire.to_at, iec=False)
+        bx, by, b_side = _rail_end(sheet, wire.to, py, hot, ret, wire.to_at, iec=False, project=project)
         return px, py, side, bx, by, b_side
     try:
         cid_a, _ = parse_pin_ref(wire.frm)
@@ -284,8 +291,8 @@ def wire_ends(
     except ValueError:
         # A saved end that is not a pin and not a rail name still has to draw.
         y = 40.0
-        ax, ay, a_side = _rail_end(sheet, wire.frm, y, hot, ret, wire.from_at, iec=False)
-        bx, by, b_side = _rail_end(sheet, wire.to, y, hot, ret, wire.to_at, iec=False)
+        ax, ay, a_side = _rail_end(sheet, wire.frm, y, hot, ret, wire.from_at, iec=False, project=project)
+        bx, by, b_side = _rail_end(sheet, wire.to, y, hot, ret, wire.to_at, iec=False, project=project)
         return ax, ay, a_side, bx, by, b_side
     if is_network_sheet(sheet):
         from panelcad.render.network import network_endpoint
@@ -2621,9 +2628,13 @@ def _collapse_points(points: list[Point]) -> list[Point]:
     if not points:
         return points
     out = [points[0]]
-    for point in points[1:]:
+    last_idx = len(points) - 1
+    for idx in range(1, len(points)):
+        point = points[idx]
         prev = out[-1]
         if abs(point.x - prev.x) < 0.05 and abs(point.y - prev.y) < 0.05:
+            if idx == last_idx and len(out) >= 2:
+                out[-1] = point
             continue
         out.append(point)
     return out

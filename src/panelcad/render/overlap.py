@@ -9,6 +9,12 @@ from __future__ import annotations
 
 from math import hypot
 
+# Strictly axis-aligned threshold (mm). Diagonal crossing-hop arc chords
+# (~0.31 mm lateral delta at HOP_R=1.05) stay diagonal and unbroken.
+_AXIS_TOL = 0.05
+# Keep uncovered tails >= 0.05 mm so trimmed runs still land flush on pins/tees.
+_MIN_PIECE = 0.05
+
 
 def ink_polylines(routes: dict) -> dict[str, list[list[tuple[float, float]]]]:
     """wire id → strokes to draw. A covered tail is omitted."""
@@ -20,7 +26,7 @@ def ink_polylines(routes: dict) -> dict[str, list[list[tuple[float, float]]]]:
         xy = [_xy(point) for point in pts]
         runs: list[list[tuple[float, float]]] = []
         current: list[tuple[float, float]] = []
-        for index, (a, b) in enumerate(zip(xy, xy[1:])):
+        for _index, (a, b) in enumerate(zip(xy, xy[1:])):
             kept = _uncovered(wid, a, b, segments, endpoints)
             if not kept:
                 if len(current) >= 2:
@@ -31,7 +37,7 @@ def ink_polylines(routes: dict) -> dict[str, list[list[tuple[float, float]]]]:
                 if not current:
                     current = [piece[0], piece[1]]
                     continue
-                if hypot(current[-1][0] - piece[0][0], current[-1][1] - piece[0][1]) <= 0.15:
+                if hypot(current[-1][0] - piece[0][0], current[-1][1] - piece[0][1]) <= _AXIS_TOL:
                     current.append(piece[1])
                 else:
                     if len(current) >= 2:
@@ -78,10 +84,12 @@ def _uncovered(
     endpoints: dict[str, tuple[tuple[float, float], tuple[float, float]]] | None = None,
 ) -> list[tuple[tuple[float, float], tuple[float, float]]]:
     length = hypot(b[0] - a[0], b[1] - a[1])
-    if length < 0.35:
+    if length <= 1e-6:
         return []
-    vertical = abs(a[0] - b[0]) <= 0.35
-    horizontal = abs(a[1] - b[1]) <= 0.35
+    dx = abs(a[0] - b[0])
+    dy = abs(a[1] - b[1])
+    vertical = dx <= _AXIS_TOL and dy > _AXIS_TOL
+    horizontal = dy <= _AXIS_TOL and dx > _AXIS_TOL
     if not vertical and not horizontal:
         return [(a, b)]
     if vertical:
@@ -109,27 +117,33 @@ def _uncovered(
         ):
             continue
         if vertical:
-            if abs(x1 - x2) > 0.35 or abs(((x1 + x2) * 0.5) - axis) > 0.35:
+            if abs(x1 - x2) > _AXIS_TOL or abs(((x1 + x2) * 0.5) - axis) > _AXIS_TOL:
                 continue
             clo, chi = (y1, y2) if y1 <= y2 else (y2, y1)
         else:
-            if abs(y1 - y2) > 0.35 or abs(((y1 + y2) * 0.5) - axis) > 0.35:
+            if abs(y1 - y2) > _AXIS_TOL or abs(((y1 + y2) * 0.5) - axis) > _AXIS_TOL:
                 continue
             clo, chi = (x1, x2) if x1 <= x2 else (x2, x1)
         left, right = max(lo, clo), min(hi, chi)
         if right - left > 0.3:
             covers.append((left, right))
+    if not covers:
+        return [(a, b)]
     spans = _subtract(lo, hi, covers)
     pieces = []
     for start, end in spans:
-        if end - start < 0.45:
+        if end - start < _MIN_PIECE:
             continue
         if vertical:
             y0, y1 = (start, end) if a[1] <= b[1] else (end, start)
-            pieces.append(((axis, y0), (axis, y1)))
+            x0 = a[0] if abs(y0 - a[1]) <= 1e-6 else axis
+            x1 = b[0] if abs(y1 - b[1]) <= 1e-6 else axis
+            pieces.append(((x0, y0), (x1, y1)))
         else:
             x0, x1 = (start, end) if a[0] <= b[0] else (end, start)
-            pieces.append(((x0, axis), (x1, axis)))
+            y0 = a[1] if abs(x0 - a[0]) <= 1e-6 else axis
+            y1 = b[1] if abs(x1 - b[0]) <= 1e-6 else axis
+            pieces.append(((x0, y0), (x1, y1)))
     return pieces
 
 

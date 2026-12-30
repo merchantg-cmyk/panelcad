@@ -281,8 +281,10 @@ def _split_gaps(pts: list[Point], gaps: list[_Gap]) -> list[list[Point]]:
 
     def _emit() -> None:
         nonlocal current
-        if len(current) >= 2 and hypot(current[0].x - current[-1].x, current[0].y - current[-1].y) > 0.3:
-            subs.append(current)
+        if len(current) >= 2:
+            total = sum(hypot(b.x - a.x, b.y - a.y) for a, b in zip(current, current[1:]))
+            if total >= 0.05:
+                subs.append(current)
         current = []
 
     for start, end in zip(pts, pts[1:]):
@@ -318,12 +320,12 @@ def _split_gaps(pts: list[Point], gaps: list[_Gap]) -> list[list[Point]]:
             )
 
         for lo, hi in merged:
-            if (lo - cursor) * length >= 0.35:
+            if (lo - cursor) * length >= 0.05:
                 current.append(_at(lo))
                 _emit()
             current = [_at(hi)]
             cursor = hi
-        if (1.0 - cursor) * length >= 0.35:
+        if (1.0 - cursor) * length >= 0.05:
             current.append(end)
     _emit()
     return subs or [list(pts)]

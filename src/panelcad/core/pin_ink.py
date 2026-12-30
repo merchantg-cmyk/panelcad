@@ -15,7 +15,7 @@ from panelcad.core.models import Component, Device, PinDef
 from panelcad.core.primitives import Primitive
 
 # Ink closer than this (symbol mm) already touches the pin.
-TOUCH = 0.35
+TOUCH = 0.05
 # A lead longer than this is not a lead. The pin is somewhere else entirely.
 MAX_LEAD = 12.0
 
