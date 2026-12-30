@@ -8,9 +8,10 @@ import hashlib
 import json
 import os
 import shutil
+import stat
 import tempfile
 from io import StringIO
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any
 
 import yaml
@@ -377,14 +378,23 @@ def _export_package_report_body(
         print_result["pages"] if print_result else "no pdf",
     )
     files = sorted(str(p.relative_to(root)).replace("\\", "/") for p in root.rglob("*") if p.is_file())
+    written_unique = sorted(set(written))
+    written_sha256: dict[str, str] = {}
+    for rel in written_unique:
+        parts = _parse_package_relpath(rel)
+        if parts is None:
+            continue
+        validated = _validated_package_file(root, parts)
+        if validated is not None:
+            written_sha256[rel] = _sha256(validated)
     manifest: dict[str, Any] = {
         "format": "panelcad-package",
         "version": "0.1",
         "name": session.project.name,
         "sheets": [s.id for s in session.project.sheets],
         "files": files,
-        "written": sorted(set(written)),
-        "written_sha256": {rel: _sha256(root / rel) for rel in sorted(set(written)) if (root / rel).is_file()},
+        "written": written_unique,
+        "written_sha256": written_sha256,
     }
     if sections is not None:
         manifest["sections"] = sorted(enabled or [])
@@ -411,6 +421,105 @@ def _sha256(path: Path) -> str:
     return h.hexdigest()
 
 
+_PROTECTED_PACKAGE_FILES = frozenset(
+    {
+        PROJECT_YAML.lower(),
+        PROJECT_JSON.lower(),
+        MANIFEST_NAME.lower(),
+        "troubleshoot.json",
+        "title_block.yaml",
+    }
+)
+_PRUNABLE_PACKAGE_DIRS = frozenset({"svg", "dxf"})
+_REPARSE_POINT_FLAG = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x0400)
+
+
+def _parse_package_relpath(rel: str) -> tuple[str, ...] | None:
+    """Return validated relative path components for a package entry, or ``None``.
+
+    Rejects path traversal (``..`` and ``..\\``), backslashes, Windows drive
+    prefixes (e.g. ``C:``), UNC paths (``\\\\`` / ``//``), POSIX/Windows
+    absolute paths, NUL bytes, and hidden or empty components on every platform.
+    """
+
+    if not isinstance(rel, str) or not rel:
+        return None
+    if "\x00" in rel or "\\" in rel or ":" in rel:
+        return None
+    win = PureWindowsPath(rel)
+    if PurePosixPath(rel).is_absolute() or win.is_absolute() or win.drive or win.root:
+        return None
+    parts = rel.split("/")
+    if any(not part or part in (".", "..") or part.startswith(".") for part in parts):
+        return None
+    return tuple(parts)
+
+
+def _is_reparse_stat(st: os.stat_result) -> bool:
+    if stat.S_ISLNK(st.st_mode):
+        return True
+    return bool(getattr(st, "st_file_attributes", 0) & _REPARSE_POINT_FLAG)
+
+
+def _safe_lstat(path: Path) -> os.stat_result | None:
+    """Return ``os.lstat(path)`` unless ``path`` is missing, a symlink, or a reparse point."""
+
+    try:
+        if path.is_symlink():
+            return None
+    except OSError:
+        return None
+    isjunction = getattr(os.path, "isjunction", None)
+    if callable(isjunction):
+        try:
+            if isjunction(path):
+                return None
+        except (OSError, ValueError):
+            return None
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return None
+    if _is_reparse_stat(st):
+        return None
+    return st
+
+
+def _validated_package_file(root: Path, parts: tuple[str, ...]) -> Path | None:
+    """Validate ``root`` and every component of ``parts`` using ``lstat`` semantics.
+
+    Returns the target path only if ``root`` and every intermediate ancestor
+    inside ``root`` are plain directories (no symlinks, Windows junctions, or
+    reparse points), the target is a plain regular file (no links or reparse
+    points), and the resolved target stays directly inside its resolved parent
+    within ``root``.
+    """
+
+    root_st = _safe_lstat(root)
+    if root_st is None or not stat.S_ISDIR(root_st.st_mode):
+        return None
+    current = root
+    for segment in parts[:-1]:
+        current = current / segment
+        dir_st = _safe_lstat(current)
+        if dir_st is None or not stat.S_ISDIR(dir_st.st_mode):
+            return None
+    target = current / parts[-1]
+    target_st = _safe_lstat(target)
+    if target_st is None or not stat.S_ISREG(target_st.st_mode):
+        return None
+    try:
+        real_root = root.resolve()
+        real_parent = current.resolve()
+        real_target = target.resolve()
+    except OSError:
+        return None
+    expected_parent = real_root.joinpath(*parts[:-1]) if len(parts) > 1 else real_root
+    if real_parent != expected_parent or real_target.parent != real_parent:
+        return None
+    return target
+
+
 def _previous_package_files(root: Path) -> dict[str, str]:
     """Files an earlier export of ``root`` itself wrote, with their sha256.
 
@@ -419,8 +528,11 @@ def _previous_package_files(root: Path) -> dict[str, str]:
     or without a hash for a file yields nothing for it, so it is never pruned.
     """
 
+    manifest_path = _validated_package_file(Path(root), (MANIFEST_NAME,))
+    if manifest_path is None:
+        return {}
     try:
-        data = json.loads((root / MANIFEST_NAME).read_text(encoding="utf-8"))
+        data = json.loads(manifest_path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {}
     if not isinstance(data, dict) or data.get("format") != "panelcad-package":
@@ -432,44 +544,36 @@ def _previous_package_files(root: Path) -> dict[str, str]:
     return {
         f: hashes[f]
         for f in written
-        if isinstance(f, str) and isinstance(hashes.get(f), str)
+        if isinstance(f, str)
+        and isinstance(hashes.get(f), str)
+        and _parse_package_relpath(f) is not None
     }
 
 
 def _unlink_package_file(root: Path, rel: str, listed: dict[str, str]) -> None:
     """Delete root/rel only if an earlier export wrote it (its manifest's
     ``written`` list), its content is unchanged since (sha256), and it is a plain
-    file directly in root, root/svg or root/dxf (no '..', separators or links)."""
+    file directly in root, root/svg or root/dxf (no traversal, links, or reparse points)."""
 
     if rel not in listed:
         return
-    parts = rel.split("/")
+    parts = _parse_package_relpath(rel)
+    if parts is None:
+        return
     if len(parts) == 2:
         folder, name = parts
-        if folder not in ("svg", "dxf"):
+        if folder not in _PRUNABLE_PACKAGE_DIRS:
             return
     elif len(parts) == 1:
-        folder, name = "", parts[0]
+        name = parts[0]
     else:
         return
-    if not name or name in (".", "..") or "\\" in name or name.startswith("."):
+    if name.lower() in _PROTECTED_PACKAGE_FILES:
         return
-    if name.lower() in {PROJECT_YAML.lower(), PROJECT_JSON.lower(), MANIFEST_NAME.lower(),
-                        "troubleshoot.json", "title_block.yaml"}:
-        return
-    parent = root / folder if folder else root
-    if parent.is_symlink() or not parent.is_dir():
-        return
-    target = parent / name
-    if target.is_symlink() or not target.is_file():
+    target = _validated_package_file(Path(root), parts)
+    if target is None:
         return
     try:
-        real_root = root.resolve()
-        real_parent = parent.resolve()
-        if target.resolve().parent != real_parent or not (
-            real_parent == real_root or real_parent.parent == real_root
-        ):
-            return
         if _sha256(target) != listed[rel]:
             return  # replaced or edited since PanelCAD wrote it
     except OSError:
