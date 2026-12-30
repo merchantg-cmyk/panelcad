@@ -338,16 +338,16 @@ def test_demo_round_trip(tmp_path: Path):
 
 def test_unmapped_symbol_is_kept(tmp_path: Path):
     session = _session("unmap", "IEC")
-    session.place("iec.operators.selector_2pos", ref="S9", x=40, y=40)
+    session.place("iec.contactors.mech_interlock", ref="S9", x=40, y=40)
     result = _convert(session, "nema", tmp_path, "unmap")
     kept = [
         comp
         for sheet in session.project.sheets
         for comp in sheet.components
-        if comp.library_id == "iec.operators.selector_2pos"
+        if comp.library_id == "iec.contactors.mech_interlock"
     ]
     assert len(kept) == 1
-    assert any(row["library_id"] == "iec.operators.selector_2pos" for row in result["unmapped"])
+    assert any(row["library_id"] == "iec.contactors.mech_interlock" for row in result["unmapped"])
     notes = " ".join(str(row.get("detail") or "") for row in result["unmapped"])
     notes += " ".join(str(chunk.get("suggestion") or "") for chunk in result["chunks"])
     assert "Leave the vendor symbol" in notes

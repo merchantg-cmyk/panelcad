@@ -300,10 +300,14 @@ def _layout_transform(sheet: Sheet) -> tuple[tuple[float, float], float, float]:
     return (float(enc.x), float(enc.y)), 1.0 / scale, float(enc.height_mm)
 
 
-def _diameter_from_props(props: dict | None) -> float | None:
+def _diameter_from_props(
+    props: dict | None,
+    *,
+    keys: tuple[str, ...] = ("cutout_mm", "hole", "cutout", "mounting"),
+) -> float | None:
     if not props:
         return None
-    for key in ("cutout_mm", "hole", "cutout", "mounting"):
+    for key in keys:
         raw = props.get(key)
         if raw is None or isinstance(raw, (dict, list, bool)):
             continue
@@ -317,6 +321,16 @@ def _diameter_from_props(props: dict | None) -> float | None:
         if value > 0:
             return value
     return None
+
+
+def _explicit_diameter_mm(component) -> float | None:
+    """Explicit per-instance scalar diameter override, excluding nominal mounting."""
+    if component is None:
+        return None
+    return _diameter_from_props(
+        getattr(component, "properties", None),
+        keys=("cutout_mm", "hole", "cutout"),
+    )
 
 
 def _cutout_diameter_mm(device, component) -> float | None:
@@ -387,7 +401,7 @@ def draw_door_cutouts(painter: Painter, sheet: Sheet, catalog: Catalog) -> list[
     Not-ready / generic parts produce no invented cutout. Their tags are
     listed as UNRESOLVED on the TEXT layer (same gate as ``cutout.py``).
     """
-    from panelcad.core.cutout import resolve_cutout
+    from panelcad.core.cutout import library_cutout
 
     painter.set_layer("CUTOUTS")
     painter.set_stroke("#cc0000", 0.35)
@@ -414,17 +428,22 @@ def draw_door_cutouts(painter: Painter, sheet: Sheet, catalog: Catalog) -> list[
             else:
                 _draw_panel_cutout_shape(painter, explicit, cx, cy, scale, rotation)
             continue
-        hole = _cutout_diameter_mm(device, component)
-        if hole and hole > 0:
-            radius = (hole * 0.5) * scale
+        explicit_hole = _explicit_diameter_mm(component)
+        if explicit_hole and explicit_hole > 0:
+            radius = (explicit_hole * 0.5) * scale
             painter.circle(cx, cy, radius)
             continue
-        resolved = resolve_cutout(component.library_id, component.properties)
+        resolved = library_cutout(component.library_id)
         if resolved is not None:
             if resolved.unknown or not resolved.shape:
                 unresolved.append(component.id)
             else:
                 _draw_panel_cutout_shape(painter, resolved, cx, cy, scale, rotation)
+            continue
+        hole = _cutout_diameter_mm(device, component)
+        if hole and hole > 0:
+            radius = (hole * 0.5) * scale
+            painter.circle(cx, cy, radius)
             continue
         fp = effective_footprint(device, component)
         if fp.mount == "door":
