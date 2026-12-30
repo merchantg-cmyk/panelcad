@@ -180,8 +180,43 @@ def point_to_segment_dist(
 
     dx = x2 - x1
     dy = y2 - y1
+    if dy == 0.0:
+        if dx == 0.0 or dx * dx <= 1e-12:
+            return hypot(px - x1, py - y1)
+        if dx > 0.0:
+            if px <= x1:
+                return hypot(px - x1, py - y1)
+            if px >= x2:
+                return hypot(px - x2, py - y1)
+            return abs(py - y1)
+        if px <= x2:
+            return hypot(px - x2, py - y1)
+        if px >= x1:
+            return hypot(px - x1, py - y1)
+        return abs(py - y1)
+    if dx == 0.0:
+        if dy * dy <= 1e-12:
+            return hypot(px - x1, py - y1)
+        if dy > 0.0:
+            if py <= y1:
+                return hypot(px - x1, py - y1)
+            if py >= y2:
+                return hypot(px - x1, py - y2)
+            return abs(px - x1)
+        if py <= y2:
+            return hypot(px - x1, py - y2)
+        if py >= y1:
+            return hypot(px - x1, py - y1)
+        return abs(px - x1)
     len_sq = dx * dx + dy * dy
+    rx = px - x1
+    ry = py - y1
     if len_sq <= 1e-12:
-        return hypot(px - x1, py - y1)
-    t = max(0.0, min(1.0, ((px - x1) * dx + (py - y1) * dy) / len_sq))
-    return hypot(px - (x1 + t * dx), py - (y1 + t * dy))
+        return hypot(rx, ry)
+    dot = rx * dx + ry * dy
+    if dot <= 0.0:
+        return hypot(rx, ry)
+    if dot >= len_sq:
+        return hypot(px - x2, py - y2)
+    t = dot / len_sq
+    return hypot(rx - t * dx, ry - t * dy)

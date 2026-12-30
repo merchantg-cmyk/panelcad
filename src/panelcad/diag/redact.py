@@ -19,11 +19,8 @@ _DISCORD_WEBHOOK_RE = re.compile(
     re.IGNORECASE,
 )
 # Only the last segment of a hook-shaped URL. The rest of a docs link stays.
-_CUSTOM_HOOK_RE = re.compile(
-    r"(https?://[^\s\"'<>]+/(?:hooks?|webhooks?|services)(?:/[^\s\"'<>/]+)*/)"
-    r"([^\s\"'<>/]{8,})",
-    re.IGNORECASE,
-)
+_URL_TOKEN_RE = re.compile(r"https?://[^\s\"'<>]+", re.IGNORECASE)
+_HOOK_SEGMENTS = frozenset({"hook", "hooks", "webhook", "webhooks", "services"})
 _GITHUB_RE = re.compile(r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{16,}\b")
 _GITHUB_PAT_RE = re.compile(r"\bgithub_pat_[A-Za-z0-9_]{16,}\b")
 _AI_KEY_RE = re.compile(r"\b(?:sk|xai)-[A-Za-z0-9_-]{12,}\b")
@@ -33,9 +30,35 @@ _QUERY_SECRET_RE = re.compile(
     r"(?i)([?&](?:key|token|secret|api[_-]?key|access[_-]?token)=)[^&#\s\"']+"
 )
 _ASSIGNED_SECRET_RE = re.compile(
-    r"(?i)((?:[A-Za-z0-9_.-]*?)(?:api[_-]?key|access[_-]?token|bot[_-]?token|"
+    r"(?i)(?<![A-Za-z0-9_.-])([A-Za-z0-9_.-]*?(?:api[_-]?key|access[_-]?token|bot[_-]?token|"
     r"slack[_-]?token|webhook(?:_url|_token)?|secret|password)\s*[=:]\s*)([^\s\"']{8,})"
 )
+
+
+def _redact_custom_hook_url(match: re.Match[str]) -> str:
+    """Linear-time equivalent of redacting the last 8+ char segment after a hook path segment."""
+
+    url = match.group(0)
+    scheme_end = url.find("://") + 3
+    parts = url[scheme_end:].split("/")
+    if len(parts) < 3:
+        return url
+    after_hook = False
+    best = -1
+    has_prefix = bool(parts[0])
+    for idx in range(1, len(parts)):
+        seg = parts[idx]
+        if not seg:
+            after_hook = False
+            continue
+        if after_hook and len(seg) >= 8:
+            best = idx
+        if (has_prefix or idx >= 2) and seg.lower() in _HOOK_SEGMENTS:
+            after_hook = True
+    if best < 0:
+        return url
+    parts[best] = "[redacted]"
+    return url[:scheme_end] + "/".join(parts)
 _SECRET_KEYS = (
     "PANELCAD_BUG_WEBHOOK",
     "PANELCAD_SLACK_BOT_TOKEN",
@@ -123,7 +146,7 @@ def redact_secrets(text: str) -> str:
     out = _APP_TOKEN_RE.sub("[redacted]", out)
     out = _WEBHOOK_RE.sub("[redacted]", out)
     out = _DISCORD_WEBHOOK_RE.sub("[redacted]", out)
-    out = _CUSTOM_HOOK_RE.sub(r"\1[redacted]", out)
+    out = _URL_TOKEN_RE.sub(_redact_custom_hook_url, out)
     out = _GITHUB_RE.sub("[redacted]", out)
     out = _GITHUB_PAT_RE.sub("[redacted]", out)
     out = _AI_KEY_RE.sub("[redacted]", out)

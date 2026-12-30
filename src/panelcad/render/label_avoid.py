@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import marshal
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -17,6 +18,7 @@ from math import hypot
 from panelcad.core.geometry import Point, point_to_segment_dist
 from panelcad.core.ink import text_box
 from panelcad.core.models import Project, Sheet
+from panelcad.core.primitives import Primitive
 from panelcad.library.catalog import Catalog
 from panelcad.render.sheet_labels import (
     caption_layouts,
@@ -80,6 +82,24 @@ def _blob(value: object) -> str:
 
 
 def _prim_tuple(prim: object) -> tuple:
+    if isinstance(prim, Primitive):
+        pts = prim.points
+        return (
+            prim.type,
+            prim.x,
+            prim.y,
+            prim.w,
+            prim.h,
+            prim.x2,
+            prim.y2,
+            prim.r,
+            prim.start,
+            prim.sweep,
+            prim.text,
+            prim.size,
+            prim.fill,
+            tuple(pts) if pts else (),
+        )
     if isinstance(prim, dict):
         return tuple(
             (
@@ -96,7 +116,7 @@ def _prim_tuple(prim: object) -> tuple:
     pts = d.get("points")
     if pts is not None:
         return (
-            d.get("kind"),
+            d.get("type", d.get("kind")),
             tuple((p.x, p.y) if hasattr(p, "x") else tuple(p) for p in pts),
             d.get("closed"),
             d.get("stroke_width"),
@@ -104,7 +124,7 @@ def _prim_tuple(prim: object) -> tuple:
             d.get("dashed"),
         )
     return (
-        d.get("kind"),
+        d.get("type", d.get("kind")),
         d.get("x1"),
         d.get("y1"),
         d.get("x2"),
@@ -118,6 +138,8 @@ def _prim_tuple(prim: object) -> tuple:
         d.get("r"),
         d.get("rx"),
         d.get("ry"),
+        d.get("start"),
+        d.get("sweep"),
         d.get("start_deg"),
         d.get("span_deg"),
         d.get("d"),
@@ -131,6 +153,9 @@ def _prim_tuple(prim: object) -> tuple:
 
 
 def _device_key(device: object) -> str:
+    dump_json = getattr(device, "model_dump_json", None)
+    if callable(dump_json):
+        return hashlib.blake2s(dump_json().encode("utf-8"), digest_size=16).hexdigest()
     if not hasattr(device, "pins") or not hasattr(device, "primitives"):
         dump = device.model_dump(mode="json") if hasattr(device, "model_dump") else repr(device)
         return _blob(dump)
@@ -150,7 +175,11 @@ def _device_key(device: object) -> str:
         else None
     )
     props = getattr(device, "properties", None)
-    props_t = tuple(sorted((str(k), repr(v)) for k, v in props.items())) if isinstance(props, dict) else ()
+    props_t = tuple(sorted((str(k), repr(v)) for k, v in props.items())) if isinstance(props, dict) and props else ()
+    attrs = getattr(device, "attributes", ())
+    f_attrs = getattr(device, "footprint_attributes", ())
+    ports = getattr(device, "ports", ())
+    f_prims = getattr(device, "footprint_primitives", ())
     payload = (
         getattr(device, "library_id", None),
         getattr(device, "id", None),
@@ -164,20 +193,16 @@ def _device_key(device: object) -> str:
         getattr(device, "standard", None),
         panel_t,
         props_t,
-        tuple(
-            (p.id, p.x, p.y, p.side, p.electrical, p.label, p.jumper)
-            for p in device.pins
-        ),
-        tuple((a.tag, a.x, a.y, a.h) for a in getattr(device, "attributes", ())),
-        tuple((a.tag, a.x, a.y, a.h) for a in getattr(device, "footprint_attributes", ())),
-        tuple(
-            (cp.id, cp.kind, cp.medium, cp.protocol, cp.connector, cp.side, cp.label)
-            for cp in getattr(device, "ports", ())
-        ),
+        tuple((p.id, p.x, p.y, p.side, p.electrical, p.label, p.jumper) for p in device.pins),
+        tuple((a.tag, a.x, a.y, a.h) for a in attrs) if attrs else (),
+        tuple((a.tag, a.x, a.y, a.h) for a in f_attrs) if f_attrs else (),
+        tuple((cp.id, cp.kind, cp.medium, cp.protocol, cp.connector, cp.side, cp.label) for cp in ports)
+        if ports
+        else (),
         tuple(_prim_tuple(pr) for pr in device.primitives),
-        tuple(_prim_tuple(pr) for pr in getattr(device, "footprint_primitives", ())),
+        tuple(_prim_tuple(pr) for pr in f_prims) if f_prims else (),
     )
-    return hashlib.sha256(repr(payload).encode("utf-8")).hexdigest()
+    return hashlib.blake2s(repr(payload).encode("utf-8"), digest_size=16).hexdigest()
 
 
 def _library_key(project: Project, catalog: Catalog) -> tuple:
@@ -185,13 +210,28 @@ def _library_key(project: Project, catalog: Catalog) -> tuple:
     for page in project.sheets:
         for comp in page.components:
             ids.add(comp.library_id)
+    devices = getattr(catalog, "devices", None)
+    shared = getattr(devices, "_shared", None)
+    raw_data = getattr(devices, "_data", None)
+    shared_keys = getattr(devices, "_shared_keys", None)
     rows: list[tuple[str, str]] = []
     for lib_id in sorted(ids):
-        try:
-            device = catalog.get(lib_id)
-        except KeyError:
-            rows.append((lib_id, "missing"))
-            continue
+        if shared is not None and raw_data is not None and lib_id in shared:
+            # Read-only inspection of untouched shared entry avoids unnecessary cloning.
+            if shared_keys is not None:
+                key = shared_keys.get(lib_id)
+                if key is None:
+                    key = _device_key(raw_data[lib_id])
+                    shared_keys[lib_id] = key
+                rows.append((lib_id, key))
+                continue
+            device = raw_data[lib_id]
+        else:
+            try:
+                device = catalog.get(lib_id)
+            except KeyError:
+                rows.append((lib_id, "missing"))
+                continue
         rows.append((lib_id, _device_key(device)))
     return tuple(rows)
 
@@ -199,34 +239,33 @@ def _library_key(project: Project, catalog: Catalog) -> tuple:
 def _project_key(project: Project) -> str:
     """Other pages too: a cross-reference moves when a coil on another sheet moves."""
 
-    title_json = project.title_block.model_dump_json() if project.title_block is not None else "null"
-    pages = []
-    for page in project.sheets:
-        pages.append(
-            {
-                "id": page.id,
-                "title": page.title,
-                "kind": page.kind,
-                "drawing_style": page.drawing_style,
-                "standard": getattr(page, "standard", ""),
-                "components": [
-                    (
-                        comp.id,
-                        comp.library_id,
-                        round(float(comp.x), 3),
-                        round(float(comp.y), 3),
-                        int(comp.rotation or 0),
-                        round(float(comp.visual_scale() or 1.0), 4),
-                    )
-                    for comp in page.components
-                ],
-                "wires": [(wire.id, wire.frm, wire.to, wire.number) for wire in page.wires],
-            }
-        )
     hasher = hashlib.blake2s(digest_size=16)
+    title_json = project.title_block.model_dump_json() if project.title_block is not None else "null"
     hasher.update(title_json.encode("utf-8"))
     hasher.update(b"\0")
-    hasher.update(_blob({"name": project.name, "sheets": pages}).encode("utf-8"))
+    pages = tuple(
+        (
+            str(page.id),
+            str(page.title),
+            str(page.kind),
+            str(page.drawing_style),
+            str(getattr(page, "standard", "")),
+            tuple(
+                (
+                    str(comp.id),
+                    str(comp.library_id),
+                    round(float(comp.x), 3),
+                    round(float(comp.y), 3),
+                    int(comp.rotation or 0),
+                    round(float(comp.visual_scale() or 1.0), 4),
+                )
+                for comp in page.components
+            ),
+            tuple((str(wire.id), str(wire.frm), str(wire.to), str(wire.number)) for wire in page.wires),
+        )
+        for page in project.sheets
+    )
+    hasher.update(marshal.dumps((str(project.name), pages)))
     return hasher.hexdigest()
 
 

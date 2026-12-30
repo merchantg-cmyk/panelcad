@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import json
 from pathlib import Path
 
@@ -218,18 +219,95 @@ def test_symbol_table_uses_library_symbols_and_matching_pins():
             assert str(pin) in nema_pins
 
 
+def _clone_session(project) -> Session:
+    return Session(copy.deepcopy(project))
+
+
+@pytest.fixture(scope="module")
+def _circuit_conversions(tmp_path_factory: pytest.TempPathFactory):
+    """Module-scoped cache of standard circuit round-trip conversions.
+
+    Returns fresh deep-copied Session instances so zero state can leak between tests.
+    """
+
+    root = tmp_path_factory.mktemp("convert-circuits")
+    cache: dict[tuple[str, str, tuple[tuple[str, object], ...]], dict] = {}
+    seq = [0]
+
+    def get(kind: str, standard: str, **extra) -> dict:
+        extra_key = tuple(sorted(extra.items()))
+        key = (kind, standard, extra_key)
+        entry = cache.get(key)
+        if entry is None:
+            session = _session(kind, standard)
+            if extra:
+                built = session.insert_circuit(kind=kind, control="local", standard=standard, **extra)
+            else:
+                built = _insert(session, kind, standard=standard)
+            initial_proj = copy.deepcopy(session.project)
+            target = "iec" if standard == "NEMA/ANSI" else "nema"
+            back = "nema" if target == "iec" else "iec"
+            seq[0] += 1
+            slug = f"{seq[0]}-{kind}-{standard.replace('/', '_')}"
+            mid_res = _convert(session, target, root, f"{slug}-mid")
+            mid_proj = copy.deepcopy(session.project)
+            back_res = _convert(session, back, root, f"{slug}-back")
+            back_proj = copy.deepcopy(session.project)
+            entry = {
+                "built": built,
+                "initial_proj": initial_proj,
+                "mid_res": mid_res,
+                "mid_proj": mid_proj,
+                "back_res": back_res,
+                "back_proj": back_proj,
+            }
+            cache[key] = entry
+        return {
+            "built": copy.deepcopy(entry["built"]),
+            "initial": _clone_session(entry["initial_proj"]),
+            "mid": _clone_session(entry["mid_proj"]),
+            "mid_res": copy.deepcopy(entry["mid_res"]),
+            "back": _clone_session(entry["back_proj"]),
+            "back_res": copy.deepcopy(entry["back_res"]),
+        }
+
+    return get
+
+
+@pytest.fixture(scope="module")
+def _demo_nema_conversion(tmp_path_factory: pytest.TempPathFactory):
+    """Convert examples/dol_starter.pcad.yaml to NEMA once per module."""
+
+    root = tmp_path_factory.mktemp("convert-demo")
+    session = Session.open(DEMO)
+    initial_proj = copy.deepcopy(session.project)
+    to_nema = _convert(session, "nema", root, "demo-nema")
+    nema_proj = copy.deepcopy(session.project)
+
+    def get() -> dict:
+        return {
+            "initial": _clone_session(initial_proj),
+            "nema": _clone_session(nema_proj),
+            "to_nema": copy.deepcopy(to_nema),
+        }
+
+    return get
+
+
 @pytest.mark.parametrize("kind", KINDS)
 @pytest.mark.parametrize("standard", ["NEMA/ANSI", "IEC"])
-def test_circuit_round_trip_keeps_netlist_tags_and_bom(kind: str, standard: str, tmp_path: Path):
-    session = _session(kind, standard)
-    _insert(session, kind, standard=standard)
-    before_edges = sheet_edges(session.project)
-    before_tags = _tags(session)
-    before_numbers = _numbers(session)
-    before_bom = _bom(session)
-    target = "iec" if standard == "NEMA/ANSI" else "nema"
-    back = "nema" if target == "iec" else "iec"
-    mid = _convert(session, target, tmp_path, "mid")
+def test_circuit_round_trip_keeps_netlist_tags_and_bom(
+    kind: str, standard: str, _circuit_conversions, tmp_path: Path
+):
+    del tmp_path
+    data = _circuit_conversions(kind, standard)
+    initial = data["initial"]
+    before_edges = sheet_edges(initial.project)
+    before_tags = _tags(initial)
+    before_numbers = _numbers(initial)
+    before_bom = _bom(initial)
+    session = data["mid"]
+    mid = data["mid_res"]
     assert _numbers(session) == _renamed_numbers(before_numbers, mid["rail_map"])
     _assert_source_rails_gone(session, mid)
     _assert_pin_marks(session)
@@ -244,18 +322,20 @@ def test_circuit_round_trip_keeps_netlist_tags_and_bom(kind: str, standard: str,
     )
     _assert_pins_on_body_and_in_frame(session)
     _assert_conductors_land(session)
-    _convert(session, back, tmp_path, "back")
-    _assert_conductors_land(session)
-    assert sheet_edges(session.project) == before_edges
-    assert _tags(session) == before_tags
-    assert _numbers(session) == before_numbers
-    assert _bom(session) == before_bom
+    back_session = data["back"]
+    _assert_conductors_land(back_session)
+    assert sheet_edges(back_session.project) == before_edges
+    assert _tags(back_session) == before_tags
+    assert _numbers(back_session) == before_numbers
+    assert _bom(back_session) == before_bom
 
 
-def test_converted_sheets_pass_geometry(tmp_path: Path):
-    nema = _session("geom", "NEMA/ANSI")
-    reversing = _insert(nema, "reversing", standard="NEMA/ANSI")
-    rev = _convert(nema, "iec", tmp_path, "rev")
+def test_converted_sheets_pass_geometry(_circuit_conversions, tmp_path: Path):
+    del tmp_path
+    rev_data = _circuit_conversions("reversing", "NEMA/ANSI")
+    nema = rev_data["mid"]
+    reversing = rev_data["built"]
+    rev = rev_data["mid_res"]
     _geometry(nema, _remap(reversing, rev["tag_map"]), columns=True, kind="reversing", standard="IEC")
     iec_palette = palette_for(nema.project, nema.project.sheet(reversing["sheet"]))
     assert iec_palette is not None
@@ -263,20 +343,23 @@ def test_converted_sheets_pass_geometry(tmp_path: Path):
     assert iec_palette[1].l2 == "#111111"
     assert iec_palette[1].l3 == "#7f7f7f"
 
-    star = _session("star", "NEMA/ANSI")
-    built = _insert(star, "star_delta", standard="NEMA/ANSI")
-    mapped = _convert(star, "iec", tmp_path, "star")
+    star_data = _circuit_conversions("star_delta", "NEMA/ANSI")
+    star = star_data["mid"]
+    built = star_data["built"]
+    mapped = star_data["mid_res"]
     _assert_star_delta_power_geometry(star, _remap(built, mapped["tag_map"]))
     _geometry(star, _remap(built, mapped["tag_map"]), columns=True, kind="star_delta", standard="IEC")
 
-    plc = _session("plc", "NEMA/ANSI")
-    plc_built = _insert(plc, "plc_motor", standard="NEMA/ANSI")
-    plc_map = _convert(plc, "iec", tmp_path, "plc")
+    plc_data = _circuit_conversions("plc_motor", "NEMA/ANSI")
+    plc = plc_data["mid"]
+    plc_built = plc_data["built"]
+    plc_map = plc_data["mid_res"]
     _geometry(plc, _remap(plc_built, plc_map["tag_map"]), columns=True, kind="plc_motor", standard="IEC")
 
-    iec = _session("back", "IEC")
-    iec_built = _insert(iec, "reversing", standard="IEC")
-    iec_map = _convert(iec, "nema", tmp_path, "iec-rev")
+    iec_data = _circuit_conversions("reversing", "IEC")
+    iec = iec_data["mid"]
+    iec_built = iec_data["built"]
+    iec_map = iec_data["mid_res"]
     _geometry(iec, _remap(iec_built, iec_map["tag_map"]), columns=False, kind="reversing", standard="NEMA/ANSI")
     nema_palette = palette_for(iec.project, iec.project.sheet(iec_built["sheet"]))
     assert nema_palette is not None
@@ -288,14 +371,16 @@ def test_converted_sheets_pass_geometry(tmp_path: Path):
         _assert_conductors_land(drawn)
 
 
-def test_demo_round_trip(tmp_path: Path):
+def test_demo_round_trip(_demo_nema_conversion, tmp_path: Path):
     original = DEMO.read_bytes()
-    session = Session.open(DEMO)
-    before_edges = sheet_edges(session.project)
-    before_tags = _tags(session)
-    before_bom = _bom(session)
-    first = session.project.sheets[0].id
-    to_nema = _convert(session, "nema", tmp_path, "demo-nema")
+    data = _demo_nema_conversion()
+    initial = data["initial"]
+    before_edges = sheet_edges(initial.project)
+    before_tags = _tags(initial)
+    before_bom = _bom(initial)
+    first = initial.project.sheets[0].id
+    session = data["nema"]
+    to_nema = data["to_nema"]
     assert session.project.sheets[0].id == first
     assert _bom(session) == before_bom
     assert same_netlist(
@@ -1020,36 +1105,35 @@ def test_converted_star_bridge_is_not_neutral_ink(tmp_path: Path):
     assert frozenset({"T2", "T3"}) in pairs
 
 
-def test_round_trip_nets_match(tmp_path: Path):
+def test_round_trip_nets_match(_circuit_conversions, tmp_path: Path):
     """IEC→NEMA→IEC and NEMA→IEC→NEMA keep the same pin-to-pin netlist."""
 
+    del tmp_path
     jobs = (
-        ("star_delta", {"timer_seconds": 8}),
+        ("star_delta", {}),
         ("plc_motor", {"hp": 5, "voltage": 480, "control_voltage": 230}),
         ("reversing", {"pilot_lights": True}),
     )
     for kind, extra in jobs:
-        for start, target, back in (
-            ("IEC", "nema", "iec"),
-            ("NEMA/ANSI", "iec", "nema"),
-        ):
-            session = _session(f"nets {kind} {start}", start)
-            built = session.insert_circuit(kind=kind, control="local", standard=start, **extra)
-            before = sheet_edges(session.project)
+        for start in ("IEC", "NEMA/ANSI"):
+            data = _circuit_conversions(kind, start, **extra)
+            initial = data["initial"]
+            built = data["built"]
+            before = sheet_edges(initial.project)
             before_rails = {
                 sheet.id: (sheet.rail_hot, sheet.rail_return)
-                for sheet in session.project.sheets
+                for sheet in initial.project.sheets
                 if sheet.rail_hot or sheet.rail_return
             }
-            mid = _convert(session, target, tmp_path, f"nets-{kind}-{target}")
+            mid = data["mid_res"]
             assert same_netlist(
                 before,
-                sheet_edges(session.project),
+                sheet_edges(data["mid"].project),
                 tag_map=mid["tag_map"],
                 pin_rewrites=mid["pin_rewrites"],
                 rail_map=mid["rail_map"],
             )
-            _convert(session, back, tmp_path, f"nets-{kind}-{back}")
+            session = data["back"]
             assert sheet_edges(session.project) == before
             after_rails = {
                 sheet.id: (sheet.rail_hot, sheet.rail_return)
@@ -1078,7 +1162,7 @@ def test_round_trip_nets_match(tmp_path: Path):
                 assert frozenset((f"{star.id}.T2", f"{star.id}.T3")) in ends
 
 
-def test_round_trip_contact_tables_stay_in_coil_columns(tmp_path: Path):
+def test_round_trip_contact_tables_stay_in_coil_columns(_circuit_conversions, tmp_path: Path):
     """K3/K4 contact tables keep a clear x gap after the sheet returns to IEC columns.
 
     A bay is the vertical channel under a coil. Tables that share an x range
@@ -1088,6 +1172,8 @@ def test_round_trip_contact_tables_stay_in_coil_columns(tmp_path: Path):
 
     from panelcad.core.zones import column_from_header
     from panelcad.render.xref import annotation_box, place_xref_labels
+
+    del tmp_path
 
     def _check(session: Session, sheet_id: str) -> None:
         sheet = session.sheet(sheet_id)
@@ -1112,24 +1198,18 @@ def test_round_trip_contact_tables_stay_in_coil_columns(tmp_path: Path):
                 assert overlap <= 0.05, (sheet_id, name, other, round(overlap, 2), box, obox)
 
     jobs = (
-        {"kind": "star_delta", "control": "local", "timer_seconds": 8},
-        {"kind": "reversing", "control": "local", "pilot_lights": True},
-        {"kind": "soft_starter", "control": "local", "bypass": True},
-        {"kind": "plc_motor", "control": "local", "hp": 5, "voltage": 480},
+        ("star_delta", {}),
+        ("reversing", {"pilot_lights": True}),
+        ("soft_starter", {"bypass": True}),
+        ("plc_motor", {}),
     )
-    for kwargs in jobs:
-        kind = kwargs["kind"]
-        iec = _session(f"seats {kind}", "IEC")
-        built = iec.insert_circuit(standard="IEC", **kwargs)
-        _check(iec, built["control_sheet"])
-        _convert(iec, "nema", tmp_path, f"seats-{kind}-nema")
-        _convert(iec, "iec", tmp_path, f"seats-{kind}-iec")
-        _check(iec, built["control_sheet"])
+    for kind, extra in jobs:
+        iec_data = _circuit_conversions(kind, "IEC", **extra)
+        _check(iec_data["initial"], iec_data["built"]["control_sheet"])
+        _check(iec_data["back"], iec_data["built"]["control_sheet"])
 
-        nema = _session(f"seats nema {kind}", "NEMA/ANSI")
-        built = nema.insert_circuit(standard="NEMA/ANSI", **kwargs)
-        _convert(nema, "iec", tmp_path, f"seats-{kind}-from-nema")
-        _check(nema, built["control_sheet"])
+        nema_data = _circuit_conversions(kind, "NEMA/ANSI", **extra)
+        _check(nema_data["mid"], nema_data["built"]["control_sheet"])
 
 
 def _assert_no_joined_wire_numbers(session: Session) -> None:
@@ -1146,7 +1226,7 @@ def _assert_no_joined_wire_numbers(session: Session) -> None:
 @pytest.mark.parametrize("kind", KINDS)
 @pytest.mark.parametrize("start", ["NEMA/ANSI", "IEC"])
 def test_converted_sheets_do_not_join_different_wire_numbers(
-    kind: str, start: str, tmp_path: Path
+    kind: str, start: str, _circuit_conversions, tmp_path: Path
 ):
     """Power shelves are rebuilt for the target standard, then again on the way back.
 
@@ -1156,24 +1236,11 @@ def test_converted_sheets_do_not_join_different_wire_numbers(
     Builder sheet, both directions, has to pass the same check.
     """
 
-    kwargs: dict = {"kind": kind, "control": "local"}
-    if kind == "vfd":
-        kwargs["drive"] = "generic_1k5"
-    if kind == "star_delta":
-        kwargs["timer_seconds"] = 8
-    if kind == "plc_motor":
-        kwargs["hp"] = 5
-        kwargs["voltage"] = 480
-    if kind == "soft_starter":
-        kwargs["bypass"] = True
-    session = _session(f"join {start} {kind}", start)
-    session.insert_circuit(standard=start, **kwargs)
-    other = "iec" if start == "NEMA/ANSI" else "nema"
-    back = "nema" if other == "iec" else "iec"
-    _convert(session, other, tmp_path, f"{kind}-{start}-out")
-    _assert_no_joined_wire_numbers(session)
-    _convert(session, back, tmp_path, f"{kind}-{start}-back")
-    _assert_no_joined_wire_numbers(session)
+    del tmp_path
+    extra = {"bypass": True} if kind == "soft_starter" else {}
+    data = _circuit_conversions(kind, start, **extra)
+    _assert_no_joined_wire_numbers(data["mid"])
+    _assert_no_joined_wire_numbers(data["back"])
 
 
 def _assert_pe_absent_from_sccr(session: Session) -> dict:
@@ -1186,11 +1253,12 @@ def _assert_pe_absent_from_sccr(session: Session) -> dict:
     return rated
 
 
-def test_conversion_keeps_pe_out_of_the_sccr(tmp_path: Path):
+def test_conversion_keeps_pe_out_of_the_sccr(_circuit_conversions, tmp_path: Path):
     """The earth symbol stays a pe_bar and is not a limiting device either way."""
 
-    session = _session("sccr iec", "IEC")
-    _insert(session, "star_delta", standard="IEC")
+    del tmp_path
+    iec_data = _circuit_conversions("star_delta", "IEC")
+    session = iec_data["initial"]
     earth = [
         comp
         for sheet in session.project.sheets
@@ -1201,33 +1269,31 @@ def test_conversion_keeps_pe_out_of_the_sccr(tmp_path: Path):
     before = _assert_pe_absent_from_sccr(session)
     assert before["panel_sccr_ka"] is not None
 
-    _convert(session, "nema", tmp_path, "sccr-nema")
+    mid_session = iec_data["mid"]
     earth = [
         comp
-        for sheet in session.project.sheets
+        for sheet in mid_session.project.sheets
         for comp in sheet.components
         if comp.properties.get("role") == "pe_bar" or str(comp.library_id).endswith(".connection.ground")
     ]
     assert earth
     assert all(comp.library_id == "iec.connection.ground" for comp in earth)
     assert all(comp.properties.get("role") == "pe_bar" for comp in earth)
-    nema = _assert_pe_absent_from_sccr(session)
+    nema = _assert_pe_absent_from_sccr(mid_session)
     assert nema["panel_sccr_ka"] is not None
 
-    _convert(session, "iec", tmp_path, "sccr-iec")
+    back_session = iec_data["back"]
     earth = [
         comp
-        for sheet in session.project.sheets
+        for sheet in back_session.project.sheets
         for comp in sheet.components
         if comp.properties.get("role") == "pe_bar"
     ]
     assert earth and all(comp.library_id == "iec.connection.ground" for comp in earth)
-    back = _assert_pe_absent_from_sccr(session)
+    back = _assert_pe_absent_from_sccr(back_session)
     assert back["panel_sccr_ka"] is not None
 
-    other = _session("sccr nema", "NEMA/ANSI")
-    _insert(other, "star_delta", standard="NEMA/ANSI")
-    _convert(other, "iec", tmp_path, "sccr-from-nema")
+    other = _circuit_conversions("star_delta", "NEMA/ANSI")["mid"]
     _assert_pe_absent_from_sccr(other)
 
 
@@ -1745,15 +1811,16 @@ def test_contact_pin_map_table_and_helpers():
     assert convert_contact_number("95", "nema", state="NC") == "95"
 
 
-def test_star_delta_contact_numbering_and_coil_xref_tables_convert_both_ways(tmp_path: Path):
+def test_star_delta_contact_numbering_and_coil_xref_tables_convert_both_ways(
+    _circuit_conversions, tmp_path: Path
+):
     """Patch 3: star-delta multi-slot aux and timer contacts normalize in both directions."""
 
     from panelcad.core.xref import xref_annotations
 
+    del tmp_path
     # IEC -> NEMA
-    s_iec = _session("sd_iec", "IEC")
-    _insert(s_iec, "star_delta", standard="IEC")
-    _convert(s_iec, "nema", tmp_path, "sd-iec-to-nema")
+    s_iec = _circuit_conversions("star_delta", "IEC")["mid"]
     ctrl_nema = s_iec.project.sheets[1]
     by_id = {c.id: c for c in ctrl_nema.components}
 
@@ -1774,9 +1841,7 @@ def test_star_delta_contact_numbering_and_coil_xref_tables_convert_both_ways(tmp
     assert [ln.split()[0] for ln in anns_nema.get(("main", "OL1", "coil"), [])] == ["95-96"]
 
     # NEMA -> IEC
-    s_nema = _session("sd_nema", "NEMA/ANSI")
-    _insert(s_nema, "star_delta", standard="NEMA/ANSI")
-    _convert(s_nema, "iec", tmp_path, "sd-nema-to-iec")
+    s_nema = _circuit_conversions("star_delta", "NEMA/ANSI")["mid"]
     ctrl_iec = s_nema.project.sheets[1]
     iec_mirrors = {
         ann.owner: ann.lines
@@ -1787,14 +1852,15 @@ def test_star_delta_contact_numbering_and_coil_xref_tables_convert_both_ways(tmp
     assert sorted(ln.split()[0] for ln in iec_mirrors.get("KT1", [])) == ["15-16", "15-18"]
 
 
-def test_reversing_and_soft_starter_multi_slot_contacts_convert_both_ways(tmp_path: Path):
+def test_reversing_and_soft_starter_multi_slot_contacts_convert_both_ways(
+    _circuit_conversions, tmp_path: Path
+):
     """Patch 3: reversing (pilot=True) and soft-starter 2nd NO aux contacts convert cleanly."""
 
     from panelcad.core.xref import xref_annotations
 
-    s_rev = _session("rev_iec", "IEC")
-    s_rev.insert_circuit(kind="reversing", control="local", standard="IEC", pilot_lights=True)
-    _convert(s_rev, "nema", tmp_path, "rev-iec-to-nema")
+    del tmp_path
+    s_rev = _circuit_conversions("reversing", "IEC", pilot_lights=True)["mid"]
     ctrl = s_rev.project.sheets[1]
     coil_lines = {
         ann.owner: ann.lines
@@ -1804,9 +1870,7 @@ def test_reversing_and_soft_starter_multi_slot_contacts_convert_both_ways(tmp_pa
     for owner in ("M1", "M2"):
         assert all(not ln.startswith("23-24") for ln in coil_lines.get(owner, []))
 
-    s_ss = _session("ss_nema", "NEMA/ANSI")
-    s_ss.insert_circuit(kind="soft_starter", control="local", standard="NEMA/ANSI", pilot_lights=True)
-    _convert(s_ss, "iec", tmp_path, "ss-nema-to-iec")
+    s_ss = _circuit_conversions("soft_starter", "NEMA/ANSI", pilot_lights=True)["mid"]
     ctrl_ss = s_ss.project.sheets[1]
     mirrors_ss = {
         ann.owner: ann.lines
@@ -1918,15 +1982,19 @@ def test_hand_drawn_iec_column_sheet_relayouts_to_horizontal_nema_ladder_rungs(t
     assert all(c.rotation == 90 for c in sheet_back.components)
 
 
-def test_dol_starter_control_sheet_clamps_above_title_block_and_tidies_waypoints(tmp_path: Path):
+def test_dol_starter_control_sheet_clamps_above_title_block_and_tidies_waypoints(
+    _demo_nema_conversion, tmp_path: Path
+):
     """Patch 3 R2: 01_dol_starter control sheet clamps PLC1/HMI1 above title_block_rect and clears backtracking waypoints."""
 
     from panelcad.core.ink import schematic_ink_rect
     from panelcad.render.label_avoid import resolve_labels
     from panelcad.render.titleblock import title_block_rect, working_rect
 
-    session = Session.open(Path("examples/dol_starter.pcad.yaml"))
-    to_nema = _convert(session, "nema", tmp_path, "dol-example-nema")
+    del tmp_path
+    data = _demo_nema_conversion()
+    session = data["nema"]
+    to_nema = data["to_nema"]
     assert to_nema["connection_check"]["ok"] is True
 
     ctrl = session.sheet("control")

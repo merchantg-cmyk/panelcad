@@ -176,18 +176,44 @@ def _gc_garbage_summary() -> str:
         del garbage
 
 
+_GC_NON_QT_COUNTER = 0
+
+
+def _qt_app_active() -> bool:
+    """True once a Qt application instance exists in this process."""
+
+    qtcore = sys.modules.get("PySide6.QtCore")
+    if qtcore is None:
+        return False
+    try:
+        return qtcore.QCoreApplication.instance() is not None
+    except (AttributeError, RuntimeError):
+        return False
+
+
 def _live_main_windows() -> list:
     """MainWindows whose C++ side still exists. Empty if the GUI was never imported."""
 
     module = sys.modules.get("panelcad.gui.main_window")
     if module is None:
         return []
+    qtwidgets = sys.modules.get("PySide6.QtWidgets")
+    if qtwidgets is None:
+        return []
+    app = qtwidgets.QApplication.instance()
+    if app is None:
+        return []
     import shiboken6
 
     cls = module.MainWindow
     # ``type()`` rather than ``isinstance``: reading ``__class__`` on a lazy
-    # proxy in the heap imports the module behind it.
-    return [w for w in gc.get_objects() if issubclass(type(w), cls) and shiboken6.isValid(w)]
+    # proxy avoids side effects. MainWindow has no parent and is always a
+    # top-level widget, avoiding a full-heap gc.get_objects() scan per test.
+    return [
+        w
+        for w in app.topLevelWidgets()
+        if issubclass(type(w), cls) and shiboken6.isValid(w)
+    ]
 
 
 def _close_test_windows(before: set[int]) -> list[str]:
@@ -222,6 +248,7 @@ def _close_test_windows(before: set[int]) -> list[str]:
 
 @pytest.fixture(autouse=True)
 def _gc_between_tests(request):
+    global _GC_NON_QT_COUNTER
     gc.disable()
     _gc_diag(f"start {request.node.nodeid}")
     windows_before = {id(w) for w in _live_main_windows()}
@@ -235,9 +262,17 @@ def _gc_between_tests(request):
     _gc_diag("deferred-deletes flushed")
     if _GC_DIAG:
         _gc_diag(_gc_garbage_summary())
-    # Full collection every test: garbage never piles up into one large
-    # collection of stale Qt wrappers long after their owners went away.
-    found = gc.collect()
+    # Full collection whenever a Qt app is active so stale Qt wrappers never
+    # pile up; pure-Python tests collect gen-0 and run full GC periodically.
+    if _GC_DIAG or _qt_app_active():
+        found = gc.collect()
+    else:
+        _GC_NON_QT_COUNTER += 1
+        if _GC_NON_QT_COUNTER >= 50:
+            _GC_NON_QT_COUNTER = 0
+            found = gc.collect()
+        else:
+            found = gc.collect(0)
     _gc_diag(f"collected {found}")
     if leftover:
         pytest.fail(

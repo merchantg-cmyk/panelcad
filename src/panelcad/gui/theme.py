@@ -699,12 +699,14 @@ class _ThemeHooks(QObject):
         QTimer.singleShot(0, self, self.arm)
 
     def eventFilter(self, watched, event) -> bool:
+        kind = event.type()
+        if kind != QEvent.Type.Show and kind != QEvent.Type.Resize:
+            return False
         if not isinstance(watched, QWidget):
             return False
-        kind = event.type()
         if kind == QEvent.Type.Show and watched.isWindow():
             apply_titlebar(watched)
-        if isinstance(watched, QDialog) and kind in {QEvent.Type.Show, QEvent.Type.Resize}:
+        if isinstance(watched, QDialog):
             if watched.property("_pc_own_fit"):
                 return False
             key = id(watched)

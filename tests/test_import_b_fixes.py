@@ -10,6 +10,16 @@ import pytest
 from panelcad.importer.pipeline import ImportJob
 
 
+@pytest.fixture(scope="module")
+def _dol_exported_pdf(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    from panelcad.examples.dol import build_dol
+
+    root = tmp_path_factory.mktemp("dol-pdf")
+    pdf = root / "dol.pdf"
+    build_dol().export_pdf(pdf)
+    return pdf
+
+
 def test_needs_info_page_keeps_parts_and_does_not_say_read_nothing(tmp_path: Path) -> None:
     from panelcad.importer.build import build_session
     from panelcad.importer.pipeline import _empty_import_warning
@@ -800,16 +810,14 @@ def test_lowercase_rail_id_is_not_a_needs_info_part() -> None:
     assert all(comp.library_id == NEEDS_INFO_LIBRARY_ID for comp in marks)
 
 
-def test_pdf_layout_title_with_phase_labels_stays_a_layout(tmp_path: Path) -> None:
+def test_pdf_layout_title_with_phase_labels_stays_a_layout(
+    _dol_exported_pdf: Path, tmp_path: Path
+) -> None:
     import pymupdf
 
-    from panelcad.examples.dol import build_dol
     from panelcad.importer.vision_config import VisionSettings
 
-    session = build_dol()
-    pdf = tmp_path / "dol.pdf"
-    session.export_pdf(pdf)
-    doc = pymupdf.open(pdf)
+    doc = pymupdf.open(_dol_exported_pdf)
     for page in doc:
         if "TITLE" not in page.get_text("text") or not page.search_for("Enclosure"):
             continue
@@ -914,10 +922,11 @@ def test_dxf_layout_titles_and_kind_token(tmp_path: Path) -> None:
     assert kind_of(Path("examples/dol_door.dxf")) == "door_layout"
 
 
-def test_a_note_does_not_turn_a_schematic_into_a_layout(tmp_path: Path) -> None:
+def test_a_note_does_not_turn_a_schematic_into_a_layout(
+    _dol_exported_pdf: Path, tmp_path: Path
+) -> None:
     import pymupdf
 
-    from panelcad.examples.dol import build_dol
     from panelcad.importer.read import classify_text
     from panelcad.importer.vision_config import VisionSettings
 
@@ -925,10 +934,7 @@ def test_a_note_does_not_turn_a_schematic_into_a_layout(tmp_path: Path) -> None:
     assert classify_text("", "SEE DOOR LAYOUT") == "other"
     assert classify_text("Enclosure", "DWG E-001 REV A panel_layout") == "panel_layout"
 
-    session = build_dol()
-    pdf = tmp_path / "dol.pdf"
-    session.export_pdf(pdf)
-    doc = pymupdf.open(pdf)
+    doc = pymupdf.open(_dol_exported_pdf)
     # Power is page 0. Control is the next sheet.
     doc[1].insert_text((80, 180), "NOTE: BOND ALL GROUNDS TO BACKPLATE", fontsize=8)
     noted = tmp_path / "noted.pdf"

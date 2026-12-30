@@ -2,12 +2,34 @@
 
 from __future__ import annotations
 
+import copy
 from pathlib import Path
+
+import pytest
 
 from panelcad.examples.xref_demo import build_iec_mirror, build_nema_seal_in
 from panelcad.importer.accuracy import score_projects, score_sheet_pair
 from panelcad.importer.pipeline import ImportJob
 from panelcad.library.catalog import default_catalog
+
+
+@pytest.fixture(scope="module")
+def _dol_truth():
+    from panelcad.io.yaml_format import load_project
+
+    return load_project(Path("examples/dol_starter.pcad.yaml"))
+
+
+@pytest.fixture(scope="module")
+def _dol_power_dxf_built(tmp_path_factory):
+    ws = tmp_path_factory.mktemp("dol-power-dxf")
+    return ImportJob.start([Path("examples/dol_power.dxf")], ws, backend="external").build()
+
+
+@pytest.fixture(scope="module")
+def _dol_starter_pdf_built(tmp_path_factory):
+    ws = tmp_path_factory.mktemp("dol-starter-pdf")
+    return ImportJob.start([Path("examples/dol_starter.pdf")], ws, backend="external").build()
 
 
 def test_contact_suffix_maps_to_the_device_and_terminal():
@@ -204,11 +226,10 @@ def test_suffix_does_not_override_the_drawn_contact(tmp_path: Path):
     assert libs["CR2-2"].endswith("aux_no")
 
 
-def test_bylayer_dxf_keeps_the_power_wires(tmp_path: Path):
+def test_bylayer_dxf_keeps_the_power_wires(_dol_truth, tmp_path: Path):
     import ezdxf
 
     from panelcad.importer.accuracy import score_sheet_pair
-    from panelcad.io.yaml_format import load_project
 
     source = Path("examples/dol_power.dxf")
     rewritten = tmp_path / "bylayer.dxf"
@@ -230,14 +251,16 @@ def test_bylayer_dxf_keeps_the_power_wires(tmp_path: Path):
         entity.dxf.layer = layer_name
         entity.dxf.lineweight = -1
     doc.saveas(str(rewritten))
-    truth = load_project(Path("examples/dol_starter.pcad.yaml"))
+    truth = _dol_truth
     built = ImportJob.start([rewritten], tmp_path / "by-ws", backend="external").build()
     score = score_sheet_pair(truth.sheet("power"), built.project.sheets[0], default_catalog())
     assert score["connectivity_recall"] == 1.0
     assert score["connectivity_precision"] == 1.0
 
 
-def test_shipped_dol_power_wires_come_back(tmp_path: Path):
+def test_shipped_dol_power_wires_come_back(
+    _dol_truth, _dol_power_dxf_built, _dol_starter_pdf_built, tmp_path: Path
+):
     """The shipped prints have no wire numbers. The conductors still land on the terminals.
 
     The PDF's I/O sheet is an older revision (A2/A3/A4). The project file's I/O
@@ -245,16 +268,16 @@ def test_shipped_dol_power_wires_come_back(tmp_path: Path):
     """
 
     from panelcad.importer.accuracy import score_sheet_pair
-    from panelcad.io.yaml_format import load_project
 
-    truth = load_project(Path("examples/dol_starter.pcad.yaml"))
+    del tmp_path
+    truth = _dol_truth
     catalog = default_catalog()
-    dxf_built = ImportJob.start([Path("examples/dol_power.dxf")], tmp_path / "dxf", backend="external").build()
+    dxf_built = _dol_power_dxf_built
     dxf_score = score_sheet_pair(truth.sheet("power"), dxf_built.project.sheets[0], catalog)
     assert dxf_score["connectivity_recall"] == 1.0
     assert dxf_score["connectivity_precision"] == 1.0
 
-    pdf_built = ImportJob.start([Path("examples/dol_starter.pdf")], tmp_path / "pdf", backend="external").build()
+    pdf_built = _dol_starter_pdf_built
     power = next(sheet for sheet in pdf_built.project.sheets if sheet.title == "Power" or sheet.id == "power")
     power_score = score_sheet_pair(truth.sheet("power"), power, catalog)
     assert power_score["connectivity_recall"] == 1.0
@@ -833,22 +856,21 @@ def test_changelog_has_no_conflict_markers():
         assert not line.startswith(">>>>>>> ")
 
 
-def test_side_by_side_button_outputs_stay_separate_nets(tmp_path: Path):
+def test_side_by_side_button_outputs_stay_separate_nets(_dol_starter_pdf_built, tmp_path: Path):
     """STOP and START on one ladder are two nets. They do not get tied together."""
 
-    built = ImportJob.start([Path("examples/dol_starter.pdf")], tmp_path / "ws", backend="external").build()
-    ends = _wire_ends(built)
+    del tmp_path
+    ends = _wire_ends(_dol_starter_pdf_built)
     assert ("S1.14", "S2.12") not in ends
     assert ("A1.I0_1", "S1.14") in ends
 
 
-def test_blank_import_wires_can_be_numbered(tmp_path: Path):
-    from panelcad.api.session import open_project
+def test_blank_import_wires_can_be_numbered(_dol_truth, _dol_power_dxf_built, tmp_path: Path):
+    from panelcad.api.session import Session, open_project
     from panelcad.importer.accuracy import score_sheet_pair
-    from panelcad.io.yaml_format import load_project
 
-    truth = load_project(Path("examples/dol_starter.pcad.yaml"))
-    built = ImportJob.start([Path("examples/dol_power.dxf")], tmp_path / "dxf", backend="external").build()
+    truth = _dol_truth
+    built = Session(copy.deepcopy(_dol_power_dxf_built.project))
     score = score_sheet_pair(truth.sheet("power"), built.project.sheets[0], default_catalog())
     assert score["connectivity_recall"] == 1.0
     blanks = [wire for sheet in built.project.sheets for wire in sheet.wires if not str(wire.number or "").strip()]

@@ -7,6 +7,7 @@ A live model is probed once and never required.
 
 from __future__ import annotations
 
+import copy
 import csv
 import json
 import os
@@ -131,6 +132,25 @@ def dol(tmp_path_factory):
     project = root / "dol.pcad.yaml"
     session.save(project)
     return {"session": session, "pdf": pdf, "project": project, "root": root}
+
+
+@pytest.fixture(scope="module")
+def dol_vector_import(dol, tmp_path_factory):
+    ws = tmp_path_factory.mktemp("dol-vector-import")
+    job = ImportJob.start([dol["pdf"]], ws, backend="external")
+    status = job.status()
+    built = job.build()
+    return {"job": job, "status": status, "built": built}
+
+
+@pytest.fixture(scope="module")
+def dol_starter_example_pdf(tmp_path_factory):
+    from panelcad.api.session import Session
+
+    root = tmp_path_factory.mktemp("dol-starter-example")
+    source = Session.open(Path(__file__).resolve().parents[1] / "examples" / "dol_starter.pcad.yaml")
+    pdf = source.export_pdf(root / "dol-starter.pdf")
+    return {"source": source, "pdf": pdf}
 
 
 def test_auto_rotate_restores_the_title_band():
@@ -685,7 +705,7 @@ def test_dxf_text_recovers_a_device_tag(dol, tmp_path: Path):
     assert "Q1" in _tags(built)
 
 
-def test_design_checks_list_import_warnings(dol, tmp_path: Path):
+def test_design_checks_list_import_warnings(dol_vector_import, tmp_path: Path):
     from panelcad.api.session import Session
     from panelcad.core.checks import run_checks
 
@@ -694,8 +714,7 @@ def test_design_checks_list_import_warnings(dol, tmp_path: Path):
     plain_codes = {item.check for item in run_checks(plain.project, plain.catalog)}
     assert not any(code.startswith("print_") for code in plain_codes)
 
-    job = ImportJob.start([dol["pdf"]], tmp_path / "ws", backend="external")
-    built = job.build()
+    built = Session(copy.deepcopy(dol_vector_import["built"].project))
     payload = built.project.properties["print_import"]
     payload["items"] = list(payload.get("items") or [])
     payload["items"].append(
@@ -817,13 +836,11 @@ def test_gui_wizard_review_panel_and_menus(tmp_path: Path):
     wizard.close()
 
 
-def test_dol_starter_control_sheet_survives_a_vector_import(tmp_path: Path):
+def test_dol_starter_control_sheet_survives_a_vector_import(dol_starter_example_pdf, tmp_path: Path):
     """Moving H2's tag must not hide the lamp from a vector re-import."""
 
-    from panelcad.api.session import Session
-
-    source = Session.open(Path(__file__).resolve().parents[1] / "examples" / "dol_starter.pcad.yaml")
-    pdf = source.export_pdf(tmp_path / "dol-starter.pdf")
+    source = dol_starter_example_pdf["source"]
+    pdf = dol_starter_example_pdf["pdf"]
     job = ImportJob.start([pdf], tmp_path / "imported", backend="external")
     built = job.build()
     expected = {comp.id for comp in source.project.sheet("control").components}
@@ -844,14 +861,13 @@ def test_prefix_guess_is_not_a_sure_symbol():
     assert "mpcb" not in named["library_id"]
 
 
-def test_vector_and_fake_scan_round_trip(dol, tmp_path: Path):
+def test_vector_and_fake_scan_round_trip(dol, dol_vector_import, tmp_path: Path):
     from panelcad.library.catalog import default_catalog
 
     truth = dol["session"]
     catalog = default_catalog()
-    vector_ws = tmp_path / "vector"
-    vector_job = ImportJob.start([dol["pdf"]], vector_ws, backend="external")
-    vector_status = vector_job.status()
+    vector_job = dol_vector_import["job"]
+    vector_status = dol_vector_import["status"]
     assert vector_status["pending"] is False
     kinds = {row["id"]: row["kind"] for row in vector_status["pages"]}
     assert kinds["page_001"] == "schematic_power"
@@ -859,7 +875,7 @@ def test_vector_and_fake_scan_round_trip(dol, tmp_path: Path):
     assert "plc_io" in kinds.values()
     assert "panel_layout" in kinds.values()
     assert "network" in kinds.values()
-    vector_built = vector_job.build()
+    vector_built = dol_vector_import["built"]
     block = vector_built.project.title_block
     assert block.company == "Example Controls"
     assert vector_built.project.name == "DOL Motor Starter"
@@ -7399,13 +7415,14 @@ def test_family_mismatch_is_needs_info_and_overlap_misread_is_deduped(tmp_path: 
     assert lost and lost[0]["loss"] == "merge_loss" and lost[0]["rule"] == "dedupe_spatial"
 
 
-def test_reimported_ethernet_wire_does_not_cut_a_device(dol, tmp_path: Path):
+def test_reimported_ethernet_wire_does_not_cut_a_device(dol_vector_import, tmp_path: Path):
     """A lane nudge must not send the re-imported Ethernet cable through the HMI."""
 
     from panelcad.importer.geometry import geometry_problems
     from panelcad.library.catalog import default_catalog
 
-    built = ImportJob.start([dol["pdf"]], tmp_path / "ethernet-body", backend="external").build()
+    del tmp_path
+    built = dol_vector_import["built"]
     titles = {sheet.id: sheet.title for sheet in built.project.sheets}
     bodies = [
         titles.get(row["sheet"], row["sheet"])
@@ -7415,22 +7432,29 @@ def test_reimported_ethernet_wire_does_not_cut_a_device(dol, tmp_path: Path):
     assert bodies == []
 
 
-def test_pdf_round_trip_examples_reach_95_percent_connectivity_and_wire_recall(tmp_path: Path):
+def test_pdf_round_trip_examples_reach_95_percent_connectivity_and_wire_recall(
+    dol_starter_example_pdf, tmp_path: Path
+):
     from panelcad.api.session import Session
     from panelcad.importer import ImportJob
     from panelcad.importer.accuracy import score_projects
 
     examples_dir = Path(__file__).resolve().parents[1] / "examples"
+    nema_score = None
     for name in ("dol_starter", "xref_nema_seal_in", "xref_iec_mirror"):
-        truth = Session.open(examples_dir / f"{name}.pcad.yaml")
-        pdf = tmp_path / f"{name}.pdf"
-        truth.export_pdf(pdf)
+        if name == "dol_starter":
+            truth = dol_starter_example_pdf["source"]
+            pdf = dol_starter_example_pdf["pdf"]
+        else:
+            truth = Session.open(examples_dir / f"{name}.pcad.yaml")
+            pdf = tmp_path / f"{name}.pdf"
+            truth.export_pdf(pdf)
         built = ImportJob.start([pdf], tmp_path / f"ws_{name}", backend="raster").build()
         sc = score_projects(truth.project, built.project, catalog=truth.catalog)
         assert sc["connectivity_recall"] >= 0.95, f"{name}: {sc}"
         assert sc["wire_numbers"] >= 0.95, f"{name}: {sc}"
+        if name == "xref_nema_seal_in":
+            nema_score = sc
     # Specifically verify wire 107 is recovered on xref_nema_seal_in
-    nema_truth = Session.open(examples_dir / "xref_nema_seal_in.pcad.yaml")
-    nema_built = ImportJob.start([tmp_path / "xref_nema_seal_in.pdf"], tmp_path / "ws_nema_check", backend="raster").build()
-    nema_score = score_projects(nema_truth.project, nema_built.project, catalog=nema_truth.catalog)
+    assert nema_score is not None
     assert "107" not in nema_score["missing_wires"]
