@@ -2429,7 +2429,6 @@ def _device_tags_clear_bodies(
                 _add(f"{sheet.id}: device label {comp.id} overlaps {comp.id}")
                 continue
             # Must stay >= 1.0 mm clear of every other symbol's body and drawn ink.
-            hit_other = False
             for other_id, bbox in bodies.items():
                 if other_id == comp.id:
                     continue
@@ -2438,15 +2437,13 @@ def _device_tags_clear_bodies(
                 gap_ink = _gap(tbox, other_ink)
                 if gap_body <= 0.0 or gap_ink <= 0.0:
                     _add(f"{sheet.id}: device label {comp.id} overlaps {other_id}")
-                    hit_other = True
                     break
                 if min(gap_body, gap_ink) < min_clear_mm:
                     _add(
                         f"{sheet.id}: device label {comp.id} is within {min_clear_mm:g} mm of {other_id}"
                     )
-                    hit_other = True
                     break
-            if hit_other or own_ink is None:
+            if own_ink is None:
                 continue
             # Must remain anchored to its own symbol (within TAG_REACH and nearer its
             # own drawn body than any other symbol's drawn body).
