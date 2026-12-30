@@ -35,7 +35,8 @@ from panelcad.core.electrical import (
 )
 from panelcad.core.layout import clip_offset, footprint_size
 from panelcad.core.models import Component, Project, Rail, Sheet, Wire
-from panelcad.library.catalog import Catalog
+from panelcad.core.refs import NEMA_STANDARD, sheet_drawing_standard
+from panelcad.library.catalog import Catalog, normalize_standard
 from panelcad.render.titleblock import working_rect
 
 ACCESSORIES: dict[str, tuple[str, str]] = {
@@ -43,6 +44,13 @@ ACCESSORIES: dict[str, tuple[str, str]] = {
     "end_stop": ("iec.accessories.end_stop", "XS"),
     "partition": ("iec.accessories.partition", "XD"),
 }
+_TERMINAL_STANDARD_PAIRS: tuple[tuple[str, str], ...] = (
+    ("iec.terminals.x_2p5", "nema.terminals.x_2p5"),
+    ("iec.terminals.pe_4", "nema.terminals.pe"),
+    ("iec.terminals.feed_through", "nema.terminals.feed_through"),
+)
+_IEC_TO_NEMA_TERMINAL: dict[str, str] = dict(_TERMINAL_STANDARD_PAIRS)
+_NEMA_TO_IEC_TERMINAL: dict[str, str] = {nema: iec for iec, nema in _TERMINAL_STANDARD_PAIRS}
 _KIND_ALIAS = {
     "endplate": "end_plate",
     "end_plate": "end_plate",
@@ -90,6 +98,149 @@ def _next_id(project: Project, prefix: str) -> str:
     while f"{prefix}{n}" in used:
         n += 1
     return f"{prefix}{n}"
+
+
+def _next_pe_id(project: Project, strip: str) -> str:
+    """Allocate the next unused PE terminal tag on ``strip`` (e.g. TB2-PE, TB2-PE2)."""
+    used = _used_ids(project)
+    first = f"{strip}-PE"
+    if first not in used:
+        return first
+    n = 2
+    while f"{strip}-PE{n}" in used:
+        n += 1
+    return f"{strip}-PE{n}"
+
+
+def _active_sheet(session: Any) -> Sheet | None:
+    getter = getattr(session, "sheet", None)
+    if not callable(getter):
+        return None
+    try:
+        return getter()
+    except (KeyError, ValueError):
+        return None
+
+
+def _terminal_library_standard(catalog: Catalog, library_id: str) -> str:
+    """Return ``'NEMA/ANSI'`` or ``'IEC'`` for standard built-in terminal ids, else ``''``."""
+    lid = str(library_id or "").strip()
+    if not lid:
+        return ""
+    if lid in _NEMA_TO_IEC_TERMINAL:
+        return NEMA_STANDARD
+    if lid in _IEC_TO_NEMA_TERMINAL:
+        return "IEC"
+    device = catalog.devices.get(lid)
+    if device is not None and str(device.standard or "").strip().upper() == "OEM":
+        return ""
+    if lid.startswith("nema."):
+        return NEMA_STANDARD
+    if lid.startswith("iec."):
+        return "IEC"
+    return ""
+
+
+def _strip_standard(
+    project: Project,
+    catalog: Catalog,
+    strip: str = "",
+    *,
+    active_sheet: Sheet | None = None,
+    home_sheet: Sheet | None = None,
+) -> str:
+    """Resolve the effective drawing standard for terminal strip operations.
+
+    Explicit per-sheet standards on the strip or its home schematic sheet win;
+    otherwise an existing strip with unanimous standard-specific terminals keeps
+    its standard (preventing mixed-standard strips); otherwise the active sheet
+    or project title-block standard applies.
+    """
+    name = str(strip or "").strip()
+    strip_sheet = (
+        next((s for s in _strip_pages(project, name) if int(s.strip_part or 1) == 1), None)
+        if name
+        else None
+    )
+    terms = _schematic_terminals(project, catalog, name) if name else []
+    home = home_sheet if home_sheet is not None else (_home_sheet(project, terms) if terms else None)
+
+    for candidate in (strip_sheet, home):
+        if candidate is None:
+            continue
+        raw = str(getattr(candidate, "standard", "") or "").strip()
+        if raw:
+            return normalize_standard(raw, default=NEMA_STANDARD)
+
+    if terms:
+        stds = {
+            std
+            for _sh, comp in terms
+            if (std := _terminal_library_standard(catalog, comp.library_id))
+        }
+        if len(stds) == 1:
+            return next(iter(stds))
+
+    if active_sheet is not None:
+        raw = str(getattr(active_sheet, "standard", "") or "").strip()
+        if raw:
+            return normalize_standard(raw, default=NEMA_STANDARD)
+
+    return sheet_drawing_standard(project, None)
+
+
+def resolve_terminal_library_id(
+    catalog: Catalog,
+    library_id: str | None = None,
+    *,
+    standard: str = NEMA_STANDARD,
+    pe: bool = False,
+) -> str:
+    """Map built-in standard terminal ids onto the equivalent id for ``standard``.
+
+    Custom and vendor/OEM library ids without a known standard pair are returned
+    untouched.
+    """
+    std = normalize_standard(standard, default=NEMA_STANDARD)
+    raw = str(library_id or "").strip()
+    if not raw:
+        if pe:
+            preferred = "nema.terminals.pe" if std == NEMA_STANDARD else "iec.terminals.pe_4"
+            fallback = "iec.terminals.pe_4"
+        else:
+            preferred = "nema.terminals.x_2p5" if std == NEMA_STANDARD else "iec.terminals.x_2p5"
+            fallback = "iec.terminals.x_2p5"
+        return preferred if preferred in catalog.devices else fallback
+    if std == NEMA_STANDARD:
+        mapped = _IEC_TO_NEMA_TERMINAL.get(raw)
+    else:
+        mapped = _NEMA_TO_IEC_TERMINAL.get(raw)
+    if mapped and mapped in catalog.devices:
+        return mapped
+    return raw
+
+
+def terminal_library_id_for_strip(
+    session: Any,
+    strip: str,
+    library_id: str | None = None,
+    *,
+    pe: bool = False,
+) -> str:
+    """Resolve the terminal library id for ``strip`` under its active standard."""
+    name = _require_name(strip)
+    std = _strip_standard(
+        session.project,
+        session.catalog,
+        name,
+        active_sheet=_active_sheet(session),
+    )
+    return resolve_terminal_library_id(session.catalog, library_id, standard=std, pe=pe)
+
+
+def _is_pe_device(device: Any, library_id: str) -> bool:
+    probe = Component(id="", library_id=library_id, x=0.0, y=0.0)
+    return is_pe_terminal(probe, device)
 
 
 def _schematic_terminals(project: Project, catalog: Catalog, strip: str) -> list[tuple[Sheet, Component]]:
@@ -163,6 +314,18 @@ def _ensure_strip_sheet(session: Any, name: str) -> Sheet:
             return sheet
     from panelcad.api.session import _slug
 
+    terms = _schematic_terminals(session.project, session.catalog, name)
+    home = _home_sheet(session.project, terms) if terms else None
+    active = _active_sheet(session)
+    inherited_std = ""
+    for candidate in (home, active):
+        if candidate is None:
+            continue
+        raw = str(getattr(candidate, "standard", "") or "").strip()
+        if raw:
+            inherited_std = raw
+            break
+
     base = f"strip-{_slug(name)}"
     sid = base
     n = 2
@@ -173,6 +336,8 @@ def _ensure_strip_sheet(session: Any, name: str) -> Sheet:
     sheet = session.add_sheet(sid, title=f"Terminal strip {name}", kind="terminal", make_active=False)
     sheet.strip = name
     sheet.strip_part = 1
+    if inherited_std:
+        sheet.standard = inherited_std
     return sheet
 
 
@@ -244,18 +409,20 @@ def _ordered_parts(
     return sequence
 
 
-def _accessory_library_id(project: Project, catalog: Catalog, kind: str, strip: str = "") -> str:
+def _accessory_library_id(
+    project: Project,
+    catalog: Catalog,
+    kind: str,
+    strip: str = "",
+    *,
+    active_sheet: Sheet | None = None,
+) -> str:
     default_id, _prefix = ACCESSORIES[kind]
     nema_id = f"nema.accessories.{kind}"
     if nema_id not in catalog.devices:
         return default_id
-    if strip:
-        terms = _schematic_terminals(project, catalog, strip)
-        if any(str(comp.library_id or "").startswith("nema.") for _sh, comp in terms):
-            return nema_id
-        if any(str(comp.library_id or "").startswith("iec.") for _sh, comp in terms):
-            return default_id
-    return default_id
+    std = _strip_standard(project, catalog, strip, active_sheet=active_sheet)
+    return nema_id if std == NEMA_STANDARD else default_id
 
 
 def _place_accessory(
@@ -266,9 +433,15 @@ def _place_accessory(
     *,
     end: str = "",
     after: str = "",
-) -> str:
+) -> tuple[str, str]:
     _default_id, prefix = ACCESSORIES[kind]
-    library_id = _accessory_library_id(session.project, session.catalog, kind, name)
+    library_id = _accessory_library_id(
+        session.project,
+        session.catalog,
+        kind,
+        name,
+        active_sheet=_active_sheet(session),
+    )
     ref = _next_id(session.project, prefix)
     props: dict[str, str] = {"strip": name, "accessory": kind}
     if end:
@@ -276,7 +449,7 @@ def _place_accessory(
     if after:
         props["after"] = after
     session.place(library_id, ref=ref, x=0.0, y=0.0, sheet_id=sheet.id, properties=props, snap=False)
-    return ref
+    return ref, library_id
 
 
 def _ends_present(project: Project, name: str) -> dict[str, set[str]]:
@@ -834,6 +1007,29 @@ def _strip_panel_is_broken(
     return False
 
 
+def _align_strip_accessories_standard(
+    project: Project,
+    catalog: Catalog,
+    strip: str,
+    standard: str,
+) -> bool:
+    """Align generic strip accessories on ``strip`` to ``standard`` (NEMA/ANSI or IEC)."""
+
+    std = normalize_standard(standard, default=NEMA_STANDARD)
+    target_prefix = "nema.accessories." if std == NEMA_STANDARD else "iec.accessories."
+    other_prefix = "iec.accessories." if std == NEMA_STANDARD else "nema.accessories."
+    changed = False
+    for _sheet, comp in _accessories(project, strip):
+        kind = str(comp.properties.get("accessory") or "").strip()
+        if kind not in ACCESSORIES:
+            continue
+        target = f"{target_prefix}{kind}"
+        if comp.library_id == f"{other_prefix}{kind}" and target in catalog.devices:
+            comp.library_id = target
+            changed = True
+    return changed
+
+
 def _normalize_strip_accessories_standard(project: Project, catalog: Catalog) -> bool:
     """Align generic strip accessories to nema.accessories.* when the strip uses NEMA terminals."""
 
@@ -842,14 +1038,8 @@ def _normalize_strip_accessories_standard(project: Project, catalog: Catalog) ->
         terms = _schematic_terminals(project, catalog, name)
         if not any(str(c.library_id or "").startswith("nema.") for _sh, c in terms):
             continue
-        for _sheet, comp in _accessories(project, name):
-            kind = str(comp.properties.get("accessory") or "").strip()
-            if kind not in ACCESSORIES:
-                continue
-            target = f"nema.accessories.{kind}"
-            if comp.library_id == f"iec.accessories.{kind}" and target in catalog.devices:
-                comp.library_id = target
-                changed = True
+        if _align_strip_accessories_standard(project, catalog, name, NEMA_STANDARD):
+            changed = True
     return changed
 
 
@@ -967,6 +1157,8 @@ def _sync_pages(session: Any, name: str) -> int:
         sheet.strip = name
         sheet.strip_part = part
         sheet.page = primary.page.model_copy(deep=True)
+        if primary.standard and not sheet.standard:
+            sheet.standard = primary.standard
         if part > 1 and not str(sheet.title or "").strip():
             sheet.title = f"Terminal strip {name} ({part})"
     for sheet in list(session.project.sheets):
@@ -1227,8 +1419,11 @@ def layout_terminal_strip(project: Project, catalog: Catalog, strip: str) -> dic
 
 def open_terminal_strip(session: Any, strip: str) -> dict[str, Any]:
     name = _require_name(strip)
+    active = _active_sheet(session)
+    standard = _strip_standard(session.project, session.catalog, name, active_sheet=active)
     sheet = _ensure_strip_sheet(session, name)
     _ensure_ends(session, name)
+    _align_strip_accessories_standard(session.project, session.catalog, name, standard)
     sync_strip_panel(session, name)
     _sync_pages(session, name)
     session.set_active_sheet(sheet.id)
@@ -1238,12 +1433,15 @@ def open_terminal_strip(session: Any, strip: str) -> dict[str, Any]:
 def add_terminal(
     session: Any,
     strip: str,
-    library_id: str = "iec.terminals.x_2p5",
+    library_id: str | None = None,
     after: str | None = None,
 ) -> dict[str, Any]:
     name = _require_name(strip)
     catalog = session.catalog
-    catalog.get(library_id)
+    active = _active_sheet(session)
+    standard = _strip_standard(session.project, catalog, name, active_sheet=active)
+    resolved_id = resolve_terminal_library_id(catalog, library_id, standard=standard)
+    device = catalog.get(resolved_id)
     terminals = _schematic_terminals(session.project, catalog, name)
     after_ref = str(after or "").strip()
     ids = [comp.id for _sheet, comp in terminals]
@@ -1260,22 +1458,30 @@ def add_terminal(
     else:
         extra = (home.id, 40.0, 40.0)
     slots.append(extra)
-    ref = _next_id(session.project, f"{name}-")
+    is_pe = _is_pe_device(device, resolved_id)
+    if is_pe:
+        ref = _next_pe_id(session.project, name)
+        props: dict[str, Any] = {"strip": name}
+    else:
+        ref = _next_id(session.project, f"{name}-")
+        props = {"strip": name, "terminal": "0"}
     if after_ref:
         ids.insert(ids.index(after_ref) + 1, ref)
     else:
         ids.append(ref)
     session.place(
-        library_id,
+        resolved_id,
         ref=ref,
         x=extra[1],
         y=extra[2],
         sheet_id=home.id,
-        properties={"strip": name, "terminal": "0"},
+        properties=props,
         snap=False,
     )
     _permute_slots(session.project, catalog, name, ids)
-    _write_levels(session.project, catalog, name)
+    if not is_pe:
+        _write_levels(session.project, catalog, name)
+    _align_strip_accessories_standard(session.project, catalog, name, standard)
     sync_strip_panel(session, name)
     _sync_pages(session, name)
     placed = None
@@ -1287,12 +1493,14 @@ def add_terminal(
             break
     if placed is None:
         raise ValueError(f"could not place {ref} on {name}")
+    ident = terminal_identity(placed, device)
+    terminal_label = str(placed.properties.get("terminal") or (ident[1] if ident else ""))
     return {
         "ref": ref,
         "strip": name,
-        "terminal": str(placed.properties.get("terminal") or ""),
+        "terminal": terminal_label,
         "sheet": placed_sheet,
-        "library_id": library_id,
+        "library_id": resolved_id,
     }
 
 
@@ -1389,7 +1597,14 @@ def add_strip_accessory(
         end = "left" if "left" not in have[token] else "right"
         after_ref = ""
     sheet = _ensure_strip_sheet(session, name)
-    ref = _place_accessory(session, sheet, name, token, end=end, after=after_ref)
+    standard = _strip_standard(
+        session.project,
+        session.catalog,
+        name,
+        active_sheet=_active_sheet(session),
+    )
+    ref, library_id = _place_accessory(session, sheet, name, token, end=end, after=after_ref)
+    _align_strip_accessories_standard(session.project, session.catalog, name, standard)
     sync_strip_panel(session, name)
     _sync_pages(session, name)
     return {
@@ -1399,7 +1614,7 @@ def add_strip_accessory(
         "after": after_ref,
         "end": end,
         "sheet": sheet.id,
-        "library_id": ACCESSORIES[token][0],
+        "library_id": library_id,
     }
 
 

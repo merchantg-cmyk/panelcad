@@ -7,7 +7,13 @@ from PySide6.QtWidgets import QComboBox, QDialog, QDialogButtonBox, QFormLayout,
 
 
 class TerminalStripDialog(QDialog):
-    def __init__(self, names: list[str], parent: QWidget | None = None) -> None:
+    def __init__(
+        self,
+        names: list[str],
+        parent: QWidget | None = None,
+        *,
+        default_name: str = "X1",
+    ) -> None:
         super().__init__(parent)
         self.setWindowTitle("Terminal strip")
         self.setMinimumWidth(420)
@@ -33,11 +39,12 @@ class TerminalStripDialog(QDialog):
         self.name.setEditable(True)
         for strip in names:
             self.name.addItem(strip)
+        fallback = str(default_name or "X1").strip() or "X1"
         if names:
             self.name.setCurrentIndex(0)
         else:
-            self.name.setCurrentText("X1")
-        self.name.setToolTip("Existing strip, or type a new name such as X1.")
+            self.name.setCurrentText(fallback)
+        self.name.setToolTip(f"Existing strip, or type a new name such as {fallback}.")
         form.addRow("Strip", self.name)
         layout.addLayout(form)
 
