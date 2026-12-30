@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import os
 from pathlib import Path
 from typing import Any
 
@@ -11,7 +12,7 @@ import yaml
 from panelcad.core.electrical import _device
 from panelcad.core.models import Component
 from panelcad.library.catalog import Catalog
-from panelcad.library.paths import builtin_library_dir
+from panelcad.library.paths import builtin_library_dir, is_builtin_path, user_library_dir
 
 _VENDOR_MFR = {
     "phoenix": frozenset({"phoenix", "phoenixcontact", "phx", "clipx"}),
@@ -35,15 +36,18 @@ class MappedArticle:
 @dataclass
 class ArticleTable:
     by_library: dict[str, dict[str, dict[str, str]]] = field(default_factory=dict)
+    layers: list[dict[str, dict[str, dict[str, str]]]] = field(default_factory=list)
 
     def lookup(self, library_id: str, vendor: str) -> dict[str, str] | None:
         keys = [library_id]
         if "." in library_id:
             keys.append(library_id.split(".", 1)[1])
-        for key in keys:
-            found = self.by_library.get(key, {}).get(vendor)
-            if found and found.get("article"):
-                return found
+        search_layers = reversed(self.layers) if self.layers else (self.by_library,)
+        for layer in search_layers:
+            for key in keys:
+                found = layer.get(key, {}).get(vendor)
+                if found and found.get("article"):
+                    return found
         return None
 
 
@@ -78,33 +82,78 @@ def _props_entry(props: dict[str, Any], vendor: str) -> dict[str, str] | None:
     return None
 
 
-def load_article_table(catalog: Catalog) -> ArticleTable:
-    table = ArticleTable()
-    directories: list[Path] = []
+def _dir_key(directory: Path) -> str:
+    return os.path.normcase(os.path.realpath(directory))
+
+
+def _article_table_dirs(catalog: Catalog) -> list[Path]:
+    """Return deduplicated library directories with built-in defaults first.
+
+    Later directories override earlier ones: built-in defaults load first, then
+    the user library directory (if loaded), then remaining non-builtin
+    directories (including project ``library/`` folders) in deterministic load
+    order.
+    """
+
+    builtin_dirs: list[Path] = []
+    user_dirs: list[Path] = []
+    other_dirs: list[Path] = []
+    seen: set[str] = set()
+
+    def _append(bucket: list[Path], directory: Path) -> None:
+        key = _dir_key(directory)
+        if key not in seen:
+            seen.add(key)
+            bucket.append(directory)
+
+    builtin = builtin_library_dir()
+    if builtin.is_dir():
+        _append(builtin_dirs, builtin)
+
+    user_key = _dir_key(user_library_dir())
     for path in getattr(catalog, "_loaded_files", []):
         parent = Path(path).parent
-        if parent not in directories:
-            directories.append(parent)
-    builtin = builtin_library_dir()
-    if builtin.is_dir() and builtin not in directories:
-        directories.append(builtin)
-    for directory in directories:
+        key = _dir_key(parent)
+        if key in seen:
+            continue
+        if is_builtin_path(parent):
+            _append(builtin_dirs, parent)
+        elif key == user_key:
+            _append(user_dirs, parent)
+        else:
+            _append(other_dirs, parent)
+
+    return builtin_dirs + user_dirs + other_dirs
+
+
+def load_article_table(catalog: Catalog) -> ArticleTable:
+    table = ArticleTable()
+    for directory in _article_table_dirs(catalog):
+        layer: dict[str, dict[str, dict[str, str]]] = {}
         for name in _MAP_NAMES:
             path = directory / name
             if not path.is_file():
                 continue
             data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+            if not isinstance(data, dict):
+                continue
             raw = data.get("vendor_articles") or {}
             if not isinstance(raw, dict):
                 continue
             for library_id, vendors in raw.items():
                 if not isinstance(vendors, dict):
                     continue
-                slot = table.by_library.setdefault(str(library_id), {})
+                lid = str(library_id)
+                layer_slot = layer.setdefault(lid, {})
+                merged_slot = table.by_library.setdefault(lid, {})
                 for vendor, entry in vendors.items():
                     parsed = _as_entry(entry)
                     if parsed:
-                        slot[str(vendor)] = parsed
+                        vname = str(vendor)
+                        layer_slot[vname] = parsed
+                        merged_slot[vname] = parsed
+        if layer:
+            table.layers.append(layer)
     return table
 
 

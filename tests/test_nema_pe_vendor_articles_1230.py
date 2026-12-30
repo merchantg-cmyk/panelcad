@@ -23,7 +23,7 @@ from panelcad.io.vendor_strip.xmlcheck import (
     validate_phoenix_xml,
     validate_wago_xml,
 )
-from panelcad.library.catalog import default_catalog
+from panelcad.library.catalog import Catalog, default_catalog
 from panelcad.library.parts import default_parts_catalog
 from panelcad.library.paths import builtin_library_dir
 
@@ -596,3 +596,410 @@ def test_all_example_panels_converted_nema_pe_zero_unmapped(spec, tmp_path: Path
     )
     assert exported["wago_csv"]["by_tag"]["TB2-PE"]["Article"] == EXPECTED_PE_ARTICLES["wago"]
     assert exported["wago_xml"]["by_tag"]["TB2-PE"]["article"] == EXPECTED_PE_ARTICLES["wago"]
+
+
+def _assert_tag_articles_all_formats(
+    exported: dict[str, dict[str, object]],
+    tag: str,
+    expected_articles: dict[str, str],
+    *,
+    expected_designations: dict[str, str] | None = None,
+    expected_library_id: str | None = None,
+) -> None:
+    assert exported["phoenix_csv"]["by_tag"][tag]["Article"] == expected_articles["phoenix"]
+    assert exported["phoenix_xml"]["by_tag"][tag]["article"] == expected_articles["phoenix"]
+    assert exported["phoenix_xml"]["by_tag"][tag]["mapped"] == "true"
+    assert exported["weidmueller_csv"]["by_tag"][tag]["article"] == expected_articles["weidmueller"]
+    assert exported["wago_csv"]["by_tag"][tag]["Article"] == expected_articles["wago"]
+    assert exported["wago_xml"]["by_tag"][tag]["article"] == expected_articles["wago"]
+    assert exported["wago_xml"]["by_tag"][tag]["mapped"] == "true"
+    if expected_designations:
+        assert (
+            exported["phoenix_xml"]["by_tag"][tag]["designation"]
+            == expected_designations["phoenix"]
+        )
+        assert exported["wago_xml"]["by_tag"][tag]["designation"] == expected_designations["wago"]
+    if expected_library_id:
+        assert exported["phoenix_xml"]["by_tag"][tag]["library_id"] == expected_library_id
+        assert exported["wago_xml"]["by_tag"][tag]["library_id"] == expected_library_id
+
+
+def _strip_accessory_tags_by_kind(session: Session, strip: str) -> dict[str, list[str]]:
+    by_kind: dict[str, list[str]] = {"end_stop": [], "end_plate": [], "partition": []}
+    for sheet in session.project.sheets:
+        for comp in sheet.components:
+            if str(comp.properties.get("strip") or "") != strip:
+                continue
+            kind = str(comp.properties.get("accessory") or "")
+            if kind in by_kind and comp.id not in by_kind[kind]:
+                by_kind[kind].append(comp.id)
+    return by_kind
+
+
+def _synthetic_vendor_entries(prefix: str) -> dict[str, dict[str, str]]:
+    return {
+        "phoenix": {"article": f"91{prefix}", "designation": f"SYN-PHX-{prefix}"},
+        "wago": {"article": f"92-{prefix}", "designation": f"SYN-WAGO-{prefix}"},
+        "weidmueller": {"article": f"93{prefix}000", "designation": f"SYN-WMC-{prefix}"},
+    }
+
+
+def _all_builtin_skus() -> set[str]:
+    skus = set(EXPECTED_PE_ARTICLES.values()) | set(EXPECTED_X2P5_ARTICLES.values())
+    for vendor_map in EXPECTED_ACCESSORY_ARTICLES.values():
+        skus.update(vendor_map.values())
+    return skus
+
+
+@pytest.mark.confirm_generic_layout
+@pytest.mark.parametrize(
+    ("case_id", "standard", "strip", "lib_ids"),
+    [
+        (
+            "nema",
+            "NEMA/ANSI",
+            "TB1",
+            {
+                "pe": "nema.terminals.pe",
+                "x_2p5": "nema.terminals.x_2p5",
+                "end_plate": "nema.accessories.end_plate",
+                "end_stop": "nema.accessories.end_stop",
+                "partition": "nema.accessories.partition",
+            },
+        ),
+        (
+            "iec",
+            "IEC",
+            "X1",
+            {
+                "pe": "iec.terminals.pe_4",
+                "x_2p5": "iec.terminals.x_2p5",
+                "end_plate": "iec.accessories.end_plate",
+                "end_stop": "iec.accessories.end_stop",
+                "partition": "iec.accessories.partition",
+            },
+        ),
+    ],
+    ids=("nema", "iec"),
+)
+def test_project_library_vendor_articles_override_builtin_all_formats(
+    tmp_path: Path,
+    case_id: str,
+    standard: str,
+    strip: str,
+    lib_ids: dict[str, str],
+) -> None:
+    """Project library/terminal_vendor_articles.yaml beats built-in defaults on reopened projects."""
+
+    proj_dir = tmp_path / f"project_{case_id}"
+    proj_dir.mkdir(parents=True, exist_ok=True)
+    job_path = proj_dir / f"{case_id}_panel.pcad.yaml"
+
+    session = Session.create(f"Project Override {case_id.upper()}")
+    session.set_title_block(standard=standard)
+    session.place(lib_ids["x_2p5"], ref=f"{strip}-1", x=40.0, y=40.0, snap=False)
+    session.place(lib_ids["pe"], ref=f"{strip}-PE", x=40.0, y=80.0, snap=False)
+    session.place(lib_ids["x_2p5"], ref=f"{strip}-2", x=40.0, y=120.0, snap=False)
+    session.place(lib_ids["pe"], ref=f"{strip}-PE2", x=40.0, y=160.0, snap=False)
+
+    # Component manufacturer + part_number override: beats project library for Phoenix only.
+    session.set_component_properties(
+        f"{strip}-2",
+        {"manufacturer": "Phoenix Contact", "part_number": "9900201"},
+    )
+    # Component vendor_articles override: beats component part_number and project library.
+    comp_pe2_entries = {
+        "phoenix": {"article": "9900301", "designation": "COMP-PHX-PE"},
+        "wago": {"article": "9900-302", "designation": "COMP-WAGO-PE"},
+        "weidmueller": {"article": "9900303000", "designation": "COMP-WMC-PE"},
+    }
+    session.set_component_properties(
+        f"{strip}-PE2",
+        {
+            "manufacturer": "WAGO",
+            "part_number": "2004-1207",
+            "vendor_articles": comp_pe2_entries,
+        },
+    )
+
+    session.open_terminal_strip(strip)
+    partition = session.add_strip_accessory(strip, "partition")
+    assert partition["library_id"] == lib_ids["partition"]
+    session.save(job_path)
+
+    custom_by_role = {
+        "pe": _synthetic_vendor_entries("101"),
+        "x_2p5": _synthetic_vendor_entries("102"),
+        "end_plate": _synthetic_vendor_entries("103"),
+        "end_stop": _synthetic_vendor_entries("104"),
+        "partition": _synthetic_vendor_entries("105"),
+    }
+    override_payload = {
+        "library": "vendor_articles",
+        "version": "0.1",
+        "vendor_articles": {
+            lib_ids[role]: entries for role, entries in custom_by_role.items()
+        },
+    }
+    lib_dir = proj_dir / "library"
+    lib_dir.mkdir(parents=True, exist_ok=True)
+    (lib_dir / "terminal_vendor_articles.yaml").write_text(
+        yaml.safe_dump(override_payload, sort_keys=False),
+        encoding="utf-8",
+    )
+
+    reopened = Session.open(job_path)
+    acc_tags = _strip_accessory_tags_by_kind(reopened, strip)
+    assert len(acc_tags["end_stop"]) == 2
+    assert len(acc_tags["end_plate"]) == 2
+    assert acc_tags["partition"] == [partition["ref"]]
+
+    exported = _export_all_formats(reopened, tmp_path / f"out_{case_id}", strip, f"proj_{case_id}")
+    for key, payload in exported.items():
+        res = payload["result"]
+        assert res["unmapped"] == 0, f"{case_id} {key}: {res['warnings']}"
+        assert res["warnings"] == []
+
+    def _articles(entries: dict[str, dict[str, str]]) -> dict[str, str]:
+        return {vendor: rec["article"] for vendor, rec in entries.items()}
+
+    def _designations(entries: dict[str, dict[str, str]]) -> dict[str, str]:
+        return {vendor: rec["designation"] for vendor, rec in entries.items()}
+
+    # All 5 library IDs use project library overrides across all 5 export formats.
+    _assert_tag_articles_all_formats(
+        exported,
+        f"{strip}-1",
+        _articles(custom_by_role["x_2p5"]),
+        expected_designations=_designations(custom_by_role["x_2p5"]),
+        expected_library_id=lib_ids["x_2p5"],
+    )
+    _assert_tag_articles_all_formats(
+        exported,
+        f"{strip}-PE",
+        _articles(custom_by_role["pe"]),
+        expected_designations=_designations(custom_by_role["pe"]),
+        expected_library_id=lib_ids["pe"],
+    )
+    for role in ("end_stop", "end_plate", "partition"):
+        for tag in acc_tags[role]:
+            _assert_tag_articles_all_formats(
+                exported,
+                tag,
+                _articles(custom_by_role[role]),
+                expected_designations=_designations(custom_by_role[role]),
+                expected_library_id=lib_ids[role],
+            )
+
+    # No overridden built-in default SKU should leak into any exported file.
+    builtin_skus = _all_builtin_skus()
+    for key, payload in exported.items():
+        text = payload["path"].read_text(encoding="utf-8")
+        for sku in builtin_skus:
+            assert sku not in text, f"{case_id} {key} leaked built-in SKU {sku}"
+
+    # Component manufacturer + part_number beats project library for Phoenix;
+    # WAGO and Weidmueller still inherit project library overrides.
+    x2_expected = dict(_articles(custom_by_role["x_2p5"]))
+    x2_expected["phoenix"] = "9900201"
+    _assert_tag_articles_all_formats(
+        exported,
+        f"{strip}-2",
+        x2_expected,
+        expected_library_id=lib_ids["x_2p5"],
+    )
+
+    # Component vendor_articles wins over both project library and part_number across all 5 formats.
+    _assert_tag_articles_all_formats(
+        exported,
+        f"{strip}-PE2",
+        _articles(comp_pe2_entries),
+        expected_designations=_designations(comp_pe2_entries),
+        expected_library_id=lib_ids["pe"],
+    )
+
+
+@pytest.mark.confirm_generic_layout
+def test_project_library_unprefixed_aliases_override_builtin_without_weakening_exact_ids(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Unprefixed aliases in project library override built-ins while exact IDs beat aliases."""
+
+    proj_dir = tmp_path / "project_aliases"
+    proj_dir.mkdir(parents=True, exist_ok=True)
+    lib_dir = proj_dir / "library"
+    lib_dir.mkdir(parents=True, exist_ok=True)
+
+    alias_by_role = {
+        "x_2p5": _synthetic_vendor_entries("201"),
+        "pe_nema": _synthetic_vendor_entries("202"),
+        "pe_iec": _synthetic_vendor_entries("203"),
+        "end_plate": _synthetic_vendor_entries("204"),
+        "end_stop": _synthetic_vendor_entries("205"),
+        "partition": _synthetic_vendor_entries("206"),
+    }
+    # Partial exact override on nema.terminals.x_2p5 for Phoenix only:
+    # Phoenix must take the exact ID, while WAGO and Weidmueller use the project alias.
+    exact_nema_x2p5_phx = {"article": "94201", "designation": "EXACT-NEMA-PHX-X"}
+    # Omit Weidmueller from accessories.partition to verify unoverridden vendors fall back
+    # to built-in defaults rather than becoming unmapped.
+    partition_alias_partial = {
+        "phoenix": alias_by_role["partition"]["phoenix"],
+        "wago": alias_by_role["partition"]["wago"],
+    }
+
+    override_payload = {
+        "library": "vendor_articles",
+        "version": "0.1",
+        "vendor_articles": {
+            "terminals.x_2p5": alias_by_role["x_2p5"],
+            "nema.terminals.x_2p5": {"phoenix": exact_nema_x2p5_phx},
+            "terminals.pe": alias_by_role["pe_nema"],
+            "terminals.pe_4": alias_by_role["pe_iec"],
+            "accessories.end_plate": alias_by_role["end_plate"],
+            "accessories.end_stop": alias_by_role["end_stop"],
+            "accessories.partition": partition_alias_partial,
+        },
+    }
+    (lib_dir / "terminal_vendor_articles.yaml").write_text(
+        yaml.safe_dump(override_payload, sort_keys=False),
+        encoding="utf-8",
+    )
+
+    # Save and reopen both a NEMA project and an IEC project sharing proj_dir/library.
+    nema_job = proj_dir / "nema_alias.pcad.yaml"
+    nema_src = Session.create("NEMA Alias Project")
+    nema_src.set_title_block(standard="NEMA/ANSI")
+    nema_src.place("nema.terminals.x_2p5", ref="TB1-1", x=40.0, y=40.0, snap=False)
+    nema_src.place("nema.terminals.pe", ref="TB1-PE", x=40.0, y=80.0, snap=False)
+    nema_src.open_terminal_strip("TB1")
+    nema_part = nema_src.add_strip_accessory("TB1", "partition")
+    nema_src.save(nema_job)
+
+    iec_job = proj_dir / "iec_alias.pcad.yaml"
+    iec_src = Session.create("IEC Alias Project")
+    iec_src.set_title_block(standard="IEC")
+    iec_src.place("iec.terminals.x_2p5", ref="X1-1", x=40.0, y=40.0, snap=False)
+    iec_src.place("iec.terminals.pe_4", ref="X1-PE", x=40.0, y=80.0, snap=False)
+    iec_src.open_terminal_strip("X1")
+    iec_part = iec_src.add_strip_accessory("X1", "partition")
+    iec_src.save(iec_job)
+
+    nema_reopened = Session.open(nema_job)
+    iec_reopened = Session.open(iec_job)
+
+    nema_exported = _export_all_formats(nema_reopened, tmp_path / "alias_nema", "TB1", "alias_nema")
+    iec_exported = _export_all_formats(iec_reopened, tmp_path / "alias_iec", "X1", "alias_iec")
+
+    for label, exported in (("nema", nema_exported), ("iec", iec_exported)):
+        for key, payload in exported.items():
+            assert payload["result"]["unmapped"] == 0, f"{label} {key}: {payload['result']}"
+            assert payload["result"]["warnings"] == []
+
+    def _articles(entries: dict[str, dict[str, str]]) -> dict[str, str]:
+        return {vendor: rec["article"] for vendor, rec in entries.items()}
+
+    # NEMA: exact Phoenix override beats alias; WAGO and Weidmueller take project alias.
+    nema_x_expected = dict(_articles(alias_by_role["x_2p5"]))
+    nema_x_expected["phoenix"] = exact_nema_x2p5_phx["article"]
+    _assert_tag_articles_all_formats(
+        nema_exported,
+        "TB1-1",
+        nema_x_expected,
+        expected_designations={
+            "phoenix": exact_nema_x2p5_phx["designation"],
+            "wago": alias_by_role["x_2p5"]["wago"]["designation"],
+        },
+        expected_library_id="nema.terminals.x_2p5",
+    )
+    _assert_tag_articles_all_formats(
+        nema_exported,
+        "TB1-PE",
+        _articles(alias_by_role["pe_nema"]),
+        expected_library_id="nema.terminals.pe",
+    )
+    nema_acc = _strip_accessory_tags_by_kind(nema_reopened, "TB1")
+    for tag in nema_acc["end_stop"]:
+        _assert_tag_articles_all_formats(nema_exported, tag, _articles(alias_by_role["end_stop"]))
+    for tag in nema_acc["end_plate"]:
+        _assert_tag_articles_all_formats(nema_exported, tag, _articles(alias_by_role["end_plate"]))
+    _assert_tag_articles_all_formats(
+        nema_exported,
+        nema_part["ref"],
+        {
+            "phoenix": alias_by_role["partition"]["phoenix"]["article"],
+            "wago": alias_by_role["partition"]["wago"]["article"],
+            "weidmueller": EXPECTED_ACCESSORY_ARTICLES["partition"]["weidmueller"],
+        },
+    )
+
+    # IEC: unprefixed aliases beat built-in iec.* entries across all 5 formats.
+    _assert_tag_articles_all_formats(
+        iec_exported,
+        "X1-1",
+        _articles(alias_by_role["x_2p5"]),
+        expected_library_id="iec.terminals.x_2p5",
+    )
+    _assert_tag_articles_all_formats(
+        iec_exported,
+        "X1-PE",
+        _articles(alias_by_role["pe_iec"]),
+        expected_library_id="iec.terminals.pe_4",
+    )
+    iec_acc = _strip_accessory_tags_by_kind(iec_reopened, "X1")
+    for tag in iec_acc["end_stop"]:
+        _assert_tag_articles_all_formats(iec_exported, tag, _articles(alias_by_role["end_stop"]))
+    for tag in iec_acc["end_plate"]:
+        _assert_tag_articles_all_formats(iec_exported, tag, _articles(alias_by_role["end_plate"]))
+    _assert_tag_articles_all_formats(
+        iec_exported,
+        iec_part["ref"],
+        {
+            "phoenix": alias_by_role["partition"]["phoenix"]["article"],
+            "wago": alias_by_role["partition"]["wago"]["article"],
+            "weidmueller": EXPECTED_ACCESSORY_ARTICLES["partition"]["weidmueller"],
+        },
+    )
+
+    # Deterministic deduplication and precedence: project > user > built-in even when
+    # catalog._loaded_files lists project before user and built-in, with duplicates.
+    user_dir = tmp_path / "user_library"
+    user_dir.mkdir(parents=True, exist_ok=True)
+    (user_dir / "terminal_vendor_articles.yaml").write_text(
+        yaml.safe_dump(
+            {
+                "library": "vendor_articles",
+                "version": "0.1",
+                "vendor_articles": {
+                    "nema.terminals.pe": {
+                        "phoenix": {"article": "9500001", "designation": "USER-PHX-PE"},
+                    },
+                    "iec.accessories.partition": {
+                        "weidmueller": {"article": "9500002000", "designation": "USER-WMC-PART"},
+                    },
+                },
+            },
+            sort_keys=False,
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr("panelcad.io.vendor_strip.mapping.user_library_dir", lambda: user_dir)
+
+    cat = Catalog()
+    cat._loaded_files = [
+        lib_dir / "terminal_vendor_articles.yaml",
+        lib_dir / "other.yaml",
+        user_dir / "terminal_vendor_articles.yaml",
+        builtin_library_dir() / "terminal_vendor_articles.yaml",
+        builtin_library_dir() / "iec.yaml",
+    ]
+    table = load_article_table(cat)
+    assert len(table.layers) == 3
+    # Project alias beats user exact override for nema.terminals.pe.
+    assert table.lookup("nema.terminals.pe", "phoenix") == alias_by_role["pe_nema"]["phoenix"]
+    # User override beats built-in when project omits weidmueller on partition.
+    assert table.lookup("iec.accessories.partition", "weidmueller") == {
+        "article": "9500002000",
+        "designation": "USER-WMC-PART",
+    }
