@@ -404,7 +404,8 @@ def _avoid(
     # link its own wire ends on.
     links = _link_bodies(sheet, catalog)
     # I/O cards are solid bodies: text may not touch the card border.
-    cards = [(f"card:{cid}", box) for cid, box in _hand_io_cards(sheet, catalog).items()]
+    hand_io_cards = _hand_io_cards(sheet, catalog)
+    cards = [(f"card:{cid}", box) for cid, box in hand_io_cards.items()]
     named_bodies = [*named_bodies, *cards, *links]
     bodies = [box for _name, box in named_bodies]
     body_of = {name.split(":", 1)[1]: box for name, box in named_bodies}
@@ -476,6 +477,9 @@ def _avoid(
     link_ink = [_shrink(box, 1.0 + TOUCH_DEPTH) for _name, box in links]
     from panelcad.core.electrical import symbol_role
     from panelcad.core.ink import symbol_ink_box
+    from panelcad.core.layout import is_network_sheet
+
+    use_ink_rivals = not is_network_sheet(sheet)
 
     ink_of: dict[str, tuple[float, float, float, float]] = {}
     solid_body_of: dict[str, tuple[float, float, float, float]] = {}
@@ -824,6 +828,19 @@ def _avoid(
                 if (is_stacked_term and not ladder and stacked_dot_obstacles)
                 else fixed
             )
+            search_rivals = (
+                rival_inks
+                if is_stacked_term
+                else [
+                    (
+                        ink_of.get(other_id, box)
+                        if (use_ink_rivals and name.startswith("body:") and other_id not in hand_io_cards)
+                        else box
+                    )
+                    for name, box in named_bodies
+                    if (other_id := name.split(":", 1)[1]) != cid
+                ]
+            )
             found = _search_tag(
                 cid,
                 layout,
@@ -840,7 +857,7 @@ def _avoid(
                 own_ink if own_ink is not None else body_of.get(cid),
                 captions=captions,
                 wires=all_wires,
-                rivals=rival_inks if is_stacked_term else [box for name, box in named_bodies if name.split(":", 1)[1] != cid],
+                rivals=search_rivals,
                 ink=tag_ink,
                 prefer_side=is_stacked_term,
                 preferred_side=pref_side,
