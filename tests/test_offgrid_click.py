@@ -72,11 +72,13 @@ def _drag(canvas, item: ComponentItem, dx: float, dy: float) -> None:
     press_at = _viewport_point(canvas, start)
     release_at = _viewport_point(canvas, end)
     QTest.mousePress(viewport, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, press_at)
+    release_pos = QPointF(release_at)
     QApplication.sendEvent(
         viewport,
         QMouseEvent(
             QMouseEvent.Type.MouseMove,
-            QPointF(release_at),
+            release_pos,
+            viewport.mapToGlobal(release_pos),
             Qt.MouseButton.LeftButton,
             Qt.MouseButton.LeftButton,
             Qt.KeyboardModifier.NoModifier,

@@ -468,10 +468,11 @@ def test_gui_click_pin_starts_wire():
     pin = next(i for i in canvas.scene.items() if isinstance(i, PinItem) and i.component_id == "S1")
     assert pin.acceptedMouseButtons() == Qt.MouseButton.LeftButton
     scene_pt = pin.scenePos()
-    view_pt = canvas.mapFromScene(scene_pt)
+    view_pt = QPointF(canvas.mapFromScene(scene_pt))
     ev = QMouseEvent(
         QMouseEvent.Type.MouseButtonPress,
-        QPointF(view_pt),
+        view_pt,
+        canvas.viewport().mapToGlobal(view_pt),
         Qt.MouseButton.LeftButton,
         Qt.MouseButton.LeftButton,
         Qt.KeyboardModifier.NoModifier,
@@ -500,7 +501,14 @@ def test_gui_middle_click_deletes_device():
     vp = QPointF(canvas.mapFromScene(center))
 
     def ev(typ, button, buttons):
-        return QMouseEvent(typ, vp, button, buttons, Qt.KeyboardModifier.NoModifier)
+        return QMouseEvent(
+            typ,
+            vp,
+            canvas.viewport().mapToGlobal(vp),
+            button,
+            buttons,
+            Qt.KeyboardModifier.NoModifier,
+        )
 
     canvas.mousePressEvent(ev(QMouseEvent.Type.MouseButtonPress, Qt.MouseButton.MiddleButton, Qt.MouseButton.MiddleButton))
     canvas.mouseReleaseEvent(
@@ -532,8 +540,15 @@ def test_gui_drag_wire_segment():
     mid = item.path().pointAtPercent(0.5)
 
     def ev(typ, pos, button=Qt.MouseButton.LeftButton, buttons=Qt.MouseButton.LeftButton):
-        vp = canvas.mapFromScene(pos)
-        return QMouseEvent(typ, QPointF(vp), button, buttons, Qt.KeyboardModifier.NoModifier)
+        vp = QPointF(canvas.mapFromScene(pos))
+        return QMouseEvent(
+            typ,
+            vp,
+            canvas.viewport().mapToGlobal(vp),
+            button,
+            buttons,
+            Qt.KeyboardModifier.NoModifier,
+        )
 
     canvas.mousePressEvent(ev(QMouseEvent.Type.MouseButtonPress, mid))
     # mid may sit on either a horizontal or vertical run of the auto-route; move both axes so the hit run pulls.
@@ -563,7 +578,14 @@ def test_gui_place_click_on_empty_still_places():
 
     def ev(typ, pos, buttons):
         vp = QPointF(canvas.mapFromScene(pos))
-        return QMouseEvent(typ, vp, Qt.MouseButton.LeftButton, buttons, Qt.KeyboardModifier.NoModifier)
+        return QMouseEvent(
+            typ,
+            vp,
+            canvas.viewport().mapToGlobal(vp),
+            Qt.MouseButton.LeftButton,
+            buttons,
+            Qt.KeyboardModifier.NoModifier,
+        )
 
     canvas.mousePressEvent(ev(QMouseEvent.Type.MouseButtonPress, empty, Qt.MouseButton.LeftButton))
     canvas.mouseReleaseEvent(ev(QMouseEvent.Type.MouseButtonRelease, empty, Qt.MouseButton.NoButton))
@@ -590,7 +612,14 @@ def test_gui_empty_drag_switches_to_select_without_placing():
 
     def ev(typ, pos, buttons):
         vp = QPointF(canvas.mapFromScene(pos))
-        return QMouseEvent(typ, vp, Qt.MouseButton.LeftButton, buttons, Qt.KeyboardModifier.NoModifier)
+        return QMouseEvent(
+            typ,
+            vp,
+            canvas.viewport().mapToGlobal(vp),
+            Qt.MouseButton.LeftButton,
+            buttons,
+            Qt.KeyboardModifier.NoModifier,
+        )
 
     canvas.mousePressEvent(ev(QMouseEvent.Type.MouseButtonPress, start, Qt.MouseButton.LeftButton))
     canvas.mouseMoveEvent(ev(QMouseEvent.Type.MouseMove, dragged, Qt.MouseButton.LeftButton))
@@ -620,7 +649,14 @@ def test_gui_empty_drag_in_wire_mode_switches_to_select():
 
     def ev(typ, pos, buttons):
         vp = QPointF(canvas.mapFromScene(pos))
-        return QMouseEvent(typ, vp, Qt.MouseButton.LeftButton, buttons, Qt.KeyboardModifier.NoModifier)
+        return QMouseEvent(
+            typ,
+            vp,
+            canvas.viewport().mapToGlobal(vp),
+            Qt.MouseButton.LeftButton,
+            buttons,
+            Qt.KeyboardModifier.NoModifier,
+        )
 
     canvas.mousePressEvent(ev(QMouseEvent.Type.MouseButtonPress, start, Qt.MouseButton.LeftButton))
     canvas.mouseMoveEvent(ev(QMouseEvent.Type.MouseMove, dragged, Qt.MouseButton.LeftButton))

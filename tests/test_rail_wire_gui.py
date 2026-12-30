@@ -488,11 +488,13 @@ def test_nudge_and_drag_keep_the_rail_landing() -> None:
     press_at = canvas.mapFromScene(start)
     release_at = canvas.mapFromScene(end_pt)
     QTest.mousePress(viewport, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, press_at)
+    release_pos = QPointF(release_at)
     QApplication.sendEvent(
         viewport,
         QMouseEvent(
             QMouseEvent.Type.MouseMove,
-            QPointF(release_at),
+            release_pos,
+            viewport.mapToGlobal(release_pos),
             Qt.MouseButton.LeftButton,
             Qt.MouseButton.LeftButton,
             Qt.KeyboardModifier.NoModifier,
