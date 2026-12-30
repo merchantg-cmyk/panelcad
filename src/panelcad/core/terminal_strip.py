@@ -308,23 +308,56 @@ def _page_sheet(project: Project, name: str) -> Sheet:
     return Sheet(id="strip", kind="terminal", strip=name)
 
 
-def _ensure_strip_sheet(session: Any, name: str) -> Sheet:
-    for sheet in _strip_pages(session.project, name):
-        if int(sheet.strip_part or 1) == 1:
-            return sheet
-    from panelcad.api.session import _slug
+def _normalize_sheet_standard(raw: Any) -> str:
+    """Return a clean non-empty sheet standard string, or ``''`` for blank/whitespace."""
+    text = str(raw or "").strip()
+    if not text:
+        return ""
+    return normalize_standard(text, default="") or text
 
+
+def _resolve_strip_sheet_standard(session: Any, name: str) -> str:
+    """Resolve the non-empty drawing standard to store on a terminal-strip sheet.
+
+    Preserves an explicit standard on the strip's home sheet, unanimous
+    standard-specific terminals already on the strip, or the active sheet,
+    falling back to the project's drawing standard.
+    """
     terms = _schematic_terminals(session.project, session.catalog, name)
     home = _home_sheet(session.project, terms) if terms else None
     active = _active_sheet(session)
-    inherited_std = ""
-    for candidate in (home, active):
-        if candidate is None:
-            continue
-        raw = str(getattr(candidate, "standard", "") or "").strip()
-        if raw:
-            inherited_std = raw
-            break
+
+    if home is not None:
+        std = _normalize_sheet_standard(getattr(home, "standard", ""))
+        if std:
+            return std
+
+    if terms:
+        stds = {
+            std
+            for _sh, comp in terms
+            if (std := _terminal_library_standard(session.catalog, comp.library_id))
+        }
+        if len(stds) == 1:
+            return next(iter(stds))
+
+    if active is not None:
+        std = _normalize_sheet_standard(getattr(active, "standard", ""))
+        if std:
+            return std
+
+    return sheet_drawing_standard(session.project, None)
+
+
+def _ensure_strip_sheet(session: Any, name: str) -> Sheet:
+    for sheet in _strip_pages(session.project, name):
+        if int(sheet.strip_part or 1) == 1:
+            if not _normalize_sheet_standard(getattr(sheet, "standard", "")):
+                sheet.standard = _resolve_strip_sheet_standard(session, name)
+            return sheet
+    from panelcad.api.session import _slug
+
+    inherited_std = _resolve_strip_sheet_standard(session, name)
 
     base = f"strip-{_slug(name)}"
     sid = base
@@ -336,8 +369,7 @@ def _ensure_strip_sheet(session: Any, name: str) -> Sheet:
     sheet = session.add_sheet(sid, title=f"Terminal strip {name}", kind="terminal", make_active=False)
     sheet.strip = name
     sheet.strip_part = 1
-    if inherited_std:
-        sheet.standard = inherited_std
+    sheet.standard = inherited_std
     return sheet
 
 
@@ -1133,6 +1165,10 @@ def _sync_pages(session: Any, name: str) -> int:
     primary = _ensure_strip_sheet(session, name)
     primary.strip = name
     primary.strip_part = 1
+    primary_std = _normalize_sheet_standard(getattr(primary, "standard", ""))
+    if not primary_std:
+        primary_std = _resolve_strip_sheet_standard(session, name)
+        primary.standard = primary_std
     layout = layout_terminal_strip(session.project, session.catalog, name)
     parts = max([1, *[int(item["part"]) for item in layout["items"]]])
     from panelcad.render.terminal_strip import readable_page_count
@@ -1157,8 +1193,8 @@ def _sync_pages(session: Any, name: str) -> int:
         sheet.strip = name
         sheet.strip_part = part
         sheet.page = primary.page.model_copy(deep=True)
-        if primary.standard and not sheet.standard:
-            sheet.standard = primary.standard
+        if not _normalize_sheet_standard(getattr(sheet, "standard", "")):
+            sheet.standard = primary_std
         if part > 1 and not str(sheet.title or "").strip():
             sheet.title = f"Terminal strip {name} ({part})"
     for sheet in list(session.project.sheets):
