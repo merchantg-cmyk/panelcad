@@ -321,6 +321,12 @@ _DC_RETURN_TOKENS = frozenset(
         "0v_com",
     }
 )
+_DC_RETURN_SUFFIX_RE = re.compile(
+    r"^(?:0v(?:dc|_dc)?|dc[-_]?com|0v_com|24v(?:dc)?_com)(?:[_\-]\d+)?$",
+    re.IGNORECASE,
+)
+_DC_POWER_IN_PINS = _SUPPLY_OUT | {"24v", "p24", "p"}
+_DC_DEVICE_RETURN_PINS: tuple[str, ...] = ("minus", "0v", "0vdc", "v-", "dc-", "m", "dcm")
 _PE_TOKENS = frozenset({"pe", "gnd", "ground", "earth", "fg"})
 _NEUTRAL_EXACT = frozenset({"n", "neut", "neutral", "acn", "ac_n", "ac-n"})
 _NEUTRAL_SUFFIX_RE = re.compile(r"(?:^|[_\-\s])(?:n|neut|neutral)$", re.IGNORECASE)
@@ -2986,32 +2992,37 @@ def _ends(graph: Graph, segments: list[dict[str, Any]]) -> tuple[str, str, str, 
             hot_name = segment.get("net") or ""
             hot_wire = segment.get("wire") or ""
     for segment in reversed(segments):
-        sheet_id = str(segment.get("sheet") or "")
-        if sheet_id and not ret_name:
-            ret_name = _return_name(graph, sheet_id, segment=segment)
+        if not ret_name:
+            ret_name, ret_wire = _return_name(graph, segment)
             if ret_name:
-                ret_wire = _wire_for_name(graph, ret_name)
                 break
     return hot_name, hot_wire, ret_name, ret_wire
 
 
-def _return_name(graph: Graph, sheet_id: str, segment: dict[str, Any] | None = None) -> str:
-    if segment is not None:
-        net = _segment_net(graph, segment)
-        if net is not None:
-            return _return_name_for_net(graph, net, sheet_id, prefer_ref=str(segment.get("ref") or ""))
-    rail = _sheet_return_rail(graph, sheet_id)
-    if rail:
-        return rail
-    if sheet_id:
-        for net in graph.nets.values():
-            if not _net_on_sheet(net, sheet_id):
-                continue
-            if _is_dc_return_net(graph, net):
-                name = _dc_return_label(graph, net)
-                if name:
-                    return name
-    return ""
+def _return_name(graph: Graph, segment: dict[str, Any]) -> tuple[str, str]:
+    net = _segment_net(graph, segment)
+    if net is None:
+        return "", ""
+    if _is_ac_neutral_net(graph, net):
+        rail = _rail_on_net(graph, net)
+        name = rail or _net_name(net) or _first_number(net)
+        return name, _first_number(net) if name else ""
+    if _is_pe_net(graph, net) or _is_ac_power_only_net(graph, net):
+        return "", ""
+    ret_kind, ret_net, _ret_pin, ret_rail = _resolve_control_return(
+        graph,
+        net,
+        prefer_ref=str(segment.get("ref") or ""),
+    )
+    if ret_kind == "ac":
+        name = ret_rail or (_net_name(ret_net) or _first_number(ret_net) if ret_net is not None else "")
+        return name, _first_number(ret_net) if name else ""
+    if ret_kind == "dc" and ret_net is not None:
+        name = _dc_return_label(graph, ret_net)
+        return name, _first_number(ret_net) if name else ""
+    if ret_kind == "ladder" and ret_rail:
+        return ret_rail, _first_number(ret_net)
+    return "", ""
 
 
 def _measured_label(segment: dict[str, Any], terminal: str, wire: str) -> str:
@@ -3096,18 +3107,6 @@ def _net_on_sheet(net: Net, sheet_id: str) -> bool:
     return any(sid == sheet_id for sid, _wire in net.wires) or any(ep.sheet_id == sheet_id for ep in net.endpoints)
 
 
-def _sheet_return_rail(graph: Graph, sheet_id: str) -> str:
-    sheet = _sheet(graph, sheet_id) if sheet_id else None
-    if sheet is None:
-        return ""
-    _hot, ret = rail_names(sheet, graph.project)
-    for net in graph.nets.values():
-        for ep in net.endpoints:
-            if ep.kind == "rail" and ep.sheet_id == sheet.id and ep.ref.casefold() == ret.casefold():
-                return ep.ref
-    return ""
-
-
 def _sheet_rail_net(graph: Graph, sheet_id: str, rail_name: str) -> Net | None:
     if not sheet_id or not rail_name:
         return None
@@ -3119,7 +3118,8 @@ def _sheet_rail_net(graph: Graph, sheet_id: str, rail_name: str) -> Net | None:
 
 
 def _is_dc_return_token(token: str) -> bool:
-    return str(token or "").strip().casefold() in _DC_RETURN_TOKENS
+    clean = str(token or "").strip().casefold()
+    return clean in _DC_RETURN_TOKENS or bool(_DC_RETURN_SUFFIX_RE.match(clean))
 
 
 def _is_explicit_dc_net(graph: Graph, net: Net) -> bool:
@@ -3599,7 +3599,6 @@ def _paired_ac_hot_for_neutral(
 def _paired_ac_neutral_for_hot(
     graph: Graph,
     net: Net,
-    sheet_id: str,
     *,
     prefer_ref: str = "",
 ) -> tuple[Net | None, tuple[str, str] | None, str]:
@@ -3613,7 +3612,7 @@ def _paired_ac_neutral_for_hot(
                 if ep.ref.casefold() == hot.casefold() and not _is_dc_return_token(ret):
                     ret_net = _sheet_rail_net(graph, sheet.id, ret)
                     if ret_net is not None and ret_net.key != net.key:
-                        return ret_net, None, ret
+                        return ret_net, None, _rail_on_net(graph, ret_net) or ret
                 continue
             placed = _placed(graph, ep.sheet_id, ep.ref)
             if placed is None or placed.device is None or is_offpage_component(placed.comp, placed.device):
@@ -3667,37 +3666,10 @@ def _paired_ac_neutral_for_hot(
             continue
         if _is_ac_neutral_net(graph, ret_net):
             return ret_net, None, _rail_on_net(graph, ret_net)
-        rail = _return_rail_on_net(graph, ret_net)
+        rail = _rail_on_net(graph, ret_net)
         if rail and not _is_dc_return_token(rail):
             return ret_net, None, rail
 
-    # 3. Same-sheet compatible AC return rail (not DC return).
-    ret_rail = _sheet_return_rail(graph, sheet_id)
-    if ret_rail and not _is_dc_return_token(ret_rail):
-        ret_net = _sheet_rail_net(graph, sheet_id, ret_rail)
-        if ret_net is not None and ret_net.key != net.key:
-            return ret_net, None, ret_rail
-
-    # 4. Same-sheet (or unique voltage-matching) AC neutral net when circuit spans terminal blocks.
-    want_volts = net.voltage.get("volts") if isinstance(net.voltage, dict) else None
-    same_sheet_neutrals: list[Net] = []
-    matching_neutrals: list[Net] = []
-    for cand in graph.nets.values():
-        if cand.key == net.key or not _is_ac_neutral_net(graph, cand):
-            continue
-        cand_v = cand.voltage.get("volts") if isinstance(cand.voltage, dict) else None
-        if want_volts is not None and cand_v is not None and abs(float(want_volts) - float(cand_v)) > 1.0:
-            continue
-        if sheet_id and _net_on_sheet(cand, sheet_id):
-            same_sheet_neutrals.append(cand)
-        if want_volts is not None and cand_v is not None and abs(float(want_volts) - float(cand_v)) <= 1.0:
-            matching_neutrals.append(cand)
-    if len(same_sheet_neutrals) == 1:
-        chosen = same_sheet_neutrals[0]
-        return chosen, None, _rail_on_net(graph, chosen)
-    if len(matching_neutrals) == 1:
-        chosen = matching_neutrals[0]
-        return chosen, None, _rail_on_net(graph, chosen)
     return None, None, ""
 
 
@@ -3710,10 +3682,6 @@ def _rail_on_net(graph: Graph, net: Net) -> str:
                 if ep.ref.casefold() == ret.casefold():
                     return ep.ref
     return ""
-
-
-def _return_rail_on_net(graph: Graph, net: Net) -> str:
-    return _rail_on_net(graph, net)
 
 
 def _dc_return_label(graph: Graph, net: Net) -> str:
@@ -3736,7 +3704,7 @@ def _dc_return_label(graph: Graph, net: Net) -> str:
     return ""
 
 
-def _find_dc_return_for_net(graph: Graph, net: Net, sheet_id: str) -> Net | None:
+def _find_dc_return_for_net(graph: Graph, net: Net) -> Net | None:
     if _is_dc_return_net(graph, net):
         return net
     walked = _galvanic_walk(graph, net.key)
@@ -3758,16 +3726,26 @@ def _find_dc_return_for_net(graph: Graph, net: Net, sheet_id: str) -> Net | None
                         return ret_net
                 continue
             placed = _placed(graph, ep.sheet_id, ep.ref)
-            if placed is None or placed.device is None:
+            if placed is None or placed.device is None or is_offpage_component(placed.comp, placed.device):
                 continue
             cat = (placed.device.category or "").lower()
-            if cat.startswith("power.supply") and ep.pin.casefold() in _SUPPLY_OUT:
-                for ret_pin in ("minus", "0v", "0vdc", "v-", "dc-", "m", "com"):
+            pin_cf = ep.pin.casefold()
+            if cat.startswith("power.supply"):
+                if pin_cf in _SUPPLY_OUT:
+                    for ret_pin in ("minus", "0v", "0vdc", "v-", "dc-", "m", "com"):
+                        real = _pin(placed.device, ret_pin)
+                        if not real:
+                            continue
+                        ret_key = graph.pin_net.get((placed.sheet.id, placed.comp.id.casefold(), real.casefold()))
+                        if ret_key and ret_key in graph.nets:
+                            return graph.nets[ret_key]
+            elif _is_dc_device_endpoint(placed, ep.pin):
+                for ret_pin in _DC_DEVICE_RETURN_PINS:
                     real = _pin(placed.device, ret_pin)
-                    if not real:
+                    if not real or real.casefold() == pin_cf:
                         continue
                     ret_key = graph.pin_net.get((placed.sheet.id, placed.comp.id.casefold(), real.casefold()))
-                    if ret_key and ret_key in graph.nets:
+                    if ret_key and ret_key in graph.nets and _is_dc_return_net(graph, graph.nets[ret_key]):
                         return graph.nets[ret_key]
 
     # Step across coil/lamp loads to reach DC return.
@@ -3775,15 +3753,31 @@ def _find_dc_return_for_net(graph: Graph, net: Net, sheet_id: str) -> Net | None
         if _is_dc_return_net(graph, ret_net):
             return ret_net
 
-    # Same-sheet DC return net, then project-level DC return net (only for DC-domain nets).
-    if sheet_id:
-        for cand in graph.nets.values():
-            if _net_on_sheet(cand, sheet_id) and _is_dc_return_net(graph, cand):
-                return cand
-    dc_returns = [cand for cand in graph.nets.values() if _is_dc_return_net(graph, cand)]
-    if dc_returns:
-        return dc_returns[0]
     return None
+
+
+def _is_dc_device_endpoint(placed: Placed, pin_id: str) -> bool:
+    device = placed.device
+    if device is None:
+        return False
+    cat = (device.category or "").lower()
+    pin_cf = pin_id.casefold()
+    if _is_plc(placed):
+        if pin_cf in _DC_POWER_IN_PINS:
+            return True
+        real = _pin(device, pin_id)
+        electrical = ""
+        if real is not None:
+            try:
+                electrical = device.pin(real).electrical
+            except KeyError:
+                electrical = ""
+        return _io_type(real or pin_id, electrical) is not None
+    if cat.startswith("drive."):
+        return pin_cf.startswith(("di", "ai", "ao", "24v", "p24"))
+    if cat.startswith(("sensor.", "load.fan", "control.hmi", "power.device", "power.load")):
+        return pin_cf in (_DC_POWER_IN_PINS | {"sig", "out", "in"})
+    return False
 
 
 def _direct_net_domain(graph: Graph, net: Net) -> str:
@@ -3846,48 +3840,109 @@ def _net_domain(graph: Graph, net: Net) -> str:
 
 
 def _plc_device_dc_return(graph: Graph, net: Net) -> Net | None:
-    for ep in net.endpoints:
-        if ep.kind != "pin":
-            continue
-        placed = _placed(graph, ep.sheet_id, ep.ref)
-        if placed is None or not _is_plc(placed) or placed.device is None:
-            continue
-        for pin in placed.device.pins:
-            if pin.id.casefold() in {"m", "0v", "0vdc", "minus", "dc-"}:
-                key = graph.pin_net.get((placed.sheet.id, placed.comp.id.casefold(), pin.id.casefold()))
-                if key and key in graph.nets and _is_dc_return_net(graph, graph.nets[key]):
-                    return graph.nets[key]
-        # Check sibling I/O channels on the same PLC module (e.g. Q0..Q2 returning to 0VDC).
-        for pin in placed.device.pins:
-            if _io_type(pin.id, pin.electrical) is None:
-                continue
-            sib_key = graph.pin_net.get((placed.sheet.id, placed.comp.id.casefold(), pin.id.casefold()))
-            if not sib_key or sib_key == net.key or sib_key not in graph.nets:
-                continue
-            sib_net = graph.nets[sib_key]
-            if _net_domain(graph, sib_net) == "dc":
-                dc_ret = _find_dc_return_for_net(graph, sib_net, placed.sheet.id)
-                if dc_ret is not None:
-                    return dc_ret
-    return None
-
-
-def _connected_ladder_return_rail(graph: Graph, net: Net, sheet_id: str) -> str:
     walked = _galvanic_walk(graph, net.key)
     for other_key, _path in walked:
         other = graph.nets.get(other_key)
         if other is None:
             continue
         for ep in other.endpoints:
-            if ep.kind == "rail":
-                ret = _sheet_return_rail(graph, ep.sheet_id)
-                if ret:
-                    return ret
+            if ep.kind != "pin":
+                continue
+            placed = _placed(graph, ep.sheet_id, ep.ref)
+            if placed is None or not _is_plc(placed) or placed.device is None:
+                continue
+            if not _is_dc_device_endpoint(placed, ep.pin):
+                continue
+            for pin in placed.device.pins:
+                if pin.id.casefold() in {"m", "0v", "0vdc", "minus", "dc-"}:
+                    key = graph.pin_net.get((placed.sheet.id, placed.comp.id.casefold(), pin.id.casefold()))
+                    if key and key in graph.nets and _is_dc_return_net(graph, graph.nets[key]):
+                        return graph.nets[key]
+            for pin in placed.device.pins:
+                if pin.id.casefold() in _DC_POWER_IN_PINS:
+                    pwr_key = graph.pin_net.get((placed.sheet.id, placed.comp.id.casefold(), pin.id.casefold()))
+                    if not pwr_key or pwr_key == net.key or pwr_key not in graph.nets:
+                        continue
+                    pwr_net = graph.nets[pwr_key]
+                    if _net_domain(graph, pwr_net) == "dc":
+                        dc_ret = _find_dc_return_for_net(graph, pwr_net)
+                        if dc_ret is not None:
+                            return dc_ret
+            real_ep = _pin(placed.device, ep.pin)
+            ep_electrical = ""
+            if real_ep is not None:
+                try:
+                    ep_electrical = placed.device.pin(real_ep).electrical
+                except KeyError:
+                    ep_electrical = ""
+            ep_io = _io_type(real_ep or ep.pin, ep_electrical)
+            if ep_io is None:
+                continue
+            # Check sibling I/O channels of the same I/O type on the same PLC module
+            # (e.g. Q0..Q2 returning to 0VDC on a DO card).
+            for pin in placed.device.pins:
+                if _io_type(pin.id, pin.electrical) != ep_io:
+                    continue
+                sib_key = graph.pin_net.get((placed.sheet.id, placed.comp.id.casefold(), pin.id.casefold()))
+                if not sib_key or sib_key == net.key or sib_key not in graph.nets:
+                    continue
+                sib_net = graph.nets[sib_key]
+                if _net_domain(graph, sib_net) == "dc":
+                    dc_ret = _find_dc_return_for_net(graph, sib_net)
+                    if dc_ret is not None:
+                        return dc_ret
+    return None
+
+
+def _connected_ladder_return_rail(graph: Graph, net: Net) -> tuple[Net | None, str]:
+    walked = _galvanic_walk(graph, net.key)
+    for other_key, _path in walked:
+        other = graph.nets.get(other_key)
+        if other is None:
+            continue
+        for ep in other.endpoints:
+            if ep.kind != "rail":
+                continue
+            sheet = _sheet(graph, ep.sheet_id)
+            if sheet is None:
+                continue
+            hot, ret = rail_names(sheet, graph.project)
+            if ep.ref.casefold() not in {hot.casefold(), ret.casefold()}:
+                continue
+            ret_net = _sheet_rail_net(graph, sheet.id, ret)
+            if ret_net is not None:
+                return ret_net, _rail_on_net(graph, ret_net) or ret
     for ret_net in _load_return_nets(graph, walked, net.key):
-        ret = _return_rail_on_net(graph, ret_net)
+        ret = _rail_on_net(graph, ret_net)
         if ret:
-            return ret
-    return _sheet_return_rail(graph, sheet_id)
+            return ret_net, ret
+    return None, ""
+
+
+def _resolve_control_return(
+    graph: Graph,
+    net: Net,
+    *,
+    prefer_ref: str = "",
+) -> tuple[str, Net | None, tuple[str, str] | None, str]:
+    domain = _net_domain(graph, net)
+    if domain == "ac":
+        ret_net, ret_pin, ret_rail = _paired_ac_neutral_for_hot(graph, net, prefer_ref=prefer_ref)
+        if ret_net is not None or ret_pin is not None or ret_rail:
+            return "ac", ret_net, ret_pin, ret_rail
+        return "", None, None, ""
+    if domain == "dc":
+        dc_ret = _find_dc_return_for_net(graph, net) or _plc_device_dc_return(graph, net)
+        if dc_ret is not None:
+            return "dc", dc_ret, None, ""
+        return "", None, None, ""
+    ladder_net, ladder_rail = _connected_ladder_return_rail(graph, net)
+    if ladder_rail:
+        return "ladder", ladder_net, None, ladder_rail
+    plc_ret = _plc_device_dc_return(graph, net)
+    if plc_ret is not None:
+        return "dc", plc_ret, None, ""
+    return "", None, None, ""
 
 
 def _format_ref_net(
@@ -3935,14 +3990,9 @@ def _format_ref_net(
 
 def _meter_reference(graph: Graph, segment: dict[str, Any], terminal: str, wire: str) -> _MeterSpec:
     measured = _measured_label(segment, terminal, wire)
-    sheet_id = str(segment.get("sheet") or "")
     prefer_ref = str(segment.get("ref") or "")
     net = _segment_net(graph, segment)
     if net is None:
-        rail = _sheet_return_rail(graph, sheet_id)
-        if rail:
-            leads = f"{measured} to {rail}" if measured else rail
-            return _MeterSpec(leads=leads, ref_label=rail, reference_known=True, expected_mode="normal")
         return _unknown_meter_spec(measured)
 
     # 1. AC neutral conductor (e.g. 100N / 120VAC_N): hot-to-neutral, or bonded-to-ground, or unknown.
@@ -4014,10 +4064,9 @@ def _meter_reference(graph: Graph, segment: dict[str, Any], terminal: str, wire:
     if _is_ac_power_only_net(graph, net):
         return _unknown_meter_spec(measured)
 
-    # 4. Single-phase AC hot circuits (e.g. 120VAC secondary/control): reference own AC neutral/return.
-    domain = _net_domain(graph, net)
-    if domain == "ac":
-        ret_net, ret_pin, ret_rail = _paired_ac_neutral_for_hot(graph, net, sheet_id, prefer_ref=prefer_ref)
+    # 4-6. Single-phase AC hot, DC, or unlabelled control/ladder circuits: resolve reachable return.
+    ret_kind, ret_net, ret_pin, ret_rail = _resolve_control_return(graph, net, prefer_ref=prefer_ref)
+    if ret_kind == "ac":
         ref_label = _format_ref_net(
             graph,
             ret_net,
@@ -4034,38 +4083,8 @@ def _meter_reference(graph: Graph, segment: dict[str, Any], terminal: str, wire:
                 expected_mode="ac_single",
                 expected_voltage=net.voltage,
             )
-        return _unknown_meter_spec(measured)
-
-    # 5. DC circuits (e.g. 24VDC, 0VDC, 24VDC PLC I/O): reference DC common (0VDC / 0V).
-    if domain == "dc":
-        dc_ret = _find_dc_return_for_net(graph, net, sheet_id)
-        if dc_ret is not None:
-            ref_label = _format_ref_net(graph, dc_ret, prefer_dc_name=True)
-            if ref_label:
-                leads = f"{measured} to {ref_label}" if measured else ref_label
-                return _MeterSpec(
-                    leads=leads,
-                    ref_label=ref_label,
-                    reference_known=True,
-                    expected_mode="normal",
-                    expected_voltage=net.voltage,
-                )
-        return _unknown_meter_spec(measured)
-
-    # 6. Unlabelled control/ladder nets: use connected ladder return rail or PLC DC common; never guess 0VDC.
-    ladder_ret = _connected_ladder_return_rail(graph, net, sheet_id)
-    if ladder_ret:
-        leads = f"{measured} to {ladder_ret}" if measured else ladder_ret
-        return _MeterSpec(
-            leads=leads,
-            ref_label=ladder_ret,
-            reference_known=True,
-            expected_mode="normal",
-            expected_voltage=net.voltage,
-        )
-    plc_ret = _plc_device_dc_return(graph, net)
-    if plc_ret is not None:
-        ref_label = _format_ref_net(graph, plc_ret, prefer_dc_name=True)
+    elif ret_kind == "dc" and ret_net is not None:
+        ref_label = _format_ref_net(graph, ret_net, prefer_dc_name=True)
         if ref_label:
             leads = f"{measured} to {ref_label}" if measured else ref_label
             return _MeterSpec(
@@ -4075,46 +4094,16 @@ def _meter_reference(graph: Graph, segment: dict[str, Any], terminal: str, wire:
                 expected_mode="normal",
                 expected_voltage=net.voltage,
             )
+    elif ret_kind == "ladder" and ret_rail:
+        leads = f"{measured} to {ret_rail}" if measured else ret_rail
+        return _MeterSpec(
+            leads=leads,
+            ref_label=ret_rail,
+            reference_known=True,
+            expected_mode="normal",
+            expected_voltage=net.voltage,
+        )
     return _unknown_meter_spec(measured)
-
-
-def _return_name_for_net(graph: Graph, net: Net, sheet_id: str, *, prefer_ref: str = "") -> str:
-    if _is_ac_neutral_net(graph, net):
-        rail = _rail_on_net(graph, net)
-        return rail or _net_name(net) or _first_number(net)
-    if _is_pe_net(graph, net) or _is_ac_power_only_net(graph, net):
-        return ""
-    domain = _net_domain(graph, net)
-    if domain == "ac":
-        ret_net, _ret_pin, ret_rail = _paired_ac_neutral_for_hot(graph, net, sheet_id, prefer_ref=prefer_ref)
-        if ret_rail:
-            return ret_rail
-        if ret_net is not None:
-            return _net_name(ret_net) or _first_number(ret_net)
-        return ""
-    if domain == "dc":
-        dc_ret = _find_dc_return_for_net(graph, net, sheet_id)
-        if dc_ret is not None:
-            return _dc_return_label(graph, dc_ret)
-        return ""
-    ladder_ret = _connected_ladder_return_rail(graph, net, sheet_id)
-    if ladder_ret:
-        return ladder_ret
-    plc_ret = _plc_device_dc_return(graph, net)
-    if plc_ret is not None:
-        return _dc_return_label(graph, plc_ret)
-    return ""
-
-
-def _wire_for_name(graph: Graph, name: str) -> str:
-    for net in graph.nets.values():
-        if any(item.casefold() == name.casefold() for item in _net_names(net)) or any(
-            ep.kind == "rail" and ep.ref.casefold() == name.casefold() for ep in net.endpoints
-        ):
-            number = _first_number(net)
-            if number:
-                return number
-    return ""
 
 
 def _schematic_devices(graph: Graph) -> list[Placed]:
