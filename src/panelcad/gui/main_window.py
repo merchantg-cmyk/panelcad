@@ -1917,8 +1917,8 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
         strip_menu = self.menuBar().addMenu("Stri&p")
         strip_menu.addAction(self._act("&Open strip…", None, self.open_terminal_strip))
         strip_menu.addSeparator()
-        strip_menu.addAction(self._act("Add &terminal (2.5 mm²)", None, lambda: self.add_strip_terminal("iec.terminals.x_2p5")))
-        strip_menu.addAction(self._act("Add &PE terminal", None, lambda: self.add_strip_terminal("iec.terminals.pe_4")))
+        strip_menu.addAction(self._act("Add &terminal (2.5 mm²)", None, lambda: self.add_strip_terminal()))
+        strip_menu.addAction(self._act("Add &PE terminal", None, lambda: self.add_strip_terminal(pe=True)))
         strip_menu.addAction(self._act("Add &partition", None, self.add_strip_partition))
         strip_menu.addAction(self._act("&Jumper selected", None, self.jumper_selected_terminals))
         strip_menu.addAction(self._act("Remove &jumper", None, self.clear_selected_jumpers))
@@ -5537,15 +5537,17 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
     def open_terminal_strip(self) -> None:
         from PySide6.QtWidgets import QDialog
 
+        from panelcad.core.refs import NEMA_STANDARD, resolve_drawing_standard
         from panelcad.gui.terminal_dialog import TerminalStripDialog
 
         names = [row["strip"] for row in self.session.list_terminal_strips()]
-        dlg = TerminalStripDialog(names, self)
+        default_name = "TB1" if resolve_drawing_standard(self.session) == NEMA_STANDARD else "X1"
+        dlg = TerminalStripDialog(names, self, default_name=default_name)
         if dlg.exec() != QDialog.DialogCode.Accepted:
             return
         name = dlg.strip_name()
         if not name:
-            QMessageBox.warning(self, "Terminal strip", "Type a strip name, such as X1.")
+            QMessageBox.warning(self, "Terminal strip", f"Type a strip name, such as {default_name}.")
             return
         try:
             result = self.session.open_terminal_strip(name)
@@ -5579,14 +5581,17 @@ class MainWindow(MainWindowLifecycleMixin, QMainWindow):
                 refs.append(str(ref))
         return refs
 
-    def add_strip_terminal(self, library_id: str) -> None:
+    def add_strip_terminal(self, library_id: str | None = None, *, pe: bool = False) -> None:
         strip = self._require_strip()
         if not strip:
             return
+        from panelcad.core.terminal_strip import terminal_library_id_for_strip
+
+        chosen_id = terminal_library_id_for_strip(self.session, strip, library_id=library_id, pe=pe)
         selected = self._strip_selection("terminal")
         after = selected[0] if len(selected) == 1 else None
         try:
-            result = self.session.add_terminal(strip, library_id=library_id, after=after)
+            result = self.session.add_terminal(strip, library_id=chosen_id, after=after)
         except Exception as exc:
             QMessageBox.warning(self, "Terminal strip", str(exc))
             return
