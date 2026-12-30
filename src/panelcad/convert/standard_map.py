@@ -390,6 +390,17 @@ ENTRIES: list[dict[str, Any]] = [
         "pins_nema_to_iec": {"3": "13", "4": "14"},
     },
     {
+        "id": "operators.prox_3wire",
+        "nema": "nema.operators.prox_3wire",
+        "iec": "iec.operators.prox_3wire",
+    },
+    {
+        "id": "operators.selector_2pos",
+        "nema": "nema.operators.selector_2pos",
+        "iec": "iec.operators.selector_2pos",
+        "pins_nema_to_iec": {"1": "11", "2": "12", "3": "14"},
+    },
+    {
         "id": "operators.selector_3pos",
         "nema": "nema.operators.selector_3pos",
         "iec": "iec.operators.selector_3pos",
