@@ -10,9 +10,16 @@ the jumper spans.
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
-from panelcad.core.electrical import LAYOUT_KINDS, _device, terminal_identity
+from panelcad.core.electrical import (
+    LAYOUT_KINDS,
+    _device,
+    _parse_terminal_id,
+    is_pe_terminal,
+    terminal_identity,
+)
 from panelcad.core.models import Component, Device, Project, Sheet
 from panelcad.library.catalog import Catalog
 from panelcad.library.panel import effective_footprint, is_incabinet
@@ -590,6 +597,52 @@ def _drop_orphans(project: Project, catalog: Catalog) -> list[str]:
     return dropped
 
 
+_PE_SUFFIX_RE = re.compile(r"^(?:PE|GND|GROUND|EARTH)\d*$", re.IGNORECASE)
+
+
+def _terminal_suffix_for_pe(comp: Component, device: Device | None) -> str:
+    ident = terminal_identity(comp, device)
+    if ident is not None:
+        return ident[1]
+    explicit = str(comp.properties.get("terminal") or "").strip()
+    if explicit:
+        return explicit
+    strip = str(comp.properties.get("strip") or "").strip()
+    parsed = _parse_terminal_id(comp.id, strip)
+    return parsed[1] if parsed is not None else ""
+
+
+def _is_pe_jumper_terminal(comp: Component, device: Device | None) -> bool:
+    """True when a terminal is PE/ground by symbol/properties or conservative PE suffix."""
+
+    if is_pe_terminal(comp, device):
+        return True
+    suffix = _terminal_suffix_for_pe(comp, device).strip()
+    return bool(suffix and _PE_SUFFIX_RE.match(suffix))
+
+
+def _reject_mixed_pe_jumper(items: list[tuple[str, Component, Device | None]]) -> None:
+    """Raise ValueError before any mutation if a jumper span mixes PE/ground and non-PE."""
+
+    seen: dict[str, bool] = {}
+    order: list[str] = []
+    for ref, comp, device in items:
+        pe = _is_pe_jumper_terminal(comp, device)
+        if ref not in seen:
+            seen[ref] = pe
+            order.append(ref)
+        elif pe:
+            seen[ref] = True
+    pe_refs = [ref for ref in order if seen[ref]]
+    non_pe_refs = [ref for ref in order if not seen[ref]]
+    if pe_refs and non_pe_refs:
+        pe_text = ", ".join(pe_refs)
+        other_text = ", ".join(non_pe_refs)
+        raise ValueError(
+            f"a jumper cannot bridge PE/ground terminal {pe_text} to non-PE terminal {other_text}"
+        )
+
+
 def apply_jumper(
     project: Project,
     catalog: Catalog | None,
@@ -610,6 +663,7 @@ def apply_jumper(
         missing = [ref for ref in want if ref not in {comp.id for _s, comp in found}]
         if missing:
             raise KeyError(f"no terminal {', '.join(missing)}")
+        _reject_mixed_pe_jumper([(comp.id, comp, None) for _s, comp in found])
         label = (group or "").strip() or _next_jumper_id(project)
         for _sheet, comp in found:
             comp.properties["jumper"] = label
@@ -634,6 +688,9 @@ def apply_jumper(
     span = ordered[lo : hi + 1]
     if len(span) < 2:
         raise ValueError("a jumper needs at least two terminals")
+    _reject_mixed_pe_jumper(
+        [(ref, by_id[ref][1], _device(catalog, by_id[ref][1])) for ref in span]
+    )
 
     existing = {
         str(by_id[ref][1].properties.get("jumper") or "").strip()

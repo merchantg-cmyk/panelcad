@@ -18,6 +18,7 @@ from panelcad.core.electrical import (
     SCHEMATIC_KINDS,
     _SKIP_CATEGORIES,
     _TERM_RE,
+    _parse_terminal_id,
     audit_schematic_panel,
     family_key,
     is_coil_only_device,
@@ -1990,7 +1991,7 @@ def _audit_findings(
 def _terminal_assigned(comp: Component) -> bool:
     if str(comp.properties.get("strip") or "").strip():
         return True
-    return bool(_TERM_RE.match(comp.id))
+    return _parse_terminal_id(comp.id) is not None
 
 
 def _terminal_ref_prefixes(catalog: Catalog) -> set[str]:

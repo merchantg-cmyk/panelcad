@@ -27,6 +27,7 @@ from panelcad.core.electrical import (
     SCHEMATIC_KINDS,
     _apply_rename_plan,
     _device,
+    _is_numeric_terminal,
     _is_spare,
     is_pe_terminal,
     terminal_identity,
@@ -304,9 +305,23 @@ def _ensure_ends(session: Any, name: str) -> None:
 
 
 def _write_levels(project: Project, catalog: Catalog, name: str) -> None:
-    for level, (_sheet, comp) in enumerate(_schematic_terminals(project, catalog, name), start=1):
+    terminals = _schematic_terminals(project, catalog, name)
+    preserved_ids: set[str] = set()
+    numeric: list[Component] = []
+    for _sheet, comp in terminals:
+        ident = terminal_identity(comp, _device(catalog, comp))
+        label = ident[1] if ident is not None else ""
+        if _is_numeric_terminal(label):
+            numeric.append(comp)
+        else:
+            preserved_ids.add(comp.id)
+    level = 1
+    for comp in numeric:
+        while f"{name}-{level}" in preserved_ids:
+            level += 1
         comp.properties["strip"] = name
         comp.properties["terminal"] = str(level)
+        level += 1
 
 
 def _pinned_sheet(sheet: Sheet, comp: Component, moving: set[str]) -> str | None:
@@ -388,16 +403,28 @@ def _home_sheet(project: Project, terminals: list[tuple[Sheet, Component]]) -> S
 
 
 def _retag(session: Any, name: str) -> list[dict[str, str]]:
-    """Rename to STRIP-n in schematic order. Levels, wires, and panel tags follow."""
+    """Rename numeric terminals to STRIP-n in schematic order; preserve named terminals."""
 
     project = session.project
     catalog = session.catalog
     ordered = _schematic_terminals(project, catalog, name)
     if not ordered:
         raise ValueError(f"no terminals on {name}")
+    preserved_ids: set[str] = set()
+    numeric: list[tuple[Sheet, Component]] = []
+    for sheet, comp in ordered:
+        ident = terminal_identity(comp, _device(catalog, comp))
+        label = ident[1] if ident is not None else ""
+        if _is_numeric_terminal(label):
+            numeric.append((sheet, comp))
+        else:
+            preserved_ids.add(comp.id)
     mapping: dict[str, str] = {}
     plan: list[tuple[Sheet, str, str]] = []
-    for level, (sheet, comp) in enumerate(ordered, start=1):
+    level = 1
+    for sheet, comp in numeric:
+        while f"{name}-{level}" in preserved_ids:
+            level += 1
         new = f"{name}-{level}"
         mapping[comp.id] = new
         comp.properties["strip"] = name
@@ -414,6 +441,7 @@ def _retag(session: Any, name: str) -> list[dict[str, str]]:
                 foot.properties["terminal"] = str(level)
                 if foot.id != new:
                     plan.append((page, foot.id, new))
+        level += 1
     renamed = _apply_rename_plan(project, plan)
     for _sheet, comp in _accessories(project, name):
         after = str(comp.properties.get("after") or "")

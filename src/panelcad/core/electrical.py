@@ -25,6 +25,7 @@ _SKIP_CATEGORIES = ("connection.notes", "connection.offpage", "connection.node",
 _CHILD_RE = re.compile(r"^([A-Za-z]+\d+)[-.](\d+)$")
 _CHILD_NAME_RE = re.compile(r"^([A-Za-z]+\d+)[-.]([A-Za-z][A-Za-z0-9]*)$")
 _TERM_RE = re.compile(r"^-?([A-Za-z]+[A-Za-z0-9]*?)[-.:](\d+)$")
+_TERM_ID_RE = re.compile(r"^-?([A-Za-z]+[A-Za-z0-9]*?)[-.:]([A-Za-z0-9]+)$")
 # Coil / contact / parent stay the historic family. Breakers, disconnects,
 # drives, operators, and PLC modules join so multi-page elements share a tag.
 FAMILY_ROLES = frozenset(
@@ -614,16 +615,39 @@ def _is_scanned_terminal(comp: Component) -> bool:
     return bool(str(props.get("strip") or "").strip() or _TERM_RE.match(comp.id))
 
 
+def _parse_terminal_id(ref: str, explicit_strip: str = "") -> tuple[str, str] | None:
+    """Split a terminal id into ``(strip, terminal)`` for numeric or named suffixes."""
+
+    match = _TERM_ID_RE.match(ref)
+    if match:
+        return match.group(1), match.group(2)
+    if explicit_strip:
+        body = ref[1:] if ref.startswith("-") else ref
+        if body.startswith(explicit_strip) and len(body) > len(explicit_strip) + 1:
+            sep = body[len(explicit_strip)]
+            suffix = body[len(explicit_strip) + 1 :]
+            if sep in {"-", ".", ":"} and suffix.isascii() and suffix.isalnum():
+                return explicit_strip, suffix
+    return None
+
+
+def _is_numeric_terminal(label: str) -> bool:
+    """True when a terminal level label is strictly ASCII digits."""
+
+    token = str(label or "").strip()
+    return bool(token) and token.isascii() and token.isdigit()
+
+
 def terminal_identity(comp: Component, device: Device | None) -> tuple[str, str] | None:
     if symbol_role(device) != "terminal" and not _is_scanned_terminal(comp):
         return None
     strip = str(comp.properties.get("strip") or "").strip()
     terminal = str(comp.properties.get("terminal") or "").strip()
-    match = _TERM_RE.match(comp.id)
-    if not strip and match:
-        strip = match.group(1)
-    if not terminal and match:
-        terminal = match.group(2)
+    parsed = _parse_terminal_id(comp.id, strip)
+    if not strip and parsed is not None:
+        strip = parsed[0]
+    if not terminal and parsed is not None:
+        terminal = parsed[1]
     if not strip:
         strip = comp.id
     if not terminal:
@@ -753,15 +777,17 @@ def sequence_terminal_strip(
 ) -> list[dict[str, str]]:
     """Resequence one strip from schematic reading order (sheet, then top to bottom).
 
-    Schematic position is the order. This writes levels 1..n from that position.
-    ``rename`` also retags to ``STRIP-n`` in that same order, including a panel
-    footprint that shares the tag. Reordering on the strip drawing moves the
-    symbols into the new order and retags, so a later sequence is a no-op.
+    Schematic position is the order. Numeric terminals receive levels 1..n in
+    that order; non-numeric terminals (such as PE, GND, or named levels) stay
+    unchanged. ``rename`` also retags numeric terminals to ``STRIP-n`` in that
+    same order, including a panel footprint that shares the tag. Reordering on
+    the strip drawing moves the symbols into the new order and retags, so a
+    later sequence is a no-op.
     """
     name = strip.strip()
     if not name:
         raise ValueError("strip name is required")
-    found: list[tuple[int, Sheet, Component]] = []
+    found: list[tuple[int, Sheet, Component, str]] = []
     for index, sheet in enumerate(project.sheets):
         if sheet.kind in LAYOUT_KINDS:
             continue
@@ -770,14 +796,28 @@ def sequence_terminal_strip(
             ident = terminal_identity(comp, device)
             if ident is None or ident[0] != name:
                 continue
-            found.append((index, sheet, comp))
+            found.append((index, sheet, comp, ident[1]))
     found.sort(key=lambda row: (row[0], row[2].y, row[2].x, row[2].id))
-    for level, (_index, _sheet, comp) in enumerate(found, start=1):
+    preserved_ids = {
+        comp.id for _index, _sheet, comp, terminal in found if not _is_numeric_terminal(terminal)
+    }
+    numeric = [
+        (index, sheet, comp)
+        for index, sheet, comp, terminal in found
+        if _is_numeric_terminal(terminal)
+    ]
+    assigned: list[tuple[int, Sheet, Component]] = []
+    level = 1
+    for _index, sheet, comp in numeric:
+        while f"{name}-{level}" in preserved_ids:
+            level += 1
         comp.properties["strip"] = name
         comp.properties["terminal"] = str(level)
+        assigned.append((level, sheet, comp))
+        level += 1
     if rename:
         plan: list[tuple[Sheet, str, str]] = []
-        for level, (_index, sheet, comp) in enumerate(found, start=1):
+        for level, sheet, comp in assigned:
             new = f"{name}-{level}"
             if comp.id != new:
                 plan.append((sheet, comp.id, new))
