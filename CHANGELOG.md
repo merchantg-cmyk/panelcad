@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+## 0.5.32 — 2026-12-30
+
+- Digital-twin Focus Views, three industrial example panels, and expanded CLI/help documentation.
+- Standard conversion & NEMA/IEC parity: remap field cables and missing door operator cutouts, align door-layout DXF cutout diameters, map 2-position selectors and 3-wire proximity sensors across standards, fix NEMA power device tag attachment and solenoid mapping, and use active drawing-standard symbols for terminal strip PE, feed-through, and accessories.
+- Print, SVG, and DXF export polish: fix DXF text cap-height scaling, SVG small-text and undercoat parity, sheet number forwarding, network/IO DXF layers, phase-run halos, portrait title-block fit, thermal assumptions truncation, PLC I/O bounds, and terminal-sheet wire-label DIN rail clearance and end-stop clamp bar layout.
+- Wiring, terminals & rename consistency: sync cable conductor wire numbers on wire spec and renumbering updates, preserve non-numeric terminal identity and reject live-to-PE jumpers, propagate unique device renames to layout footprints and cable ground/shield endpoints, and center/align terminal blocks on DIN rails.
+- GUI, accessibility & performance: expose Qt canvas items to accessibility, show active sheet in window title, add Copy selection context, fix elementary tag-gate detachment and label avoidance, and optimize hot paths in redaction, vector import, routing, Qt event filters, and test fixtures.
+
 ## 0.5.31 — 2026-11-28
 
 - Elementary tags stay off symbol bodies. A contact that belongs on the right stays on the right. A scan secondary fuse lands on the transformer secondary, not on the primary.
