@@ -260,6 +260,13 @@ def family_key(comp: Component, device: Device | None) -> str | None:
     return comp.id
 
 
+_CABLE_GROUND_SUFFIXES = (
+    " PE / EMC shield clamp",
+    " PE",
+    " frame",
+)
+
+
 def _swap_end(end: str, old: str, new: str) -> str:
     text = str(end)
     if text == old:
@@ -267,11 +274,39 @@ def _swap_end(end: str, old: str, new: str) -> str:
     prefix = old + "."
     if text.startswith(prefix):
         return new + text[len(old) :]
+    for suffix in _CABLE_GROUND_SUFFIXES:
+        if text == f"{old}{suffix}":
+            return f"{new}{suffix}"
     return text
 
 
-def rename_component(project: Project, sheet: Sheet, old: str, new: str) -> None:
-    """Rename one device and propagate references across wires, children, off-page, reference copies, and cables."""
+def _layout_matches_panel(
+    project: Project,
+    src_sheet: Sheet,
+    src_comp: Component,
+    layout_sheet: Sheet,
+    layout_comp: Component,
+) -> bool:
+    if not project.panels:
+        return True
+    from panelcad.core.panels import resolve_component_panel
+
+    src_panel = resolve_component_panel(project, src_sheet, src_comp)
+    dst_panel = resolve_component_panel(project, layout_sheet, layout_comp)
+    if src_panel is not None and dst_panel is not None:
+        return src_panel.id == dst_panel.id
+    return True
+
+
+def rename_component(
+    project: Project,
+    sheet: Sheet,
+    old: str,
+    new: str,
+    *,
+    propagate_layout: bool = True,
+) -> None:
+    """Rename one device and propagate references across wires, children, off-page, reference copies, layout footprints, and cables."""
     new = str(new).strip()
     if not new:
         raise ValueError("new component ref must not be blank")
@@ -280,21 +315,51 @@ def rename_component(project: Project, sheet: Sheet, old: str, new: str) -> None
     comp = sheet.component(old)
     if any(other.id == new for other in sheet.components):
         raise ValueError(f"{sheet.id} already has {new}")
+    ref_copies: list[tuple[Sheet, Component]] = []
+    for page in project.sheets:
+        if page is sheet or page.kind in LAYOUT_KINDS:
+            continue
+        for other in page.components:
+            if (
+                other.id == old
+                and str(other.properties.get("reference_of") or "").strip() == sheet.id
+            ):
+                ref_copies.append((page, other))
+    still_elsewhere = (
+        any(other is not comp and other.id == old for other in sheet.components)
+        or any(
+            c.id == old
+            for p in project.sheets
+            if p is not sheet and p.kind not in LAYOUT_KINDS
+            for c in p.components
+            if str(c.properties.get("reference_of") or "").strip() != sheet.id
+        )
+        or any(
+            any(other.id == new for other in page.components)
+            for page, _copy_comp in ref_copies
+        )
+    )
+    layout_targets: list[tuple[Sheet, Component]] = []
+    if propagate_layout and sheet.kind not in LAYOUT_KINDS and not still_elsewhere:
+        for page in project.sheets:
+            if page is sheet or page.kind not in LAYOUT_KINDS:
+                continue
+            matches = [
+                other
+                for other in page.components
+                if other.id == old and _layout_matches_panel(project, sheet, comp, page, other)
+            ]
+            if not matches:
+                continue
+            if any(other.id == new for other in page.components):
+                raise ValueError(f"{page.id} already has {new}")
+            for match in matches:
+                layout_targets.append((page, match))
     for wire in sheet.wires:
         wire.frm = _swap_end(wire.frm, old, new)
         wire.to = _swap_end(wire.to, old, new)
-    still_elsewhere = any(
-        c.id == old
-        for p in project.sheets
-        if p is not sheet and p.kind not in LAYOUT_KINDS
-        for c in p.components
-        if str(c.properties.get("reference_of") or "").strip() != sheet.id
-    )
-    ref_copies: list[tuple[Sheet, Component]] = []
     for page in project.sheets:
         for other in page.components:
-            if page is not sheet and other.id == old and str(other.properties.get("reference_of") or "").strip() == sheet.id:
-                ref_copies.append((page, other))
             if str(other.properties.get("dest_sheet") or "") == sheet.id:
                 if str(other.properties.get("dest_ref") or "") == old:
                     other.properties["dest_ref"] = new
@@ -310,9 +375,14 @@ def rename_component(project: Project, sheet: Sheet, old: str, new: str) -> None
                 if str(other.properties.get("after") or "") == old:
                     other.properties["after"] = new
     comp.id = new
+    for page, layout_comp in layout_targets:
+        for wire in page.wires:
+            wire.frm = _swap_end(wire.frm, old, new)
+            wire.to = _swap_end(wire.to, old, new)
+        layout_comp.id = new
     for page, copy_comp in ref_copies:
         if not any(o.id == new for o in page.components):
-            rename_component(project, page, old, new)
+            rename_component(project, page, old, new, propagate_layout=False)
         else:
             copy_comp.properties.pop("reference_of", None)
     if sheet.kind not in LAYOUT_KINDS and not still_elsewhere:
@@ -481,10 +551,10 @@ def _apply_rename_plan(project: Project, plan: list[tuple[Sheet, str, str]]) -> 
         if old == new:
             continue
         tmp = f"__retag{i}"
-        rename_component(project, sheet, old, tmp)
+        rename_component(project, sheet, old, tmp, propagate_layout=False)
         temps.append((sheet, old, tmp, new))
     for sheet, old, tmp, new in temps:
-        rename_component(project, sheet, tmp, new)
+        rename_component(project, sheet, tmp, new, propagate_layout=False)
         renamed.append({"sheet": sheet.id, "from": old, "to": new})
     return renamed
 
