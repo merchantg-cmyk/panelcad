@@ -2,9 +2,17 @@
 
 The shop package is **one versioned zip** plus a SHA-256 sidecar. Copy the zip onto the PC. Do not split it, and do not use `Unpack-*.cmd` or Drive `part-*.bin` / `setup-*.bin` files.
 
-The version string comes from `src/panelcad/version.py` (kept in sync with `pyproject.toml`).
+The version string comes from `src/panelcad/version.py` (kept in sync with `pyproject.toml` and `examples/panels/*.twin.json`).
 
 ## Build
+
+Before downloading OCR runtimes or writing artifacts, `scripts/build-release.py` runs `scripts/check_release_sync.py` against the checkout's own `src/` tree to verify that `pyproject.toml` and all shipped `examples/panels/*.twin.json` manifests match `src/panelcad/version.py` and the freshly generated digital-twin output. After bumping the version or editing an example panel, regenerate the manifests with:
+
+```bash
+python scripts/check_release_sync.py --fix
+```
+
+You can also run `python scripts/check_release_sync.py` standalone to verify release sync before cutting a build.
 
 From a checkout with Python 3.11+:
 

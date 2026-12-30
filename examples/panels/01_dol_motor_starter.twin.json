@@ -1,7 +1,7 @@
 {
   "format": "panelcad-digital-twin",
   "schema": "1.0",
-  "generator": "panelcad/0.5.31",
+  "generator": "panelcad/0.5.32",
   "example_id": "01_dol_motor_starter",
   "project": {
     "name": "DOL Motor Starter (480V/24VDC)",

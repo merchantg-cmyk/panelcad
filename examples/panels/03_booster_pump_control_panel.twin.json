@@ -1,7 +1,7 @@
 {
   "format": "panelcad-digital-twin",
   "schema": "1.0",
-  "generator": "panelcad/0.5.31",
+  "generator": "panelcad/0.5.32",
   "example_id": "03_booster_pump_control_panel",
   "project": {
     "name": "Dual Booster Pump Control Panel",
