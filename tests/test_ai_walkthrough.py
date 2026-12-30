@@ -112,9 +112,12 @@ def test_gui_click_does_not_drop_title_block():
     assert before == 1
     # Click empty schematic space and the title-block strip.
     for pt in (QPoint(200, 200), QPoint(400, 700), QPoint(80, 80)):
+        pos = pt.toPointF()
+        global_pos = canvas.viewport().mapToGlobal(pos)
         ev = QMouseEvent(
             QMouseEvent.Type.MouseButtonPress,
-            pt.toPointF(),
+            pos,
+            global_pos,
             Qt.MouseButton.LeftButton,
             Qt.MouseButton.LeftButton,
             Qt.KeyboardModifier.NoModifier,
@@ -122,7 +125,8 @@ def test_gui_click_does_not_drop_title_block():
         canvas.mousePressEvent(ev)
         ev2 = QMouseEvent(
             QMouseEvent.Type.MouseButtonRelease,
-            pt.toPointF(),
+            pos,
+            global_pos,
             Qt.MouseButton.LeftButton,
             Qt.MouseButton.NoButton,
             Qt.KeyboardModifier.NoModifier,

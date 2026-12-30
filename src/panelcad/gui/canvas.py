@@ -2786,14 +2786,23 @@ class SchematicView(QGraphicsView):
         x, y, w, h = title_block_rect(self.session.sheet())
         return QRectF(x, y, w, h).contains(scene_pos)
 
+    def _viewport_global_pos(self, local_pos: QPointF) -> QPointF:
+        """Map a viewport-local mouse position to global screen coordinates."""
+        pos = QPointF(local_pos)
+        viewport = self.viewport()
+        return QPointF((viewport if viewport is not None else self).mapToGlobal(pos))
+
     def _begin_empty_select_drag(self, event) -> None:
         """Hold-drag on empty paper: leave place/wire and rubber-band select."""
         self.set_select_mode()
         self.setDragMode(QGraphicsView.DragMode.RubberBandDrag)
-        origin = self._left_press_pos if self._left_press_pos is not None else event.position()
+        origin = QPointF(
+            self._left_press_pos if self._left_press_pos is not None else event.position()
+        )
         press = QMouseEvent(
             QMouseEvent.Type.MouseButtonPress,
             origin,
+            self._viewport_global_pos(origin),
             Qt.MouseButton.LeftButton,
             Qt.MouseButton.LeftButton,
             event.modifiers(),
@@ -3216,6 +3225,7 @@ class SchematicView(QGraphicsView):
             press = QMouseEvent(
                 QMouseEvent.Type.MouseButtonPress,
                 press_pos,
+                self._viewport_global_pos(press_pos),
                 Qt.MouseButton.LeftButton,
                 Qt.MouseButton.LeftButton,
                 event.modifiers(),

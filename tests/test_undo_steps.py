@@ -236,7 +236,14 @@ def test_gui_click_and_grouped_edits_are_one_step():
     view = QPointF(canvas.mapFromScene(item.sceneBoundingRect().center()))
 
     def event(kind, button, buttons):
-        return QMouseEvent(kind, view, button, buttons, Qt.KeyboardModifier.NoModifier)
+        return QMouseEvent(
+            kind,
+            view,
+            canvas.viewport().mapToGlobal(view),
+            button,
+            buttons,
+            Qt.KeyboardModifier.NoModifier,
+        )
 
     canvas.mousePressEvent(
         event(QMouseEvent.Type.MouseButtonPress, Qt.MouseButton.LeftButton, Qt.MouseButton.LeftButton)
@@ -281,7 +288,14 @@ def _left_click(canvas, view, kind):
 
     button = Qt.MouseButton.LeftButton
     buttons = button if kind == QMouseEvent.Type.MouseButtonPress else Qt.MouseButton.NoButton
-    return QMouseEvent(kind, view, button, buttons, Qt.KeyboardModifier.NoModifier)
+    return QMouseEvent(
+        kind,
+        view,
+        canvas.viewport().mapToGlobal(view),
+        button,
+        buttons,
+        Qt.KeyboardModifier.NoModifier,
+    )
 
 
 def test_second_press_without_a_release_does_not_leave_the_step_open():

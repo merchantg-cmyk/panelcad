@@ -457,6 +457,7 @@ def test_cached_scene_release_after_a_sheet_switch_follows_the_model(monkeypatch
         press = QMouseEvent(
             QMouseEvent.Type.MouseButtonPress,
             view,
+            canvas.viewport().mapToGlobal(view),
             Qt.MouseButton.LeftButton,
             Qt.MouseButton.LeftButton,
             Qt.KeyboardModifier.NoModifier,
@@ -482,9 +483,11 @@ def test_cached_scene_release_after_a_sheet_switch_follows_the_model(monkeypatch
         # The button is still down. Coming back must already show the model,
         # and the release must not slide the parked symbol away from it.
         assert (shown.pos().x(), shown.pos().y()) == pytest.approx((comp.x, comp.y))
+        release_view = QPointF(canvas.mapFromScene(shown.sceneBoundingRect().center()))
         release = QMouseEvent(
             QMouseEvent.Type.MouseButtonRelease,
-            QPointF(canvas.mapFromScene(shown.sceneBoundingRect().center())),
+            release_view,
+            canvas.viewport().mapToGlobal(release_view),
             Qt.MouseButton.LeftButton,
             Qt.MouseButton.NoButton,
             Qt.KeyboardModifier.NoModifier,

@@ -269,11 +269,13 @@ def test_device_click_and_rubber_band_still_select() -> None:
         assert viewport.rect().contains(start)
         assert viewport.rect().contains(end)
         QTest.mousePress(viewport, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, start)
+        end_pos = QPointF(end)
         QApplication.sendEvent(
             viewport,
             QMouseEvent(
                 QMouseEvent.Type.MouseMove,
-                QPointF(end),
+                end_pos,
+                viewport.mapToGlobal(end_pos),
                 Qt.MouseButton.LeftButton,
                 Qt.MouseButton.LeftButton,
                 Qt.KeyboardModifier.NoModifier,

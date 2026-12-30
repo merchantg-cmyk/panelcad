@@ -33,10 +33,17 @@ def _window(session: Session) -> MainWindow:
     return window
 
 
-def _left(view: QPointF, kind: QMouseEvent.Type) -> QMouseEvent:
+def _left(canvas, view: QPointF, kind: QMouseEvent.Type) -> QMouseEvent:
     button = Qt.MouseButton.LeftButton
     buttons = button if kind == QMouseEvent.Type.MouseButtonPress else Qt.MouseButton.NoButton
-    return QMouseEvent(kind, view, button, buttons, Qt.KeyboardModifier.NoModifier)
+    return QMouseEvent(
+        kind,
+        view,
+        canvas.viewport().mapToGlobal(view),
+        button,
+        buttons,
+        Qt.KeyboardModifier.NoModifier,
+    )
 
 
 def test_sheet_switch_mid_drag_does_not_swallow_later_edits():
@@ -53,7 +60,7 @@ def test_sheet_switch_mid_drag_does_not_swallow_later_edits():
         canvas = window.canvas
         item = _item(canvas, "S1")
         view = QPointF(canvas.mapFromScene(item.sceneBoundingRect().center()))
-        canvas.mousePressEvent(_left(view, QMouseEvent.Type.MouseButtonPress))
+        canvas.mousePressEvent(_left(canvas, view, QMouseEvent.Type.MouseButtonPress))
         assert session.command_open()
         assert canvas._gesture_edit
         window._switch_sheet("second")
@@ -87,7 +94,7 @@ def test_escape_mid_drag_does_not_swallow_later_edits():
         canvas = window.canvas
         item = _item(canvas, "S1")
         view = QPointF(canvas.mapFromScene(item.sceneBoundingRect().center()))
-        canvas.mousePressEvent(_left(view, QMouseEvent.Type.MouseButtonPress))
+        canvas.mousePressEvent(_left(canvas, view, QMouseEvent.Type.MouseButtonPress))
         assert session.command_open()
         canvas.keyPressEvent(
             QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Escape, Qt.KeyboardModifier.NoModifier)
