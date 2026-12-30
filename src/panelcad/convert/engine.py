@@ -291,6 +291,7 @@ def _build_unconsolidated_project(project: Project) -> Project:
         copy_proj.sheets = new_sheets
     if isinstance(block, dict):
         block.pop("multipage", None)
+    _sync_cable_wire_numbers(copy_proj)
     return copy_proj
 
 
@@ -1054,6 +1055,11 @@ def _apply_sheet_wire_numbers_for_chunk(
         rails[sheet.id] = record
         block["rails"] = rails
         chunk["rail"] = record
+    _sync_cable_wire_numbers(
+        session.project,
+        sheet_id=sheet.id,
+        forward_wn=_forward_wire_number_map(ws, record, stored_rails=prior_rail),
+    )
 
 
 def _tidy_power_sheet(session: Any, sheet: Any) -> None:
@@ -1593,6 +1599,11 @@ def _apply_layout(session: Any, ws: dict[str, Any], chunk: dict[str, Any]) -> No
     rails[sheet_id] = record
     block["rails"] = rails
     chunk["rail"] = record
+    _sync_cable_wire_numbers(
+        session.project,
+        sheet_id=sheet_id,
+        forward_wn=_forward_wire_number_map(ws, record, stored_rails=prior_rail),
+    )
 
     ctrl_sids = _consolidatable_control_sheets(session, ws)
     if sheet_id in ctrl_sids:
@@ -1606,6 +1617,10 @@ def _apply_layout(session: Any, ws: dict[str, Any], chunk: dict[str, Any]) -> No
         if set(ctrl_sids).issubset(done_layouts):
             sheet_order = [s.id for s in session.project.sheets]
             c_info = consolidate_control_sheets(session, ctrl_sids)
+            _sync_cable_wire_numbers(
+                session.project,
+                sheet_remap=c_info.get("target_for_sheet") or None,
+            )
             block["multipage"] = {
                 "consolidated_from": list(ctrl_sids),
                 "kept_sheets": list(c_info["kept_sheets"]),
@@ -1973,6 +1988,15 @@ def _remap_pins(
             if new_key in target_pins:
                 moved[new_key] = value
         comp.pin_overrides = moved
+    if project.cables:
+        target_sheet = None
+        if sheet_id is not None:
+            try:
+                target_sheet = project.sheet(sheet_id)
+            except KeyError:
+                target_sheet = None
+        if target_sheet is None or target_sheet.kind not in _LAYOUT_KINDS:
+            _remap_cables_pins(project, comp.id, mapping, sheet_id=sheet_id)
     if record_rewrites:
         for old, new in mapping.items():
             if old != new:
@@ -2515,15 +2539,65 @@ def _rename_all(project: Project, mapping: dict[str, str]) -> None:
         temps.append((temp, new))
     for temp, new in temps:
         _rename_exact(project, temp, new, rails)
-    _rewrite_strip_names(project, dict(changed))
-    _rewrite_texts(project, dict(changed), rails)
+    changed_map = dict(changed)
+    strip_map, strip_sep = _strip_rename_map(project, changed_map)
+    _rewrite_strip_names(project, changed_map, strip_map=strip_map)
+    _remap_cables_tags(project, changed_map, strip_map, strip_sep, rails)
+    _rewrite_texts(project, changed_map, rails)
 
 
-def _rewrite_strip_names(project: Project, mapping: dict[str, str]) -> None:
-    """Keep strip sheets and strip properties in sync when strip terminals rename (e.g. TB1-1 -> X1-1)."""
+_TERMINAL_STRIP_PREFIXES = frozenset({"TB", "X", "XT"})
+_CABLE_GROUND_SUFFIXES = (
+    " PE / EMC shield clamp",
+    " PE",
+    " frame",
+)
+
+
+def _strip_rename_map(
+    project: Project,
+    mapping: dict[str, str],
+) -> tuple[dict[str, str], dict[str, str]]:
+    """Derive ``(strip_map, strip_sep)`` for renamed terminal strips in one pass."""
+
+    known_strips: set[str] = set()
+    for sheet in project.sheets:
+        if sheet.kind == "terminal" and str(sheet.strip or "").strip():
+            known_strips.add(str(sheet.strip).strip())
+        for comp in sheet.components:
+            cur_strip = str(comp.properties.get("strip") or "").strip()
+            if cur_strip:
+                known_strips.add(cur_strip)
+    for cable in project.cables:
+        for raw_strip in (cable.from_strip, cable.to_strip):
+            clean = str(raw_strip or "").strip()
+            if clean:
+                known_strips.add(clean)
+                if clean.startswith("-"):
+                    known_strips.add(clean.lstrip("-"))
 
     strip_map: dict[str, str] = {}
+    strip_sep: dict[str, str] = {}
+
+    new_to_old = {new: old for old, new in mapping.items() if old != new}
+    for sheet in project.sheets:
+        for comp in sheet.components:
+            if comp.id not in new_to_old:
+                continue
+            cur_strip = str(comp.properties.get("strip") or "").strip()
+            if not cur_strip:
+                continue
+            np = parse_device_tag(comp.id)
+            if np is None or not np[2] or np[2][0] not in {"-", ":"}:
+                continue
+            new_base = f"{np[0]}{np[1]}"
+            strip_sep[cur_strip] = np[2][0]
+            if cur_strip != new_base:
+                strip_map[cur_strip] = new_base
+
     for old, new in mapping.items():
+        if old == new:
+            continue
         op = parse_device_tag(old)
         np = parse_device_tag(new)
         if op is None or np is None:
@@ -2534,8 +2608,294 @@ def _rewrite_strip_names(project: Project, mapping: dict[str, str]) -> None:
             continue
         old_base = f"{op[0]}{op[1]}"
         new_base = f"{np[0]}{np[1]}"
+        is_strip = (
+            old_base in known_strips
+            or f"-{old_base}" in known_strips
+            or op[0].upper() in _TERMINAL_STRIP_PREFIXES
+            or np[0].upper() in _TERMINAL_STRIP_PREFIXES
+        )
+        if not is_strip:
+            continue
         if old_base != new_base:
-            strip_map[old_base] = new_base
+            strip_map.setdefault(old_base, new_base)
+            strip_sep.setdefault(old_base, np[2][0])
+            if old.startswith("-") and f"-{old_base}" in known_strips:
+                strip_map.setdefault(f"-{old_base}", new_base)
+                strip_sep.setdefault(f"-{old_base}", np[2][0])
+        elif op[2][0] != np[2][0]:
+            strip_sep.setdefault(old_base, np[2][0])
+            if old.startswith("-") and f"-{old_base}" in known_strips:
+                strip_sep.setdefault(f"-{old_base}", np[2][0])
+
+    return strip_map, strip_sep
+
+
+def _remap_cable_strip(
+    value: str,
+    mapping: dict[str, str],
+    strip_map: dict[str, str],
+) -> str:
+    text = str(value or "")
+    if not text:
+        return text
+    if text in strip_map:
+        return strip_map[text]
+    if text.startswith("-") and text.lstrip("-") in strip_map:
+        return strip_map[text.lstrip("-")]
+    if text in mapping:
+        return mapping[text]
+    return text
+
+
+def _remap_cable_terminal_token(
+    text: str,
+    mapping: dict[str, str],
+    strip_map: dict[str, str],
+    strip_sep: dict[str, str],
+) -> str:
+    if text in mapping:
+        return mapping[text]
+    parsed = parse_device_tag(text)
+    if parsed is not None:
+        letters, number, suffix = parsed
+        base = f"{letters}{number}"
+        if suffix and suffix[0] in {"-", ":"}:
+            key = f"-{base}" if text.startswith("-") and f"-{base}" in strip_map else base
+            new_base = strip_map.get(key)
+            sep_key = f"-{base}" if text.startswith("-") and f"-{base}" in strip_sep else base
+            new_sep = strip_sep.get(sep_key)
+            if new_base is not None or (new_sep is not None and new_sep != suffix[0]):
+                target_base = (
+                    new_base
+                    if new_base is not None
+                    else (f"-{base}" if text.startswith("-") else base)
+                )
+                target_sep = new_sep if new_sep is not None else suffix[0]
+                return f"{target_base}{target_sep}{suffix[1:]}"
+    if text in strip_map:
+        return strip_map[text]
+    return text
+
+
+def _remap_cable_ref(
+    value: str,
+    mapping: dict[str, str],
+    strip_map: dict[str, str],
+    strip_sep: dict[str, str],
+    rails: set[str] | None = None,
+) -> str:
+    """Remap one structured cable reference in a single simultaneous pass.
+
+    Preserves free-text notes (such as spare-conductor descriptions and shield
+    cut-back instructions) verbatim.
+    """
+
+    text = str(value or "")
+    if not text or not text.strip():
+        return text
+    if rails and text in rails and text not in mapping:
+        return text
+    if text in mapping:
+        return mapping[text]
+    if " " not in text:
+        if "." in text:
+            ref, pin = text.split(".", 1)
+            new_ref = _remap_cable_terminal_token(ref, mapping, strip_map, strip_sep)
+            if new_ref != ref:
+                return f"{new_ref}.{pin}"
+            return text
+        return _remap_cable_terminal_token(text, mapping, strip_map, strip_sep)
+    for suffix in _CABLE_GROUND_SUFFIXES:
+        if text.endswith(suffix):
+            head = text[: -len(suffix)]
+            if head in mapping:
+                return f"{mapping[head]}{suffix}"
+            if head in strip_map:
+                return f"{strip_map[head]}{suffix}"
+            break
+    return text
+
+
+def _remap_cables_tags(
+    project: Project,
+    mapping: dict[str, str],
+    strip_map: dict[str, str],
+    strip_sep: dict[str, str],
+    rails: set[str] | None = None,
+) -> None:
+    """Simultaneously remap structured device/strip/terminal refs on all cables."""
+
+    if not project.cables or (not mapping and not strip_map and not strip_sep):
+        return
+    for cable in project.cables:
+        if cable.from_strip:
+            cable.from_strip = _remap_cable_strip(cable.from_strip, mapping, strip_map)
+        if cable.to_strip:
+            cable.to_strip = _remap_cable_strip(cable.to_strip, mapping, strip_map)
+        if cable.from_device:
+            cable.from_device = mapping.get(cable.from_device, cable.from_device)
+        if cable.to_device:
+            cable.to_device = mapping.get(cable.to_device, cable.to_device)
+        if cable.from_terminals:
+            cable.from_terminals = [
+                _remap_cable_ref(term, mapping, strip_map, strip_sep, rails)
+                for term in cable.from_terminals
+            ]
+        if cable.to_terminals:
+            cable.to_terminals = [
+                _remap_cable_ref(term, mapping, strip_map, strip_sep, rails)
+                for term in cable.to_terminals
+            ]
+        for land in cable.assignments:
+            if land.spare:
+                continue
+            if land.panel_terminal:
+                land.panel_terminal = _remap_cable_ref(
+                    land.panel_terminal, mapping, strip_map, strip_sep, rails
+                )
+            if land.field_terminal:
+                land.field_terminal = _remap_cable_ref(
+                    land.field_terminal, mapping, strip_map, strip_sep, rails
+                )
+
+
+def _remap_cables_pins(
+    project: Project,
+    ref: str,
+    pin_mapping: dict[str, str],
+    *,
+    sheet_id: str | None = None,
+) -> None:
+    """Remap pin halves of structured ``REF.PIN`` references on all cables."""
+
+    if not project.cables or not pin_mapping:
+        return
+    prefix = ref + "."
+    for cable in project.cables:
+        assigned_sheets = {
+            str(land.sheet or "").strip()
+            for land in cable.assignments
+            if str(land.sheet or "").strip()
+        }
+        cable_on_sheet = (
+            sheet_id is None or not assigned_sheets or sheet_id in assigned_sheets
+        )
+        if cable_on_sheet:
+            if cable.from_terminals:
+                cable.from_terminals = [
+                    _remap_end(term, prefix, pin_mapping) for term in cable.from_terminals
+                ]
+            if cable.to_terminals:
+                cable.to_terminals = [
+                    _remap_end(term, prefix, pin_mapping) for term in cable.to_terminals
+                ]
+        for land in cable.assignments:
+            if land.spare:
+                continue
+            land_sheet = str(land.sheet or "").strip()
+            if sheet_id is not None:
+                if land_sheet and land_sheet != sheet_id:
+                    continue
+                if not land_sheet and not cable_on_sheet:
+                    continue
+            if land.panel_terminal:
+                land.panel_terminal = _remap_end(land.panel_terminal, prefix, pin_mapping)
+            if land.field_terminal:
+                land.field_terminal = _remap_end(land.field_terminal, prefix, pin_mapping)
+
+
+def _forward_wire_number_map(
+    ws: dict[str, Any],
+    record: dict[str, Any],
+    *,
+    stored_rails: dict[str, Any] | None = None,
+) -> dict[str, str]:
+    """Return ``old_number -> new_number`` applied to wires in the current pass."""
+
+    forward: dict[str, str] = {}
+    for from_key, to_key in (("from_hot", "to_hot"), ("from_ret", "to_ret")):
+        old_val = str(record.get(from_key) or "").strip()
+        new_val = str(record.get(to_key) or "").strip()
+        if old_val and new_val and old_val != new_val:
+            forward[old_val] = new_val
+    if _normalize_wire_mode(str(ws.get("wire_mode") or "line_ref")) == "keep":
+        return forward
+    std = target_standard(ws["target"])
+    if std == "IEC":
+        stored_wn = (
+            (stored_rails or {}).get("wire_numbers")
+            if isinstance(stored_rails, dict)
+            else None
+        )
+        if isinstance(stored_wn, dict):
+            for cur_num, orig_num in stored_wn.items():
+                if str(cur_num) != str(orig_num):
+                    forward[str(cur_num)] = str(orig_num)
+    else:
+        wn = record.get("wire_numbers")
+        if isinstance(wn, dict):
+            for new_num, old_num in wn.items():
+                if str(old_num) != str(new_num):
+                    forward[str(old_num)] = str(new_num)
+    return forward
+
+
+def _sync_cable_wire_numbers(
+    project: Project,
+    *,
+    sheet_id: str | None = None,
+    forward_wn: dict[str, str] | None = None,
+    sheet_remap: dict[str, str] | None = None,
+) -> None:
+    """Keep conductor ``wire_number`` and ``sheet`` aligned with the converted wires."""
+
+    if not project.cables:
+        return
+    by_sheet_wire: dict[tuple[str, str], Any] = {}
+    by_wire_id: dict[str, list[tuple[str, Any]]] = {}
+    for sh in project.sheets:
+        for wire in sh.wires:
+            by_sheet_wire[(sh.id, wire.id)] = wire
+            by_wire_id.setdefault(wire.id, []).append((sh.id, wire))
+
+    for cable in project.cables:
+        for land in cable.assignments:
+            if land.spare:
+                continue
+            if sheet_remap and land.sheet in sheet_remap:
+                land.sheet = sheet_remap[land.sheet]
+            if land.wire_id:
+                wire = by_sheet_wire.get((land.sheet, land.wire_id)) if land.sheet else None
+                if wire is None:
+                    matches = by_wire_id.get(land.wire_id) or []
+                    if len(matches) == 1:
+                        land.sheet, wire = matches[0]
+                    elif sheet_id:
+                        for m_sid, m_wire in matches:
+                            if m_sid == sheet_id:
+                                land.sheet, wire = m_sid, m_wire
+                                break
+                if wire is not None and (sheet_id is None or land.sheet == sheet_id):
+                    actual = str(wire.number or wire.net or "").strip()
+                    if actual:
+                        land.wire_number = actual
+                continue
+            if land.wire_number and forward_wn:
+                if sheet_id is None or not land.sheet or land.sheet == sheet_id:
+                    if land.wire_number in forward_wn:
+                        land.wire_number = forward_wn[land.wire_number]
+
+
+def _rewrite_strip_names(
+    project: Project,
+    mapping: dict[str, str],
+    *,
+    strip_map: dict[str, str] | None = None,
+) -> None:
+    """Keep strip sheets and strip properties in sync when strip terminals rename (e.g. TB1-1 -> X1-1)."""
+
+    if strip_map is None:
+        strip_map, _strip_sep = _strip_rename_map(project, mapping)
     if not strip_map:
         return
     for sheet in project.sheets:
