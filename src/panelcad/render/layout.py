@@ -911,6 +911,22 @@ def _footprint_wire_tokens(number: str, color: str, gauge: str) -> str:
     return " ".join(parts)
 
 
+def legacy_footprint_wire_note(project, ref: str) -> str:
+    """Footprint wire note as built from the raw wire number, color, and gauge fields."""
+    notes: list[str] = []
+    for sheet in project.sheets:
+        if sheet.kind in {"panel_layout", "door_layout"}:
+            continue
+        for wire in sheet.wires:
+            ends = (str(wire.frm).split(".", 1)[0], str(wire.to).split(".", 1)[0])
+            if ref not in ends:
+                continue
+            text = " ".join(part for part in (wire.number, wire.color, wire.gauge) if str(part).strip())
+            if text and text not in notes:
+                notes.append(text)
+    return ", ".join(notes[:3])
+
+
 def footprint_wire_note(
     project,
     ref: str,
@@ -998,6 +1014,7 @@ def draw_panel_device(
     *,
     base_dir: Path | None = None,
     wire_note: str = "",
+    legacy_wire_note: str | None = None,
     strip_label: StripLabel | None = None,
 ) -> None:
     w, h = display_footprint_size(device, component)
@@ -1050,7 +1067,7 @@ def draw_panel_device(
             x += pw + gap
         painter.set_fill(None)
         painter.set_stroke(INK_OUTLINE, 0.35)
-        _draw_footprint_captions(painter, device, component, w, h, wire_note=wire_note)
+        _draw_footprint_captions(painter, device, component, w, h, wire_note=wire_note, legacy_wire_note=legacy_wire_note)
         _draw_item_balloon(painter, component, w, outside=_is_operator_face(device))
         return
 
@@ -1091,7 +1108,7 @@ def draw_panel_device(
         painter.set_stroke(INK_OUTLINE, 0.35)
         _draw_panel_mount(painter, device, component, w, h)
         _draw_footprint_captions(
-            painter, device, component, w, h, wire_note=wire_note, strip_label=strip_label
+            painter, device, component, w, h, wire_note=wire_note, legacy_wire_note=legacy_wire_note, strip_label=strip_label
         )
         _draw_item_balloon(painter, component, w, outside=_is_operator_face(device))
         _draw_legend_plate(painter, component, w, h)
@@ -1108,6 +1125,7 @@ def draw_panel_device(
         w,
         h,
         wire_note=wire_note,
+        legacy_wire_note=legacy_wire_note,
         strip_label=strip_label,
         clip_y=None,
         use_label_band=not is_op and not used_cad,
@@ -1269,6 +1287,7 @@ def _draw_footprint_captions(
     height: float,
     *,
     wire_note: str = "",
+    legacy_wire_note: str | None = None,
     strip_label: StripLabel | None = None,
     clip_y: float | None = None,
     use_label_band: bool = False,
@@ -1422,7 +1441,18 @@ def _draw_footprint_captions(
     if cat and cat != tag and inner >= 5.5:
         note_wrap_height -= 2.0
 
-    if wire_note and inner >= 5.0 and (avail_mid_bot - y_cursor) >= 2.1:
+    # A resolved color can add a wire note where the raw fields drew none. Such a
+    # note goes below the catalog text so the tag and catalog keep their places.
+    note_below_catalog = (
+        legacy_wire_note is not None and not legacy_wire_note.strip() and bool(wire_note.strip())
+    )
+    note_top = y_cursor
+
+    def _draw_wire_note(below: bool) -> bool:
+        nonlocal y_cursor
+        if not (wire_note and inner >= 5.0 and (avail_mid_bot - y_cursor) >= 2.1):
+            return False
+        drew = False
         note_lines, note_size = _fit_wire_note(
             wire_note,
             inner,
@@ -1440,6 +1470,28 @@ def _draw_footprint_captions(
             if painted is None:
                 break
             y_cursor = painted
+            drew = True
+        if below or legacy_wire_note is None or not legacy_wire_note.strip():
+            return drew
+        # Longer resolved notes shrink to fit the width. Keep the vertical slot the
+        # raw-field note used so the catalog text below keeps its size and line breaks.
+        legacy_lines, legacy_size = fit_footprint_caption(
+            legacy_wire_note,
+            inner,
+            max(1.6, min(3.4, (avail_mid_bot - note_top) * 0.42)),
+            size=1.3,
+            min_size=0.95,
+            max_lines=1,
+        )
+        if not legacy_lines:
+            return drew
+        legacy_y = note_top + legacy_size * 1.15
+        if legacy_y > y_cursor and legacy_y <= avail_mid_bot:
+            y_cursor = legacy_y
+        return drew
+
+    if not note_below_catalog:
+        _draw_wire_note(False)
 
     xref = str(component.properties.get("xref_io") or "").strip()
     if xref and height >= 22 and inner >= 8.0 and (avail_mid_bot - y_cursor) >= 2.2:
@@ -1463,6 +1515,16 @@ def _draw_footprint_captions(
             if painted is None:
                 break
             y_cursor = painted
+
+    if note_below_catalog and not _draw_wire_note(True):
+        # No room under the catalog text: keep the resolved note beside the tag
+        # on the tag line so the catalog text stays where it was.
+        side_size = 1.0
+        tag_half = caption_width(tag_draw, tag_size) / 2.0
+        note_w = caption_width(wire_note, side_size)
+        right_limit = cx + inner / 2.0 - 0.3
+        if note_w + tag_half + 0.8 <= inner / 2.0:
+            painter.text(right_limit, y_tag, wire_note, side_size, align="end")
 
     if size_text and y_size > y_cursor + size_h * 0.85:
         size_h_draw = _fit_size(size_text, inner, 1.45)
@@ -1604,6 +1666,7 @@ def draw_panel_sheet(
             if project is not None
             else ""
         )
+        legacy_note = legacy_footprint_wire_note(project, comp.id) if project is not None else ""
         _draw_keepout(painter, device, comp)
         draw_panel_device(
             painter,
@@ -1611,6 +1674,7 @@ def draw_panel_sheet(
             comp,
             base_dir=base_dir,
             wire_note=note,
+            legacy_wire_note=legacy_note,
             strip_label=labels.get(comp.id),
         )
     from panelcad.render.panel_wiring_render import draw_panel_wiring_overlay

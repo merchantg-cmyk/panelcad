@@ -1606,7 +1606,7 @@ def _paint_sheet_focus_content(
             project, catalog, sheet, style=style, sheet_no=sheet_index + 1
         )
     else:
-        from panelcad.render.layout import footprint_wire_note, plan_terminal_labels
+        from panelcad.render.layout import footprint_wire_note, legacy_footprint_wire_note, plan_terminal_labels
 
         strip_labels = plan_terminal_labels(sheet, catalog)
 
@@ -1784,6 +1784,7 @@ def _paint_sheet_focus_content(
                     comp,
                     base_dir=base_dir,
                     wire_note=footprint_wire_note(project, comp.id),
+                    legacy_wire_note=legacy_footprint_wire_note(project, comp.id),
                     strip_label=strip_labels.get(comp.id),
                 )
             qp.save()
