@@ -388,6 +388,18 @@ def assert_pin_ref(
     raise KeyError(f"{device.library_id} has no pin or port '{pin_id}'. pins={pins}")
 
 
+_WIRE_CONFLICT_RE = re.compile(r"^wire number (.+) is used on \d+ different nets$", re.DOTALL)
+
+
+def _wire_conflict_target(message: str) -> str:
+    """Extract the conflicting wire number from a ``wire_number_conflicts`` message."""
+
+    match = _WIRE_CONFLICT_RE.match(message)
+    if match is not None:
+        return match.group(1).strip()
+    return message.strip()
+
+
 def structural_findings(
     project: Project,
     catalog: Catalog,
@@ -658,7 +670,14 @@ def structural_findings(
                         )
                     )
     for message in wire_number_conflicts(project, catalog):
-        findings.append(Finding("wire_number_conflict", "error", message))
+        findings.append(
+            Finding(
+                "wire_number_conflict",
+                "error",
+                message,
+                target=_wire_conflict_target(message),
+            )
+        )
     return findings
 
 
