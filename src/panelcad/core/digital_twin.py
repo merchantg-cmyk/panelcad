@@ -16,7 +16,7 @@ from panelcad.core.electrical import SCHEMATIC_KINDS, symbol_role, terminal_iden
 from panelcad.core.focus_view import UNKNOWN_TEXT, build_circuit_diagnosis
 from panelcad.core.from_to import from_to_rows
 from panelcad.core.layout import is_layout_sheet
-from panelcad.core.models import Project
+from panelcad.core.models import Component, Device, Project
 from panelcad.core.troubleshoot import build_graph, safety_block
 from panelcad.core.troubleshoot_guide import guide
 from panelcad.core.troubleshoot_trace import trace_component
@@ -146,6 +146,77 @@ def _wire_voltage_map(project: Project, catalog: Catalog) -> dict[str, str]:
     return volt_by_wire
 
 
+def _clean_text(value: Any) -> str:
+    if value is None:
+        return ""
+    return str(value).strip()
+
+
+def _part_number_from_props(props: dict[str, Any]) -> str:
+    for field in ("part_number", "catalog"):
+        val = _clean_text(props.get(field))
+        if val:
+            return val
+    return ""
+
+
+def _wire_sort_key(text: str) -> tuple[int, int, int, str, str]:
+    raw = str(text or "").strip()
+    if raw.isdigit():
+        return (0, int(raw), 0, raw.casefold(), raw)
+    head, sep, tail = raw.partition("-")
+    if sep and head.isdigit() and tail.isdigit():
+        return (1, int(head), int(tail), raw.casefold(), raw)
+    return (2, 0, 0, raw.casefold(), raw)
+
+
+def _wires_by_component_key(project: Project) -> dict[str, list[str]]:
+    """Collect deduplicated, deterministically ordered wire numbers per component tag."""
+
+    raw_by_key: dict[str, set[str]] = {}
+    for sheet in project.sheets:
+        for wire in sheet.wires:
+            wn = _clean_text(wire.number)
+            if not wn:
+                continue
+            for end in (wire.frm, wire.to):
+                ref_key = _clean_text(end).split(".", 1)[0].casefold()
+                if ref_key:
+                    raw_by_key.setdefault(ref_key, set()).add(wn)
+    return {
+        key: sorted(numbers, key=_wire_sort_key)
+        for key, numbers in raw_by_key.items()
+    }
+
+
+def _id_has_terminal_suffix(comp_id: str, term_num: str) -> bool:
+    if not term_num:
+        return False
+    body = comp_id[1:] if comp_id.startswith("-") else comp_id
+    body_cf = body.casefold()
+    term_cf = term_num.casefold()
+    return any(
+        body_cf.endswith(f"{sep}{term_cf}") and len(body) > len(term_num) + 1
+        for sep in ("-", ".", ":")
+    )
+
+
+def _terminal_fields(comp: Component, dev: Device) -> tuple[str, str, bool, bool]:
+    """Return ``(strip, terminal, has_strip, has_terminal)`` for one terminal occurrence."""
+
+    props = comp.properties or {}
+    explicit_strip = _clean_text(props.get("strip"))
+    explicit_term = _clean_text(props.get("terminal"))
+    ident = terminal_identity(comp, dev)
+    if ident:
+        strip_name, term_num = ident
+    else:
+        strip_name, term_num = (comp.id.split("-", 1)[0], comp.id)
+    has_strip = bool(explicit_strip) or strip_name != comp.id
+    has_term = bool(explicit_term) or _id_has_terminal_suffix(comp.id, term_num)
+    return strip_name, term_num, has_strip, has_term
+
+
 def build_digital_twin_manifest(
     project: Project,
     catalog: Catalog,
@@ -157,12 +228,17 @@ def build_digital_twin_manifest(
 
     panel_positions = _device_panel_positions(project, catalog)
     volt_by_wire = _wire_voltage_map(project, catalog)
+    wires_by_key = _wires_by_component_key(project)
 
     devices_by_tag: dict[str, dict[str, Any]] = {}
-    terminals: list[dict[str, Any]] = []
-    seen_terms: set[str] = set()
+    device_has_description: set[str] = set()
+    terminals_by_key: dict[str, dict[str, Any]] = {}
+    terminal_has_schematic_sheet: set[str] = set()
+    terminal_has_strip: set[str] = set()
+    terminal_has_number: set[str] = set()
 
     for sheet in project.sheets:
+        is_schematic = sheet.kind in SCHEMATIC_KINDS
         for comp in sheet.components:
             try:
                 dev = catalog.get(comp.library_id)
@@ -170,16 +246,21 @@ def build_digital_twin_manifest(
                 continue
             props = dict(comp.properties or {})
             key = comp.id.casefold()
+            desc = _clean_text(props.get("description"))
+            mfg = _clean_text(props.get("manufacturer"))
+            part_num = _part_number_from_props(props)
+            fp = effective_footprint(dev, comp)
+            fp_source = str(fp.dim_source or "generic")
+
             if key not in devices_by_tag:
-                fp = effective_footprint(dev, comp)
                 devices_by_tag[key] = {
                     "tag": comp.id,
-                    "name": str(props.get("description") or dev.name or comp.id),
+                    "name": desc or str(dev.name or comp.id),
                     "category": str(dev.category or ""),
                     "library_id": str(comp.library_id),
-                    "manufacturer": str(props.get("manufacturer") or ""),
-                    "part_number": str(props.get("part_number") or props.get("catalog") or ""),
-                    "dim_source": str(fp.dim_source or "generic"),
+                    "manufacturer": mfg,
+                    "part_number": part_num,
+                    "dim_source": fp_source,
                     "mounting": str(fp.mount or ""),
                     "footprint_mm": {
                         "width": float(fp.width_mm) if fp.width_mm else None,
@@ -189,7 +270,40 @@ def build_digital_twin_manifest(
                     "schematic_locations": [],
                     "panel_positions": panel_positions.get(key, []),
                 }
-            if sheet.kind in SCHEMATIC_KINDS:
+                if desc:
+                    device_has_description.add(key)
+            else:
+                entry = devices_by_tag[key]
+                if key not in device_has_description and desc:
+                    entry["name"] = desc
+                    device_has_description.add(key)
+                if not entry["category"] and dev.category:
+                    entry["category"] = str(dev.category)
+                if not entry["manufacturer"] and mfg:
+                    entry["manufacturer"] = mfg
+                if not entry["part_number"] and part_num:
+                    entry["part_number"] = part_num
+                if entry["dim_source"] == "generic" and fp_source in {"catalog", "measured"}:
+                    entry["dim_source"] = fp_source
+                    if fp.mount:
+                        entry["mounting"] = str(fp.mount)
+                    entry["footprint_mm"] = {
+                        "width": float(fp.width_mm) if fp.width_mm else entry["footprint_mm"]["width"],
+                        "height": float(fp.height_mm) if fp.height_mm else entry["footprint_mm"]["height"],
+                        "depth": float(fp.depth_mm) if fp.depth_mm else entry["footprint_mm"]["depth"],
+                    }
+                else:
+                    if not entry["mounting"] and fp.mount:
+                        entry["mounting"] = str(fp.mount)
+                    fp_mm = entry["footprint_mm"]
+                    if fp_mm["width"] is None and fp.width_mm:
+                        fp_mm["width"] = float(fp.width_mm)
+                    if fp_mm["height"] is None and fp.height_mm:
+                        fp_mm["height"] = float(fp.height_mm)
+                    if fp_mm["depth"] is None and fp.depth_mm:
+                        fp_mm["depth"] = float(fp.depth_mm)
+
+            if is_schematic:
                 loc = {
                     "sheet": sheet.id,
                     "x_mm": round(float(comp.x), 2),
@@ -198,26 +312,36 @@ def build_digital_twin_manifest(
                 if loc not in devices_by_tag[key]["schematic_locations"]:
                     devices_by_tag[key]["schematic_locations"].append(loc)
 
-            if symbol_role(dev) == "terminal" and key not in seen_terms:
-                seen_terms.add(key)
-                ident = terminal_identity(comp, dev)
-                strip_name, term_num = ident if ident else (comp.id.split("-", 1)[0], comp.id)
-                connected_wires: list[str] = []
-                for w in sheet.wires:
-                    if w.frm.split(".", 1)[0].casefold() == key or w.to.split(".", 1)[0].casefold() == key:
-                        wn = str(w.number or "").strip()
-                        if wn and wn not in connected_wires:
-                            connected_wires.append(wn)
-                terminals.append(
-                    {
+            if symbol_role(dev) == "terminal":
+                strip_name, term_num, has_strip, has_term = _terminal_fields(comp, dev)
+                if key not in terminals_by_key:
+                    terminals_by_key[key] = {
                         "id": comp.id,
                         "strip": strip_name,
                         "terminal": term_num,
                         "sheet": sheet.id,
-                        "part_number": str(props.get("part_number") or props.get("catalog") or ""),
-                        "wires": connected_wires,
+                        "part_number": part_num,
+                        "wires": list(wires_by_key.get(key, ())),
                     }
-                )
+                    if is_schematic:
+                        terminal_has_schematic_sheet.add(key)
+                    if has_strip:
+                        terminal_has_strip.add(key)
+                    if has_term:
+                        terminal_has_number.add(key)
+                else:
+                    term_entry = terminals_by_key[key]
+                    if key not in terminal_has_schematic_sheet and is_schematic:
+                        term_entry["sheet"] = sheet.id
+                        terminal_has_schematic_sheet.add(key)
+                    if key not in terminal_has_strip and has_strip:
+                        term_entry["strip"] = strip_name
+                        terminal_has_strip.add(key)
+                    if key not in terminal_has_number and has_term:
+                        term_entry["terminal"] = term_num
+                        terminal_has_number.add(key)
+                    if not term_entry["part_number"] and part_num:
+                        term_entry["part_number"] = part_num
 
     wires: list[dict[str, Any]] = []
     for row in from_to_rows(project, catalog, sort="number"):
@@ -279,7 +403,10 @@ def build_digital_twin_manifest(
         "safety": safety_block(),
         "enclosure": _enclosure_info(project),
         "devices": sorted(devices_by_tag.values(), key=lambda d: d["tag"].casefold()),
-        "terminals": sorted(terminals, key=lambda t: (t["strip"].casefold(), t["id"].casefold())),
+        "terminals": sorted(
+            terminals_by_key.values(),
+            key=lambda t: (t["strip"].casefold(), t["id"].casefold()),
+        ),
         "wires": wires,
         "fault_checklists": fault_checklists,
     }
