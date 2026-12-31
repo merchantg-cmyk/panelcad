@@ -30,6 +30,38 @@ def _dol_40hp_findings(voltage: Any) -> tuple[list[Finding], list[Finding]]:
     return all_findings, sizing
 
 
+def _nema_40hp_findings(voltage: Any) -> tuple[list[Finding], list[Finding]]:
+    """Run all design checks on a NEMA 40 HP DOL starter with 14 AWG power wires."""
+
+    session = Session.create("NEMA 40 HP DOL", sheet_id="power", title="Power")
+    session.set_title_block(standard="NEMA/ANSI")
+    session.place("nema.breakers.mcb_3p_32a", ref="CB1", x=40, y=22, snap=False, sheet_id="power")
+    session.place("nema.contactors.ac3_9a", ref="M1C", x=40, y=82, snap=False, sheet_id="power")
+    session.place("nema.protection.overload", ref="OL1", x=40, y=142, snap=False, sheet_id="power")
+    session.set_component_properties("OL1", {"range": "1.6-10A"}, sheet_id="power")
+    session.place("nema.loads.motor_3ph", ref="M1", x=40, y=202, snap=False, sheet_id="power")
+    session.set_component_properties(
+        "M1",
+        {"hp": 40, "voltage": voltage, "phases": 3, "nameplate_fla": 52},
+        sheet_id="power",
+    )
+    session.wire("CB1.2", "M1C.L1", net="L1", sheet_id="power")
+    session.wire("CB1.4", "M1C.L2", net="L2", sheet_id="power")
+    session.wire("CB1.6", "M1C.L3", net="L3", sheet_id="power")
+    session.wire("M1C.T1", "OL1.1", net="T1", sheet_id="power")
+    session.wire("M1C.T2", "OL1.3", net="T2", sheet_id="power")
+    session.wire("M1C.T3", "OL1.5", net="T3", sheet_id="power")
+    session.wire("OL1.2", "M1.T1", net="M1_T1", sheet_id="power")
+    session.wire("OL1.4", "M1.T2", net="M1_T2", sheet_id="power")
+    session.wire("OL1.6", "M1.T3", net="M1_T3", sheet_id="power")
+    power = session.sheet("power")
+    for wire in power.wires:
+        wire.gauge = "14 AWG"
+    all_findings = run_checks(session.project, session.catalog)
+    sizing = [finding for finding in all_findings if finding.check in SIZING_CHECKS]
+    return all_findings, sizing
+
+
 def test_dol_40hp_numeric_460_baseline_counts() -> None:
     _, sizing = _dol_40hp_findings(460)
     counts = Counter(finding.check for finding in sizing)
@@ -47,6 +79,9 @@ def test_dol_40hp_numeric_460_baseline_counts() -> None:
         ("460V", 460),
         ("460 v", 460),
         ("460 volts", 460),
+        ("480V", 480),
+        ("480 V", 480),
+        ("480 volts", 480),
         ("480VAC", 480),
         ("480 VAC", 480),
         ("480vac", 480),
@@ -102,6 +137,71 @@ def test_numeric_string_voltages_preserve_numeric_behavior(
 
 
 @pytest.mark.parametrize(
+    ("qualified_voltage", "numeric_voltage"),
+    [
+        ("480 V 3Ph", 480),
+        ("480V 3-phase 60Hz", 480),
+        ("480 VAC, 60 Hz", 480),
+        ("208V 3~", 208),
+        ("230V 1PH", 230),
+        ("3PH 480V", 480),
+        ("60Hz 480VAC", 480),
+        ("5 HP 480V 3PH", 480),
+        ("1-1/2 HP, 480V", 480),
+        ("480V/3PH/60Hz", 480),
+        ("480V 3PH 50/60Hz", 480),
+        ("480V 3~ 60Hz", 480),
+        ("480V 3PH AC", 480),
+        ("AC 480V", 480),
+        ("480 volts 3Ph", 480),
+        ("480 volts AC 60Hz", 480),
+        ("1/2 HP 208V 3PH", 208),
+        ("480V 5 HP", 480),
+    ],
+)
+def test_qualified_single_ac_voltages_match_numeric_sizing_findings(
+    qualified_voltage: str,
+    numeric_voltage: int,
+) -> None:
+    _, qualified_sizing = _dol_40hp_findings(qualified_voltage)
+    _, numeric_sizing = _dol_40hp_findings(numeric_voltage)
+    assert qualified_sizing
+    assert all(finding.check != "motor_voltage_invalid" for finding in qualified_sizing)
+    assert qualified_sizing == numeric_sizing
+
+
+@pytest.mark.parametrize("standard", ["IEC", "NEMA"])
+@pytest.mark.parametrize(
+    "qualified_480",
+    [
+        "480 V 3Ph",
+        "480V 3-phase 60Hz",
+        "480 VAC, 60 Hz",
+        "3PH 480V",
+        "60Hz 480VAC",
+        "5 HP 480V 3PH",
+        "1-1/2 HP, 480V",
+    ],
+)
+def test_qualified_480v_runs_full_sizing_checks_in_iec_and_nema(
+    standard: str,
+    qualified_480: str,
+) -> None:
+    runner = _dol_40hp_findings if standard == "IEC" else _nema_40hp_findings
+    _, numeric_sizing = runner(480)
+    _, qualified_sizing = runner(qualified_480)
+
+    expected_counts = {
+        "wire_undersized": 9,
+        "contactor_undersized": 1,
+        "overload_range_misses_fla": 1,
+    }
+    assert Counter(finding.check for finding in numeric_sizing) == expected_counts
+    assert Counter(finding.check for finding in qualified_sizing) == expected_counts
+    assert qualified_sizing == numeric_sizing
+
+
+@pytest.mark.parametrize(
     ("unit_voltage", "numeric_voltage"),
     [
         ("400 V", 400),
@@ -109,6 +209,8 @@ def test_numeric_string_voltages_preserve_numeric_behavior(
         ("400 VAC", 400),
         ("400 v ac", 400),
         ("400", 400),
+        ("400V 50Hz", 400),
+        ("400 V 3Ph 50Hz", 400),
         ("690 VAC", 690),
     ],
 )
@@ -130,11 +232,50 @@ def test_unsupported_voltage_with_units_matches_numeric_rejection(
         "230/460 V",
         "208-230/460V",
         "208-230 V",
+        "208-230V",
         "480Y/277V",
+        "230/460V 3PH 60Hz",
+        "5 HP 230/460V 3PH",
+        "480Y/277V 3PH 60Hz",
+        "208-230V 3PH 60Hz",
+        "24V 480V",
+        "24V 480V 3PH 60Hz",
+        "480V 480V",
+        "110VAC 50Hz / 120VAC 60Hz",
+        "230V/460V 3PH",
+        "0.48 kV",
+        "4.16 kV",
+        "0.48 kV 3PH",
+        "4.16 kV 3PH 60Hz",
+        "3PH 4.16 kV",
+        "24VDC",
+        "24 V DC",
+        "230 VDC",
+        "24VDC 5 HP",
+        "24 V DC 60Hz",
+        "230 VDC 1PH",
+        "5 HP 230 VDC",
+        "24VAC/DC",
+        "TBD",
+        "3PH",
+        "60Hz",
+        "5 HP 3PH",
+        "1-1/2 HP",
         "abc",
         "V",
         "VAC",
-        "230 VDC",
+        "foo 480V",
+        "480V bar",
+        "TBD 480V",
+        "480V TBD",
+        "480V 3PH extra",
+        "480V 60",
+        "5 480V",
+        "480V 10A",
+        "480V,",
+        ", 480V",
+        "480V?",
+        "-480V",
         ["230", "460"],
         True,
         float("nan"),
@@ -169,6 +310,39 @@ def test_ambiguous_or_unparseable_voltage_emits_diagnostic_without_crashing(
         for finding in extra
     )
     assert any(finding.check.startswith("nameplate_") for finding in non_sizing)
+
+
+@pytest.mark.parametrize(
+    "bad_voltage",
+    [
+        "230/460V 3PH 60Hz",
+        "208-230/460V",
+        "480Y/277V",
+        "24V 480V",
+        "0.48 kV",
+        "4.16 kV 3PH 60Hz",
+        "24VDC",
+        "24 V DC",
+        "230 VDC 1PH",
+        "TBD",
+        "3PH",
+        "60Hz",
+        "5 HP 3PH",
+        "foo 480V",
+    ],
+)
+def test_nema_rejects_mixed_dc_kv_and_invalid_voltages_with_qualifiers(
+    bad_voltage: str,
+) -> None:
+    _, sizing = _nema_40hp_findings(bad_voltage)
+    assert len(sizing) == 1
+    diag = sizing[0]
+    assert diag.check == "motor_voltage_invalid"
+    assert diag.severity == "warning"
+    assert diag.sheet == "power"
+    assert diag.ref == "M1"
+    assert diag.target == "voltage"
+    assert bad_voltage in diag.message
 
 
 @pytest.mark.parametrize("bad_voltage", ["230/460V", "208-230/460V", "abc", "V"])
@@ -295,6 +469,15 @@ def test_missing_hp_or_blank_voltage_emits_no_voltage_diagnostic() -> None:
         assert sizing == []
 
 
+@pytest.mark.parametrize("zero_voltage", [0, 0.0, "0", "0V", "0 V"])
+def test_zero_voltage_preserves_existing_behavior(zero_voltage: Any) -> None:
+    zero_all, zero_sizing = _dol_40hp_findings(zero_voltage)
+    base_all, base_sizing = _dol_40hp_findings(0)
+    assert zero_sizing == []
+    assert base_sizing == []
+    assert zero_all == base_all
+
+
 def test_single_phase_motor_unit_suffix_matches_numeric() -> None:
     def _single_phase_sizing(voltage: Any) -> list[Finding]:
         session = Session.create("Single phase")
@@ -316,3 +499,5 @@ def test_single_phase_motor_unit_suffix_matches_numeric() -> None:
     assert _single_phase_sizing("230 V") == base_230
     assert _single_phase_sizing("230VAC") == base_230
     assert _single_phase_sizing("230 v ac") == base_230
+    assert _single_phase_sizing("230V 1PH") == base_230
+    assert _single_phase_sizing("230V 1-phase 60Hz") == base_230

@@ -18,8 +18,9 @@ The findings are:
   exists, and a catalog breaker when one covers the trip.
 * ``contactor_undersized`` — the contactor frame is below the motor full-load
   current. The message names a catalog contactor when one covers that current.
-* ``motor_voltage_invalid`` — a motor sized from horsepower and voltage has an
-  ambiguous (such as dual-voltage) or unparseable voltage property.
+* ``motor_voltage_invalid`` — a motor sized from horsepower and voltage does
+  not resolve to a single AC voltage in volts (such as dual/range/wye,
+  multiple voltages, DC, kV, or unreadable text).
 
 Control-circuit wires (coil and auxiliary pins, or a 16 AWG control gauge on
 a circuit that was sized) are not compared with the motor branch ampacity.
@@ -53,10 +54,40 @@ SIZING_CHECKS = (
 # A published adjustable range has two different ends. 7.6-7.6 A is not one.
 _MIN_SPAN = 0.05
 _FRAME_SUFFIX = re.compile(r"(\d+(?:\.\d+)?)a$", re.IGNORECASE)
-_SINGLE_VOLTAGE_RE = re.compile(
-    r"^([0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[ \t\u00a0]*(?:v(?:[ \t\u00a0]*ac)?|volts?(?:[ \t\u00a0]+ac)?))?$",
+
+# Motor voltage grammar: a plain number ("480") or a single AC voltage in volts
+# ("480V", "480 VAC", "480 volts", "480V AC") optionally paired with phase,
+# frequency, HP, or standalone AC qualifiers before or after the voltage.
+_HORIZ_WS = r"[ \t\u00a0]"
+_UNSIGNED_NUM = r"(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)"
+_BARE_VOLTAGE_RE = re.compile(rf"^{_UNSIGNED_NUM}$")
+_VOLTAGE_TOKEN_RE = re.compile(
+    rf"({_UNSIGNED_NUM}){_HORIZ_WS}*(?:volts?(?:{_HORIZ_WS}+ac)?|v(?:{_HORIZ_WS}*ac|~)?)",
     re.IGNORECASE,
 )
+_PHASE_TOKEN_RE = re.compile(
+    rf"(?:[13](?:{_HORIZ_WS}*[-–]{_HORIZ_WS}*|{_HORIZ_WS}+)?(?:phase|ph\.?|[~ØøφΦ])"
+    rf"|(?:single|three)(?:{_HORIZ_WS}*[-–]{_HORIZ_WS}*|{_HORIZ_WS}+)phase)",
+    re.IGNORECASE,
+)
+_FREQ_TOKEN_RE = re.compile(
+    rf"{_UNSIGNED_NUM}(?:{_HORIZ_WS}*[/\-–]{_HORIZ_WS}*{_UNSIGNED_NUM})?{_HORIZ_WS}*hz",
+    re.IGNORECASE,
+)
+_HP_FRACTION = rf"[0-9]+{_HORIZ_WS}*/{_HORIZ_WS}*[1-9][0-9]*"
+_HP_VALUE = (
+    rf"(?:[0-9]+(?:{_HORIZ_WS}*[-–]{_HORIZ_WS}*|{_HORIZ_WS}+){_HP_FRACTION}"
+    rf"|{_HP_FRACTION}|{_UNSIGNED_NUM})"
+)
+_HP_TOKEN_RE = re.compile(rf"{_HP_VALUE}{_HORIZ_WS}*hp\.?", re.IGNORECASE)
+_AC_TOKEN_RE = re.compile(r"ac", re.IGNORECASE)
+_QUALIFIER_TOKEN_RES = (
+    _PHASE_TOKEN_RE,
+    _FREQ_TOKEN_RE,
+    _HP_TOKEN_RE,
+    _AC_TOKEN_RE,
+)
+_TOKEN_SEP_RE = re.compile(rf"(?:{_HORIZ_WS}*[,;/\-–]{_HORIZ_WS}*|{_HORIZ_WS}+)")
 
 _CONTROL_PINS = {
     "A1",
@@ -623,7 +654,16 @@ def _motor_issues(sheet, catalog, motor, parse_amps, merged, parse_pin_ref, part
 
 
 def _parse_motor_voltage(value: Any) -> float | None:
-    """Return a single unambiguous AC voltage in volts, or None when unreadable or ambiguous."""
+    """Return a single unambiguous AC voltage in volts, or None when unreadable or ambiguous.
+
+    Accepts finite numeric values (excluding bool), plain numeric strings
+    (``480``), or a single AC voltage token in volts (such as ``480V``,
+    ``480 VAC``, ``480 volts``, or ``480V AC``) optionally accompanied by
+    phase, frequency, HP, or ``AC`` qualifiers before or after the voltage.
+    Rejects dual, range, or wye voltages, multiple voltage tokens, kV, DC
+    voltages, voltage-less qualifier strings, and unknown leading or trailing
+    text.
+    """
 
     if isinstance(value, bool):
         return None
@@ -635,21 +675,55 @@ def _parse_motor_voltage(value: Any) -> float | None:
         return number if math.isfinite(number) else None
     if not isinstance(value, str):
         return None
-    match = _SINGLE_VOLTAGE_RE.fullmatch(value.strip())
-    if match is None:
+    text = value.strip()
+    if not text:
         return None
-    try:
-        number = float(match.group(1))
-    except (TypeError, ValueError, OverflowError):
+    if _BARE_VOLTAGE_RE.fullmatch(text):
+        try:
+            number = float(text)
+        except (TypeError, ValueError, OverflowError):
+            return None
+        return number if math.isfinite(number) else None
+
+    voltages: list[float] = []
+    pos = 0
+    length = len(text)
+    while pos < length:
+        if pos > 0:
+            sep = _TOKEN_SEP_RE.match(text, pos)
+            if sep is None or sep.end() == length:
+                return None
+            pos = sep.end()
+        match = _VOLTAGE_TOKEN_RE.match(text, pos)
+        if match is not None:
+            try:
+                number = float(match.group(1))
+            except (TypeError, ValueError, OverflowError):
+                return None
+            if not math.isfinite(number):
+                return None
+            voltages.append(number)
+            pos = match.end()
+            continue
+        matched_end: int | None = None
+        for pattern in _QUALIFIER_TOKEN_RES:
+            qualifier = pattern.match(text, pos)
+            if qualifier is not None:
+                matched_end = qualifier.end()
+                break
+        if matched_end is None:
+            return None
+        pos = matched_end
+    if len(voltages) != 1:
         return None
-    return number if math.isfinite(number) else None
+    return voltages[0]
 
 
 def _invalid_voltage_message(motor_id: str, raw_voltage: Any) -> str:
     shown = repr(raw_voltage.strip()) if isinstance(raw_voltage, str) else repr(raw_voltage)
     return (
-        f"{motor_id} voltage {shown} cannot be parsed as a single voltage for NEC motor sizing. "
-        "Enter a single voltage (for example 460 V or 480 VAC)."
+        f"{motor_id} voltage {shown} cannot be parsed as a single AC voltage in volts for "
+        "NEC motor sizing. Enter a single voltage (for example 460 V or 480 VAC)."
     )
 
 
