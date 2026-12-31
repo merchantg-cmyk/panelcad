@@ -1,7 +1,8 @@
-"""Cable schedule PDF: one schedule page, then the termination list."""
+"""Cable schedule PDF: paginated schedule, pull list, and termination list."""
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -19,9 +20,56 @@ HEADER_H = 16.0
 ROW_H = 7.2
 FOOTER_H = 10.0
 
+CONTENT_TOP = MARGIN_Y + HEADER_H
+NOTE_SIZE = 2.0
+NOTE_Y = PAGE_H - MARGIN_Y - 6.5
+CITE_Y = PAGE_H - MARGIN_Y - 9.4
+NOTES_CLEARANCE = 3.0
+PULL_SECTION_GAP = 4.0
+PULL_TITLE_H = 6.0
+
+_NOTE_TEXT = (
+    "Pull length is the entered length plus slack. Part numbers and conductor colors "
+    "stay blank unless entered or taken from the part library with a source URL."
+)
+
+_SCHEDULE_COLUMNS: list[tuple[str, float]] = [
+    ("TAG", 16.0),
+    ("FROM", 46.0),
+    ("TO", 16.0),
+    ("CABLE TYPE", 50.0),
+    ("CND", 10.0),
+    ("GAUGE", 14.0),
+    ("SHIELD", 16.0),
+    ("LENGTH", 38.0),
+    ("GLAND", 32.0),
+    ("ROUTE", 0.0),
+]
+
+_PULL_COLUMNS: list[tuple[str, float]] = [
+    ("CABLE TYPE", 90.0),
+    ("GAUGE", 22.0),
+    ("CABLES", 18.0),
+    ("RUN", 28.0),
+    ("PULL", 28.0),
+    ("UNIT", 16.0),
+    ("MISSING", 0.0),
+]
+
+_TERMINATION_COLUMNS: list[tuple[str, float]] = [
+    ("CABLE", 18.0),
+    ("COND", 12.0),
+    ("COLOR", 24.0),
+    ("WIRE", 16.0),
+    ("PANEL TERMINAL", 72.0),
+    ("FIELD TERMINAL", 58.0),
+    ("ROLE", 16.0),
+    ("SPARE", 0.0),
+]
+
 
 def write_cable_schedule_pdf(session: Any, path: Path | str) -> Path:
-    """Landscape letter PDF. Page 1 is the schedule and pull list. Later pages list terminations."""
+    """Landscape letter PDF: paginated cable schedule, pull list, then terminations."""
 
     from panelcad.render.pdf import atomic_pdf_writer
 
@@ -48,19 +96,95 @@ def write_cable_schedule_pdf(session: Any, path: Path | str) -> Path:
     return dest
 
 
-def _pages(project: Project):
+def _content_bottom(has_cite: bool) -> float:
+    """Lowest y coordinate (mm) a table row may reach above notes and footer."""
+
+    top_note_y = CITE_Y if has_cite else NOTE_Y
+    return top_note_y - NOTE_SIZE - NOTES_CLEARANCE
+
+
+def _table_rows_per_page(bottom: float) -> int:
+    """Maximum data rows that fit beneath a single-row table header on one page."""
+
+    usable = bottom - (CONTENT_TOP + ROW_H)
+    return max(1, int(usable / ROW_H))
+
+
+def _pull_block_height(row_count: int) -> float:
+    """Vertical space needed to draw an inline pull list (gap, title, header, rows)."""
+
+    return PULL_SECTION_GAP + PULL_TITLE_H + (1 + row_count) * ROW_H
+
+
+def _pages(project: Project) -> list[Callable[[QtPainter, Project, int, int], None]]:
     schedule = [cable for cable in project.cables if cable.kind != "interpanel"]
     pulls = pull_rows(project)
     terms = termination_rows(project)
-    pages = [lambda qp, project, number, count: _paint_schedule(qp, project, schedule, pulls, number, count)]
+    cite = _shield_cite(schedule)
+
+    sched_bottom = _content_bottom(bool(cite))
+    sched_per_page = _table_rows_per_page(sched_bottom)
+    schedule_chunks: list[list[Cable]] = (
+        [schedule[start : start + sched_per_page] for start in range(0, len(schedule), sched_per_page)]
+        if schedule
+        else [[]]
+    )
+
+    last_rows = max(1, len(schedule_chunks[-1]))
+    y_after_last_schedule = CONTENT_TOP + (1 + last_rows) * ROW_H
+    inline_pulls: list[dict[str, str]] = []
+    separate_pulls: list[dict[str, str]] = []
+    if pulls:
+        if y_after_last_schedule + _pull_block_height(len(pulls)) <= sched_bottom + 1e-6:
+            inline_pulls = pulls
+        else:
+            separate_pulls = pulls
+
+    pages: list[Callable[[QtPainter, Project, int, int], None]] = []
+    last_sched_idx = len(schedule_chunks) - 1
+    for idx, chunk in enumerate(schedule_chunks):
+        page_pulls = inline_pulls if idx == last_sched_idx else []
+        continued = idx > 0
+        pages.append(
+            lambda qp, proj, number, count, chunk=chunk, page_pulls=page_pulls, continued=continued, cite=cite: (
+                _paint_schedule(
+                    qp,
+                    proj,
+                    chunk,
+                    page_pulls,
+                    number,
+                    count,
+                    continued=continued,
+                    cite=cite,
+                )
+            )
+        )
+
+    if separate_pulls:
+        pull_bottom = _content_bottom(False)
+        pull_per_page = _table_rows_per_page(pull_bottom)
+        for idx, start in enumerate(range(0, len(separate_pulls), pull_per_page)):
+            chunk = separate_pulls[start : start + pull_per_page]
+            continued = idx > 0
+            pages.append(
+                lambda qp, proj, number, count, chunk=chunk, continued=continued: _paint_pull_list(
+                    qp,
+                    proj,
+                    chunk,
+                    number,
+                    count,
+                    continued=continued,
+                )
+            )
+
     usable = PAGE_H - 2 * MARGIN_Y - HEADER_H - FOOTER_H - ROW_H
     per_page = max(1, int(usable / ROW_H))
-    if not terms:
-        return pages
     for start in range(0, len(terms), per_page):
         chunk = terms[start : start + per_page]
         pages.append(
-            lambda qp, project, number, count, chunk=chunk: _paint_terminations(qp, project, chunk, number, count)
+            lambda qp, proj, number, count, chunk=chunk: _paint_terminations(
+                qp, proj, chunk, number, count
+            )
         )
     return pages
 
@@ -72,23 +196,15 @@ def _paint_schedule(
     pulls: list[dict[str, str]],
     page: int,
     pages: int,
+    *,
+    continued: bool = False,
+    cite: str | None = None,
 ) -> None:
     _frame(qp)
-    y = _header(qp, "CABLE SCHEDULE", project, "Field cables leaving the panel", page, pages)
-    columns = [
-        ("TAG", 16.0),
-        ("FROM", 46.0),
-        ("TO", 16.0),
-        ("CABLE TYPE", 50.0),
-        ("CND", 10.0),
-        ("GAUGE", 14.0),
-        ("SHIELD", 16.0),
-        ("LENGTH", 38.0),
-        ("GLAND", 32.0),
-        ("ROUTE", 0.0),
-    ]
-    widths = _widths(columns)
-    y = _row(qp, y, widths, [name for name, _w in columns], header=True)
+    title = "CABLE SCHEDULE (CONTINUED)" if continued else "CABLE SCHEDULE"
+    y = _header(qp, title, project, "Field cables leaving the panel", page, pages)
+    widths = _widths(_SCHEDULE_COLUMNS)
+    y = _row(qp, y, widths, [name for name, _w in _SCHEDULE_COLUMNS], header=True)
     if not cables:
         y = _row(qp, y, widths, ["—", "", "", "No field cables", "", "", "", "", "", ""], header=False)
     for cable in cables:
@@ -110,46 +226,58 @@ def _paint_schedule(
             ],
             header=False,
         )
-    y += 4.0
     if pulls:
+        y += PULL_SECTION_GAP
         qp.text(MARGIN_X, y + 4.0, "PULL LIST", 3.2, align="start")
-        y += 6.0
-        pull_cols = [
-            ("CABLE TYPE", 90.0),
-            ("GAUGE", 22.0),
-            ("CABLES", 18.0),
-            ("RUN", 28.0),
-            ("PULL", 28.0),
-            ("UNIT", 16.0),
-            ("MISSING", 0.0),
-        ]
-        pw = _widths(pull_cols)
-        y = _row(qp, y, pw, [name for name, _w in pull_cols], header=True)
-        for row in pulls:
-            y = _row(
-                qp,
-                y,
-                pw,
-                [
-                    row["cable_type"],
-                    row["gauge"],
-                    row["cables"],
-                    row["run_length"],
-                    row["pull_length"],
-                    row["unit"],
-                    row["missing_length"],
-                ],
-                header=False,
-            )
-    cite = _shield_cite(cables)
-    if cite:
-        qp.text(MARGIN_X, PAGE_H - MARGIN_Y - 9.4, cite, 2.0, align="start")
-    note = (
-        "Pull length is the entered length plus slack. Part numbers and conductor colors "
-        "stay blank unless entered or taken from the part library with a source URL."
-    )
-    qp.text(MARGIN_X, PAGE_H - MARGIN_Y - 6.5, note, 2.0, align="start")
+        y += PULL_TITLE_H
+        _paint_pull_table(qp, y, pulls)
+    _notes(qp, _shield_cite(cables) if cite is None else cite)
     _footer(qp, project, page, pages)
+
+
+def _paint_pull_list(
+    qp: QtPainter,
+    project: Project,
+    pulls: list[dict[str, str]],
+    page: int,
+    pages: int,
+    *,
+    continued: bool = False,
+) -> None:
+    _frame(qp)
+    title = "PULL LIST (CONTINUED)" if continued else "PULL LIST"
+    y = _header(qp, title, project, "Total pull length by cable type and gauge", page, pages)
+    _paint_pull_table(qp, y, pulls)
+    _notes(qp, "")
+    _footer(qp, project, page, pages)
+
+
+def _paint_pull_table(qp: QtPainter, y: float, pulls: list[dict[str, str]]) -> float:
+    pw = _widths(_PULL_COLUMNS)
+    y = _row(qp, y, pw, [name for name, _w in _PULL_COLUMNS], header=True)
+    for row in pulls:
+        y = _row(
+            qp,
+            y,
+            pw,
+            [
+                row["cable_type"],
+                row["gauge"],
+                row["cables"],
+                row["run_length"],
+                row["pull_length"],
+                row["unit"],
+                row["missing_length"],
+            ],
+            header=False,
+        )
+    return y
+
+
+def _notes(qp: QtPainter, cite: str) -> None:
+    if cite:
+        qp.text(MARGIN_X, CITE_Y, cite, NOTE_SIZE, align="start")
+    qp.text(MARGIN_X, NOTE_Y, _NOTE_TEXT, NOTE_SIZE, align="start")
 
 
 def _paint_terminations(
@@ -161,18 +289,8 @@ def _paint_terminations(
 ) -> None:
     _frame(qp)
     y = _header(qp, "CABLE TERMINATIONS", project, "Conductor to terminal, both ends", page, pages)
-    columns = [
-        ("CABLE", 18.0),
-        ("COND", 12.0),
-        ("COLOR", 24.0),
-        ("WIRE", 16.0),
-        ("PANEL TERMINAL", 72.0),
-        ("FIELD TERMINAL", 58.0),
-        ("ROLE", 16.0),
-        ("SPARE", 0.0),
-    ]
-    widths = _widths(columns)
-    y = _row(qp, y, widths, [name for name, _w in columns], header=True)
+    widths = _widths(_TERMINATION_COLUMNS)
+    y = _row(qp, y, widths, [name for name, _w in _TERMINATION_COLUMNS], header=True)
     for row in rows:
         y = _row(
             qp,
