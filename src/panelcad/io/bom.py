@@ -22,8 +22,10 @@ from panelcad.library.panel import (
     NEEDS_INFO_KEY,
     NEEDS_INFO_LIBRARY_ID,
     assigned_catalog_ready,
+    catalog_row_fits_device,
     effective_footprint,
     envelope_is_confirmed,
+    export_dimension_mm,
     is_child_contact,
     is_incabinet,
     strip_placeholder_guesses,
@@ -31,6 +33,7 @@ from panelcad.library.panel import (
     _num,
     _truthy,
 )
+from panelcad.library.parts import normalize_manufacturer
 from panelcad.render.titleblock import working_rect
 
 CORE_FIELDS = [
@@ -799,13 +802,75 @@ def _csv_body_from_header(raw: str) -> str:
     return raw
 
 
+_KNOWN_BOM_HEADERS = frozenset(
+    {
+        *CORE_FIELDS,
+        "name",
+        "panel",
+        "catalog_key",
+        "catalog_verified",
+        "catalog_source",
+        ENVELOPE_CONFIRMED_KEY,
+        ENVELOPE_BY_KEY,
+        ENVELOPE_AT_KEY,
+        *ENVELOPE_SNAPSHOT_KEYS,
+        NEEDS_INFO_KEY,
+        "reconstruct_needs_info",
+        "flag",
+        "counted",
+    }
+)
+
+
+def _resolve_headers(raw_names: list[str]) -> list[str]:
+    """Map CSV headers to canonical BOM keys without letting extra properties clobber them.
+
+    An exported BOM includes canonical columns (``ref``, ``library_id``, ``part_number``)
+    followed by extra component properties such as ``Pn``, ``type``, or ``tag``. When a
+    canonical column is already present, a later aliased column keeps its own property name
+    instead of overwriting the canonical field. Extra non-core properties also keep their
+    original casing so reimporting an unmodified export does not duplicate mixed-case keys.
+    """
+
+    exact_targets: set[str] = set()
+    for name in raw_names:
+        stripped = str(name or "").strip()
+        if not stripped:
+            continue
+        norm = _norm_header(stripped)
+        plain = re.sub(r"\s+", "_", stripped.lower())
+        if plain == norm:
+            exact_targets.add(norm)
+    resolved: list[str] = []
+    claimed: set[str] = set()
+    for name in raw_names:
+        stripped = str(name or "").strip()
+        if not stripped:
+            resolved.append("")
+            continue
+        norm = _norm_header(stripped)
+        plain = re.sub(r"\s+", "_", stripped.lower())
+        if plain != norm:
+            if norm in exact_targets or norm in claimed:
+                resolved.append(stripped)
+            else:
+                claimed.add(norm)
+                resolved.append(norm)
+        elif norm in _KNOWN_BOM_HEADERS:
+            claimed.add(norm)
+            resolved.append(norm)
+        else:
+            resolved.append(stripped)
+    return resolved
+
+
 def read_bom_csv(path: Path | str) -> list[dict[str, str]]:
     raw = _csv_body_from_header(Path(path).read_text(encoding="utf-8-sig"))
     reader = csv.DictReader(StringIO(raw))
     if not reader.fieldnames:
         raise ValueError(unrecognized_csv_message([]))
     raw_names = [name or "" for name in reader.fieldnames]
-    headers = [_norm_header(name) for name in raw_names]
+    headers = _resolve_headers(raw_names)
     if not any(key in CORE_FIELDS for key in headers):
         raise ValueError(unrecognized_csv_message(raw_names))
     rows: list[dict[str, str]] = []
@@ -854,6 +919,65 @@ def _components_with_ref(session: Any, ref: str) -> list[Component]:
     return found
 
 
+def _same_token(left: str, right: str) -> bool:
+    return str(left or "").strip().casefold() == str(right or "").strip().casefold()
+
+
+def _same_manufacturer(left: str, right: str) -> bool:
+    a = str(left or "").strip()
+    b = str(right or "").strip()
+    if not a or not b:
+        return a.casefold() == b.casefold()
+    return normalize_manufacturer(a).casefold() == normalize_manufacturer(b).casefold()
+
+
+_CORE_FIELD_CI = frozenset(key.casefold() for key in CORE_FIELDS)
+
+
+def _resolve_fitting_part(
+    parts: Any,
+    device: Any,
+    sku: str,
+    manufacturer: str | None,
+) -> Any:
+    """Return the fitting catalog part for ``(sku, manufacturer)``, else ``None``."""
+
+    if parts is None:
+        return None
+    text = str(sku or "").strip()
+    if not text:
+        return None
+    maker = str(manufacturer or "").strip() or None
+    try:
+        part = parts.get(text, maker)
+    except (AttributeError, KeyError):
+        return None
+    if device is not None and not catalog_row_fits_device(device, part):
+        return None
+    return part
+
+
+def _row_matches_part(
+    part: Any,
+    *,
+    catalog: str,
+    part_number: str,
+    manufacturer: str,
+) -> bool:
+    """True when every non-empty identity field in the row agrees with ``part``."""
+
+    part_cat = str(getattr(part, "catalog", "") or "").strip()
+    part_num = str(getattr(part, "part_number", None) or part_cat).strip()
+    part_mfr = str(getattr(part, "manufacturer", "") or "").strip()
+    if catalog and not (_same_token(catalog, part_cat) or _same_token(catalog, part_num)):
+        return False
+    if part_number and not (_same_token(part_number, part_cat) or _same_token(part_number, part_num)):
+        return False
+    if manufacturer and not _same_manufacturer(manufacturer, part_mfr):
+        return False
+    return True
+
+
 def _apply_props(session: Any, comp: Component, row: dict[str, str]) -> list[str]:
     skip = {
         "item",
@@ -899,57 +1023,232 @@ def _apply_props(session: Any, comp: Component, row: dict[str, str]) -> list[str
     )
     warnings: list[str] = []
     siblings = _components_with_ref(session, comp.id) or [comp]
-    before = {
-        key: siblings[0].properties.get(key)
-        for key in ("width_mm", "height_mm", "depth_mm", "mount")
-    }
-    had_confirmation = any(envelope_is_confirmed(item) for item in siblings)
-    csv_had_envelope = _truthy(row.get(ENVELOPE_CONFIRMED_KEY)) is True
-    source = str(row.get("source") or "").strip()
-    for sibling in siblings:
-        for key, value in row.items():
-            if key in skip or value == "":
-                continue
-            if key in panel_keys:
-                continue
-            sibling.properties[key] = value
-    sku = str(row.get("catalog") or row.get("part_number") or "").strip()
-    key = str(row.get("catalog_key") or "").strip()
-    manufacturer = str(row.get("manufacturer") or "").strip() or None
-    assigned = None
-    if key:
-        part = getattr(getattr(session, "parts", None), "parts", {}).get(key)
-        if part is not None:
-            assigned = session.try_assign_sku(comp.id, part.catalog, part.manufacturer)
-    if assigned is None and sku:
-        assigned = session.try_assign_sku(comp.id, sku, manufacturer)
-    if assigned is not None:
-        for sibling in siblings:
-            if row.get("manufacturer"):
-                sibling.properties["manufacturer"] = row["manufacturer"]
-            if row.get("part_number"):
-                sibling.properties["part_number"] = row["part_number"]
-    else:
-        drop = getattr(session, "drop_stale_assignment", None)
-        if callable(drop):
-            drop(comp.id)
     device = None
     try:
         device = session.catalog.get(siblings[0].library_id)
     except (AttributeError, KeyError):
         device = None
+    device_props = getattr(device, "properties", None) or {}
+    prior_props = siblings[0].properties
+    prior_merged = {**device_props, **prior_props}
+    prior_key = str(prior_props.get("catalog_key") or "").strip()
+    prior_catalog = str(prior_merged.get("catalog") or "").strip()
+    prior_part_number = str(prior_merged.get("part_number") or "").strip()
+    prior_manufacturer = str(prior_merged.get("manufacturer") or "").strip()
+    prior_source = str(prior_merged.get("catalog_source") or prior_merged.get("source") or "").strip()
+
+    before = {
+        key: prior_props.get(key)
+        for key in ("width_mm", "height_mm", "depth_mm", "mount")
+    }
+    before_fp = effective_footprint(device, siblings[0]) if device is not None else None
+    before_export_w, before_export_h, before_export_d = (
+        export_dimension_mm(device, siblings[0]) if device is not None else ("", "", "")
+    )
+    before_export_dims = {
+        "width_mm": _finite_num(before_export_w),
+        "height_mm": _finite_num(before_export_h),
+        "depth_mm": _finite_num(before_export_d),
+    }
+    before_incabinet = is_incabinet(device, siblings[0]) if device is not None else None
+    before_din = before_fp.din_rail if before_fp is not None else None
+    before_mount = str(before.get("mount") or (before_fp.mount if before_fp is not None else "") or "").strip()
+
+    had_confirmation = any(envelope_is_confirmed(item) for item in siblings)
+    csv_had_envelope = _truthy(row.get(ENVELOPE_CONFIRMED_KEY)) is True
+    source = str(row.get("source") or "").strip()
+
+    prior_sibling_ci = [
+        {str(k).casefold(): str(v) for k, v in sibling.properties.items()}
+        for sibling in siblings
+    ]
+    for idx, sibling in enumerate(siblings):
+        existing_ci = {str(k).casefold(): k for k in sibling.properties}
+        device_ci = {str(k).casefold(): k for k in device_props}
+        for col, value in row.items():
+            if col in skip or value == "":
+                continue
+            if col in panel_keys:
+                continue
+            col_cf = col.casefold()
+            target_key = col if col in sibling.properties else existing_ci.get(col_cf, col)
+            if target_key in sibling.properties and str(sibling.properties[target_key]) == value:
+                continue
+            if (
+                len(siblings) > 1
+                and col_cf not in _CORE_FIELD_CI
+                and any(
+                    other_idx != idx and other_ci.get(col_cf) == value
+                    for other_idx, other_ci in enumerate(prior_sibling_ci)
+                )
+            ):
+                continue
+            if target_key in sibling.properties:
+                sibling.properties[target_key] = value
+                continue
+            dev_key = col if col in device_props else device_ci.get(col_cf)
+            if dev_key is not None and str(device_props[dev_key]) == value:
+                continue
+            sibling.properties[col] = value
+
     parts = getattr(session, "parts", None)
+    parts_map = getattr(parts, "parts", {}) if parts is not None else {}
+    row_catalog = str(row.get("catalog") or "").strip()
+    row_part_number = str(row.get("part_number") or "").strip()
+    row_manufacturer = str(row.get("manufacturer") or "").strip()
+    row_key = str(row.get("catalog_key") or "").strip()
+    key_part = parts_map.get(row_key) if row_key else None
+    prior_part = parts_map.get(prior_key) if prior_key else None
+
+    catalog_edited = bool(row_catalog) and not _same_token(row_catalog, prior_catalog)
+    part_number_edited = bool(row_part_number) and not _same_token(row_part_number, prior_part_number)
+    manufacturer_edited = bool(row_manufacturer) and not _same_manufacturer(
+        row_manufacturer, prior_manufacturer
+    )
+    key_edited = bool(row_key) and row_key != prior_key
+    identity_edited = catalog_edited or part_number_edited or manufacturer_edited or key_edited
+
+    assigned = None
+    assigned_new_part = False
+    if identity_edited:
+        use_key = False
+        if key_part is not None:
+            if _row_matches_part(
+                key_part,
+                catalog=row_catalog,
+                part_number=row_part_number,
+                manufacturer=row_manufacturer,
+            ):
+                use_key = True
+            elif (
+                key_edited
+                and not (catalog_edited and not _same_token(row_catalog, key_part.catalog))
+                and not (part_number_edited and not _same_token(row_part_number, key_part.catalog))
+                and not (
+                    manufacturer_edited
+                    and not _same_manufacturer(row_manufacturer, key_part.manufacturer)
+                )
+            ):
+                use_key = True
+
+        if use_key and key_part is not None:
+            assigned = session.try_assign_sku(comp.id, key_part.catalog, key_part.manufacturer)
+        elif not (
+            prior_key
+            and key_edited
+            and not catalog_edited
+            and not part_number_edited
+            and not manufacturer_edited
+        ):
+            if catalog_edited:
+                target_sku = row_catalog
+            elif part_number_edited:
+                target_sku = row_part_number
+            else:
+                target_sku = row_catalog or row_part_number
+            if target_sku:
+                target_mfr = row_manufacturer or None
+                assigned = session.try_assign_sku(comp.id, target_sku, target_mfr)
+                if assigned is None and target_mfr and not manufacturer_edited:
+                    assigned = session.try_assign_sku(comp.id, target_sku, None)
+
+        if assigned is not None:
+            new_key = str(siblings[0].properties.get("catalog_key") or "").strip()
+            assigned_new_part = new_key != prior_key
+            assigned_mfr = str(assigned.get("manufacturer") or "")
+            for sibling in siblings:
+                if row_manufacturer and _same_manufacturer(row_manufacturer, assigned_mfr):
+                    sibling.properties["manufacturer"] = row_manufacturer
+                if part_number_edited and row_part_number and not (use_key and key_edited):
+                    sibling.properties["part_number"] = row_part_number
+        else:
+            old_ref_part = prior_part or key_part
+            if catalog_edited and not part_number_edited and prior_part_number:
+                if _same_token(prior_part_number, prior_catalog) or (
+                    old_ref_part is not None and _same_token(prior_part_number, old_ref_part.catalog)
+                ):
+                    for sibling in siblings:
+                        sibling.properties["part_number"] = row_catalog
+            elif part_number_edited and not catalog_edited and prior_catalog:
+                if _same_token(prior_catalog, prior_part_number) or (
+                    old_ref_part is not None and _same_token(prior_catalog, old_ref_part.catalog)
+                ):
+                    for sibling in siblings:
+                        sibling.properties["catalog"] = row_part_number
+            drop = getattr(session, "drop_stale_assignment", None)
+            if callable(drop):
+                drop(comp.id)
+    else:
+        target_part = None
+        if key_part is not None and (
+            device is None or catalog_row_fits_device(device, key_part)
+        ):
+            target_part = key_part
+        if target_part is None:
+            sku = row_catalog or row_part_number
+            if sku:
+                target_part = _resolve_fitting_part(
+                    parts,
+                    device,
+                    sku,
+                    row_manufacturer or None,
+                )
+        already_assigned = bool(
+            target_part is not None
+            and prior_key == target_part.key()
+            and prior_part is not None
+            and all(
+                str(s.properties.get("catalog_key") or "").strip() == prior_key
+                and bool(s.properties.get("catalog_verified"))
+                for s in siblings
+            )
+        )
+        preserve_confirmed_envelope = bool(
+            not prior_key
+            and had_confirmation
+            and target_part is not None
+            and not target_part.has_footprint()
+            and str(row.get("dim_source") or "").strip() == "measured"
+        )
+        if target_part is not None and not already_assigned and not preserve_confirmed_envelope:
+            assigned = session.try_assign_sku(
+                comp.id, target_part.catalog, target_part.manufacturer
+            )
+            if assigned is not None:
+                new_key = str(siblings[0].properties.get("catalog_key") or "").strip()
+                assigned_new_part = new_key != prior_key
+                assigned_mfr = str(assigned.get("manufacturer") or "")
+                for sibling in siblings:
+                    if row_manufacturer and _same_manufacturer(row_manufacturer, assigned_mfr):
+                        sibling.properties["manufacturer"] = row_manufacturer
+                    if row_part_number:
+                        sibling.properties["part_number"] = row_part_number
+            elif (prior_key and prior_part is None) or (row_key and key_part is None):
+                drop = getattr(session, "drop_stale_assignment", None)
+                if callable(drop):
+                    drop(comp.id)
+        elif (prior_key and prior_part is None) or (row_key and key_part is None):
+            drop = getattr(session, "drop_stale_assignment", None)
+            if callable(drop):
+                drop(comp.id)
+
     after_assign_ready = assigned_catalog_ready(siblings[0], parts=parts, device=device)
+    changed = False
     for sibling in siblings:
         for key, value in row.items():
             if key not in panel_keys or value == "":
                 continue
-            if key in ("din_rail", "in_panel", "incabinet"):
+            if key == "din_rail":
                 flag = value.lower() in ("1", "true", "yes")
-                sibling.properties[key] = flag
-                if key in ("incabinet", "in_panel"):
-                    sibling.properties["incabinet"] = flag
-                    sibling.properties["in_panel"] = flag
+                if before_din is not None and flag == before_din:
+                    continue
+                sibling.properties["din_rail"] = flag
+            elif key in ("in_panel", "incabinet"):
+                flag = value.lower() in ("1", "true", "yes")
+                if before_incabinet is not None and flag == before_incabinet:
+                    continue
+                sibling.properties["incabinet"] = flag
+                sibling.properties["in_panel"] = flag
             elif key in ("width_mm", "height_mm", "depth_mm"):
                 number = _num(value)
                 if number is not None and not math.isfinite(number):
@@ -959,22 +1258,28 @@ def _apply_props(session: Any, comp: Component, row: dict[str, str]) -> list[str
                     continue
                 if number is None:
                     continue
+                prior_dim = _finite_num(before.get(key))
+                if prior_dim is None:
+                    prior_dim = before_export_dims.get(key)
+                if prior_dim is not None and abs(number - prior_dim) <= 1e-6:
+                    if assigned_new_part:
+                        continue
+                    cur_dim = _finite_num(sibling.properties.get(key))
+                    if key not in sibling.properties or (
+                        cur_dim is not None and abs(cur_dim - number) <= 1e-6
+                    ):
+                        continue
                 sibling.properties[key] = number
+                changed = True
             elif key == "dim_source":
                 continue
+            elif key == "mount":
+                if value == before_mount:
+                    continue
+                sibling.properties["mount"] = value
+                changed = True
             else:
                 sibling.properties[key] = value
-    changed = False
-    for key in ("width_mm", "height_mm", "depth_mm"):
-        incoming = _finite_num(row.get(key)) if row.get(key) not in ("", None) else None
-        if incoming is None:
-            continue
-        prior = _finite_num(before.get(key))
-        if prior is None or abs(incoming - prior) > 1e-6:
-            changed = True
-    incoming_mount = str(row.get("mount") or "").strip()
-    if incoming_mount and incoming_mount != str(before.get("mount") or "").strip():
-        changed = True
     if changed:
         from panelcad.reconstruct.layout import drop_envelope_confirmation
 
@@ -994,8 +1299,9 @@ def _apply_props(session: Any, comp: Component, row: dict[str, str]) -> list[str
                 sibling.properties["dim_source"] = "measured"
             else:
                 sibling.properties.pop("dim_source", None)
-        if source and ready:
-            sibling.properties["catalog_source"] = source
+        if source and ready and not assigned_new_part:
+            if source != prior_source or "catalog_source" not in sibling.properties:
+                sibling.properties["catalog_source"] = source
     now_confirmed = any(envelope_is_confirmed(item) for item in siblings)
     if not ready and (
         (had_confirmation and not now_confirmed) or (csv_had_envelope and not now_confirmed)
