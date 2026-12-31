@@ -891,6 +891,7 @@ def _apply_tags(session: Any, ws: dict[str, Any], chunk: dict[str, Any]) -> None
 def _apply_symbols(session: Any, ws: dict[str, Any], chunk: dict[str, Any]) -> None:
     sheet = session.sheet(chunk["sheet"])
     sheet.standard = ws["target"]
+    chunk.pop("rail", None)
     tag_map = _active_tag_map(ws)
     wanted = {tag_map.get(ref, ref) for ref in (chunk.get("members") or [])}
     issues: list[dict[str, Any]] = []
@@ -974,50 +975,253 @@ def _apply_ladder_only_rails(session: Any, ws: dict[str, Any], chunk: dict[str, 
     _tidy_non_layout_ladder_sheet(session, sheet, std, block)
 
 
-def _sheet_wire_network_ids(session: Any, sheet: Any) -> dict[int, int]:
-    """Map ``id(wire)`` on ``sheet`` to its electrical network index."""
+_NEMA_WIRE_SKIP_TOKENS = frozenset(
+    {
+        "L1", "L2", "L3", "N", "PE", "GND", "24V", "+24V", "0V",
+        "L+", "M", "X1", "X2", "H1", "H2", "COM", "T1", "T2", "T3", "U1", "V1",
+    }
+)
 
-    from panelcad.core.wire_numbering import wire_networks
 
+def _nema_skip_tokens(sheet: Any) -> frozenset[str]:
+    if is_power_sheet(sheet):
+        return _NEMA_WIRE_SKIP_TOKENS | {"W1"}
+    return _NEMA_WIRE_SKIP_TOKENS
+
+
+def _wire_touches_component(wire: Any, comp_id: str) -> bool:
+    prefix = f"{comp_id}."
+    for end in (wire.frm, wire.to):
+        text = str(end or "")
+        if text == comp_id or text.startswith(prefix):
+            return True
+    return False
+
+
+def _project_wire_network_ids(project: Project, catalog: Any) -> dict[int, int]:
+    """Map ``id(wire)`` across all non-layout sheets to its project-wide electrical network id."""
+
+    from panelcad.core.electrical import symbol_role, terminal_lands
+    from panelcad.core.wire_numbering import is_comms_wire, wire_networks
+    from panelcad.core.xref import is_offpage_component, offpage_from_match, offpage_partner
+
+    parent: dict[int, int] = {}
+
+    def find(item: int) -> int:
+        root = parent.setdefault(item, item)
+        while parent[root] != root:
+            parent[root] = parent[parent[root]]
+            root = parent[root]
+        parent[item] = root
+        return root
+
+    def union(a: int, b: int) -> None:
+        ra, rb = find(a), find(b)
+        if ra != rb:
+            parent[rb] = ra
+
+    for items in wire_networks(project, catalog):
+        if not items:
+            continue
+        head = id(items[0][1])
+        find(head)
+        for _item_sheet, wire in items[1:]:
+            union(head, id(wire))
+
+    for sh in project.sheets:
+        if str(getattr(sh, "kind", "") or "") in _LAYOUT_KINDS:
+            continue
+        for wire in sh.wires:
+            find(id(wire))
+
+    def _device_of(comp: Any) -> Any:
+        if catalog is None:
+            return None
+        return catalog.devices.get(comp.library_id)
+
+    def _attached_wires(sh: Any, comp_id: str) -> list[Any]:
+        return [
+            wire
+            for wire in sh.wires
+            if not is_comms_wire(sh, wire, catalog) and _wire_touches_component(wire, comp_id)
+        ]
+
+    offpages: list[tuple[Any, Any]] = []
+    sheet_map: dict[str, Any] = {}
+    term_side_wires: dict[tuple[str, str], list[tuple[str, Any]]] = {}
+    for sh in project.sheets:
+        kind = str(getattr(sh, "kind", "") or "")
+        if kind in _LAYOUT_KINDS or kind == "terminal":
+            continue
+        sheet_map[sh.id] = sh
+        for comp in sh.components:
+            dev = _device_of(comp)
+            if is_offpage_component(comp, dev):
+                offpages.append((sh, comp))
+                continue
+            if dev is not None and symbol_role(dev) == "terminal":
+                internal, external = terminal_lands(sh, comp, dev)
+                for side, side_wires in (("internal", internal), ("external", external)):
+                    for wire in side_wires:
+                        if not is_comms_wire(sh, wire, catalog):
+                            term_side_wires.setdefault((comp.id, side), []).append((sh.id, wire))
+
+    by_link: dict[str, list[tuple[Any, Any]]] = {}
+    for sh, comp in offpages:
+        link = str((comp.properties or {}).get("link") or "").strip()
+        if link:
+            by_link.setdefault(link, []).append((sh, comp))
+
+    candidate_pairs: list[tuple[Any, Any, Any, Any]] = []
+    for sh, comp in offpages:
+        props = comp.properties or {}
+        if catalog is not None:
+            for matched in (
+                offpage_from_match(project, catalog, sh, comp),
+                offpage_partner(project, catalog, sh, comp),
+            ):
+                if matched is not None and matched[0].id != sh.id:
+                    candidate_pairs.append((sh, comp, matched[0], matched[1]))
+        dest_sid = str(props.get("dest_sheet") or "").strip()
+        dest_ref = str(props.get("dest_ref") or "").strip()
+        if dest_sid and dest_sid != sh.id and dest_ref and dest_sid in sheet_map:
+            dest_sheet = sheet_map[dest_sid]
+            for other in dest_sheet.components:
+                if other.id == dest_ref and is_offpage_component(other, _device_of(other)):
+                    candidate_pairs.append((sh, comp, dest_sheet, other))
+        if dest_sid and dest_sid != sh.id and dest_sid in sheet_map:
+            dest_sheet = sheet_map[dest_sid]
+            tag = str(props.get("tag") or "").strip()
+            for other in dest_sheet.components:
+                if not is_offpage_component(other, _device_of(other)):
+                    continue
+                oprops = other.properties or {}
+                if str(oprops.get("dest_sheet") or "").strip() != sh.id:
+                    continue
+                otag = str(oprops.get("tag") or "").strip()
+                if (tag and otag and tag == otag) or (other.id == comp.id):
+                    candidate_pairs.append((sh, comp, dest_sheet, other))
+
+    for members in by_link.values():
+        if len(members) < 2:
+            continue
+        for idx, (sh_a, comp_a) in enumerate(members):
+            for sh_b, comp_b in members[idx + 1 :]:
+                if sh_a.id != sh_b.id:
+                    candidate_pairs.append((sh_a, comp_a, sh_b, comp_b))
+
+    for sh_a, comp_a, sh_b, comp_b in candidate_pairs:
+        wires_a = _attached_wires(sh_a, comp_a.id)
+        wires_b = _attached_wires(sh_b, comp_b.id)
+        if not wires_a or not wires_b:
+            continue
+        head = id(wires_a[0])
+        for wire in wires_a[1:]:
+            union(head, id(wire))
+        for wire in wires_b:
+            union(head, id(wire))
+
+    for entries in term_side_wires.values():
+        if len({sid for sid, _w in entries}) < 2:
+            continue
+        head = id(entries[0][1])
+        for _sid, wire in entries[1:]:
+            union(head, id(wire))
+
+    root_to_idx: dict[int, int] = {}
     net_of: dict[int, int] = {}
-    for idx, items in enumerate(
-        wire_networks(session.project, getattr(session, "catalog", None))
-    ):
-        for item_sheet, wire in items:
-            if item_sheet is sheet or item_sheet.id == sheet.id:
-                net_of[id(wire)] = idx
-    next_idx = max(net_of.values(), default=-1) + 1
-    for wire in sheet.wires:
-        if id(wire) not in net_of:
-            net_of[id(wire)] = next_idx
-            next_idx += 1
+    for sh in project.sheets:
+        if str(getattr(sh, "kind", "") or "") in _LAYOUT_KINDS:
+            continue
+        for wire in sh.wires:
+            wid = id(wire)
+            root = find(wid)
+            net_idx = root_to_idx.get(root)
+            if net_idx is None:
+                net_idx = len(root_to_idx)
+                root_to_idx[root] = net_idx
+            net_of[wid] = net_idx
     return net_of
+
+
+def _converted_sheet_wire_maps(
+    ws: dict[str, Any],
+    current_sheet_id: str,
+) -> dict[str, dict[str, str]]:
+    """Return ``sheet_id -> {new_num: old_num}`` for other sheets already converted in ``ws``."""
+
+    done_maps: dict[str, dict[str, str]] = {}
+    for item in ws.get("chunks") or []:
+        if item.get("status") not in {"done", "accepted"}:
+            continue
+        if item.get("kind") not in {"symbols", "layout"}:
+            continue
+        sid = str(item.get("sheet") or "")
+        if not sid or sid == current_sheet_id:
+            continue
+        wn_map = done_maps.setdefault(sid, {})
+        rail = item.get("rail")
+        if isinstance(rail, dict) and isinstance(rail.get("wire_numbers"), dict):
+            for new_k, old_v in rail["wire_numbers"].items():
+                new_s = str(new_k or "").strip()
+                old_s = str(old_v or "").strip()
+                if new_s and old_s:
+                    wn_map[new_s] = old_s
+    return done_maps
+
+
+def _pending_stored_wire_maps(
+    session: Any,
+    sheet_id: str,
+    stored_rails: dict[str, Any] | None,
+    done_sheets: set[str],
+    selected_sheets: set[str],
+) -> dict[str, dict[str, str]]:
+    """Return ``sheet_id -> {cur_num: orig_num}`` from prior conversion metadata for unconverted sheets."""
+
+    result: dict[str, dict[str, str]] = {}
+    block = session.project.properties.get("convert_standard")
+    all_rails = (block.get("rails") or {}) if isinstance(block, dict) else {}
+    for sh in session.project.sheets:
+        if str(getattr(sh, "kind", "") or "") in _LAYOUT_KINDS:
+            continue
+        if sh.id in done_sheets or sh.id not in selected_sheets:
+            continue
+        raw_rail = stored_rails if sh.id == sheet_id else all_rails.get(sh.id)
+        raw_wn = raw_rail.get("wire_numbers") if isinstance(raw_rail, dict) else None
+        if isinstance(raw_wn, dict) and raw_wn:
+            cleaned = {
+                str(k).strip(): str(v).strip()
+                for k, v in raw_wn.items()
+                if str(k).strip() and str(v).strip()
+            }
+            if cleaned:
+                result[sh.id] = cleaned
+    return result
 
 
 def _number_conflicts(
     candidate: str,
     old_num: str,
-    my_nets: set[int],
+    my_net: int,
     reverse_map: dict[str, str],
     owners: dict[str, set[int]],
 ) -> bool:
-    """True if assigning ``candidate`` to ``old_num`` would collide with another circuit."""
+    """True if assigning ``candidate`` to ``(my_net, old_num)`` would collide with another circuit."""
 
     if candidate in reverse_map and reverse_map[candidate] != old_num:
         return True
-    existing = owners.get(candidate)
+    existing = owners.get(candidate.upper())
     if not existing:
         return False
-    if existing - my_nets:
-        return True
-    return len(my_nets) > 1
+    return any(net_id != my_net for net_id in existing)
 
 
 def _next_free_iec_wire_number(
     orig: str,
     sheet_idx: int,
     old_num: str,
-    my_nets: set[int],
+    my_net: int,
     reverse_map: dict[str, str],
     owners: dict[str, set[int]],
 ) -> str:
@@ -1030,13 +1234,13 @@ def _next_free_iec_wire_number(
         num = int(digits) + 1
         while True:
             cand = f"{prefix}{num:0{width}d}" if width else f"{prefix}{num}"
-            if not _number_conflicts(cand, old_num, my_nets, reverse_map, owners):
+            if not _number_conflicts(cand, old_num, my_net, reverse_map, owners):
                 return cand
             num += 1
     n = 1
     while True:
         cand = f"{sheet_idx}-{n}"
-        if not _number_conflicts(cand, old_num, my_nets, reverse_map, owners):
+        if not _number_conflicts(cand, old_num, my_net, reverse_map, owners):
             return cand
         n += 1
 
@@ -1061,109 +1265,203 @@ def _convert_sheet_wire_numbers(
         (i + 1 for i, s in enumerate(session.project.sheets) if s.id == sheet.id),
         1,
     )
-    if std == "IEC":
-        stored_wn = (stored_rails or {}).get("wire_numbers") if isinstance(stored_rails, dict) else None
-        if isinstance(stored_wn, dict) and stored_wn:
-            net_of = _sheet_wire_network_ids(session, sheet)
-            rev_wn: dict[str, str] = dict(record.get("wire_numbers") or {})
-            forward_wn: dict[str, str] = {str(old_v): str(new_k) for new_k, old_v in rev_wn.items()}
-            owners: dict[str, set[int]] = {}
-            conv_nets: dict[str, set[int]] = {}
-            for wire in sheet.wires:
+    net_of = _project_wire_network_ids(session.project, getattr(session, "catalog", None))
+    done_maps = _converted_sheet_wire_maps(ws, sheet.id)
+    done_sheets = set(done_maps)
+    selected_sheets = {str(s) for s in (ws.get("sheets") or []) if str(s).strip()}
+    if not selected_sheets:
+        selected_sheets = {s.id for s in session.project.sheets}
+    selected_sheets.add(sheet.id)
+
+    locked_net_nums: set[tuple[int, str]] = set()
+    for sh in session.project.sheets:
+        if str(getattr(sh, "kind", "") or "") in _LAYOUT_KINDS:
+            continue
+        for wire in sh.wires:
+            raw = str(wire.number or "").strip()
+            if raw and getattr(wire, "number_locked", False):
+                locked_net_nums.add((net_of[id(wire)], raw))
+
+    reverse_wn: dict[str, str] = dict(record.get("wire_numbers") or {})
+    local_forward: dict[str, str] = {
+        str(old_v).strip(): str(new_k).strip()
+        for new_k, old_v in reverse_wn.items()
+        if str(new_k).strip() and str(old_v).strip()
+    }
+    assigned: dict[tuple[int, str], str] = {}
+    owners: dict[str, set[int]] = {}
+
+    for sh in session.project.sheets:
+        if str(getattr(sh, "kind", "") or "") in _LAYOUT_KINDS:
+            continue
+        if sh.id in done_sheets:
+            sh_rev_wn = done_maps[sh.id]
+            for wire in sh.wires:
                 raw = str(wire.number or "").strip()
                 if not raw:
                     continue
                 net_id = net_of[id(wire)]
-                if getattr(wire, "number_locked", False):
-                    owners.setdefault(raw, set()).add(net_id)
+                owners.setdefault(raw.upper(), set()).add(net_id)
+                if not getattr(wire, "number_locked", False) and raw in sh_rev_wn:
+                    orig_num = sh_rev_wn[raw]
+                    if orig_num and orig_num != raw:
+                        assigned.setdefault((net_id, orig_num), raw)
+        elif sh.id not in selected_sheets:
+            for wire in sh.wires:
+                raw = str(wire.number or "").strip()
+                if not raw:
                     continue
-                if raw in forward_wn:
-                    owners.setdefault(forward_wn[raw], set()).add(net_id)
+                owners.setdefault(raw.upper(), set()).add(net_of[id(wire)])
+
+    if std == "IEC":
+        pending_stored_maps = _pending_stored_wire_maps(
+            session, sheet.id, stored_rails, done_sheets, selected_sheets
+        )
+        net_stored_target: dict[tuple[int, str], str] = {}
+        for sh in session.project.sheets:
+            if str(getattr(sh, "kind", "") or "") in _LAYOUT_KINDS:
+                continue
+            if sh.id in done_sheets or sh.id not in selected_sheets:
+                continue
+            sh_stored = pending_stored_maps.get(sh.id) or {}
+            if not sh_stored:
+                continue
+            for wire in sh.wires:
+                raw = str(wire.number or "").strip()
+                if not raw:
                     continue
-                if raw not in stored_wn:
-                    owners.setdefault(raw, set()).add(net_id)
+                net_id = net_of[id(wire)]
+                if getattr(wire, "number_locked", False) or (net_id, raw) in locked_net_nums:
                     continue
-                orig = str(stored_wn[raw] or "").strip()
+                orig = sh_stored.get(raw, "")
+                if orig and orig != raw:
+                    net_stored_target.setdefault((net_id, raw), orig)
+
+        if not assigned and not net_stored_target and not local_forward:
+            return
+
+        for sh in session.project.sheets:
+            if str(getattr(sh, "kind", "") or "") in _LAYOUT_KINDS:
+                continue
+            if sh.id in done_sheets or sh.id not in selected_sheets:
+                continue
+            sh_stored = pending_stored_maps.get(sh.id) or {}
+            for wire in sh.wires:
+                raw = str(wire.number or "").strip()
+                if not raw:
+                    continue
+                net_id = net_of[id(wire)]
+                if getattr(wire, "number_locked", False) or (net_id, raw) in locked_net_nums:
+                    owners.setdefault(raw.upper(), set()).add(net_id)
+                    continue
+                if (net_id, raw) in assigned:
+                    owners.setdefault(assigned[(net_id, raw)].upper(), set()).add(net_id)
+                    continue
+                if sh.id == sheet.id and raw in local_forward:
+                    owners.setdefault(local_forward[raw].upper(), set()).add(net_id)
+                    continue
+                orig = sh_stored.get(raw) or net_stored_target.get((net_id, raw), "")
                 if not orig or orig == raw:
-                    owners.setdefault(raw, set()).add(net_id)
-                else:
-                    conv_nets.setdefault(raw, set()).add(net_id)
-            for wire in sheet.wires:
-                if getattr(wire, "number_locked", False):
-                    continue
-                cur = str(wire.number or "").strip()
-                if not cur:
-                    continue
-                if cur in forward_wn:
-                    wire.number = forward_wn[cur]
-                    continue
-                if cur not in stored_wn:
-                    continue
-                orig = str(stored_wn[cur] or "").strip()
-                if not orig or orig == cur:
-                    continue
-                my_nets = conv_nets.get(cur) or {net_of[id(wire)]}
-                if _number_conflicts(orig, cur, my_nets, rev_wn, owners):
-                    orig = _next_free_iec_wire_number(orig, sheet_idx, cur, my_nets, rev_wn, owners)
-                forward_wn[cur] = orig
-                rev_wn[orig] = cur
-                owners.setdefault(orig, set()).update(my_nets)
-                wire.number = orig
-            if rev_wn:
-                record["wire_numbers"] = rev_wn
+                    owners.setdefault(raw.upper(), set()).add(net_id)
+
+        cur_stored = pending_stored_maps.get(sheet.id) or {}
+        for wire in sheet.wires:
+            if getattr(wire, "number_locked", False):
+                continue
+            cur = str(wire.number or "").strip()
+            if not cur:
+                continue
+            net_id = net_of[id(wire)]
+            if (net_id, cur) in locked_net_nums:
+                continue
+            reused = assigned.get((net_id, cur))
+            if reused:
+                reverse_wn[reused] = cur
+                owners.setdefault(reused.upper(), set()).add(net_id)
+                wire.number = reused
+                continue
+            if cur in local_forward:
+                chosen = local_forward[cur]
+                assigned[(net_id, cur)] = chosen
+                owners.setdefault(chosen.upper(), set()).add(net_id)
+                wire.number = chosen
+                continue
+            orig = cur_stored.get(cur) or net_stored_target.get((net_id, cur), "")
+            if not orig or orig == cur:
+                continue
+            if _number_conflicts(orig, cur, net_id, reverse_wn, owners):
+                orig = _next_free_iec_wire_number(orig, sheet_idx, cur, net_id, reverse_wn, owners)
+            assigned[(net_id, cur)] = orig
+            reverse_wn[orig] = cur
+            owners.setdefault(orig.upper(), set()).add(net_id)
+            wire.number = orig
+        if reverse_wn:
+            record["wire_numbers"] = reverse_wn
         return
 
     if std == "NEMA/ANSI":
-        is_pwr = is_power_sheet(sheet)
-        skip_tokens = {
-            "L1", "L2", "L3", "N", "PE", "GND", "24V", "+24V", "0V",
-            "L+", "M", "X1", "X2", "H1", "H2", "COM", "T1", "T2", "T3", "U1", "V1",
-        }
-        if is_pwr:
-            skip_tokens.add("W1")
-        net_of = _sheet_wire_network_ids(session, sheet)
-        reverse_wn: dict[str, str] = dict(record.get("wire_numbers") or {})
-        forward_wn = {str(old_v): str(new_k) for new_k, old_v in reverse_wn.items()}
-        owners = {}
-        conv_nets = {}
-        for wire in sheet.wires:
-            raw = str(wire.number or "").strip()
-            if not raw:
+        for sh_i, sh in enumerate(session.project.sheets, start=1):
+            if str(getattr(sh, "kind", "") or "") in _LAYOUT_KINDS:
                 continue
-            net_id = net_of[id(wire)]
-            if getattr(wire, "number_locked", False) or raw.upper() in skip_tokens:
-                owners.setdefault(raw, set()).add(net_id)
+            if sh.id in done_sheets or sh.id not in selected_sheets:
                 continue
-            if raw in forward_wn:
-                owners.setdefault(forward_wn[raw], set()).add(net_id)
-                continue
-            cand = format_wire_number(raw, "NEMA/ANSI", sheet=sheet_idx, keep=False)
-            if not cand or cand == raw:
-                owners.setdefault(raw, set()).add(net_id)
-            else:
-                conv_nets.setdefault(raw, set()).add(net_id)
+            sh_skip = _nema_skip_tokens(sh)
+            for wire in sh.wires:
+                raw = str(wire.number or "").strip()
+                if not raw:
+                    continue
+                net_id = net_of[id(wire)]
+                if (
+                    getattr(wire, "number_locked", False)
+                    or (net_id, raw) in locked_net_nums
+                    or raw.upper() in sh_skip
+                ):
+                    owners.setdefault(raw.upper(), set()).add(net_id)
+                    continue
+                if (net_id, raw) in assigned:
+                    owners.setdefault(assigned[(net_id, raw)].upper(), set()).add(net_id)
+                    continue
+                if sh.id == sheet.id and raw in local_forward:
+                    owners.setdefault(local_forward[raw].upper(), set()).add(net_id)
+                    continue
+                cand = format_wire_number(raw, "NEMA/ANSI", sheet=sh_i, keep=False)
+                if not cand or cand == raw:
+                    owners.setdefault(raw.upper(), set()).add(net_id)
+
+        cur_skip = _nema_skip_tokens(sheet)
         for wire in sheet.wires:
             if getattr(wire, "number_locked", False):
                 continue
             old_num = str(wire.number or "").strip()
-            if not old_num or old_num.upper() in skip_tokens:
+            if not old_num or old_num.upper() in cur_skip:
                 continue
-            if old_num in forward_wn:
-                wire.number = forward_wn[old_num]
+            net_id = net_of[id(wire)]
+            if (net_id, old_num) in locked_net_nums:
+                continue
+            reused = assigned.get((net_id, old_num))
+            if reused:
+                reverse_wn[reused] = old_num
+                owners.setdefault(reused.upper(), set()).add(net_id)
+                wire.number = reused
+                continue
+            if old_num in local_forward:
+                chosen = local_forward[old_num]
+                assigned[(net_id, old_num)] = chosen
+                owners.setdefault(chosen.upper(), set()).add(net_id)
+                wire.number = chosen
                 continue
             cand = format_wire_number(old_num, "NEMA/ANSI", sheet=sheet_idx, keep=False)
             if not cand or cand == old_num:
                 continue
-            my_nets = conv_nets.get(old_num) or {net_of[id(wire)]}
-            if _number_conflicts(cand, old_num, my_nets, reverse_wn, owners):
+            if _number_conflicts(cand, old_num, net_id, reverse_wn, owners):
                 base_digits = "".join(ch for ch in cand if ch.isdigit())
                 base_n = int(base_digits) if base_digits else (sheet_idx * 100 + 1)
-                while _number_conflicts(str(base_n), old_num, my_nets, reverse_wn, owners):
+                while _number_conflicts(str(base_n), old_num, net_id, reverse_wn, owners):
                     base_n += 1
                 cand = str(base_n)
-            forward_wn[old_num] = cand
+            assigned[(net_id, old_num)] = cand
             reverse_wn[cand] = old_num
-            owners.setdefault(cand, set()).update(my_nets)
+            owners.setdefault(cand.upper(), set()).add(net_id)
             wire.number = cand
         if reverse_wn:
             record["wire_numbers"] = reverse_wn
