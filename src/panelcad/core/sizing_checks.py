@@ -18,6 +18,8 @@ The findings are:
   exists, and a catalog breaker when one covers the trip.
 * ``contactor_undersized`` — the contactor frame is below the motor full-load
   current. The message names a catalog contactor when one covers that current.
+* ``motor_voltage_invalid`` — a motor sized from horsepower and voltage has an
+  ambiguous (such as dual-voltage) or unparseable voltage property.
 
 Control-circuit wires (coil and auxiliary pins, or a 16 AWG control gauge on
 a circuit that was sized) are not compared with the motor branch ampacity.
@@ -25,6 +27,7 @@ a circuit that was sized) are not compared with the motor branch ampacity.
 
 from __future__ import annotations
 
+import math
 import re
 from typing import Any
 
@@ -44,11 +47,16 @@ SIZING_CHECKS = (
     "overload_needs_nameplate",
     "breaker_frame_below_rating",
     "contactor_undersized",
+    "motor_voltage_invalid",
 )
 
 # A published adjustable range has two different ends. 7.6-7.6 A is not one.
 _MIN_SPAN = 0.05
 _FRAME_SUFFIX = re.compile(r"(\d+(?:\.\d+)?)a$", re.IGNORECASE)
+_SINGLE_VOLTAGE_RE = re.compile(
+    r"^([0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[ \t\u00a0]*(?:v(?:[ \t\u00a0]*ac)?|volts?(?:[ \t\u00a0]+ac)?))?$",
+    re.IGNORECASE,
+)
 
 _CONTROL_PINS = {
     "A1",
@@ -431,7 +439,18 @@ def collect_sizing_issues(project: Project, catalog: Catalog, parts: Any = None)
 def _motor_issues(sheet, catalog, motor, parse_amps, merged, parse_pin_ref, parts=None) -> list[dict[str, Any]]:
     mdev = _device(catalog, motor)
     props = merged(mdev, motor)
-    requirement = _requirements(props)
+    requirement, bad_voltage = _requirements_for_motor(props)
+    if bad_voltage is not None:
+        return [
+            _issue(
+                "motor_voltage_invalid",
+                _invalid_voltage_message(motor.id, bad_voltage),
+                sheet,
+                motor.id,
+                "voltage",
+                motor,
+            )
+        ]
     if requirement is None:
         return []
     connected = _connected_refs(sheet, motor.id, parse_pin_ref)
@@ -603,8 +622,46 @@ def _motor_issues(sheet, catalog, motor, parse_amps, merged, parse_pin_ref, part
     return issues
 
 
+def _parse_motor_voltage(value: Any) -> float | None:
+    """Return a single unambiguous AC voltage in volts, or None when unreadable or ambiguous."""
+
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        try:
+            number = float(value)
+        except (TypeError, ValueError, OverflowError):
+            return None
+        return number if math.isfinite(number) else None
+    if not isinstance(value, str):
+        return None
+    match = _SINGLE_VOLTAGE_RE.fullmatch(value.strip())
+    if match is None:
+        return None
+    try:
+        number = float(match.group(1))
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return number if math.isfinite(number) else None
+
+
+def _invalid_voltage_message(motor_id: str, raw_voltage: Any) -> str:
+    shown = repr(raw_voltage.strip()) if isinstance(raw_voltage, str) else repr(raw_voltage)
+    return (
+        f"{motor_id} voltage {shown} cannot be parsed as a single voltage for NEC motor sizing. "
+        "Enter a single voltage (for example 460 V or 480 VAC)."
+    )
+
+
 def _requirements(props: dict[str, Any]) -> dict[str, Any] | None:
     """Stored sizing wins. Otherwise recompute from hp, voltage, and phase count."""
+
+    requirement, _bad_voltage = _requirements_for_motor(props)
+    return requirement
+
+
+def _requirements_for_motor(props: dict[str, Any]) -> tuple[dict[str, Any] | None, Any]:
+    """Return ``(requirement, bad_voltage)``. Stored sizing wins over hp/voltage."""
 
     conductor = props.get("conductor_min_a")
     ocpd_max = props.get("ocpd_max_a")
@@ -632,29 +689,37 @@ def _requirements(props: dict[str, Any]) -> dict[str, Any] | None:
             flc_a = _optional_float(props.get("table_flc"))
             if flc_a is None:
                 flc_a = _optional_float(props.get("flc_a"))
-            return {
-                "conductor_min_a": conductor_a,
-                "ocpd_max_a": max_a,
-                "overload_current_a": ol_a,
-                "flc_a": flc_a,
-                "wire_table": "nec_310_16+ul_508a_28_1",
-                "wire_temp_c": temp_c,
-                "wire_citation": (
-                    f"NEC Table 310.16 and UL 508A Table 28.1 {temp_c}°C. {UL_UNVERIFIED}"
-                ),
-                "ocpd_citation": "NEC Table 430.52(C)(1)",
-            }
+            return (
+                {
+                    "conductor_min_a": conductor_a,
+                    "ocpd_max_a": max_a,
+                    "overload_current_a": ol_a,
+                    "flc_a": flc_a,
+                    "wire_table": "nec_310_16+ul_508a_28_1",
+                    "wire_temp_c": temp_c,
+                    "wire_citation": (
+                        f"NEC Table 310.16 and UL 508A Table 28.1 {temp_c}°C. {UL_UNVERIFIED}"
+                    ),
+                    "ocpd_citation": "NEC Table 430.52(C)(1)",
+                },
+                None,
+            )
     hp = props.get("hp")
     voltage = props.get("voltage")
-    if hp in (None, "") or voltage in (None, ""):
-        return None
+    if hp in (None, "") or (isinstance(hp, str) and not hp.strip()):
+        return None, None
+    if voltage in (None, "") or (isinstance(voltage, str) and not voltage.strip()):
+        return None, None
+    volts_v = _parse_motor_voltage(voltage)
+    if volts_v is None:
+        return None, voltage
     try:
         phases = int(props.get("phases") or 3)
     except (TypeError, ValueError):
         phases = 3
     sized = size_motor_circuit(
         hp=hp,
-        volts=voltage,
+        volts=volts_v,
         phases=phases,
         fla=_optional_float(props.get("nameplate_fla")),
         device=str(props.get("ocpd_device") or "inverse_time_breaker"),
@@ -662,17 +727,20 @@ def _requirements(props: dict[str, Any]) -> dict[str, Any] | None:
         temp_c=_optional_int(props.get("termination_c", props.get("wire_temp_c"))),
     )
     if not sized.get("ok") or sized.get("code") != "NEC":
-        return None
-    return {
-        "conductor_min_a": sized["conductor_min_a"],
-        "ocpd_max_a": sized["ocpd"]["permitted_max_a"],
-        "overload_current_a": sized["overload_current_a"],
-        "flc_a": sized.get("flc_a"),
-        "wire_table": sized["wire"]["table"],
-        "wire_temp_c": sized["wire"]["temp_c"],
-        "wire_citation": sized["wire"]["citation"],
-        "ocpd_citation": sized["ocpd"]["citation"],
-    }
+        return None, None
+    return (
+        {
+            "conductor_min_a": sized["conductor_min_a"],
+            "ocpd_max_a": sized["ocpd"]["permitted_max_a"],
+            "overload_current_a": sized["overload_current_a"],
+            "flc_a": sized.get("flc_a"),
+            "wire_table": sized["wire"]["table"],
+            "wire_temp_c": sized["wire"]["temp_c"],
+            "wire_citation": sized["wire"]["citation"],
+            "ocpd_citation": sized["ocpd"]["citation"],
+        },
+        None,
+    )
 
 
 def _needs_nameplate(props: dict[str, Any]) -> bool:
