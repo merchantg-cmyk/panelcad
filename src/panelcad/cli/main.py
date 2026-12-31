@@ -3877,7 +3877,8 @@ def rev_compare(
         f"+{counts['devices_added']} -{counts['devices_removed']} ~{counts['devices_changed']}"
     )
     wires = (
-        f"+{counts['wires_added']} -{counts['wires_removed']} ~{counts['wires_renumbered']}"
+        f"+{counts['wires_added']} -{counts['wires_removed']} "
+        f"renumbered {counts['wires_renumbered']} changed {counts['wires_changed']}"
     )
     terminals = (
         f"+{counts['terminals_added']} -{counts['terminals_removed']} "
