@@ -823,6 +823,7 @@ class ProjectConductorContext:
         self.wire_network_id: dict[int, int] = {}
         self.network_domain: dict[int, str] = {}
         self.network_grounded: dict[int, bool] = {}
+        self.network_neutral: dict[int, bool] = {}
         self.network_dc_return: dict[int, bool] = {}
         self.network_ac_return: dict[int, bool] = {}
         self.sheet_supply_comps: dict[str, list[Component]] = {}
@@ -848,12 +849,13 @@ class ProjectConductorContext:
 
             self.sheet_domain[sheet.id] = self._infer_sheet_domain(sheet, wire_ends_cache, wire_is_comms)
 
-        # Step 2: propagate domain, return-leg identity, and schematic ground bonds per wire network.
+        # Step 2: propagate domain, neutral/return-leg identity, and schematic ground bonds per wire network.
         networks = wire_networks(project, self.catalog)
         for net_idx, group in enumerate(networks):
             doms: set[str] = set()
             sheet_doms: set[str] = set()
             grounded = False
+            neutral = False
             dc_ret = False
             ac_ret = False
             for sheet, wire in group:
@@ -871,6 +873,8 @@ class ProjectConductorContext:
                     grounded = True
                 if wire_is_comms.get(id(wire), False):
                     continue
+                if is_neutral_conductor(wire.number, wire.net or "", ends):
+                    neutral = True
                 sdom = self.sheet_domain.get(sheet.id, "unknown")
                 if _wire_is_dc_return(sheet, wire, ends, sheet_domain=sdom):
                     dc_ret = True
@@ -897,6 +901,7 @@ class ProjectConductorContext:
                 chosen = "ac_120"
             self.network_domain[net_idx] = chosen
             self.network_grounded[net_idx] = grounded
+            self.network_neutral[net_idx] = neutral
             self.network_dc_return[net_idx] = dc_ret
             self.network_ac_return[net_idx] = ac_ret
 
@@ -1047,13 +1052,14 @@ def classify_conductor(
     if is_pe_conductor(number, net, ends, ctx.catalog):
         return ConductorClassification(kind="pe", spec_class="pe", default_color="GN/YE")
 
-    # 2. Grounded AC neutral (N, NEUT, NEUTRAL).
-    if is_neutral_conductor(number, net, ends):
+    # 2. Grounded AC neutral (N, NEUT, NEUTRAL), propagated across each wire network.
+    wire_list = list(wires or ())
+    net_ids = [ctx.wire_network_id[id(w)] for w in wire_list if id(w) in ctx.wire_network_id]
+    if is_neutral_conductor(number, net, ends) or any(ctx.network_neutral.get(nid, False) for nid in net_ids):
         neutral_color = "BU" if ctx.is_iec(sheet) else "WH"
         return ConductorClassification(kind="neutral", spec_class="neutral", default_color=neutral_color)
 
     # 3. Comms conductors (Ethernet, RS-485, network sheets) are neither power nor DC control.
-    wire_list = list(wires or ())
     if sheet is not None:
         if sheet.kind == "network":
             return ConductorClassification(kind="control", spec_class="control", default_color="TBD")
@@ -1071,7 +1077,6 @@ def classify_conductor(
         return ConductorClassification(kind="power", spec_class="power", default_color=pcolor)
 
     # 5. Control circuit domain and grounding status.
-    net_ids = [ctx.wire_network_id[id(w)] for w in wire_list if id(w) in ctx.wire_network_id]
     net_dom = "unknown"
     net_grounded = False
     net_dc_ret = False
