@@ -88,6 +88,8 @@ _HTTP_RE = re.compile(r"^https?://", re.I)
 
 _SCHEMATIC_KINDS = frozenset({"schematic", "io"})
 _COIL_KINDS = frozenset({"coil", "relay"})
+_PASSTHROUGH_CATS = frozenset({"connection.node", "connection.offpage"})
+_PASSTHROUGH_HINTS = ("connection.node", "offpage", "connection.dot", "connection.junction", "waypoint")
 
 
 @dataclass
@@ -346,16 +348,24 @@ class _Graph:
     @classmethod
     def build(cls, project: Project, catalog: Catalog) -> _Graph:
         graph = cls()
+        links: dict[str, list[str]] = defaultdict(list)
         for sheet in project.sheets:
             if sheet.kind not in _SCHEMATIC_KINDS:
                 continue
+            wired_pins: dict[str, list[str]] = defaultdict(list)
             for wire in sheet.wires:
-                graph.uf.union(_end_node(sheet, wire.frm), _end_node(sheet, wire.to))
+                left = _end_node(sheet, wire.frm)
+                right = _end_node(sheet, wire.to)
+                graph.uf.union(left, right)
+                for raw, node in ((wire.frm, left), (wire.to, right)):
+                    ref = _end_ref(raw)
+                    if ref:
+                        wired_pins[ref.upper()].append(node)
             for comp in sheet.components:
                 device = catalog.devices.get(comp.library_id)
+                _add_passthrough(graph, sheet, comp, device, wired_pins.get(comp.id.upper(), ()), links)
                 if device is None:
                     continue
-                _add_passthrough(graph, sheet, comp, device)
                 for left, right, kind in _conducting_pairs(device):
                     graph.edges.append(
                         _Edge(
@@ -366,6 +376,12 @@ class _Graph:
                         )
                     )
                 _add_plc_source(graph, sheet, comp, device)
+        for nodes in links.values():
+            if len(nodes) < 2:
+                continue
+            head = nodes[0]
+            for other in nodes[1:]:
+                graph.uf.union(head, other)
         return graph
 
     def root(self, node: str) -> str:
@@ -983,14 +999,78 @@ def _output_pin(pin_id: str) -> bool:
     return token.startswith("Q") or token.startswith("Y")
 
 
-def _add_passthrough(graph: _Graph, sheet: Sheet, comp: Component, device: Device) -> None:
+def _is_passthrough(comp: Component, device: Device | None) -> bool:
+    if device is not None:
+        cat = (device.category or "").lower()
+        lid = (device.library_id or "").lower()
+        if (
+            cat in _PASSTHROUGH_CATS
+            or cat.startswith("connection.offpage")
+            or cat.startswith("connection.node")
+            or any(hint in lid for hint in _PASSTHROUGH_HINTS)
+        ):
+            return True
+    lid = (comp.library_id or "").lower()
+    return any(hint in lid for hint in _PASSTHROUGH_HINTS)
+
+
+def _is_feedthrough_terminal(device: Device | None) -> bool:
+    if device is None:
+        return False
     cat = (device.category or "").lower()
-    if not (cat.startswith("connection.terminal") or cat.startswith("terminal.")):
+    return (cat.startswith("connection.terminal") or cat.startswith("terminal.")) and len(device.pins) == 2
+
+
+def _end_ref(end: str) -> str:
+    text = str(end or "").strip()
+    if "." not in text:
+        return ""
+    ref, pin = text.split(".", 1)
+    if not ref.strip() or not pin.strip():
+        return ""
+    return ref.strip()
+
+
+def _component_pin_nodes(
+    sheet: Sheet,
+    comp: Component,
+    device: Device | None,
+    wired_nodes: Iterable[str],
+) -> list[str]:
+    nodes: list[str] = []
+    seen: set[str] = set()
+    if device is not None:
+        for pin in device.pins:
+            node = _pin_node(sheet, comp.id, pin.id)
+            if node not in seen:
+                seen.add(node)
+                nodes.append(node)
+    for node in wired_nodes:
+        if node not in seen:
+            seen.add(node)
+            nodes.append(node)
+    return nodes
+
+
+def _add_passthrough(
+    graph: _Graph,
+    sheet: Sheet,
+    comp: Component,
+    device: Device | None,
+    wired_nodes: Iterable[str],
+    links: dict[str, list[str]],
+) -> None:
+    if not (_is_passthrough(comp, device) or _is_feedthrough_terminal(device)):
         return
-    if len(device.pins) != 2:
+    nodes = _component_pin_nodes(sheet, comp, device, wired_nodes)
+    if not nodes:
         return
-    left, right = device.pins
-    graph.uf.union(_pin_node(sheet, comp.id, left.id), _pin_node(sheet, comp.id, right.id))
+    head = nodes[0]
+    for other in nodes[1:]:
+        graph.uf.union(head, other)
+    link = str((comp.properties or {}).get("link") or "").strip()
+    if link:
+        links[link].append(head)
 
 
 def _end_node(sheet: Sheet, end: str) -> str:
