@@ -251,18 +251,22 @@ def is_feedthrough_terminal(comp: Component, catalog: Catalog | None = None) -> 
 
 
 def release_feedthrough_numbers(project: Project, catalog: Catalog | None = None) -> int:
-    """Drop unlocked numbers on wires that land on a feed-through terminal.
+    """Drop unprotected numbers on wires that land on a feed-through terminal.
 
-    The next numbering pass assigns them again under the current split setting.
-    Locked numbers stay.
+    When automatic wire numbering is disabled, existing numbers are left alone.
+    Otherwise, the next numbering pass assigns them again under the current
+    split setting while locked and conventional names stay.
     """
 
+    if not resolve_settings(project).enabled:
+        return 0
+    extras = _network_extras(project)
     cleared = 0
     for sheet in project.sheets:
         if sheet.kind in {"panel_layout", "door_layout"}:
             continue
         for wire in sheet.wires:
-            if is_locked(wire):
+            if is_protected(wire, extras):
                 continue
             if not any(_end_is_feedthrough(sheet, end, catalog) for end in (wire.frm, wire.to)):
                 continue
