@@ -43,12 +43,14 @@ _COUNT_KEYS = (
     "wires_added",
     "wires_removed",
     "wires_renumbered",
+    "wires_changed",
     "terminals_added",
     "terminals_removed",
     "terminals_changed",
     "bom",
     "layout",
 )
+_WIRE_SPEC_FIELDS = ("gauge", "color", "wire_type")
 
 
 class RevisionCloud(BaseModel):
@@ -473,6 +475,9 @@ class WireRec:
     to: str
     number: str
     box: Box | None
+    gauge: str = ""
+    color: str = ""
+    wire_type: str = ""
 
 
 def _wire_box(sheet: Any, wire: Any, catalog: Any) -> Box | None:
@@ -507,6 +512,9 @@ def _wires(project: Any, catalog: Any) -> list[WireRec]:
                     frm=str(wire.frm),
                     to=str(wire.to),
                     number=str(wire.number or "").strip(),
+                    gauge=str(getattr(wire, "gauge", "") or "").strip(),
+                    color=str(getattr(wire, "color", "") or "").strip(),
+                    wire_type=str(getattr(wire, "wire_type", "") or "").strip(),
                     box=_wire_box(sheet, wire, catalog),
                 )
             )
@@ -522,7 +530,7 @@ def _empty_report(left: str, right: str) -> dict[str, Any]:
         "left": left,
         "right": right,
         "devices": {"added": [], "removed": [], "changed": []},
-        "wires": {"added": [], "removed": [], "renumbered": []},
+        "wires": {"added": [], "removed": [], "renumbered": [], "changed": []},
         "terminals": {"added": [], "removed": [], "changed": []},
         "bom": [],
         "layout": [],
@@ -693,12 +701,22 @@ def _compare_components(
     return devices, terminals, layout
 
 
+def _wire_spec_changes(old: WireRec, new: WireRec) -> dict[str, dict[str, str]]:
+    fields: dict[str, dict[str, str]] = {}
+    for name in _WIRE_SPEC_FIELDS:
+        before = getattr(old, name)
+        after = getattr(new, name)
+        if before != after:
+            fields[name] = {"from": before, "to": after}
+    return fields
+
+
 def _compare_wires(
     left: list[WireRec],
     right: list[WireRec],
     areas: list[dict[str, Any]],
 ) -> dict[str, list]:
-    wires: dict[str, list] = {"added": [], "removed": [], "renumbered": []}
+    wires: dict[str, list] = {"added": [], "removed": [], "renumbered": [], "changed": []}
     left_by_id = {(item.sheet, item.id): item for item in left}
     right_by_id = {(item.sheet, item.id): item for item in right}
     consumed_left: set[tuple[str, str]] = set()
@@ -717,6 +735,27 @@ def _compare_wires(
             }
         )
         _area(areas, new.sheet, new.box or old.box)
+
+    def emit_change(old: WireRec, new: WireRec, fields: dict[str, dict[str, str]]) -> None:
+        wires["changed"].append(
+            {
+                "sheet": new.sheet,
+                "id": new.id,
+                "from": new.frm,
+                "to": new.to,
+                "number": new.number,
+                "fields": fields,
+                "box": _box_dict(new.box) if new.box else None,
+            }
+        )
+        _area(areas, new.sheet, new.box or old.box)
+
+    def emit_matched(old: WireRec, new: WireRec) -> None:
+        if old.number != new.number:
+            emit_renumber(old, new)
+        fields = _wire_spec_changes(old, new)
+        if fields:
+            emit_change(old, new, fields)
 
     def emit_add(item: WireRec) -> None:
         wires["added"].append(
@@ -751,9 +790,9 @@ def _compare_wires(
         consumed_left.add(key)
         consumed_right.add(key)
         same_ends = old.frm == new.frm and old.to == new.to
-        if same_ends and old.number != new.number:
-            emit_renumber(old, new)
-        elif not same_ends:
+        if same_ends:
+            emit_matched(old, new)
+        else:
             emit_remove(old)
             emit_add(new)
 
@@ -769,8 +808,7 @@ def _compare_wires(
         new = bucket.pop(0)
         consumed_left.add((old.sheet, old.id))
         consumed_right.add((new.sheet, new.id))
-        if old.number != new.number:
-            emit_renumber(old, new)
+        emit_matched(old, new)
     for item in left_open:
         if (item.sheet, item.id) not in consumed_left:
             emit_remove(item)
@@ -989,6 +1027,19 @@ def _flat_rows(
             item["number_to"],
             f"{item['from']} -> {item['to']}",
         )
+    for item in wires["changed"]:
+        detail = f"{item['from']} -> {item['to']}"
+        for field, change in item["fields"].items():
+            add(
+                "wire",
+                "changed",
+                item["sheet"],
+                item["id"],
+                field,
+                change["from"],
+                change["to"],
+                detail,
+            )
     for item in terminals["added"]:
         add("terminal", "added", item["sheet"], item["tag"], "terminal", "", item.get("level") or "", item.get("strip") or "")
     for item in terminals["removed"]:
@@ -1039,6 +1090,7 @@ def compare_projects(left: Any, right: Any, catalog: Any, *, left_name: str, rig
     counts["wires_added"] = len(wires["added"])
     counts["wires_removed"] = len(wires["removed"])
     counts["wires_renumbered"] = len(wires["renumbered"])
+    counts["wires_changed"] = len(wires["changed"])
     counts["terminals_added"] = len(terminals["added"])
     counts["terminals_removed"] = len(terminals["removed"])
     counts["terminals_changed"] = len(terminals["changed"])

@@ -52,6 +52,9 @@ _FIELD_LABEL = {
     "tag": "tag",
     "position": "position",
     "number": "wire number",
+    "gauge": "gauge",
+    "color": "color",
+    "wire_type": "wire type",
     "wire": "wire",
     "terminal": "terminal",
     "qty": "qty",
@@ -91,8 +94,8 @@ def _summary(report: dict[str, Any]) -> str:
     )
     bits(
         "wires",
-        ("wires_added", "wires_removed", "wires_renumbered"),
-        ("added", "removed", "renumbered"),
+        ("wires_added", "wires_removed", "wires_renumbered", "wires_changed"),
+        ("added", "removed", "renumbered", "changed"),
     )
     bits(
         "terminals",
@@ -140,6 +143,10 @@ def display_item(row: dict[str, Any]) -> str:
         return f"{tag} {_field_label(field)}".strip()
     if section == "wire":
         ends = detail.replace("->", "→")
+        if change == "changed":
+            target = ends or tag
+            label = _field_label(field) or change
+            return f"{target} {label}".strip()
         verb = change if change in {"added", "removed", "renumbered"} else change
         return f"{ends} {verb}".strip() or tag
     if section == "terminal" and change in {"added", "removed"}:
