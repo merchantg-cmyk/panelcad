@@ -38,7 +38,14 @@ from panelcad.library.panel import effective_footprint
 from panelcad.library.ports import effective_ports, network_node_caption
 from panelcad.render.io_ladder import io_card_size, io_pin_layout
 from panelcad.render.network import node_size, port_layout
-from panelcad.core.models import Component, Device, Enclosure, Rail
+from panelcad.core.models import (
+    MIN_COMPONENT_SCALE,
+    Component,
+    Device,
+    Enclosure,
+    Rail,
+    clamp_component_scale,
+)
 from panelcad.core.primitives import Primitive
 from panelcad.render.painter import (
     _draw_column_selector,
@@ -699,7 +706,7 @@ class ComponentItem(QGraphicsItem):
         """
 
         self.prepareGeometryChange()
-        self._scale = max(0.15, min(8.0, float(scale)))
+        self._scale = clamp_component_scale(scale)
         if self._is_note and not self.layout and not self.io_card and not self.network:
             scene = self.scene()
             view = scene.views()[0] if scene and scene.views() else None
@@ -732,7 +739,7 @@ class ComponentItem(QGraphicsItem):
     def resize_to_local(self, local: QPointF) -> None:
         sx = abs(local.x() - self._note_dx) / max(self._base_w, 1.0)
         sy = abs(local.y() - self._note_dy) / max(self._base_h, 1.0)
-        self.apply_scale(max(sx, sy))
+        self.apply_scale(max(MIN_COMPONENT_SCALE, sx, sy))
 
     def commit_scale(self) -> None:
         scene = self.scene()

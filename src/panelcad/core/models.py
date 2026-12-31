@@ -198,6 +198,30 @@ class Device(BaseModel):
         raise KeyError(f"{self.library_id} has no pin '{pin_id}'")
 
 
+MIN_COMPONENT_SCALE = 0.02
+MAX_COMPONENT_SCALE = 8.0
+
+
+def clamp_component_scale(scale: Any) -> float:
+    """Clamp a component scale into ``[MIN_COMPONENT_SCALE, MAX_COMPONENT_SCALE]``.
+
+    Allows standard enclosure ratios down to 1:10 (0.10) and continuous-fit
+    ratios for large industrial enclosures down to 1:50 (0.02). Non-numeric,
+    boolean, non-finite (NaN / infinity), and non-positive values fall back
+    safely to ``1.0``.
+    """
+
+    if isinstance(scale, bool):
+        return 1.0
+    try:
+        value = float(scale)
+    except (TypeError, ValueError, OverflowError):
+        return 1.0
+    if not math.isfinite(value) or value <= 0.0:
+        return 1.0
+    return max(MIN_COMPONENT_SCALE, min(MAX_COMPONENT_SCALE, value))
+
+
 class Component(BaseModel):
     id: str
     library_id: str
@@ -231,13 +255,7 @@ class Component(BaseModel):
         return _parse_nonneg_finite_mm(value)
 
     def visual_scale(self) -> float:
-        try:
-            s = float(self.scale)
-        except (TypeError, ValueError):
-            s = 1.0
-        if s <= 0:
-            s = 1.0
-        return max(0.15, min(8.0, s))
+        return clamp_component_scale(self.scale)
 
     def pin_xy_id(self, pin_id: str, default: tuple[float, float]) -> tuple[float, float]:
         ov = self.pin_overrides.get(pin_id)
