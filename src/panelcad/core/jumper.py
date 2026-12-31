@@ -580,19 +580,31 @@ def _set_jumper(comps: list[Component], label: str) -> None:
 
 
 def _drop_orphans(project: Project, catalog: Catalog) -> list[str]:
-    counts: dict[str, int] = {}
+    by_strip_label: dict[tuple[str, str], set[str]] = {}
     for _sheet, comp in strip_terminals(project, catalog):
         label = str(comp.properties.get("jumper") or "").strip()
-        if label:
-            counts[label] = counts.get(label, 0) + 1
-    dropped: list[str] = []
-    for label, count in counts.items():
-        if count >= 2:
+        if not label:
             continue
-        dropped.append(label)
+        ident = terminal_identity(comp, _device(catalog, comp))
+        strip = ident[0] if ident is not None else ""
+        by_strip_label.setdefault((strip, label), set()).add(comp.id)
+    dropped: list[str] = []
+    for (strip, label), refs in by_strip_label.items():
+        if len(refs) >= 2:
+            continue
+        if label not in dropped:
+            dropped.append(label)
         for sheet in project.sheets:
             for comp in sheet.components:
-                if str(comp.properties.get("jumper") or "") == label:
+                if str(comp.properties.get("jumper") or "").strip() != label:
+                    continue
+                ident = terminal_identity(comp, _device(catalog, comp))
+                comp_strip = (
+                    ident[0]
+                    if ident is not None
+                    else str(comp.properties.get("strip") or "").strip()
+                )
+                if not strip or comp_strip == strip or comp.id in refs:
                     comp.properties.pop("jumper", None)
     return dropped
 
