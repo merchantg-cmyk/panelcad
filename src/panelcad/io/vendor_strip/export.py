@@ -182,6 +182,12 @@ def _marker(row: dict[str, str]) -> str:
     return text or row["tag"]
 
 
+def _jumper_qty(raw: Any) -> int:
+    if isinstance(raw, bool) or not isinstance(raw, int) or raw < 1:
+        return 1
+    return raw
+
+
 def export_rows(project: Project, catalog: Catalog, strip: str, vendor: str = "phoenix") -> list[dict[str, str]]:
     name = normalize_vendor(vendor)
     layout = layout_terminal_strip(project, catalog, strip)
@@ -241,26 +247,28 @@ def export_rows(project: Project, catalog: Catalog, strip: str, vendor: str = "p
             warning = ""
             source = "jumper.catalog"
             mapped_flag = "true" if jumper.get("catalog") or jumper.get("part_number") else "false"
-        rows.append(
-            {
-                "strip": str(layout["strip"]),
-                "position": str(len(rows) + 1),
-                "tag": tag,
-                "article": article,
-                "designation": designation,
-                "internal": "",
-                "external": "",
-                "jumper": tag,
-                "accessory": "jumper",
-                "kind": "jumper",
-                "library_id": library_id,
-                "level": "",
-                "spare": "false",
-                "mapped": mapped_flag,
-                "source": source,
-                "warning": warning,
-            }
-        )
+        qty = _jumper_qty(jumper.get("qty"))
+        for _ in range(qty):
+            rows.append(
+                {
+                    "strip": str(layout["strip"]),
+                    "position": str(len(rows) + 1),
+                    "tag": tag,
+                    "article": article,
+                    "designation": designation,
+                    "internal": "",
+                    "external": "",
+                    "jumper": tag,
+                    "accessory": "jumper",
+                    "kind": "jumper",
+                    "library_id": library_id,
+                    "level": "",
+                    "spare": "false",
+                    "mapped": mapped_flag,
+                    "source": source,
+                    "warning": warning,
+                }
+            )
     return rows
 
 
