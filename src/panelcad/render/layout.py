@@ -21,6 +21,11 @@ from panelcad.core.layout import (
     rects_overlap,
     tray_aabb,
 )
+from panelcad.core.conductor import (
+    ProjectConductorContext,
+    make_wire_ends,
+    resolve_conductor_spec,
+)
 from panelcad.library.panel import display_footprint_size, effective_footprint
 from panelcad.core.models import Component, Device, Enclosure, Rail, Sheet, WireTray
 from panelcad.library.catalog import Catalog
@@ -802,17 +807,144 @@ def _draw_item_balloon(painter: Painter, component: Component, width: float, *, 
     painter.text(bx, by + 0.6, item, 1.6, align="middle")
 
 
-def footprint_wire_note(project, ref: str) -> str:
-    """Wire number, color, and gauge for conductors that land on this tag."""
+def _wrap_wire_note(text: str, width: float, size: float) -> list[str]:
+    """Wrap a comma-separated wire note on conductor boundaries before breaking words."""
+    raw = " ".join((text or "").split())
+    if not raw:
+        return []
+    if caption_width(raw, size) <= width + 0.05:
+        return [raw]
+    items = [part.strip() for part in raw.split(",") if part.strip()]
+    if len(items) <= 1:
+        return _wrap_caption(raw, width, size)
+    lines: list[str] = []
+    current = ""
+    for idx, item in enumerate(items):
+        token = f"{item}," if idx < len(items) - 1 else item
+        trial = f"{current} {token}" if current else token
+        if caption_width(trial, size) <= width + 0.05:
+            current = trial
+        else:
+            if current:
+                lines.append(current)
+                if caption_width(token, size) <= width + 0.05:
+                    current = token
+                else:
+                    lines.extend(_wrap_caption(token, width, size))
+                    current = ""
+            else:
+                lines.extend(_wrap_caption(token, width, size))
+                current = ""
+    if current:
+        lines.append(current)
+    return lines
+
+
+def _fit_wire_note(
+    text: str,
+    width: float,
+    max_height: float,
+    *,
+    size: float = 1.3,
+    min_size: float = 0.95,
+    max_lines: int = 2,
+    wrap_height: float | None = None,
+) -> tuple[list[str], float]:
+    """Fit a wire note on one line when possible, else wrap on conductor boundaries.
+
+    ``max_height`` bounds the compact one-line and two-line fit. When the note
+    would otherwise be ellipsized, ``wrap_height`` (the full band left below the
+    tag) lets the note wrap onto one line per conductor instead of losing text.
+    """
+    raw = " ".join((text or "").split())
+    if not raw or width < 2.0 or max_height < min_size:
+        return [], size
+    s = float(size)
+    while s >= min_size - 1e-9:
+        if caption_width(raw, s) <= width + 0.05 and s * 1.2 <= max_height + 0.05:
+            return [raw], s
+        s = round(s - 0.05, 4)
+    if max_lines > 1:
+        s = float(size)
+        while s >= min_size - 1e-9:
+            lines = _wrap_wire_note(raw, width, s)
+            too_wide = any(caption_width(line, s) > width + 0.05 for line in lines)
+            too_tall = len(lines) * s * 1.2 > max_height + 0.05
+            too_many = len(lines) > max_lines
+            if not too_wide and not too_tall and not too_many:
+                return lines, s
+            s = round(s - 0.05, 4)
+        # A narrow nameplate may still hold the whole note on one slightly smaller line.
+        s = round(min_size - 0.05, 4)
+        while s >= 0.75 - 1e-9:
+            if caption_width(raw, s) <= width + 0.05 and s * 1.2 <= max_height + 0.05:
+                return [raw], s
+            s = round(s - 0.05, 4)
+    if wrap_height is not None and wrap_height > max_height:
+        items = [part.strip() for part in raw.split(",") if part.strip()]
+        s = float(size)
+        while s >= min_size - 1e-9:
+            lines = _wrap_wire_note(raw, width, s)
+            too_wide = any(caption_width(line, s) > width + 0.05 for line in lines)
+            too_tall = len(lines) * s * 1.2 > wrap_height + 0.05
+            if not too_wide and not too_tall and len(lines) <= max(max_lines, len(items)):
+                return lines, s
+            s = round(s - 0.05, 4)
+    return fit_footprint_caption(raw, width, max_height, size=size, min_size=min_size, max_lines=1)
+
+
+def _footprint_wire_tokens(number: str, color: str, gauge: str) -> str:
+    """Format one conductor entry for a footprint wire note."""
+    parts: list[str] = []
+    num_tok = str(number or "").strip()
+    if num_tok:
+        parts.append(num_tok)
+    color_tok = str(color or "").strip()
+    if color_tok and color_tok.upper() != "TBD":
+        parts.append(color_tok)
+    else:
+        color_tok = ""
+    gauge_tok = str(gauge or "").strip()
+    if gauge_tok and gauge_tok.upper() != "TBD":
+        if not color_tok or gauge_tok.casefold() != color_tok.casefold():
+            parts.append(gauge_tok)
+    return " ".join(parts)
+
+
+def footprint_wire_note(
+    project,
+    ref: str,
+    catalog: Catalog | None = None,
+    *,
+    conductor_ctx: ProjectConductorContext | None = None,
+) -> str:
+    """Wire number, resolved color, and gauge for conductors that land on this tag."""
+    ctx = conductor_ctx if conductor_ctx is not None else ProjectConductorContext(project, catalog)
     notes: list[str] = []
     for sheet in project.sheets:
         if sheet.kind in {"panel_layout", "door_layout"}:
             continue
+        comps_by_id = ctx.comps_by_sheet.get(sheet.id, {})
         for wire in sheet.wires:
-            ends = (str(wire.frm).split(".", 1)[0], str(wire.to).split(".", 1)[0])
-            if ref not in ends:
+            wire_refs = (str(wire.frm).split(".", 1)[0], str(wire.to).split(".", 1)[0])
+            if ref not in wire_refs:
                 continue
-            text = " ".join(part for part in (wire.number, wire.color, wire.gauge) if str(part).strip())
+            net_raw = str(wire.net or "").strip()
+            num_raw = str(wire.number or "").strip()
+            ends = make_wire_ends(sheet, project, wire, ctx.catalog, comps_by_id)
+            gauge, color, _wire_type, _cls = resolve_conductor_spec(
+                ctx,
+                sheet,
+                explicit_color=str(wire.color or ""),
+                explicit_gauge=str(wire.gauge or ""),
+                explicit_type=str(getattr(wire, "wire_type", "") or ""),
+                net=net_raw,
+                number=num_raw,
+                ends=ends,
+                wires=[wire],
+                blank_gauge=wire.gauge,
+            )
+            text = _footprint_wire_tokens(wire.number, color, gauge)
             if text and text not in notes:
                 notes.append(text)
     return ", ".join(notes[:3])
@@ -1284,13 +1416,24 @@ def _draw_footprint_captions(
             y_cursor = max(y_cursor, painted + ph_size * 0.35)
 
     avail_mid_bot = (y_size - size_h - 0.75) if size_text else (body_bot - 0.6)
+    cat = str(component.properties.get("catalog") or component.properties.get("tag") or device.name)
+    # Keep room for one catalog line so a wrapped wire note never pushes it off the nameplate.
+    note_wrap_height = avail_mid_bot - y_cursor
+    if cat and cat != tag and inner >= 5.5:
+        note_wrap_height -= 2.0
 
     if wire_note and inner >= 5.0 and (avail_mid_bot - y_cursor) >= 2.1:
-        note_lines, note_size = fit_footprint_caption(
-            wire_note, inner, max(1.6, min(3.4, (avail_mid_bot - y_cursor) * 0.42)), size=1.3, min_size=0.95, max_lines=1
+        note_lines, note_size = _fit_wire_note(
+            wire_note,
+            inner,
+            max(1.6, min(3.4, (avail_mid_bot - y_cursor) * 0.42)),
+            size=1.3,
+            min_size=0.95,
+            max_lines=2,
+            wrap_height=note_wrap_height,
         )
         for line in note_lines:
-            next_y = y_cursor + note_size * 1.15
+            next_y = y_cursor + note_size * 1.18
             if next_y > avail_mid_bot:
                 break
             painted = _paint(line, note_size, next_y)
@@ -1307,7 +1450,6 @@ def _draw_footprint_captions(
             painter.text(cx, y_see, see, see_size, align="middle")
             y_cursor = y_see
 
-    cat = str(component.properties.get("catalog") or component.properties.get("tag") or device.name)
     room = avail_mid_bot - y_cursor
     if cat and cat != tag and inner >= 5.5 and room >= 1.9:
         lines, cap_size = fit_footprint_caption(
@@ -1454,9 +1596,14 @@ def draw_panel_sheet(
         draw_tray(painter, tray, mm_scale=mm_scale, avoid=tray_avoid)
     for rail in sheet.rails:
         draw_rail(painter, rail, mm_scale=mm_scale, avoid=rail_avoid)
+    conductor_ctx = ProjectConductorContext(project, catalog) if project is not None else None
     for comp in sheet.components:
         device = catalog.get(comp.library_id)
-        note = footprint_wire_note(project, comp.id) if project is not None else ""
+        note = (
+            footprint_wire_note(project, comp.id, catalog=catalog, conductor_ctx=conductor_ctx)
+            if project is not None
+            else ""
+        )
         _draw_keepout(painter, device, comp)
         draw_panel_device(
             painter,

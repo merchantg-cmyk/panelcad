@@ -14,6 +14,11 @@ from io import StringIO
 from pathlib import Path
 from typing import Any
 
+from panelcad.core.conductor import (
+    ProjectConductorContext,
+    make_wire_ends,
+    resolve_conductor_spec,
+)
 from panelcad.core.models import Component, Device, Project, Sheet, Wire
 from panelcad.core.refs import resolve_ref_prefix, sheet_drawing_standard
 from panelcad.library.catalog import Catalog
@@ -1909,34 +1914,47 @@ def cable_rows(project: Project) -> list[dict[str, str]]:
     return _rows(project)
 
 
-def panel_wire_annotations(project: Project, catalog: Catalog) -> list[dict[str, str]]:
-    """Wire number, color, and gauge beside the panel footprint of each end.
-
-    ``catalog`` is accepted so callers can pass the same pair as the other reports.
-    """
-    del catalog
+def panel_wire_annotations(project: Project, catalog: Catalog | None = None) -> list[dict[str, str]]:
+    """Wire number, resolved color, and gauge beside the panel footprint of each end."""
     loc: dict[str, tuple[str, float, float]] = {}
     for sheet in project.sheets:
         if sheet.kind not in LAYOUT_KINDS:
             continue
         for comp in sheet.components:
             loc.setdefault(comp.id, (sheet.id, comp.x, comp.y))
+    ctx = ProjectConductorContext(project, catalog)
     rows: list[dict[str, str]] = []
     for sheet in project.sheets:
         if sheet.kind in LAYOUT_KINDS or sheet.kind == "terminal":
             continue
+        comps_by_id = ctx.comps_by_sheet.get(sheet.id, {})
         for wire in sheet.wires:
             frm = str(wire.frm).split(".", 1)[0]
             to = str(wire.to).split(".", 1)[0]
             src = loc.get(frm)
             dst = loc.get(to)
+            net_raw = str(wire.net or "").strip()
+            num_raw = str(wire.number or "").strip()
+            ends = make_wire_ends(sheet, project, wire, ctx.catalog, comps_by_id)
+            gauge, color, _wire_type, _cls = resolve_conductor_spec(
+                ctx,
+                sheet,
+                explicit_color=str(wire.color or ""),
+                explicit_gauge=str(wire.gauge or ""),
+                explicit_type=str(getattr(wire, "wire_type", "") or ""),
+                net=net_raw,
+                number=num_raw,
+                ends=ends,
+                wires=[wire],
+                blank_gauge=wire.gauge,
+            )
             rows.append(
                 {
                     "sheet": sheet.id,
                     "wire": wire.id,
                     "number": wire.number,
-                    "color": wire.color,
-                    "gauge": wire.gauge,
+                    "color": color,
+                    "gauge": gauge,
                     "cable": wire.cable,
                     "from": wire.frm,
                     "to": wire.to,
