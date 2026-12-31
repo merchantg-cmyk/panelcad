@@ -1687,6 +1687,12 @@ class Session(
                     if land.field_terminal.split(".", 1)[0] in gone_comp_ids:
                         land.field_terminal = ""
             sync_wire_markers(self.project)
+        if sheet.kind not in LAYOUT_KINDS and any(
+            str(c.properties.get("jumper") or "").strip() for c in sheet.components
+        ):
+            from panelcad.core.jumper import _drop_orphans
+
+            _drop_orphans(self.project, self.catalog)
 
     def move_sheet(
         self,
@@ -2734,6 +2740,10 @@ class Session(
         removed_wire_ids = {
             w.id for w in sheet.wires if w.frm.startswith(ref + ".") or w.to.startswith(ref + ".")
         }
+        removed_had_jumper = sheet.kind not in LAYOUT_KINDS and any(
+            c.id == ref and str(c.properties.get("jumper") or "").strip()
+            for c in sheet.components
+        )
         sheet.components = [c for c in sheet.components if c.id != ref]
         sheet.wires = [
             w for w in sheet.wires if not (w.frm.startswith(ref + ".") or w.to.startswith(ref + "."))
@@ -2785,6 +2795,10 @@ class Session(
                         if land.field_terminal == ref or land.field_terminal.startswith(ref + "."):
                             land.field_terminal = ""
             sync_wire_markers(self.project)
+        if removed_had_jumper:
+            from panelcad.core.jumper import _drop_orphans
+
+            _drop_orphans(self.project, self.catalog)
         self._auto_number_wires()
 
     def _release_io_field(self, sheet: Any, ref: str) -> None:

@@ -1687,6 +1687,9 @@ def remove_strip_component(session: Any, ref: str) -> dict[str, Any]:
             for wire in sheet.wires
             if _end_ref(wire.frm) != token and _end_ref(wire.to) != token
         ]
+    from panelcad.core.jumper import _drop_orphans
+
+    _drop_orphans(project, catalog)
     if strip_name:
         if _schematic_terminals(project, catalog, strip_name):
             _write_levels(project, catalog, strip_name)
