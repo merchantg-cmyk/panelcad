@@ -86,21 +86,37 @@ def _first_text(props: dict[str, Any], keys: tuple[str, ...]) -> str:
     return ""
 
 
-def _stored_price(props: dict[str, Any] | None) -> dict[str, Any] | None:
-    if not isinstance(props, dict):
-        return None
-    raw = None
-    for key in _COST_KEYS:
-        if key in props and str(props.get(key) or "").strip() != "":
-            raw = props.get(key)
-            break
-    if raw is None:
+def _is_missing_cost(value: object) -> bool:
+    return value is None or (isinstance(value, str) and value.strip() == "")
+
+
+def _parse_stored_cost(value: object) -> Decimal | None:
+    if _is_missing_cost(value) or isinstance(value, bool):
         return None
     try:
-        cost = parse_number(raw)
+        cost = parse_number(value)
     except ValueError:
         return None
     if cost is None or cost < 0:
+        return None
+    if cost == 0:
+        return Decimal(0)
+    return cost
+
+
+def _stored_price(props: dict[str, Any] | None) -> dict[str, Any] | None:
+    if not isinstance(props, dict):
+        return None
+    raw: object = None
+    for key in _COST_KEYS:
+        if key not in props:
+            continue
+        candidate = props.get(key)
+        if not _is_missing_cost(candidate):
+            raw = candidate
+            break
+    cost = _parse_stored_cost(raw)
+    if cost is None:
         return None
     price_date = ""
     raw_date = _first_text(props, _DATE_KEYS)
@@ -161,10 +177,11 @@ def _catalog_part_price(
             part = parts.get(number)
         except KeyError:
             return None
-    if part.unit_cost is None:
+    cost = _parse_stored_cost(part.unit_cost)
+    if cost is None:
         return None
     return {
-        "unit_cost": money_num(part.unit_cost),
+        "unit_cost": money_num(cost),
         "vendor": str(part.vendor or "").strip(),
         "lead_time": str(part.lead_time or "").strip(),
         "price_date": str(part.price_date or "").strip(),
@@ -177,14 +194,8 @@ def _manual_price(manual: dict[str, Any], key: str) -> dict[str, Any] | None:
     row = manual.get(key)
     if not isinstance(row, dict) or "unit_cost" not in row:
         return None
-    raw = row.get("unit_cost")
-    if raw is None or str(raw).strip() == "":
-        return None
-    try:
-        cost = parse_number(raw)
-    except ValueError:
-        return None
-    if cost is None or cost < 0:
+    cost = _parse_stored_cost(row.get("unit_cost"))
+    if cost is None:
         return None
     price_date = str(row.get("price_date") or "").strip()
     if price_date:
@@ -391,7 +402,7 @@ def _needs_info_part_count(project: Project, catalog: Catalog | None = None) -> 
 
 
 def _has_manual_cost(row: dict[str, Any]) -> bool:
-    return "unit_cost" in row and row.get("unit_cost") not in (None, "")
+    return "unit_cost" in row and not _is_missing_cost(row.get("unit_cost"))
 
 
 def _overlay_manual(chosen: dict[str, Any], manual_row: dict[str, Any]) -> dict[str, Any]:
@@ -744,7 +755,8 @@ def _store_manual(blob: dict[str, Any], incoming: object) -> None:
             raise ValueError("manual price must be a mapping")
         stored = dict(current.get(str(key)) or {})
         if "unit_cost" in row:
-            if row["unit_cost"] is None or str(row["unit_cost"]).strip() == "":
+            raw_cost = row["unit_cost"]
+            if _is_missing_cost(raw_cost):
                 stored.pop("unit_cost", None)
                 # A date that belongs to the typed cost leaves with it, including
                 # one typed later in its own patch. A date entered before any
@@ -752,12 +764,18 @@ def _store_manual(blob: dict[str, Any], incoming: object) -> None:
                 if stored.pop("price_date_defaulted", None) or stored.pop("price_date_with_cost", None):
                     stored.pop("price_date", None)
             else:
+                if isinstance(raw_cost, bool):
+                    raise ValueError("unit_cost must be a finite number")
                 try:
-                    cost = parse_number(row["unit_cost"])
+                    cost = parse_number(raw_cost)
                 except ValueError as exc:
                     raise ValueError(f"unit_cost {exc}") from exc
-                if cost is None or cost < 0:
+                if cost is None:
+                    raise ValueError("unit_cost must be a finite number")
+                if cost < 0:
                     raise ValueError("unit_cost cannot be negative")
+                if cost == 0:
+                    cost = Decimal(0)
                 stored["unit_cost"] = money_num(cost)
                 if "price_date" not in row and not str(stored.get("price_date") or "").strip():
                     stored["price_date"] = date.today().isoformat()
@@ -778,12 +796,8 @@ def _store_manual(blob: dict[str, Any], incoming: object) -> None:
                     # while a manual cost is already stored still belongs to
                     # that cost, the same as a date sent in the same patch.
                     cost_text = row.get("unit_cost")
-                    incoming_cost = (
-                        "unit_cost" in row
-                        and cost_text is not None
-                        and str(cost_text).strip() != ""
-                    )
-                    stored_cost = stored.get("unit_cost") not in (None, "")
+                    incoming_cost = "unit_cost" in row and not _is_missing_cost(cost_text)
+                    stored_cost = not _is_missing_cost(stored.get("unit_cost"))
                     if incoming_cost or stored_cost:
                         stored["price_date_with_cost"] = True
                     else:
