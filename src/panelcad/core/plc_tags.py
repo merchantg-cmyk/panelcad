@@ -694,7 +694,33 @@ def _prepare(
     return points
 
 
+_LOGIX_SLOT = re.compile(r"^Local:(\d+):", re.IGNORECASE)
+
+
+def _explicit_slot(point: _Point) -> int | None:
+    raw = point.row.get("slot")
+    if raw is not None:
+        text = str(raw).strip()
+        if text:
+            return int(text)
+    if point.address_style == "logix" and point.sheet_address:
+        match = _LOGIX_SLOT.match(point.sheet_address)
+        if match is not None:
+            return int(match.group(1))
+    return None
+
+
 def _assign_slots(points: list[_Point], start: int) -> None:
+    explicit_of: dict[str, int] = {}
+    reserved: set[int] = set()
+    for point in points:
+        slot = _explicit_slot(point)
+        if slot is None:
+            continue
+        reserved.add(slot)
+        module = point.row.get("module") or ""
+        if module not in explicit_of:
+            explicit_of[module] = slot
     slot_of: dict[str, int] = {}
     nxt = start
     for point in points:
@@ -702,10 +728,11 @@ def _assign_slots(points: list[_Point], start: int) -> None:
         if module in slot_of:
             point.slot = slot_of[module]
             continue
-        explicit = str(point.row.get("slot") or "").strip()
-        if explicit:
-            slot = int(explicit)
+        if module in explicit_of:
+            slot = explicit_of[module]
         else:
+            while nxt in reserved:
+                nxt += 1
             slot = nxt
             nxt += 1
         slot_of[module] = slot
