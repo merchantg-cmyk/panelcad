@@ -27,6 +27,14 @@ from panelcad.render.sheet import parse_pin_ref
 
 _KA_RE = re.compile(r"([0-9]+(?:\.[0-9]+)?)\s*(kA|A)?", re.I)
 _NUM_RE = re.compile(r"([0-9]+(?:\.[0-9]+)?)")
+_VOLT_TOKEN_RE = re.compile(
+    r"(?<![A-Za-z0-9])"
+    r"([0-9]+(?:\.[0-9]+)?(?:\s*[-–/]\s*[0-9]+(?:\.[0-9]+)?)*)"
+    r"\s*V(?:\s*(?:AC|DC))?"
+    r"(?=$|[^A-Za-z0-9]|_)",
+    re.IGNORECASE,
+)
+_BARE_NUM_RE = re.compile(r"^[0-9]+(?:\.[0-9]+)?$")
 
 _SHEET_RANK = {
     "schematic": 0,
@@ -38,6 +46,60 @@ _SHEET_RANK = {
 }
 
 _POWER_CIRCUITS = {"power", "feeder", "branch", "load", "secondary", "primary"}
+_CONTROL_CIRCUITS = frozenset(
+    {"control", "ctrl", "signal", "instrument", "instrumentation", "io", "low_voltage"}
+)
+_LOW_VOLTAGE_LIMIT_V = 50.0
+_VOLTAGE_PROP_KEYS = (
+    "voltage",
+    "volts",
+    "V",
+    "Un",
+    "Vin",
+    "supply_voltage",
+    "rated_voltage",
+    "operating_voltage",
+    "line_voltage",
+)
+_CONTROL_LOAD_CATEGORIES = (
+    "load.transmitter",
+    "sensor.",
+    "instrument.",
+)
+_LOAD_OR_CONTROL_CATEGORIES = (
+    "load.",
+    "power.load",
+    "power.device",
+    "sensor.",
+    "instrument.",
+)
+_PE_NET_TOKENS = frozenset({"PE", "GND", "GROUND", "EARTH", "EGC"})
+_AMBIGUOUS_CROSS_SHEET_NETS = frozenset({"L1", "L2", "L3"})
+_LAYOUT_SHEET_KINDS = frozenset({"panel_layout", "door_layout", "layout"})
+_PSU_DC_OUT_PINS = frozenset(
+    {
+        "plus",
+        "minus",
+        "+",
+        "-",
+        "l+",
+        "lplus",
+        "m",
+        "24v",
+        "0v",
+        "v+",
+        "v-",
+        "dc+",
+        "dc-",
+        "out+",
+        "out-",
+        "vo+",
+        "vo-",
+    }
+)
+_PSU_AC_IN_PINS = frozenset({"l", "n", "l1", "l2", "l3", "ac1", "ac2", "line", "in"})
+_XFMR_PRIMARY_PINS = frozenset({"H1", "H2", "H3", "H4", "1", "2", "PRI1", "PRI2"})
+_XFMR_SECONDARY_PINS = frozenset({"X1", "X2", "21", "22", "SEC1", "SEC2"})
 _POWER_ROLES = {
     "breaker",
     "disconnect",
@@ -432,7 +494,387 @@ def _is_ocpd_category(category: str, role: str, props: dict[str, Any]) -> bool:
     return any(category.startswith(prefix) for prefix in _OCPD_CATEGORIES)
 
 
-def _skip_device(role: str, category: str, power: set[str], props: dict[str, Any]) -> bool:
+@dataclass
+class _WireContext:
+    wired_voltages: set[float] = field(default_factory=set)
+    fed_by_low_voltage_psu: bool = False
+    connected_to_power_circuit: bool = False
+
+
+def _parse_voltage_value(raw: Any, *, allow_bare_number: bool = True) -> float | None:
+    """Parse a voltage in volts. Ranges such as ``100-240VAC`` return the upper bound."""
+
+    if raw is None or raw == "" or isinstance(raw, bool):
+        return None
+    if isinstance(raw, (int, float)):
+        return float(raw) if allow_bare_number else None
+    text = str(raw).strip().replace(",", "")
+    if not text:
+        return None
+    values: list[float] = []
+    for match in _VOLT_TOKEN_RE.finditer(text):
+        for piece in re.split(r"[-–/]", match.group(1)):
+            piece = piece.strip()
+            if piece:
+                values.append(float(piece))
+    if values:
+        return max(values)
+    if allow_bare_number and _BARE_NUM_RE.fullmatch(text):
+        return float(text)
+    return None
+
+
+def _declared_voltage(props: dict[str, Any] | None) -> float | None:
+    if not props:
+        return None
+    for key in _VOLTAGE_PROP_KEYS:
+        if key not in props:
+            continue
+        volts = _parse_voltage_value(props.get(key), allow_bare_number=True)
+        if volts is not None:
+            return volts
+    if "supply" in props:
+        return _parse_voltage_value(props.get("supply"), allow_bare_number=False)
+    return None
+
+
+def _prop_voltage(
+    inst_props: dict[str, Any],
+    lib_props: dict[str, Any],
+    *keys: str,
+) -> float | None:
+    for source in (inst_props, lib_props):
+        for key in keys:
+            if key not in source:
+                continue
+            volts = _parse_voltage_value(source.get(key), allow_bare_number=True)
+            if volts is not None:
+                return volts
+    return None
+
+
+def _is_pe_terminal(comp: Component, device: Device | None) -> bool:
+    props: dict[str, Any] = {}
+    if device is not None and device.properties:
+        props.update(device.properties)
+    props.update(comp.properties or {})
+    kind = str(props.get("type") or "").strip().upper()
+    if kind in _PE_NET_TOKENS:
+        return True
+    if _truthy(props.get("ground")):
+        return True
+    parts = re.split(r"[^a-z0-9]+", str(comp.library_id or "").lower())
+    return any(part in {"pe", "ground", "earth", "gnd"} for part in parts)
+
+
+def _is_pe_component(comp: Component, device: Device | None) -> bool:
+    role = str((comp.properties or {}).get("role") or "").strip().lower()
+    if role in {"pe", "pe_bar", "ground", "earth", "protective_earth"}:
+        return True
+    cat = (device.category if device is not None else "") or ""
+    if cat.startswith("connection.ground"):
+        return True
+    if cat.startswith("connection.terminal") and _is_pe_terminal(comp, device):
+        return True
+    return False
+
+
+def _is_multipole_breaker(comp: Component, device: Device | None) -> bool:
+    poles = _first(comp.properties or {}, "poles")
+    if poles is None and device is not None and device.properties:
+        poles = _first(device.properties, "poles")
+    if poles is not None:
+        return poles >= 2
+    return len(_power_pins(device)) >= 4
+
+
+def _wiring_context(project: Project, catalog: Any) -> dict[str, _WireContext]:
+    """Collect net voltage and power/PSU connectivity facts per component ref."""
+
+    parent: dict[tuple[str, ...], tuple[str, ...]] = {}
+
+    def find(node: tuple[str, ...]) -> tuple[str, ...]:
+        root = node
+        while parent.get(root, root) != root:
+            root = parent[root]
+        curr = node
+        while parent.get(curr, curr) != root:
+            nxt = parent[curr]
+            parent[curr] = root
+            curr = nxt
+        parent.setdefault(root, root)
+        return root
+
+    def union(a: tuple[str, ...], b: tuple[str, ...]) -> None:
+        ra, rb = find(a), find(b)
+        if ra != rb:
+            parent[rb] = ra
+
+    comp_lookup: dict[tuple[str, str], tuple[Component, Device | None]] = {}
+    pin_nodes_by_comp: dict[tuple[str, str], set[tuple[str, ...]]] = {}
+    raw_voltages: dict[tuple[str, ...], set[float]] = {}
+
+    def _endpoint_node(sheet_id: str, raw: str) -> tuple[tuple[str, ...] | None, bool]:
+        text = str(raw or "").strip()
+        if not text:
+            return None, False
+        try:
+            ref, pin = parse_pin_ref(text)
+        except ValueError:
+            token = text.upper()
+            if token in _PE_NET_TOKENS:
+                return None, True
+            node = ("rail", sheet_id, token)
+            volts = _parse_voltage_value(text, allow_bare_number=False)
+            if volts is not None:
+                raw_voltages.setdefault(node, set()).add(volts)
+            return node, False
+        if pin.strip().upper() in _PE_NET_TOKENS:
+            return None, True
+        entry = comp_lookup.get((sheet_id, ref))
+        if entry is not None and _is_pe_component(entry[0], entry[1]):
+            return None, True
+        node = ("pin", sheet_id, ref, pin.strip())
+        pin_nodes_by_comp.setdefault((sheet_id, ref), set()).add(node)
+        return node, False
+
+    for sheet in project.sheets:
+        if sheet.kind in _LAYOUT_SHEET_KINDS:
+            continue
+        for comp in sheet.components:
+            comp_lookup[(sheet.id, comp.id)] = (comp, _device(catalog, comp))
+
+    for sheet in project.sheets:
+        if sheet.kind in _LAYOUT_SHEET_KINDS:
+            continue
+        for wire in sheet.wires:
+            net_text = str(wire.net or "").strip()
+            label_text = str(wire.label or "").strip()
+            if net_text.upper() in _PE_NET_TOKENS or label_text.upper() in _PE_NET_TOKENS:
+                continue
+            left, left_pe = _endpoint_node(sheet.id, wire.frm)
+            right, right_pe = _endpoint_node(sheet.id, wire.to)
+            if left_pe or right_pe or left is None or right is None:
+                continue
+            union(left, right)
+            if net_text:
+                net_upper = net_text.upper()
+                if net_upper not in _AMBIGUOUS_CROSS_SHEET_NETS and net_upper not in _PE_NET_TOKENS:
+                    union(left, ("net", net_upper))
+                volts = _parse_voltage_value(net_text, allow_bare_number=False)
+                if volts is not None:
+                    raw_voltages.setdefault(left, set()).add(volts)
+            if label_text:
+                volts = _parse_voltage_value(label_text, allow_bare_number=False)
+                if volts is not None:
+                    raw_voltages.setdefault(left, set()).add(volts)
+
+        for comp in sheet.components:
+            _comp, device = comp_lookup[(sheet.id, comp.id)]
+            if _is_pe_component(comp, device):
+                continue
+            cat = (device.category if device is not None else "") or ""
+            wired_pins = pin_nodes_by_comp.get((sheet.id, comp.id))
+            if not wired_pins:
+                continue
+            if cat.startswith(("connection.terminal", "connection.node")):
+                first_pin = next(iter(wired_pins))
+                for other_pin in wired_pins:
+                    union(first_pin, other_pin)
+            elif cat.startswith("connection.offpage") or "offpage" in str(comp.library_id or "").lower():
+                dest_sheet = str(comp.properties.get("dest_sheet") or "").strip()
+                dest_ref = str(comp.properties.get("dest_ref") or "").strip()
+                dest_pin = str(comp.properties.get("dest_pin") or "").strip()
+                if dest_pin and "." in dest_pin:
+                    try:
+                        dest_ref, dest_pin = parse_pin_ref(dest_pin)
+                    except ValueError:
+                        dest_pin = ""
+                if dest_sheet and dest_ref and dest_pin:
+                    target = ("pin", dest_sheet, dest_ref, dest_pin)
+                    for pin_node in wired_pins:
+                        union(pin_node, target)
+
+    group_voltages: dict[tuple[str, ...], set[float]] = {}
+    group_psu_low: set[tuple[str, ...]] = set()
+    group_power_bus: set[tuple[str, ...]] = set()
+
+    for node, volts in raw_voltages.items():
+        group_voltages.setdefault(find(node), set()).update(volts)
+
+    for node in list(parent):
+        if node[0] != "pin":
+            continue
+        _kind, sheet_id, ref, pin = node
+        entry = comp_lookup.get((sheet_id, ref))
+        if entry is None:
+            continue
+        comp, device = entry
+        if device is None:
+            continue
+        power_upper = {p.upper() for p in _power_pins(device)}
+        pin_upper = pin.upper()
+        if pin_upper not in power_upper:
+            continue
+        root = find(node)
+        cat = (device.category or "").lower()
+        role = str((comp.properties or {}).get("role") or "").strip().lower()
+        inst_props = comp.properties or {}
+        lib_props = device.properties or {}
+        if cat.startswith("power.supply") or role == "psu":
+            pin_lower = pin.lower()
+            if pin_lower in _PSU_DC_OUT_PINS:
+                vout = _prop_voltage(inst_props, lib_props, "Vout", "vout", "output_voltage")
+                if vout is not None:
+                    group_voltages.setdefault(root, set()).add(vout)
+                if vout is None or vout < _LOW_VOLTAGE_LIMIT_V:
+                    group_psu_low.add(root)
+            elif pin_lower in _PSU_AC_IN_PINS:
+                vin = _prop_voltage(inst_props, lib_props, "Vin", "vin", "input_voltage")
+                if vin is not None:
+                    group_voltages.setdefault(root, set()).add(vin)
+            continue
+        if cat.startswith("power.transformer") or role == "transformer":
+            if pin_upper in _XFMR_PRIMARY_PINS:
+                vpri = _prop_voltage(inst_props, lib_props, "primary_voltage", "primary")
+                if vpri is not None:
+                    group_voltages.setdefault(root, set()).add(vpri)
+                else:
+                    group_power_bus.add(root)
+            elif pin_upper in _XFMR_SECONDARY_PINS:
+                vsec = _prop_voltage(inst_props, lib_props, "secondary_voltage", "secondary_v", "secondary")
+                if vsec is not None:
+                    group_voltages.setdefault(root, set()).add(vsec)
+            continue
+        if (
+            cat.startswith(
+                (
+                    "connection.bus",
+                    "drive.",
+                    "switching.contactor",
+                    "protection.overload",
+                    "protection.disconnect",
+                    "power.receptacle",
+                    "connection.receptacle",
+                )
+            )
+            or "bus" in cat
+        ):
+            group_power_bus.add(root)
+        elif cat.startswith(("protection.breaker", "protection.mpcb")) and _is_multipole_breaker(comp, device):
+            group_power_bus.add(root)
+
+    contexts: dict[str, _WireContext] = {}
+    for (sheet_id, ref), pins in pin_nodes_by_comp.items():
+        entry = comp_lookup.get((sheet_id, ref))
+        if entry is None:
+            continue
+        _comp, device = entry
+        power_upper = {p.upper() for p in _power_pins(device)}
+        if not power_upper:
+            continue
+        ctx = contexts.setdefault(ref, _WireContext())
+        for node in pins:
+            if node[3].upper() not in power_upper:
+                continue
+            root = find(node)
+            ctx.wired_voltages.update(group_voltages.get(root, ()))
+            if root in group_psu_low:
+                ctx.fed_by_low_voltage_psu = True
+            if root in group_power_bus:
+                ctx.connected_to_power_circuit = True
+    return contexts
+
+
+def _is_control_circuit_load(
+    role: str,
+    category: str,
+    props: dict[str, Any],
+    device: Device | None = None,
+    wire_ctx: _WireContext | None = None,
+) -> bool:
+    """True when a load or auxiliary device is a low-voltage or control-circuit load.
+
+    UL 508A Supplement SB rates the power circuit. Control-circuit loads such as
+    transmitters, sensors, 24 V panel fans, and other low-voltage loads fed from
+    a control supply are excluded unless explicitly marked as a power circuit,
+    assigned a Table SB4.1 ``ul_type``, rated at line voltage (>= 50 V), or
+    wired onto a line-voltage or three-phase power circuit.
+    """
+
+    if role in _SHOW_EXEMPT_ROLES or role in _POWER_ROLES:
+        return False
+    if _ul_type(props):
+        return False
+    circuit = str(props.get("circuit") or "").strip().lower()
+    if circuit in _POWER_CIRCUITS:
+        return False
+    if (
+        category.startswith(
+            (
+                "load.motor",
+                "load.heater",
+                "power.transformer",
+                "power.receptacle",
+                "connection.receptacle",
+                "connection.bus",
+                "drive.",
+                "protection.",
+                "switching.contactor",
+            )
+        )
+        or "bus" in category
+    ):
+        return False
+
+    inst_v = _declared_voltage(props)
+    lib_v = _declared_voltage(device.properties) if device is not None and device.properties else None
+    wired_line_v = bool(
+        wire_ctx is not None
+        and (
+            any(v >= _LOW_VOLTAGE_LIMIT_V for v in wire_ctx.wired_voltages)
+            or wire_ctx.connected_to_power_circuit
+        )
+    )
+    wired_low_v = bool(
+        wire_ctx is not None
+        and not wired_line_v
+        and (
+            wire_ctx.fed_by_low_voltage_psu
+            or any(v < _LOW_VOLTAGE_LIMIT_V for v in wire_ctx.wired_voltages)
+        )
+    )
+
+    if inst_v is not None and inst_v >= _LOW_VOLTAGE_LIMIT_V:
+        return False
+    if wired_line_v:
+        return False
+
+    if circuit in _CONTROL_CIRCUITS:
+        return True
+
+    if not category.startswith(_LOAD_OR_CONTROL_CATEGORIES):
+        return False
+
+    if inst_v is not None and inst_v < _LOW_VOLTAGE_LIMIT_V:
+        return True
+    if wired_low_v:
+        return True
+    if lib_v is not None:
+        return lib_v < _LOW_VOLTAGE_LIMIT_V
+    if category.startswith(_CONTROL_LOAD_CATEGORIES):
+        return True
+    return False
+
+
+def _skip_device(
+    role: str,
+    category: str,
+    power: set[str],
+    props: dict[str, Any],
+    device: Device | None = None,
+    wire_ctx: _WireContext | None = None,
+) -> bool:
     # An earth symbol has a power pin and no Table SB4.1 row. Counting it
     # drops the whole panel rating.
     if role == "pe_bar" or category.startswith("connection.ground"):
@@ -460,19 +902,44 @@ def _skip_device(role: str, category: str, power: set[str], props: dict[str, Any
         return True
     if category.startswith("power.supply") or role == "psu":
         return True
+    if _is_control_circuit_load(role, category, props, device=device, wire_ctx=wire_ctx):
+        return True
     if category.startswith("load.") or category.startswith("power.load"):
         return False
     return False
 
 
-def _classify(role: str, category: str, power: set[str], props: dict[str, Any]) -> tuple[str, bool]:
+def _classify(
+    role: str,
+    category: str,
+    power: set[str],
+    props: dict[str, Any],
+    device: Device | None = None,
+    wire_ctx: _WireContext | None = None,
+) -> tuple[str, bool]:
     ul = _ul_type(props)
     if role == "star":
         return "exempt", True
     if role == "motor" or category.startswith("load.motor") or category.startswith("load.heater"):
         return "exempt", True
     if category.startswith("power.load"):
-        return "exempt", True
+        circuit = str(props.get("circuit") or "").strip().lower()
+        inst_v = _declared_voltage(props)
+        lib_v = _declared_voltage(device.properties) if device is not None and device.properties else None
+        declared_v = inst_v if inst_v is not None else lib_v
+        wired_line_v = bool(
+            wire_ctx is not None
+            and (
+                any(v >= _LOW_VOLTAGE_LIMIT_V for v in wire_ctx.wired_voltages)
+                or wire_ctx.connected_to_power_circuit
+            )
+        )
+        if (
+            circuit not in _POWER_CIRCUITS
+            and not wired_line_v
+            and (declared_v is None or declared_v < _LOW_VOLTAGE_LIMIT_V)
+        ):
+            return "exempt", True
     if category.startswith("power.transformer") or role == "transformer":
         return "transformer", True
     if category.startswith("power.supply") or role == "psu":
@@ -743,6 +1210,7 @@ def _rate_node(node: _Node, nodes: list[_Node], parts: Any) -> None:
 
 def _collect(project: Project, catalog: Any) -> list[_Node]:
     found: dict[str, _Node] = {}
+    wire_contexts = _wiring_context(project, catalog)
     for sheet in project.sheets:
         rank = _SHEET_RANK.get(sheet.kind, 9)
         for comp in sheet.components:
@@ -750,9 +1218,12 @@ def _collect(project: Project, catalog: Any) -> list[_Node]:
             power = _power_pins(device)
             role = str(comp.properties.get("role") or "")
             category = device.category if device is not None else ""
-            if _skip_device(role, category, power, comp.properties):
+            wire_ctx = wire_contexts.get(comp.id)
+            if _skip_device(role, category, power, comp.properties, device=device, wire_ctx=wire_ctx):
                 continue
-            kind, exempt = _classify(role, category, power, comp.properties)
+            kind, exempt = _classify(
+                role, category, power, comp.properties, device=device, wire_ctx=wire_ctx
+            )
             if kind == "skip":
                 continue
             node = _Node(
