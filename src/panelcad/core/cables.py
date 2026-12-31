@@ -74,6 +74,12 @@ _UNGROUNDED_RE = re.compile(
     re.I,
 )
 _GROUNDED_RE = re.compile(r"\b(frame|pe|chassis|emc|ground|gnd|earth)\b", re.I)
+_PULL_AWG_HASH_RE = re.compile(r"^(?:awg\s*)?#\s*([1-9]\d?)(?:\s*awg)?$", re.I)
+_PULL_AWG_WORD_RE = re.compile(r"^(?:awg\s*([1-9]\d?)|([1-9]\d?)\s*awg)$", re.I)
+_PULL_AUGHT_SLASH_RE = re.compile(r"^(?:awg\s*)?#?\s*([1-4])/0(?:\s*awg)?$", re.I)
+_PULL_AUGHT_ZERO_HASH_RE = re.compile(r"^(?:awg\s*)?#\s*(0{1,4})(?:\s*awg)?$", re.I)
+_PULL_AUGHT_ZERO_WORD_RE = re.compile(r"^(?:awg\s*(0{1,4})|(0{1,4})\s*awg)$", re.I)
+_PULL_MM2_RE = re.compile(r"^(\d+(?:\.\d+)?|\.\d+)\s*mm(?:\s*(?:²|\^2|2))$", re.I)
 
 
 @dataclass
@@ -366,18 +372,65 @@ def cable_rows(project: Project) -> list[dict[str, str]]:
     return rows
 
 
-def pull_rows(project: Project) -> list[dict[str, str]]:
-    """Total pull length per cable type. Length is the user value plus slack."""
+def _pull_type_display(cable: Cable) -> str:
+    cable_type = " ".join(str(cable.cable_type or "").split())
+    if cable_type:
+        return cable_type
+    return str(cable.tag or "").strip()
 
-    groups: dict[tuple[str, str], dict[str, Any]] = {}
+
+def _pull_gauge_display(text: str) -> str:
+    return " ".join(str(text or "").split())
+
+
+def _pull_gauge_key(text: str) -> str:
+    cleaned = _pull_gauge_display(text)
+    if not cleaned:
+        return ""
+    match = _PULL_MM2_RE.fullmatch(cleaned)
+    if match:
+        return f"mm2:{float(match.group(1)):g}"
+    match = _PULL_AWG_HASH_RE.fullmatch(cleaned)
+    if match:
+        return f"awg:{int(match.group(1))}"
+    match = _PULL_AWG_WORD_RE.fullmatch(cleaned)
+    if match:
+        digits = match.group(1) or match.group(2)
+        return f"awg:{int(digits)}"
+    match = _PULL_AUGHT_SLASH_RE.fullmatch(cleaned)
+    if match:
+        return f"awg:{match.group(1)}/0"
+    match = _PULL_AUGHT_ZERO_HASH_RE.fullmatch(cleaned)
+    if match:
+        return f"awg:{len(match.group(1))}/0"
+    match = _PULL_AUGHT_ZERO_WORD_RE.fullmatch(cleaned)
+    if match:
+        zeros = match.group(1) or match.group(2)
+        return f"awg:{len(zeros)}/0"
+    return f"raw:{cleaned.casefold()}"
+
+
+def pull_rows(project: Project) -> list[dict[str, str]]:
+    """Total pull length per cable spec. Length is the user value plus slack."""
+
+    groups: dict[tuple[str, str, int, bool, str], dict[str, Any]] = {}
     for cable in project.cables:
-        key = (cable.cable_type or cable.tag, cable.length_unit or "ft")
+        display_type = _pull_type_display(cable)
+        display_gauge = _pull_gauge_display(cable.gauge)
+        unit = str(cable.length_unit or "ft").strip().lower() or "ft"
+        key = (
+            _norm_desc(display_type),
+            _pull_gauge_key(display_gauge),
+            int(cable.conductors or 0),
+            bool(cable.shield),
+            unit,
+        )
         bucket = groups.setdefault(
             key,
             {
-                "cable_type": cable.cable_type or cable.tag,
-                "gauge": cable.gauge,
-                "unit": cable.length_unit or "ft",
+                "cable_type": display_type,
+                "gauge": display_gauge,
+                "unit": unit,
                 "cables": 0,
                 "run": 0.0,
                 "pull": 0.0,
@@ -385,8 +438,6 @@ def pull_rows(project: Project) -> list[dict[str, str]]:
             },
         )
         bucket["cables"] += 1
-        if cable.gauge and not bucket["gauge"]:
-            bucket["gauge"] = cable.gauge
         pull = pull_length(cable)
         if cable.length is None or pull is None:
             bucket["missing"] += 1
@@ -394,7 +445,7 @@ def pull_rows(project: Project) -> list[dict[str, str]]:
         bucket["run"] += float(cable.length)
         bucket["pull"] += float(pull)
     rows: list[dict[str, str]] = []
-    for (_type, _unit), bucket in groups.items():
+    for bucket in groups.values():
         rows.append(
             {
                 "cable_type": bucket["cable_type"],
