@@ -1389,20 +1389,109 @@ def _io_connected_loc(
     return str(nema_line_at(dev_sheet, rung_y, sheet_number(sheets, dev_sheet.id), project=project))
 
 
-def io_rows(project: Project, catalog: Catalog) -> list[dict[str, str]]:
-    """PLC and I/O-module points: address, type, tag, description, device, and spares.
+def _connected_point_info(
+    project: Project,
+    catalog: Catalog,
+    comp_id: str,
+    pin_id: str,
+    continuations: dict[str, list[str]],
+) -> tuple[str, str, str, str, str, str, str]:
+    other, function, wire_no, dev_sheet, line, connected_tag, via_terminal = _connected_end(
+        project, catalog, comp_id, pin_id
+    )
+    # Points 8–15 are drawn on the continuation card (IO1_2.I08),
+    # so the wire does not land on the home id.
+    if not other and not wire_no:
+        for cont_id in continuations.get(comp_id, ()):
+            other, function, wire_no, dev_sheet, line, connected_tag, via_terminal = _connected_end(
+                project, catalog, cont_id, pin_id
+            )
+            if other or wire_no:
+                break
+    return other, function, wire_no, dev_sheet, line, connected_tag, via_terminal
 
-    ``address`` is the pin id (I0_0) so a spreadsheet import still matches the symbol.
-    ``point`` is the address as drawn (I0.0). ``description`` is the connected device:
-    tag, function, wire number, sheet, and line. A contact reports its parent device
-    (M1, not M1-14) and a tag built from that parent plus the contact role.
-    Unlanded points are spares. A continuation card is the same module drawn
-    again for the next eight points, so its pins stay on the home module.
-    """
 
-    from panelcad.core.io_sheets import pull_io_sheet_edits
+def _generic_io_description_parts(
+    *,
+    head: str,
+    other: str,
+    function: str,
+    via_terminal: str,
+    wire_no: str,
+    dev_sheet: str,
+    line: str,
+) -> tuple[list[str], list[str]]:
+    """Prefix and suffix segments generated around a generic PLC point note."""
 
-    pull_io_sheet_edits(project, catalog)
+    prefix = [head]
+    if function:
+        prefix.append(function)
+    if via_terminal and f"via {via_terminal}" not in other:
+        prefix.append(f"via {via_terminal}")
+    suffix: list[str] = []
+    if wire_no:
+        suffix.append(f"wire {wire_no}")
+    if dev_sheet and line:
+        loc_kind = "zone" if "-" in line else "line"
+        suffix.append(f"sheet {dev_sheet} {loc_kind} {line}")
+    return prefix, suffix
+
+
+def _format_generic_io_description(
+    *,
+    head: str,
+    other: str,
+    function: str,
+    via_terminal: str,
+    note: str,
+    wire_no: str,
+    dev_sheet: str,
+    line: str,
+) -> str:
+    prefix, suffix = _generic_io_description_parts(
+        head=head,
+        other=other,
+        function=function,
+        via_terminal=via_terminal,
+        wire_no=wire_no,
+        dev_sheet=dev_sheet,
+        line=line,
+    )
+    parts = list(prefix)
+    if note and note != function:
+        parts.append(note)
+    parts.extend(suffix)
+    return ", ".join(parts)
+
+
+def _unwrap_generic_note(text: str, prefix: list[str], suffix: list[str]) -> str:
+    """Extract the custom note from a generic PLC description if wrapped in generated parts."""
+
+    bare = ", ".join(prefix + suffix)
+    if text == bare:
+        return ""
+    if prefix and suffix:
+        head = ", ".join(prefix) + ", "
+        tail = ", " + ", ".join(suffix)
+        if text.startswith(head) and text.endswith(tail) and len(text) > len(head) + len(tail):
+            return text[len(head) : len(text) - len(tail)].strip()
+    elif prefix:
+        head = ", ".join(prefix) + ", "
+        if text.startswith(head):
+            return text[len(head) :].strip()
+    elif suffix:
+        tail = ", " + ", ".join(suffix)
+        if text.endswith(tail):
+            return text[: len(text) - len(tail)].strip()
+    return text
+
+
+def _collect_io_rows(
+    project: Project,
+    catalog: Catalog,
+    *,
+    ignore_generic_tags: bool = False,
+) -> list[dict[str, str]]:
     rows: list[dict[str, str]] = []
     used_tags: set[str] = set()
     continuations = _continuation_ids(project)
@@ -1419,6 +1508,7 @@ def io_rows(project: Project, catalog: Catalog) -> list[dict[str, str]]:
             io_map = comp.properties.get("io") if isinstance(comp.properties.get("io"), dict) else {}
             labels = comp.properties.get("pin_labels") if isinstance(comp.properties.get("pin_labels"), dict) else {}
             slot = str(comp.properties.get("slot") or "").strip()
+            is_io_module = bool(comp.properties.get("io_module"))
             for pin in device.pins:
                 kind = _io_type(pin.id, pin.electrical)
                 if kind is None:
@@ -1427,24 +1517,19 @@ def io_rows(project: Project, catalog: Catalog) -> list[dict[str, str]]:
                 if str(meta.get("type") or "").upper() in {"DI", "DO", "AI", "AO"}:
                     kind = str(meta.get("type")).upper()
                 note = str(meta.get("description") or "").strip()
-                other, function, wire_no, dev_sheet, line, connected_tag, via_terminal = _connected_end(
-                    project, catalog, comp.id, pin.id
+                other, function, wire_no, dev_sheet, line, connected_tag, via_terminal = (
+                    _connected_point_info(project, catalog, comp.id, pin.id, continuations)
                 )
-                # Points 8–15 are drawn on the continuation card (IO1_2.I08),
-                # so the wire does not land on the home id.
-                if not other and not wire_no:
-                    for cont_id in continuations.get(comp.id, ()):
-                        other, function, wire_no, dev_sheet, line, connected_tag, via_terminal = _connected_end(
-                            project, catalog, cont_id, pin.id
-                        )
-                        if other or wire_no:
-                            break
                 if not wire_no:
                     wire_no = str(meta.get("wire") or "")
                 spare = "no" if other or wire_no else "yes"
                 if str(meta.get("field") or "").lower() == "spare":
                     spare = "yes"
-                explicit_tag = str(meta.get("tag") or "").strip()
+                explicit_tag = (
+                    ""
+                    if ignore_generic_tags and not is_io_module
+                    else str(meta.get("tag") or "").strip()
+                )
                 if explicit_tag:
                     tag = explicit_tag
                 elif other:
@@ -1454,7 +1539,7 @@ def io_rows(project: Project, catalog: Catalog) -> list[dict[str, str]]:
                 stored = str(meta.get("address") or "").strip()
                 sheet_address = ""
                 address_style = ""
-                if comp.properties.get("io_module"):
+                if is_io_module:
                     sheet_address, address_style = _module_sheet_address(catalog, comp, pin.id)
                     if sheet_address:
                         stored = sheet_address
@@ -1466,7 +1551,7 @@ def io_rows(project: Project, catalog: Catalog) -> list[dict[str, str]]:
                     line = ""
                     dev_sheet = ""
                     other = ""
-                elif comp.properties.get("io_module"):
+                elif is_io_module:
                     field_ref = str(meta.get("field_ref") or "")
                     other = field_ref
                     function = ""
@@ -1474,19 +1559,16 @@ def io_rows(project: Project, catalog: Catalog) -> list[dict[str, str]]:
                     dev_sheet = sheet.id if field_ref else ""
                     description = note or field_ref or tag
                 else:
-                    parts = [other or tag]
-                    if function:
-                        parts.append(function)
-                    if via_terminal and f"via {via_terminal}" not in (other or ""):
-                        parts.append(f"via {via_terminal}")
-                    if note and note != function:
-                        parts.append(note)
-                    if wire_no:
-                        parts.append(f"wire {wire_no}")
-                    if dev_sheet and line:
-                        loc_kind = "zone" if "-" in line else "line"
-                        parts.append(f"sheet {dev_sheet} {loc_kind} {line}")
-                    description = ", ".join(parts)
+                    description = _format_generic_io_description(
+                        head=other or tag,
+                        other=other or "",
+                        function=function,
+                        via_terminal=via_terminal,
+                        note=note,
+                        wire_no=wire_no,
+                        dev_sheet=dev_sheet,
+                        line=line,
+                    )
                 rows.append(
                     {
                         "sheet": sheet.id,
@@ -1515,6 +1597,23 @@ def io_rows(project: Project, catalog: Catalog) -> list[dict[str, str]]:
     return rows
 
 
+def io_rows(project: Project, catalog: Catalog) -> list[dict[str, str]]:
+    """PLC and I/O-module points: address, type, tag, description, device, and spares.
+
+    ``address`` is the pin id (I0_0) so a spreadsheet import still matches the symbol.
+    ``point`` is the address as drawn (I0.0). ``description`` is the connected device:
+    tag, function, wire number, sheet, and line. A contact reports its parent device
+    (M1, not M1-14) and a tag built from that parent plus the contact role.
+    Unlanded points are spares. A continuation card is the same module drawn
+    again for the next eight points, so its pins stay on the home module.
+    """
+
+    from panelcad.core.io_sheets import pull_io_sheet_edits
+
+    pull_io_sheet_edits(project, catalog)
+    return _collect_io_rows(project, catalog)
+
+
 def _module_sheet_address(catalog: Catalog, comp: Component, pin_id: str) -> tuple[str, str]:
     """Platform address from the module record. Same function the sheet uses."""
 
@@ -1541,15 +1640,57 @@ def _norm_row(row: dict[str, Any]) -> dict[str, str]:
     return {(k or "").strip().lower(): (v or "").strip() for k, v in row.items()}
 
 
+def _has_generic_plc(project: Project, catalog: Catalog) -> bool:
+    for sheet in project.sheets:
+        if sheet.kind not in SCHEMATIC_KINDS:
+            continue
+        for comp in sheet.components:
+            if comp.properties.get("io_module") or str(comp.properties.get("io_continuation") or "").strip():
+                continue
+            device = _device(catalog, comp)
+            if device is not None and symbol_role(device) == "plc":
+                return True
+    return False
+
+
 def import_io_csv(project: Project, catalog: Catalog, path: Path | str) -> dict[str, Any]:
-    """Fill PLC pin descriptions from a spreadsheet. Does not create modules."""
+    """Fill PLC pin descriptions and tags from a spreadsheet. Does not create modules."""
     raw = Path(path).read_text(encoding="utf-8-sig")
-    reader = csv.DictReader(StringIO(raw))
+    raw_rows = [raw_row for raw_row in csv.DictReader(StringIO(raw)) if raw_row]
     updated: list[str] = []
     errors: list[str] = []
-    for raw_row in reader:
-        if not raw_row:
-            continue
+    if not raw_rows:
+        return {"updated": updated, "errors": errors}
+    continuations = _continuation_ids(project)
+    pre_rows: dict[tuple[str, str, str], dict[str, str]] = {}
+    auto_tags: dict[tuple[str, str, str], str] = {}
+    pre_notes: dict[tuple[str, str, str], str] = {}
+    pre_explicit_tags: dict[tuple[str, str, str], str] = {}
+    if _has_generic_plc(project, catalog):
+        pre_rows = {
+            (item["sheet"], item["module"], item["address"]): item
+            for item in _collect_io_rows(project, catalog)
+        }
+        auto_tags = {
+            (item["sheet"], item["module"], item["address"]): item["tag"]
+            for item in _collect_io_rows(project, catalog, ignore_generic_tags=True)
+        }
+        for page in project.sheets:
+            if page.kind not in SCHEMATIC_KINDS:
+                continue
+            for item in page.components:
+                if item.properties.get("io_module"):
+                    continue
+                item_io = item.properties.get("io")
+                if not isinstance(item_io, dict):
+                    continue
+                for pid, raw_meta in item_io.items():
+                    if not isinstance(raw_meta, dict):
+                        continue
+                    key = (page.id, item.id, str(pid))
+                    pre_notes[key] = str(raw_meta.get("description") or "").strip()
+                    pre_explicit_tags[key] = str(raw_meta.get("tag") or "").strip()
+    for raw_row in raw_rows:
         row = _norm_row(raw_row)
         module = row.get("module") or row.get("ref") or row.get("plc") or ""
         address = row.get("address") or row.get("pin") or ""
@@ -1597,13 +1738,9 @@ def import_io_csv(project: Project, catalog: Catalog, path: Path | str) -> dict[
         wire_no = row.get("wire") or row.get("wire_number") or row.get("number") or ""
         tag = row.get("tag") or ""
         field = (row.get("field") or "").lower()
-        if description and not io_module:
-            labels = dict(comp.properties.get("pin_labels") or {})
-            labels[address] = description
-            comp.properties["pin_labels"] = labels
         io_map = dict(comp.properties.get("io") or {})
-        if io_module and isinstance(io_map.get(address), dict):
-            meta = dict(io_map[address])
+        if io_module:
+            meta = dict(io_map[address]) if isinstance(io_map.get(address), dict) else {}
             if description:
                 meta["description"] = description
                 meta["user_edited"] = True
@@ -1620,8 +1757,114 @@ def import_io_csv(project: Project, catalog: Catalog, path: Path | str) -> dict[
                 meta["user_edited"] = True
             io_map[address] = meta
         else:
-            io_map[address] = {"description": description, "type": kind, "wire": wire_no}
-        comp.properties["io"] = io_map
+            existing = dict(io_map[address]) if isinstance(io_map.get(address), dict) else {}
+            meta = dict(existing)
+            key = (sheet.id, comp.id, address)
+            pre_row = pre_rows.get(key)
+            pre_note = pre_notes.get(key, str(existing.get("description") or "").strip())
+            pre_explicit_tag = pre_explicit_tags.get(key, str(existing.get("tag") or "").strip())
+            old_note = str(existing.get("description") or "").strip()
+            pin_obj = next((pin for pin in device.pins if pin.id == address), None)
+            other, function, conn_wire, dev_sheet, line, connected_tag, via_terminal = (
+                _connected_point_info(project, catalog, comp.id, address, continuations)
+            )
+            auto_base_tag = (connected_tag or other) if other else f"Spare_{address}"
+            auto_unique_tag = auto_tags.get(key, "")
+
+            if "type" in row:
+                default_kind = (
+                    (_io_type(pin_obj.id, pin_obj.electrical) or "") if pin_obj is not None else ""
+                )
+                if kind in {"DI", "DO", "AI", "AO"} and kind != default_kind:
+                    meta["type"] = kind
+                elif not kind or kind == default_kind:
+                    meta.pop("type", None)
+
+            if "wire" in row or "wire_number" in row or "number" in row:
+                if wire_no and wire_no != conn_wire:
+                    meta["wire"] = wire_no
+                else:
+                    meta.pop("wire", None)
+
+            effective_wire = conn_wire or str(meta.get("wire") or "")
+            spare = "no" if other or effective_wire else "yes"
+            if str(meta.get("field") or "").lower() == "spare":
+                spare = "yes"
+
+            if "tag" in row:
+                if not tag:
+                    meta.pop("tag", None)
+                elif pre_row is not None and tag == pre_row["tag"]:
+                    if pre_explicit_tag:
+                        meta["tag"] = pre_explicit_tag
+                    else:
+                        meta.pop("tag", None)
+                elif tag == auto_base_tag or (auto_unique_tag and tag == auto_unique_tag):
+                    meta.pop("tag", None)
+                else:
+                    meta["tag"] = tag
+
+            if "description" in row or "desc" in row:
+                if not description:
+                    new_note = ""
+                elif pre_row is not None and description == pre_row["description"]:
+                    new_note = pre_note
+                elif spare == "yes":
+                    new_note = "" if description.lower() == "spare" else description
+                else:
+                    effective_tag = str(meta.get("tag") or "").strip() or auto_base_tag
+                    prefix, suffix = _generic_io_description_parts(
+                        head=other or effective_tag,
+                        other=other or "",
+                        function=function,
+                        via_terminal=via_terminal,
+                        wire_no=effective_wire,
+                        dev_sheet=dev_sheet,
+                        line=line,
+                    )
+                    new_note = _unwrap_generic_note(description, prefix, suffix)
+                    if (
+                        new_note == description
+                        and not other
+                        and pre_row is not None
+                        and pre_row["tag"]
+                        and pre_row["tag"] != effective_tag
+                    ):
+                        alt_prefix, alt_suffix = _generic_io_description_parts(
+                            head=pre_row["tag"],
+                            other=other or "",
+                            function=function,
+                            via_terminal=via_terminal,
+                            wire_no=effective_wire,
+                            dev_sheet=dev_sheet,
+                            line=line,
+                        )
+                        new_note = _unwrap_generic_note(description, alt_prefix, alt_suffix)
+
+                if new_note:
+                    meta["description"] = new_note
+                    labels = dict(comp.properties.get("pin_labels") or {})
+                    labels[address] = new_note
+                    comp.properties["pin_labels"] = labels
+                else:
+                    meta.pop("description", None)
+                    if old_note:
+                        labels = dict(comp.properties.get("pin_labels") or {})
+                        if labels.get(address) == old_note:
+                            labels.pop(address, None)
+                            if labels:
+                                comp.properties["pin_labels"] = labels
+                            else:
+                                comp.properties.pop("pin_labels", None)
+
+            if meta:
+                io_map[address] = meta
+            else:
+                io_map.pop(address, None)
+        if io_map:
+            comp.properties["io"] = io_map
+        else:
+            comp.properties.pop("io", None)
         if wire_no:
             for wire in _lands(sheet, comp.id, address):
                 if not str(wire.number or "").strip():
