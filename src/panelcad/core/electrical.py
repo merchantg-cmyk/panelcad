@@ -1486,6 +1486,21 @@ def _unwrap_generic_note(text: str, prefix: list[str], suffix: list[str]) -> str
     return text
 
 
+def parse_io_slot(raw: Any, *, default: int = 1) -> int:
+    """Parse an I/O rack or chassis slot, preserving 0 while defaulting blank values."""
+
+    if raw is None:
+        return default
+    if isinstance(raw, bool):
+        raise ValueError("slot must be an integer")
+    if isinstance(raw, str):
+        text = raw.strip()
+        if not text:
+            return default
+        return int(text)
+    return int(raw)
+
+
 def _collect_io_rows(
     project: Project,
     catalog: Catalog,
@@ -1507,7 +1522,8 @@ def _collect_io_rows(
                 continue
             io_map = comp.properties.get("io") if isinstance(comp.properties.get("io"), dict) else {}
             labels = comp.properties.get("pin_labels") if isinstance(comp.properties.get("pin_labels"), dict) else {}
-            slot = str(comp.properties.get("slot") or "").strip()
+            raw_slot = comp.properties.get("slot")
+            slot = "" if raw_slot is None else str(raw_slot).strip()
             is_io_module = bool(comp.properties.get("io_module"))
             for pin in device.pins:
                 kind = _io_type(pin.id, pin.electrical)
@@ -1629,7 +1645,7 @@ def _module_sheet_address(catalog: Catalog, comp: Component, pin_id: str) -> tup
     text = point_address(
         module,
         point,
-        slot=int(comp.properties.get("slot") or 1),
+        slot=parse_io_slot(comp.properties.get("slot"), default=1),
         position=int(comp.properties.get("position") or 1),
         address_base=base,
     )

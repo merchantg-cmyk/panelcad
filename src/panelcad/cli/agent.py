@@ -10,6 +10,7 @@ from typing import Any, TextIO
 
 from panelcad.api.session import Session
 from panelcad.core.coerce import first_float
+from panelcad.core.electrical import parse_io_slot
 from panelcad.core.circuit_builder import (
     INSERT_CIRCUIT_SCHEMA,
     _phase_count,
@@ -2255,7 +2256,7 @@ class Agent:
         return self._need().io_add_module(
             module,
             ref=msg.get("ref") or None,
-            slot=int(msg.get("slot") or 1),
+            slot=parse_io_slot(msg.get("slot"), default=1),
             position=int(msg.get("position") or 1),
             polarity=str(msg.get("polarity") or ""),
             address_base=None if base in (None, "") else int(base),
@@ -2292,7 +2293,11 @@ class Agent:
         return payload
 
     def op_export_plc_tags(self, msg: dict[str, Any]) -> dict[str, Any]:
-        opts = validate_export_plc_tags(msg)
+        clean = dict(msg)
+        raw_slot = clean.get("logix_slot")
+        if isinstance(raw_slot, str) and not raw_slot.strip():
+            clean["logix_slot"] = ""
+        opts = validate_export_plc_tags(clean)
         kwargs: dict[str, Any] = {
             "target": opts["target"],
             "prefix": opts["prefix"],

@@ -5512,13 +5512,15 @@ class Session(
         module: str,
         *,
         ref: str | None = None,
-        slot: int = 1,
+        slot: int | str | None = 1,
         position: int = 1,
         polarity: str = "",
         address_base: int | None = None,
     ) -> dict[str, Any]:
+        from panelcad.core.electrical import parse_io_slot
         from panelcad.core.io_sheets import add_module
 
+        resolved_slot = parse_io_slot(slot, default=1)
         return self._undoable(
             "io_add_module",
             f"add I/O module {module}",
@@ -5526,7 +5528,7 @@ class Session(
                 self,
                 module,
                 ref=ref,
-                slot=slot,
+                slot=resolved_slot,
                 position=position,
                 polarity=polarity,
                 address_base=address_base,
@@ -5565,6 +5567,7 @@ class Session(
     ) -> dict[str, Any]:
         """Add modules, assign points, and draw sheets as one undo."""
 
+        from panelcad.core.electrical import parse_io_slot
         from panelcad.core.io_sheets import add_module, assign_point, generate_sheets
 
         rows = list(assignments or [])
@@ -5577,7 +5580,7 @@ class Session(
                         self,
                         str(spec.get("module") or ""),
                         ref=spec.get("ref") or None,
-                        slot=int(spec.get("slot") or 1),
+                        slot=parse_io_slot(spec.get("slot"), default=1),
                         position=int(spec.get("position") or 1),
                         polarity=str(spec.get("polarity") or ""),
                         address_base=spec.get("address_base"),
@@ -5633,7 +5636,7 @@ class Session(
         prefix: str = "",
         name_from: str = "device",
         logix_style: str = "alias",
-        logix_slot: int = 1,
+        logix_slot: int | str | None = 1,
         analog_start: int | None | str = "project",
     ) -> dict[str, Any]:
         """Write a PLC tag file for Studio 5000, TIA Portal, or Do-more.
@@ -5643,6 +5646,7 @@ class Session(
         ``None`` or ``\"auto\"`` picks the next free even word after the digital bytes.
         """
 
+        from panelcad.core.electrical import parse_io_slot
         from panelcad.core.plc_tags import export_plc_tags
 
         return export_plc_tags(
@@ -5653,7 +5657,7 @@ class Session(
             prefix=prefix,
             name_from=name_from,
             logix_style=logix_style,
-            logix_slot=logix_slot,
+            logix_slot=parse_io_slot(logix_slot, default=1),
             analog_start=analog_start,
         )
 
