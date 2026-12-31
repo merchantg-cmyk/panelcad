@@ -11,6 +11,7 @@ estimate the user can replace. Estimates are labeled. They are not findings.
 
 from __future__ import annotations
 
+import math
 import re
 from collections import defaultdict, deque
 from dataclasses import dataclass, field
@@ -82,8 +83,12 @@ _CONTACT_PAIRS = (
 )
 _POLE_PAIRS = (("1", "2"), ("3", "4"), ("5", "6"))
 
-_VOLT_RE = re.compile(r"([0-9]+(?:[.][0-9]+)?)\s*V\s*(AC|DC)?", re.I)
-_AMP_RE = re.compile(r"([0-9]+(?:[.][0-9]+)?)\s*A\b", re.I)
+_NUM_TOKEN = r"(?:[0-9]+(?:[.][0-9]+)?|[.][0-9]+)"
+_BARE_NUM_RE = re.compile(rf"^\s*\+?({_NUM_TOKEN})\s*$")
+_VOLT_RE = re.compile(rf"(?<![A-Za-z0-9.])({_NUM_TOKEN})\s*(k?V)(?:\s*(AC|DC))?\b", re.I)
+_AMP_RE = re.compile(rf"(?<![A-Za-z0-9.])({_NUM_TOKEN})\s*(m?A)(?:\s*(?:AC|DC))?\b", re.I)
+_POWER_RE = re.compile(rf"(?<![A-Za-z0-9.])({_NUM_TOKEN})\s*([km]?W)\b", re.I)
+_VA_RE = re.compile(rf"(?<![A-Za-z0-9.])({_NUM_TOKEN})\s*(k?VA)\b", re.I)
 _HTTP_RE = re.compile(r"^https?://", re.I)
 
 _SCHEMATIC_KINDS = frozenset({"schematic", "io"})
@@ -558,10 +563,10 @@ def _consumption(load: _LoadNode, supply: _SupplyNode) -> LoadLine:
     source = ""
     note = ""
     catalog_no = ""
-    power_w = _num(props.get("power_w"))
-    current = _num(props.get("current_a"))
-    sealed = _num(props.get("coil_va_sealed"))
-    inrush = _num(props.get("coil_va_inrush"))
+    power_w = _parse_power(props.get("power_w"))
+    current = _parse_current(props.get("current_a"))
+    sealed = _parse_va(props.get("coil_va_sealed"))
+    inrush = _parse_va(props.get("coil_va_inrush"))
     if part is not None:
         catalog_no = part.catalog
         if origin != "estimate":
@@ -597,10 +602,10 @@ def _consumption(load: _LoadNode, supply: _SupplyNode) -> LoadLine:
             sealed = None
             inrush = None
             if str(props.get("power_origin") or "").strip().casefold() == "estimate":
-                power_w = _num(props.get("power_w"))
-                current = _num(props.get("current_a"))
-                sealed = _num(props.get("coil_va_sealed"))
-                inrush = _num(props.get("coil_va_inrush"))
+                power_w = _parse_power(props.get("power_w"))
+                current = _parse_current(props.get("current_a"))
+                sealed = _parse_va(props.get("coil_va_sealed"))
+                inrush = _parse_va(props.get("coil_va_inrush"))
 
     if not estimate and supply.kind == "dc" and power_w is None and current is None:
         estimate = True
@@ -690,13 +695,13 @@ def _fill_estimate(
 def _supply_rating(supply: _SupplyNode) -> tuple[float | None, float | None, float | None, str, str, str]:
     props = _merged(supply.device, supply.comp)
     part = supply.part
-    power_w = _num(props.get("power_w"))
-    current = _num(props.get("current_a"))
+    power_w = _parse_power(props.get("power_w"))
+    current = _parse_current(props.get("current_a"))
     if current is None:
-        current = _num(props.get("amps"))
-    va = _num(props.get("va"))
+        current = _parse_current(props.get("amps"))
+    va = _parse_va(props.get("va"))
     if va is None:
-        va = _num(props.get("VA"))
+        va = _parse_va(props.get("VA"))
     method = str(props.get("inrush_method") or "").strip()
     source = str(props.get("power_source") or props.get("catalog_source") or "")
     catalog_no = str(props.get("catalog") or props.get("part_number") or "")
@@ -716,7 +721,7 @@ def _supply_rating(supply: _SupplyNode) -> tuple[float | None, float | None, flo
     if current is None:
         current = _first_amp(props.get("Iout"), props.get("In"), props.get("amps"))
     if va is None:
-        va = _num(supply.device.properties.get("VA"))
+        va = _parse_va(supply.device.properties.get("VA"))
     voltage = supply.voltage or 0.0
     if supply.kind == "dc":
         if power_w is None and current is not None and voltage:
@@ -1119,39 +1124,113 @@ def _merged(device: Device, comp: Component) -> dict[str, Any]:
     return props
 
 
+def _bare_number(value: Any) -> float | None:
+    if value is None or value == "" or isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        number = float(value)
+        return number if math.isfinite(number) else None
+    match = _BARE_NUM_RE.match(str(value))
+    if not match:
+        return None
+    return float(match.group(1))
+
+
 def _supply_voltage(device: Device, props: dict[str, Any], part: Any, kind: str) -> tuple[float, str]:
-    texts = [
+    voltage_fields = (
         props.get("Vout"),
         props.get("secondary"),
         props.get("voltage"),
         props.get("supply"),
         device.properties.get("Vout"),
         device.properties.get("secondary"),
-        part.description if part is not None else "",
-    ]
-    for text in texts:
-        volts, tagged = _parse_volts(text)
+    )
+    for value in voltage_fields:
+        volts, tagged = _parse_voltage_field(value)
+        if volts is not None:
+            return volts, tagged
+    if part is not None:
+        volts, tagged = _parse_volts(part.description)
         if volts is not None:
             return volts, tagged
     return (24.0 if kind == "dc" else 120.0), ""
 
 
 def _parse_volts(text: Any) -> tuple[float | None, str]:
-    match = _VOLT_RE.search(str(text or ""))
+    if text is None or text == "" or isinstance(text, bool):
+        return None, ""
+    match = _VOLT_RE.search(str(text))
     if not match:
         return None, ""
-    return float(match.group(1)), (match.group(2) or "").upper()
+    value = float(match.group(1))
+    if match.group(2).lower() == "kv":
+        value *= 1000.0
+    return value, (match.group(3) or "").upper()
+
+
+def _parse_voltage_field(value: Any) -> tuple[float | None, str]:
+    volts, tagged = _parse_volts(value)
+    if volts is not None:
+        return volts, tagged
+    bare = _bare_number(value)
+    if bare is not None:
+        return bare, ""
+    return None, ""
+
+
+def _parse_current(value: Any) -> float | None:
+    if value is None or value == "" or isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        number = float(value)
+        return number if math.isfinite(number) else None
+    match = _AMP_RE.search(str(value))
+    if match:
+        number = float(match.group(1))
+        if match.group(2).lower() == "ma":
+            return number / 1000.0
+        return number
+    return _bare_number(value)
+
+
+def _parse_power(value: Any) -> float | None:
+    if value is None or value == "" or isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        number = float(value)
+        return number if math.isfinite(number) else None
+    match = _POWER_RE.search(str(value))
+    if match:
+        number = float(match.group(1))
+        unit = match.group(2).lower()
+        if unit == "kw":
+            return number * 1000.0
+        if unit == "mw":
+            return number / 1000.0
+        return number
+    return _bare_number(value)
+
+
+def _parse_va(value: Any) -> float | None:
+    if value is None or value == "" or isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        number = float(value)
+        return number if math.isfinite(number) else None
+    match = _VA_RE.search(str(value))
+    if match:
+        number = float(match.group(1))
+        if match.group(2).lower() == "kva":
+            return number * 1000.0
+        return number
+    return _bare_number(value)
 
 
 def _first_amp(*values: Any) -> float | None:
     for value in values:
-        if value is None or value == "":
-            continue
-        if isinstance(value, (int, float)):
-            return float(value)
-        match = _AMP_RE.search(str(value))
-        if match:
-            return float(match.group(1))
+        amps = _parse_current(value)
+        if amps is not None:
+            return amps
     return None
 
 
