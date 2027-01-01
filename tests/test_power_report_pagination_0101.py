@@ -123,6 +123,25 @@ def _build_multi_supply_project(
     return session
 
 
+_PDF_LIGATURES = str.maketrans(
+    {
+        "\ufb00": "ff",
+        "\ufb01": "fi",
+        "\ufb02": "fl",
+        "\ufb03": "ffi",
+        "\ufb04": "ffl",
+        "\ufb05": "st",
+        "\ufb06": "st",
+    }
+)
+
+
+def _normalize_pdf_text(text: str) -> str:
+    """Expand typographic ligatures that Linux PDF text extraction can emit."""
+
+    return text.translate(_PDF_LIGATURES)
+
+
 def _extract_pages(pdf_path: Path) -> list[dict[str, Any]]:
     """Return per-page text, dimensions (mm), and span bboxes (mm) using PyMuPDF."""
 
@@ -136,7 +155,7 @@ def _extract_pages(pdf_path: Path) -> list[dict[str, Any]]:
             for block in data.get("blocks", []):
                 for line in block.get("lines", []):
                     for span in line.get("spans", []):
-                        text = str(span.get("text") or "").strip()
+                        text = _normalize_pdf_text(str(span.get("text") or "")).strip()
                         if not text:
                             continue
                         x0, y0, x1, y1 = span["bbox"]
@@ -151,7 +170,7 @@ def _extract_pages(pdf_path: Path) -> list[dict[str, Any]]:
                         )
             pages.append(
                 {
-                    "text": page.get_text("text") or "",
+                    "text": _normalize_pdf_text(page.get_text("text") or ""),
                     "width_mm": rect.width * pt_to_mm,
                     "height_mm": rect.height * pt_to_mm,
                     "spans": spans,
