@@ -447,6 +447,36 @@ def instance_rows(project: Project, catalog: Catalog) -> list[dict[str, str]]:
     return _align_columns(rows, extra_keys)
 
 
+_GROUPED_NOTE_SEP = "; "
+
+
+def _merge_grouped_notes(raw_notes: list[str]) -> str:
+    """Combine notes across copies in a grouped BOM bucket.
+
+    Single-copy, empty-note, and already-matching single-note groups stay
+    byte-identical to their initial value (including surrounding whitespace).
+    Otherwise distinct non-empty stripped notes are joined in first-seen order
+    with ``"; "``.
+    """
+
+    if not raw_notes:
+        return ""
+    if len(raw_notes) == 1:
+        return raw_notes[0]
+    distinct: list[str] = []
+    seen: set[str] = set()
+    for raw in raw_notes:
+        cleaned = raw.strip()
+        if cleaned and cleaned not in seen:
+            seen.add(cleaned)
+            distinct.append(cleaned)
+    if not distinct:
+        return raw_notes[0]
+    if len(distinct) == 1 and raw_notes[0].strip() == distinct[0]:
+        return raw_notes[0]
+    return _GROUPED_NOTE_SEP.join(distinct)
+
+
 def grouped_rows(
     project: Project,
     catalog: Catalog,
@@ -529,10 +559,13 @@ def grouped_rows(
                     "in_panel": "yes" if is_incabinet(device, comp) else "no",
                     "mount": fp.mount,
                     "dim_source": fp.dim_source,
-                    "notes": _with_placeholder(str(props.get("notes", "") or ""), props, fp),
+                    "raw_notes": [],
                     "panels": set(),
                 }
                 order.append(key)
+            buckets[key]["raw_notes"].append(
+                _with_placeholder(str(props.get("notes", "") or ""), props, fp)
+            )
             if show_panel and panel_name:
                 buckets[key]["panels"].add(panel_name)
             if comp.id in counted:
@@ -577,13 +610,14 @@ def grouped_rows(
                 "in_panel": "",
                 "mount": "",
                 "dim_source": "",
-                "notes": str(row.get("notes") or ""),
+                "raw_notes": [],
                 "panels": set(),
             }
             order.append(key)
         buckets[key]["qty"] += 1
         if ref and ref not in buckets[key]["refs"]:
             buckets[key]["refs"].append(ref)
+        buckets[key]["raw_notes"].append(str(row.get("notes") or ""))
         if show_panel and accessory_panel:
             buckets[key]["panels"].add(accessory_panel)
     for row in jumper_bom_rows(project, catalog):
@@ -621,13 +655,14 @@ def grouped_rows(
                 "in_panel": str(row.get("in_panel") or "yes"),
                 "mount": str(row.get("mount") or "none"),
                 "dim_source": str(row.get("dim_source") or ""),
-                "notes": str(row.get("notes") or ""),
+                "raw_notes": [],
                 "panels": set(),
             }
             order.append(key)
         buckets[key]["qty"] += max(1, qty)
         if ref and ref not in buckets[key]["refs"]:
             buckets[key]["refs"].append(ref)
+        buckets[key]["raw_notes"].append(str(row.get("notes") or ""))
         if show_panel and jumper_panel:
             buckets[key]["panels"].add(jumper_panel)
         sheet_id = str(row.get("sheet") or "")
@@ -661,7 +696,7 @@ def grouped_rows(
             "in_panel": b["in_panel"],
             "mount": b["mount"],
             "dim_source": b["dim_source"],
-            "notes": b["notes"],
+            "notes": _merge_grouped_notes(b["raw_notes"]),
             "x": "",
             "y": "",
         }
