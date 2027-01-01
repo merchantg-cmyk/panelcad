@@ -159,7 +159,41 @@ _SCHEMATIC = {"schematic", "io", "network", "terminal"}
 _HZ_RE = re.compile(r"([0-9]+(?:\.[0-9]+)?)\s*(?:Hz|HZ|hz)?")
 _PHASE_RE = re.compile(r"([123])\s*(?:PH|P|Ø)?", re.IGNORECASE)
 _NUM_RE = re.compile(r"([0-9]+(?:\.[0-9]+)?)")
-_BARE_NUMBER_RE = re.compile(r"[0-9]+(?:\.[0-9]+)?")
+_BARE_NUMBER_RE = re.compile(r"(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)")
+_QTY_NUM_PAT = r"(?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)(?:\.[0-9]+)?|\.[0-9]+"
+_BARE_QTY_RE = re.compile(rf"^\s*\+?({_QTY_NUM_PAT})\s*$")
+_STANDARD_REF_RE = re.compile(r"(?<![A-Za-z0-9])UL\s+508A(?![A-Za-z0-9])", re.IGNORECASE)
+_UNIT_TAIL = r"(?![A-Za-z0-9_]|\.[A-Za-z])"
+_CURRENT_UNIT_RE = re.compile(
+    rf"(?<![A-Za-z0-9_.])(?P<num>{_QTY_NUM_PAT})\s*"
+    rf"(?P<unit>"
+    rf"(?i:milliamp(?:ere)?s?)"
+    rf"|(?i:kiloamp(?:ere)?s?)"
+    rf"|m[Aa](?:[Aa][Cc]|[Dd][Cc])?"
+    rf"|[Kk][Aa](?:[Aa][Cc]|[Dd][Cc])?"
+    rf"|MA(?:[Aa][Cc]|[Dd][Cc])?"
+    rf"|(?i:fla)"
+    rf"|(?i:amp(?:ere)?s?)"
+    rf"|[Aa](?:[Aa][Cc]|[Dd][Cc])?"
+    rf"){_UNIT_TAIL}"
+)
+_VA_UNIT_RE = re.compile(
+    rf"(?<![A-Za-z0-9_.])(?P<num>{_QTY_NUM_PAT})\s*"
+    rf"(?P<unit>m(?i:va)|[Kk](?i:va)|MVA|(?i:va)){_UNIT_TAIL}"
+)
+_WATTS_UNIT_RE = re.compile(
+    rf"(?<![A-Za-z0-9_.])(?P<num>{_QTY_NUM_PAT})\s*"
+    rf"(?P<unit>"
+    rf"(?i:milliwatts?)"
+    rf"|(?i:kilowatts?)"
+    rf"|(?i:megawatts?)"
+    rf"|m[Ww]"
+    rf"|[Kk][Ww]"
+    rf"|MW"
+    rf"|(?i:watts?)"
+    rf"|[Ww]"
+    rf"){_UNIT_TAIL}"
+)
 # A library `supply` such as 24VDC or 3.3-27VDC is the device's own power, not an incoming circuit.
 _VOLTAGE_SUPPLY_RE = re.compile(
     r"(?i)^\d+(?:\.\d+)?(?:\s*-\s*\d+(?:\.\d+)?)?\s*v(?:ac|dc)?$"
@@ -699,27 +733,108 @@ def _project_electrical(project: Project) -> tuple[float | None, int | None, flo
     return voltage, phases, frequency
 
 
+def _has_unary_minus(text: str, start: int) -> bool:
+    if start <= 0 or text[start - 1] != "-":
+        return False
+    return start == 1 or text[start - 2] in " \t\r\n(,;:=@"
+
+
+def _scale_by_unit(raw: float, unit: str) -> float:
+    low = unit.lower()
+    if low.startswith("milli"):
+        return raw / 1000.0
+    if low.startswith("kilo"):
+        return raw * 1000.0
+    if low.startswith("mega"):
+        return raw * 1_000_000.0
+    if unit.startswith("m"):
+        return raw / 1000.0
+    if unit.startswith(("k", "K")):
+        return raw * 1000.0
+    if unit.startswith("M"):
+        return raw * 1_000_000.0
+    return raw
+
+
+def _parse_unit_quantity(
+    value: Any,
+    unit_re: re.Pattern[str],
+    *,
+    default_scale: float = 1.0,
+) -> float | None:
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        number = float(value)
+        if not math.isfinite(number) or number < 0.0:
+            return None
+        scaled = number * default_scale
+        if not math.isfinite(scaled):
+            return None
+        return 0.0 if scaled == 0.0 else scaled
+    text = str(value).strip().replace("\u2212", "-")
+    if not text:
+        return None
+    cleaned = _STANDARD_REF_RE.sub(" ", text)
+    for match in unit_re.finditer(cleaned):
+        start = match.start()
+        if start >= 2 and cleaned[start - 1] == "," and cleaned[start - 2].isdigit():
+            return None
+        if _has_unary_minus(cleaned, start):
+            return None
+        raw = float(match.group("num").replace(",", ""))
+        scaled = _scale_by_unit(raw, match.group("unit"))
+        if not math.isfinite(scaled):
+            return None
+        return 0.0 if scaled == 0.0 else scaled
+    bare = _BARE_QTY_RE.fullmatch(text)
+    if bare is None:
+        return None
+    raw = float(bare.group(1).replace(",", ""))
+    scaled = raw * default_scale
+    if not math.isfinite(scaled):
+        return None
+    return 0.0 if scaled == 0.0 else scaled
+
+
+def _parse_current_amps(value: Any) -> float | None:
+    """Parse a current rating in amperes with SI unit awareness."""
+
+    return _parse_unit_quantity(value, _CURRENT_UNIT_RE, default_scale=1.0)
+
+
+def _parse_apparent_power_va(value: Any, *, default_unit: str = "va") -> float | None:
+    """Parse an apparent power rating in volt-amperes without double-converting explicit units."""
+
+    default_scale = 1000.0 if default_unit.lower() == "kva" else 1.0
+    return _parse_unit_quantity(value, _VA_UNIT_RE, default_scale=default_scale)
+
+
+def _parse_power_watts(value: Any) -> float | None:
+    """Parse an active power rating in watts with SI unit awareness."""
+
+    return _parse_unit_quantity(value, _WATTS_UNIT_RE, default_scale=1.0)
+
+
 def _explicit_load_amps(props: dict[str, Any]) -> tuple[float | None, str]:
     for key in ("FLA", "fla", "amps", "In", "Ie", "current", "Iin", "input_a"):
         if key not in props:
             continue
-        amps = parse_amps(props.get(key))
-        if amps is None:
-            amps = _num(props.get(key))
+        amps = _parse_current_amps(props.get(key))
         if amps is not None:
             return amps, f"drawing {key}"
     return None, ""
 
 
 def _va(props: dict[str, Any]) -> float | None:
-    kva = _num(_first(props, "kva", "kVA", "KVA"))
-    if kva is not None:
-        return kva * 1000.0
-    return _num(_first(props, "VA", "va", "Va"))
+    raw_kva = _first(props, "kva", "kVA", "KVA")
+    if raw_kva is not None:
+        return _parse_apparent_power_va(raw_kva, default_unit="kva")
+    return _parse_apparent_power_va(_first(props, "VA", "va", "Va"), default_unit="va")
 
 
 def _watts(props: dict[str, Any]) -> float | None:
-    return _num(_first(props, "watts", "W", "power_w", "Pn_w"))
+    return _parse_power_watts(_first(props, "watts", "W", "power_w", "Pn_w"))
 
 
 def _excluded(props: dict[str, Any]) -> str:
@@ -1594,9 +1709,7 @@ def _main_ocpd(members: list[_Part]) -> tuple[float | None, str, str]:
     pool = marked or devices
     rated: list[tuple[_Part, float]] = []
     for part in pool:
-        amps = parse_amps(_first(part.props, "In", "Ir", "amps", "rating"))
-        if amps is None:
-            amps = _num(_first(part.props, "In", "Ir", "amps", "rating"))
+        amps = _parse_current_amps(_first(part.props, "In", "Ir", "amps", "rating"))
         if amps is not None:
             rated.append((part, amps))
     if not rated:
@@ -1688,7 +1801,11 @@ def _resolved_field(
     value, present = _override_for(overrides, key)
     if present:
         text = "" if value is None else str(value).strip()
-        number = _num(value) if text else None
+        base = key.split(":", 1)[0]
+        if base in {"fla", "largest_load", "max_ocpd"}:
+            number = _parse_current_amps(value) if text else None
+        else:
+            number = _num(value) if text else None
         if text:
             text = _engraved_override(key, text)
         return Field(
@@ -1696,7 +1813,7 @@ def _resolved_field(
             label=label,
             value=text,
             computed=computed,
-            raw=number if number is not None and key.split(":")[0] in {"voltage", "phases", "frequency", "fla", "sccr", "largest_load", "max_ocpd"} else value,
+            raw=number if number is not None and base in {"voltage", "phases", "frequency", "fla", "sccr", "largest_load", "max_ocpd"} else value,
             source="override",
             overridden=True,
             required=required,
@@ -1984,7 +2101,11 @@ def collect_issues(
         fla_field = plate.field(fla_key) or (plate.field("fla") if key == primary else None)
         if fla_field is None:
             continue
-        fla = fla_field.raw if isinstance(fla_field.raw, (int, float)) else _num(fla_field.value)
+        fla = (
+            fla_field.raw
+            if isinstance(fla_field.raw, (int, float)) and not isinstance(fla_field.raw, bool)
+            else _parse_current_amps(fla_field.value)
+        )
         if fla is None:
             continue
         if float(fla) > float(amps) + 0.05:
