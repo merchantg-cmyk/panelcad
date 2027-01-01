@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import math
+import re
 from typing import Any
 
 from PySide6.QtWidgets import (
@@ -16,7 +18,24 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from panelcad.core.motor_sizing import size_motor_circuit
+from panelcad.core.motor_sizing import parse_hp, size_motor_circuit
+from panelcad.core.sizing_checks import _parse_motor_voltage
+
+_HORIZ_WS = r"[ \t\u00a0]"
+_UNSIGNED_NUM = r"(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)"
+_KW_RE = re.compile(rf"^({_UNSIGNED_NUM}){_HORIZ_WS}*(kW|W)$", re.IGNORECASE)
+_AMPS_RE = re.compile(rf"^({_UNSIGNED_NUM}){_HORIZ_WS}*(mA|ma|[Aa]|(?i:amps?))$")
+_KILOAMPS_RE = re.compile(rf"^({_UNSIGNED_NUM}){_HORIZ_WS}*kA$", re.IGNORECASE)
+_PHASE_ONE_RE = re.compile(
+    rf"^(?:1(?:(?:{_HORIZ_WS}*[-\u2013]{_HORIZ_WS}*|{_HORIZ_WS}*)(?:ph\.?|phase))?"
+    rf"|single(?:{_HORIZ_WS}*[-\u2013]{_HORIZ_WS}*|{_HORIZ_WS}+)phase)$",
+    re.IGNORECASE,
+)
+_PHASE_THREE_RE = re.compile(
+    rf"^(?:3(?:(?:{_HORIZ_WS}*[-\u2013]{_HORIZ_WS}*|{_HORIZ_WS}*)(?:ph\.?|phase))?"
+    rf"|three(?:{_HORIZ_WS}*[-\u2013]{_HORIZ_WS}*|{_HORIZ_WS}+)phase)$",
+    re.IGNORECASE,
+)
 
 
 class SizingPanel(QWidget):
@@ -33,6 +52,10 @@ class SizingPanel(QWidget):
         self.phases = QComboBox()
         self.phases.addItem("3-phase", 3)
         self.phases.addItem("1-phase", 1)
+        self.phases.setPlaceholderText("Select phase")
+        self.phases.setCurrentIndex(0)
+        self._phase_error: str | None = None
+        self.phases.currentIndexChanged.connect(self._on_phase_changed)
         self.nameplate = QLineEdit()
         self.nameplate.setPlaceholderText("nameplate FLA, optional")
         self.device = QComboBox()
@@ -81,17 +104,37 @@ class SizingPanel(QWidget):
         self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Ignored)
         self.setMinimumHeight(100)
 
+    def _on_phase_changed(self, index: int) -> None:
+        if index >= 0 and self.phases.itemData(index) in (1, 3):
+            self._phase_error = None
+
+    def _fail(self, message: str) -> dict[str, Any]:
+        self.report.setPlainText(message)
+        return {"ok": False, "error": message, "steps": [message], "report": message}
+
     def calculate(self) -> dict[str, Any]:
-        result = size_motor_circuit(
-            hp=_blank_float(self.hp.text()),
-            kw=_blank_float(self.kw.text()),
-            volts=_blank_float(self.volts.text()),
-            phases=int(self.phases.currentData() or 3),
-            fla=_blank_float(self.nameplate.text()),
-            standard=str(self.standard.currentData() or "NEMA/ANSI"),
-            device=str(self.device.currentData() or "inverse_time_breaker"),
-            wire_table=str(self.wire_table.currentData() or "auto"),
-        )
+        if self._phase_error:
+            return self._fail(self._phase_error)
+        phase_data = self.phases.currentData()
+        if phase_data not in (1, 3):
+            return self._fail("Invalid Phases selection: choose 1-phase or 3-phase.")
+        try:
+            hp = _parse_hp_field(self.hp.text())
+            kw = _parse_kw(self.kw.text())
+            volts = _parse_volts(self.volts.text())
+            fla = _parse_nameplate_amps(self.nameplate.text())
+            result = size_motor_circuit(
+                hp=hp,
+                kw=kw,
+                volts=volts,
+                phases=int(phase_data),
+                fla=fla,
+                standard=str(self.standard.currentData() or "NEMA/ANSI"),
+                device=str(self.device.currentData() or "inverse_time_breaker"),
+                wire_table=str(self.wire_table.currentData() or "auto"),
+            )
+        except (ValueError, TypeError, OverflowError) as exc:
+            return self._fail(str(exc))
         self.report.setPlainText(str(result.get("report") or result.get("error") or ""))
         return result
 
@@ -106,10 +149,17 @@ class SizingPanel(QWidget):
         self._set(self.kw, props.get("kW"))
         self._set(self.volts, props.get("voltage"))
         self._set(self.nameplate, props.get("nameplate_fla"))
-        phases = props.get("phases") or 3
-        index = self.phases.findData(int(phases))
-        if index >= 0:
-            self.phases.setCurrentIndex(index)
+        had_phase_error = self._phase_error is not None
+        try:
+            phases = _parse_phases(props.get("phases"))
+        except ValueError as exc:
+            self._phase_error = str(exc)
+            self.phases.setCurrentIndex(-1)
+        else:
+            self._phase_error = None
+            index = self.phases.findData(phases)
+            if index >= 0:
+                self.phases.setCurrentIndex(index)
         rule = str(props.get("termination_rule") or "")
         if "marked 75" in rule:
             term_key = "marked-75"
@@ -124,9 +174,14 @@ class SizingPanel(QWidget):
         std_index = self.standard.findData("IEC" if code == "IEC" else "NEMA/ANSI")
         if std_index >= 0:
             self.standard.setCurrentIndex(std_index)
+        if self._phase_error is not None:
+            self.report.setPlainText(self._phase_error)
+            return
         summary = str(props.get("sizing_summary") or "").strip()
         if summary:
             self.report.setPlainText(summary)
+        elif had_phase_error:
+            self.report.clear()
 
     def _set(self, box: QLineEdit, value: Any) -> None:
         if value in (None, ""):
@@ -140,6 +195,118 @@ def _blank_float(text: str) -> float | None:
     if not raw:
         return None
     return float(raw)
+
+
+def _try_plain_float(raw: str, *, field: str) -> float | None:
+    try:
+        value = _blank_float(raw)
+    except ValueError:
+        return None
+    if value is not None and not math.isfinite(value):
+        raise ValueError(f"Invalid {field} value {raw!r}: must be a finite number.")
+    return value
+
+
+def _parse_hp_field(text: str) -> float | None:
+    raw = str(text or "").strip()
+    if not raw:
+        return None
+    try:
+        value = parse_hp(raw)
+    except ValueError as exc:
+        if "zero denominator" in str(exc):
+            raise ValueError(f"Invalid hp value {raw!r}: zero denominator.") from exc
+        raise ValueError(
+            f"Invalid hp value {raw!r}: enter a horsepower such as 5, 7.5, 3/4, or 7-1/2 HP."
+        ) from exc
+    if value is None or not math.isfinite(value):
+        raise ValueError(f"Invalid hp value {raw!r}: must be a finite number.")
+    return value
+
+
+def _parse_volts(text: str) -> float | None:
+    raw = str(text or "").strip()
+    if not raw:
+        return None
+    volts = _parse_motor_voltage(raw)
+    if volts is not None and math.isfinite(volts):
+        return volts
+    _try_plain_float(raw, field="Volts")
+    raise ValueError(
+        f"Invalid Volts value {raw!r}: enter one AC voltage in volts "
+        "(a single value such as 460 or 480 V)."
+    )
+
+
+def _parse_kw(text: str) -> float | None:
+    raw = str(text or "").strip()
+    if not raw:
+        return None
+    plain = _try_plain_float(raw, field="kW")
+    if plain is not None:
+        return plain
+    match = _KW_RE.fullmatch(raw)
+    if match is None:
+        raise ValueError(
+            f"Invalid kW value {raw!r}: enter a number in kW (for example 5.5, 5.5 kW, or 5500 W)."
+        )
+    value = float(match.group(1))
+    if match.group(2).lower() == "w":
+        value /= 1000.0
+    if not math.isfinite(value):
+        raise ValueError(f"Invalid kW value {raw!r}: must be a finite number.")
+    return value
+
+
+def _parse_nameplate_amps(text: str) -> float | None:
+    raw = str(text or "").strip()
+    if not raw:
+        return None
+    plain = _try_plain_float(raw, field="Nameplate A")
+    if plain is not None:
+        return plain
+    if _KILOAMPS_RE.fullmatch(raw) is not None:
+        raise ValueError(
+            f"Invalid Nameplate A value {raw!r}: kA is not accepted; "
+            "enter motor current in A or mA."
+        )
+    match = _AMPS_RE.fullmatch(raw)
+    if match is None:
+        raise ValueError(
+            f"Invalid Nameplate A value {raw!r}: enter a current in A or mA "
+            "(for example 10.5, 10.5 A, or 500 mA)."
+        )
+    value = float(match.group(1))
+    if match.group(2) in {"mA", "ma"}:
+        value /= 1000.0
+    if not math.isfinite(value):
+        raise ValueError(f"Invalid Nameplate A value {raw!r}: must be a finite number.")
+    return value
+
+
+def _parse_phases(value: Any) -> int:
+    if value is None:
+        return 3
+    if isinstance(value, bool):
+        raise ValueError(f"Invalid Phases value {value!r}: choose 1-phase or 3-phase.")
+    if isinstance(value, int):
+        if value in (1, 3):
+            return value
+        raise ValueError(f"Invalid Phases value {value!r}: choose 1-phase or 3-phase.")
+    if isinstance(value, float):
+        if math.isfinite(value) and value in (1.0, 3.0):
+            return int(value)
+        raise ValueError(f"Invalid Phases value {value!r}: choose 1-phase or 3-phase.")
+    if not isinstance(value, str):
+        raise ValueError(f"Invalid Phases value {value!r}: choose 1-phase or 3-phase.")
+    raw = value.strip()
+    if not raw:
+        return 3
+    if _PHASE_ONE_RE.fullmatch(raw):
+        return 1
+    if _PHASE_THREE_RE.fullmatch(raw):
+        return 3
+    raise ValueError(f"Invalid Phases value {raw!r}: choose 1-phase or 3-phase.")
 
 
 def _first_motor(session: Any) -> Any | None:
