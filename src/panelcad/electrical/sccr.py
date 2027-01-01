@@ -25,7 +25,17 @@ from panelcad.electrical.sccr_tables import (
 )
 from panelcad.render.sheet import parse_pin_ref
 
-_KA_RE = re.compile(r"([0-9]+(?:\.[0-9]+)?)\s*(kA|A)?", re.I)
+_KA_NUMBER_PAT = r"(?:(?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)(?:\.[0-9]+)?|\.[0-9]+)"
+_KA_UNIT_RE = re.compile(
+    rf"(?<![A-Za-z0-9_.])"
+    rf"({_KA_NUMBER_PAT}(?:\s*[/–-]\s*{_KA_NUMBER_PAT})*)"
+    rf"\s*(kA(?:IC|IR|rms|sym)?|A(?:IC|IR|rms|sym)?)"
+    rf"(?![A-Za-z0-9_]|\.[A-Za-z])",
+    re.IGNORECASE,
+)
+_KA_BARE_RE = re.compile(rf"^\s*({_KA_NUMBER_PAT})\s*$")
+_KA_SERIES_SPLIT_RE = re.compile(r"\s*[/–-]\s*")
+_KA_STANDARD_RE = re.compile(r"(?<![A-Za-z0-9])UL\s+508A(?![A-Za-z0-9])", re.IGNORECASE)
 _NUM_RE = re.compile(r"([0-9]+(?:\.[0-9]+)?)")
 _VOLT_TOKEN_RE = re.compile(
     r"(?<![A-Za-z0-9])"
@@ -136,8 +146,33 @@ def format_ka(value: float | None) -> str:
     return f"{value:.3f}".rstrip("0").rstrip(".")
 
 
+def _parse_ka_number(token: str) -> float:
+    return float(token.replace(",", ""))
+
+
+def _extract_unit_ka(text: str) -> list[float]:
+    """Extract all explicitly unit-qualified short-circuit currents in kA."""
+
+    cleaned = _KA_STANDARD_RE.sub(" ", text).strip()
+    values: list[float] = []
+    for match in _KA_UNIT_RE.finditer(cleaned):
+        if match.start() > 0 and cleaned[match.start() - 1] == "-":
+            if match.start() == 1 or cleaned[match.start() - 2] in " \t(,;:=@":
+                return []
+        unit = match.group(2).lower()
+        divisor = 1.0 if unit.startswith("k") else 1000.0
+        for token in _KA_SERIES_SPLIT_RE.split(match.group(1)):
+            values.append(_parse_ka_number(token) / divisor)
+    return values
+
+
 def parse_ka(value: Any) -> float | None:
-    """Read a kiloampere figure. A bare number is already kA. ``10000A`` is 10 kA."""
+    """Read a kiloampere figure.
+
+    A bare number is already kA. Unit-qualified amperes convert to kA by
+    dividing by 1000. Voltage-only strings and strings with conflicting
+    current ratings return ``None`` rather than guessing or overstating.
+    """
 
     if value is None or value == "":
         return None
@@ -145,14 +180,19 @@ def parse_ka(value: Any) -> float | None:
         return None
     if isinstance(value, (int, float)):
         return float(value)
-    match = _KA_RE.search(str(value).replace(",", ""))
-    if not match:
+    text = str(value).strip()
+    if not text:
         return None
-    number = float(match.group(1))
-    unit = (match.group(2) or "").upper()
-    if unit == "A":
-        return number / 1000.0
-    return number
+    values = _extract_unit_ka(text)
+    if values:
+        first = values[0]
+        if all(abs(item - first) <= 1e-9 for item in values[1:]):
+            return first
+        return None
+    bare = _KA_BARE_RE.fullmatch(text)
+    if bare:
+        return _parse_ka_number(bare.group(1))
+    return None
 
 
 def _plain_float(value: Any) -> float | None:
