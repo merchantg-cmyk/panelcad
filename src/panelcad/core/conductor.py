@@ -159,7 +159,63 @@ _AC_120_TOKEN_RE = re.compile(
     re.IGNORECASE,
 )
 _AC_OTHER_TOKEN_RE = re.compile(r"^(?:24|208|220|230|240|277|380|400|480)\s*VAC$", re.IGNORECASE)
-_VOLT_NUM_RE = re.compile(r"([0-9]+(?:\.[0-9]+)?)\s*V?(AC|DC)?\b", re.IGNORECASE)
+_VOLT_UNSIGNED_NUM = r"[0-9]+(?:\.[0-9]+)?"
+_VOLT_NON_VOLTAGE_NUM = r"(?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)(?:\.[0-9]+)?"
+_VOLT_NON_VOLTAGE_RE = re.compile(
+    rf"(?<![A-Za-z0-9.])(?:"
+    rf"{_VOLT_NON_VOLTAGE_NUM}(?:\s*[/\-–]\s*{_VOLT_NON_VOLTAGE_NUM})?\s*(?:[mkMG])?Hz"
+    rf"|{_VOLT_NON_VOLTAGE_NUM}(?:\s*[/\-–]\s*{_VOLT_NON_VOLTAGE_NUM})?\s*(?:(?:[mkMG])?VA(?:R)?|(?:[mkMG])?W|watts?)"
+    rf"|{_VOLT_NON_VOLTAGE_NUM}(?:\s*[/\-–]\s*{_VOLT_NON_VOLTAGE_NUM})?\s*(?:(?:[mkµu])?A|amps?)"
+    rf"|(?:[0-9]+(?:\s*[-–]\s*|\s+)[0-9]+\s*/\s*[1-9][0-9]*|[0-9]+\s*/\s*[1-9][0-9]*|{_VOLT_NON_VOLTAGE_NUM})\s*hp\.?"
+    rf"|[123](?:\s*[-–]\s*|\s*)?(?:phase|ph\.?)"
+    rf")(?![A-Za-z0-9])"
+    rf"|(?<![A-Za-z0-9.])[123]\s*[~ØøφΦ](?![0-9])"
+    rf"|(?<![A-Za-z0-9])(?:single|two|three)(?:\s*[-–]\s*|\s+)phase(?![A-Za-z0-9])"
+    rf"|(?:(?:\+/-|[±+-])\s*)?(?<![A-Za-z0-9.]){_VOLT_NON_VOLTAGE_NUM}\s*%",
+    re.IGNORECASE,
+)
+_VOLT_AC_MARKER_RE = re.compile(r"(?<![A-Za-z])V?AC(?![A-Za-z])", re.IGNORECASE)
+_VOLT_DC_MARKER_RE = re.compile(r"(?<![A-Za-z])V?DC(?![A-Za-z])", re.IGNORECASE)
+_VOLT_SCALED_UNIT_RE = re.compile(
+    rf"(?<![A-Za-z0-9.]){_VOLT_UNSIGNED_NUM}\s*[mkMµu](?:volts?|v)(?:\s*(?:AC|DC))?(?![A-Za-z0-9])",
+    re.IGNORECASE,
+)
+_VOLT_OPT_UNIT_KIND = (
+    r"(?:\s*(?:volts?(?:\s+(?:AC|DC))?|v(?:\s*(?:AC|DC))?|AC|DC)(?![A-Za-z0-9]))?"
+)
+_VOLT_SLASH_DUAL_RE = re.compile(
+    rf"(?<![A-Za-z0-9.]){_VOLT_UNSIGNED_NUM}(?:\s*Y)?{_VOLT_OPT_UNIT_KIND}"
+    rf"\s*/\s*(?:V?(?:AC|DC)\s*)?[+-]?{_VOLT_UNSIGNED_NUM}(?:\s*Y)?",
+    re.IGNORECASE,
+)
+_VOLT_CHAINED_DASH_RE = re.compile(
+    rf"(?<![A-Za-z0-9.]){_VOLT_UNSIGNED_NUM}\s*[-–]\s*{_VOLT_UNSIGNED_NUM}\s*[-–]\s*{_VOLT_UNSIGNED_NUM}(?![A-Za-z0-9.])"
+)
+_VOLT_STANDALONE_NUM_RE = re.compile(rf"(?<![A-Za-z0-9.]){_VOLT_UNSIGNED_NUM}(?![A-Za-z0-9.])")
+_VOLT_RANGE_PATTERN = (
+    rf"(?:(?<![A-Za-z0-9])V?(?P<rpkind>AC|DC)(?:\s+|(?=[0-9]))|(?<![A-Za-z0-9.]))"
+    rf"(?P<rv1>{_VOLT_UNSIGNED_NUM})"
+    rf"(?:\s*(?:volts?\s+(?P<rk1a>AC|DC)|v\s*(?P<rk1b>AC|DC)|(?P<ru1>volts?|v)|(?P<rk1c>AC|DC))(?![A-Za-z0-9]))?"
+    rf"\s*[-–]\s*"
+    rf"(?P<rv2>{_VOLT_UNSIGNED_NUM})"
+    rf"(?:\s*(?:volts?\s+(?P<rk2a>AC|DC)|v\s*(?P<rk2b>AC|DC)|(?P<ru2>volts?|v)|(?P<rk2c>AC|DC))(?![A-Za-z0-9])"
+    rf"|(?![A-Za-z0-9]|\.[0-9]))"
+)
+_VOLT_CANDIDATE_RE = re.compile(
+    rf"(?P<range>{_VOLT_RANGE_PATTERN})"
+    rf"|(?<![A-Za-z0-9])V?(?P<pk1>AC|DC)\s+(?:"
+    rf"(?P<psign1>\+/-|[±+-])?(?P<pv1>{_VOLT_UNSIGNED_NUM})"
+    rf"\s*(?:volts?\s+(?P<psk1a>AC|DC)|v\s*(?P<psk1b>AC|DC)|(?P<pu1>volts?|v)|(?P<psk1c>AC|DC))(?![A-Za-z0-9])"
+    rf"|(?P<psign1b>\+/-|[±+-])?(?P<pv1b>{_VOLT_UNSIGNED_NUM})(?![A-Za-z0-9]|\.[0-9])"
+    rf")"
+    rf"|(?<![A-Za-z0-9])V?(?P<pk2>AC|DC)(?P<pv2>{_VOLT_UNSIGNED_NUM})"
+    rf"\s*(?:volts?(?:\s+(?P<psk2a>AC|DC))?|v(?:\s*(?P<psk2b>AC|DC))?)(?![A-Za-z0-9])"
+    rf"|(?<![A-Za-z0-9.])(?P<ssign>\+/-|[±+-])?(?P<sv>{_VOLT_UNSIGNED_NUM})"
+    rf"\s*(?:volts?\s+(?P<sk1>AC|DC)|v\s*(?P<sk2>AC|DC)|(?P<su>volts?|v)|(?P<sk3>AC|DC))(?![A-Za-z0-9])",
+    re.IGNORECASE,
+)
+_VOLT_BARE_SINGLE_RE = re.compile(rf"^\+?({_VOLT_UNSIGNED_NUM})$")
+_VOLT_BARE_RANGE_RE = re.compile(rf"^({_VOLT_UNSIGNED_NUM})\s*[-–]\s*({_VOLT_UNSIGNED_NUM})$")
 _EXPLICIT_CONTROL_RAIL_TOKENS: frozenset[str] = frozenset(
     {
         "24V",
@@ -545,14 +601,104 @@ def _parse_voltage_spec(value: Any) -> tuple[float, str] | None:
     text = str(value).strip()
     if not text:
         return None
-    match = _VOLT_NUM_RE.search(text)
-    if not match:
+
+    # Replace non-voltage quantities with equal-length spaces so offsets match `text`.
+    cleaned = _VOLT_NON_VOLTAGE_RE.sub(lambda m: " " * len(m.group(0)), text)
+    if not cleaned.strip():
         return None
-    volts = float(match.group(1))
-    kind = str(match.group(2) or "").lower()
-    if volts <= 0:
+
+    has_ac = bool(_VOLT_AC_MARKER_RE.search(cleaned))
+    has_dc = bool(_VOLT_DC_MARKER_RE.search(cleaned))
+    if has_ac and has_dc:
         return None
-    return (volts, kind)
+
+    if _VOLT_SCALED_UNIT_RE.search(cleaned):
+        return None
+    if _VOLT_SLASH_DUAL_RE.search(cleaned) or _VOLT_CHAINED_DASH_RE.search(cleaned):
+        return None
+
+    def _same_domain_range(lo: float, hi: float, kind: str) -> bool:
+        if lo <= 0 or hi <= 0 or lo > hi:
+            return False
+        if kind == "dc":
+            return True
+        return (100.0 <= lo and hi <= 130.0) or hi < 100.0 or lo > 130.0
+
+    explicit_matches: list[tuple[re.Match[str], float, float | None, str, bool, str]] = []
+    for match in _VOLT_CANDIDATE_RE.finditer(cleaned):
+        if match.group("range") is not None:
+            pkind = match.group("rpkind") or ""
+            k1 = match.group("rk1a") or match.group("rk1b") or match.group("rk1c") or ""
+            k2 = match.group("rk2a") or match.group("rk2b") or match.group("rk2c") or ""
+            u1 = match.group("ru1") or ""
+            u2 = match.group("ru2") or ""
+            has_v_unit = bool(
+                u1
+                or u2
+                or match.group("rk1a")
+                or match.group("rk1b")
+                or match.group("rk2a")
+                or match.group("rk2b")
+            )
+            if not (pkind or k1 or k2 or u1 or u2):
+                continue
+            kind = (pkind or k1 or k2).lower()
+            explicit_matches.append(
+                (match, float(match.group("rv1")), float(match.group("rv2")), kind, has_v_unit, "")
+            )
+        elif match.group("pk1") is not None:
+            kind = match.group("pk1").lower()
+            raw_val = match.group("pv1") or match.group("pv1b")
+            sign = match.group("psign1") or match.group("psign1b") or ""
+            has_v_unit = bool(match.group("pu1") or match.group("psk1a") or match.group("psk1b"))
+            explicit_matches.append((match, float(raw_val), None, kind, has_v_unit, sign))
+        elif match.group("pk2") is not None:
+            kind = match.group("pk2").lower()
+            explicit_matches.append((match, float(match.group("pv2")), None, kind, True, ""))
+        else:
+            kind = (match.group("sk1") or match.group("sk2") or match.group("sk3") or "").lower()
+            has_v_unit = bool(match.group("su") or match.group("sk1") or match.group("sk2"))
+            sign = match.group("ssign") or ""
+            explicit_matches.append((match, float(match.group("sv")), None, kind, has_v_unit, sign))
+
+    if explicit_matches:
+        if len(explicit_matches) != 1:
+            return None
+        match, v1, v2, kind, has_v_unit, sign = explicit_matches[0]
+        remainder = cleaned[: match.start()] + " " * (match.end() - match.start()) + cleaned[match.end() :]
+        if _VOLT_STANDALONE_NUM_RE.search(remainder):
+            return None
+        if not kind and has_v_unit:
+            if has_ac:
+                kind = "ac"
+            elif has_dc:
+                kind = "dc"
+        if sign == "-" and kind == "ac":
+            prev_idx = match.start() - 1
+            if prev_idx < 0 or text[prev_idx].isspace() or text[prev_idx] in ",;(/":
+                return None
+        if v2 is not None:
+            if not _same_domain_range(v1, v2, kind):
+                return None
+            return (v1, kind)
+        if v1 <= 0:
+            return None
+        return (v1, kind)
+
+    bare = cleaned.strip(" \t\r\n,;()/").rstrip(" \t\r\n-–")
+    if not bare:
+        return None
+    bare_range = _VOLT_BARE_RANGE_RE.match(bare)
+    if bare_range:
+        lo, hi = float(bare_range.group(1)), float(bare_range.group(2))
+        if not _same_domain_range(lo, hi, ""):
+            return None
+        return (lo, "")
+    bare_single = _VOLT_BARE_SINGLE_RE.match(bare)
+    if bare_single:
+        volts = float(bare_single.group(1))
+        return (volts, "") if volts > 0 else None
+    return None
 
 
 def _transformer_secondary_domain(
