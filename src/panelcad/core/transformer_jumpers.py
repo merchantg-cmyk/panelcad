@@ -20,6 +20,22 @@ PARALLEL = (("H1", "H3"), ("H2", "H4"))
 _TERMINALS = ("H1", "H2", "H3", "H4")
 _TOL = 0.06  # 6 % covers 480 vs 460 and 240 vs 230 nameplates.
 
+# Strip frequency expressions (50/60 Hz, 50-60Hz, 47-63 Hz, 50 Hz/60 Hz, 60Hz,
+# etc.) before extracting voltages without eating adjacent voltages in strings
+# like "480/240/60Hz" or "240V/60Hz".
+_EN_EM_DASH = "\u2013\u2014"
+_FREQ_RE = re.compile(
+    rf"""
+    (?<![\d.])
+    (?:
+        (?:(?:50|60)(?:\.0+)? \s* (?:[/~,&{_EN_EM_DASH}-] | \bor\b | \band\b | \bto\b) \s*)+
+      | (?:4\d|5\d|6\d)(?:\.\d+)? \s* (?:[~{_EN_EM_DASH}-] | \bto\b) \s*
+    )?
+    \d+(?:\.\d+)? \s* hz (?![a-z])
+    """,
+    re.IGNORECASE | re.VERBOSE,
+)
+
 
 @dataclass(frozen=True)
 class JumperPlan:
@@ -30,7 +46,7 @@ class JumperPlan:
 
 def _volts(text: Any) -> list[float]:
     raw = str(text or "")
-    head = raw.split("(", 1)[0]
+    head = _FREQ_RE.sub(" ", raw.split("(", 1)[0])
     found = [float(v) for v in re.findall(r"(\d+(?:\.\d+)?)\s*(?=V|/|x|X|\s*V)", head)]
     if not found:
         found = [float(v) for v in re.findall(r"\d+(?:\.\d+)?", head)]
