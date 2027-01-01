@@ -47,7 +47,7 @@ _SECTION_LABELS = {
     "terminals": "Terminal strip lists",
     "interconnect": "Inter-panel cable schedule (when the project has one)",
     "checks": "Design checks (open findings; suppressed noted)",
-    "power": "Control power budget (one page per supply)",
+    "power": "Control power budget",
     "thermal": "Enclosure thermal (watt loss, rise, cooling)",
 }
 
