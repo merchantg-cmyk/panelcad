@@ -516,3 +516,161 @@ def test_device_readable_voltage_beside_transformer_keeps_own_domain(
     wl_color, ft_color = _device_colors_beside_transformer(control_voltage, standard=standard)
     assert wl_color == expected_color
     assert ft_color == expected_color
+
+
+_ROUND3_AMBIGUOUS_SECONDARIES = [
+    "480/120 VAC",
+    "480Y/277V",
+    "208/230V",
+    "24V AC/DC",
+    "120 VAC / 24 VDC",
+    "50/60 Hz",
+    "500 VA",
+    "10 A",
+    "480V,120VAC",
+    "TBD",
+]
+_MISSING_SECONDARY = object()
+
+
+def _two_transformer_sheet(
+    standard: str,
+    secondary: Any,
+    *,
+    reverse: bool = False,
+    second_first: bool = False,
+    downstream: bool = False,
+    color: str = "",
+) -> Session:
+    """Two separate control transformers and a separate unmarked device pair on one sheet."""
+
+    prefix = "iec" if standard == "IEC" else "nema"
+    session = Session.create(f"Two Transformers {standard}")
+    session.set_title_block(standard=standard)
+    session.project.control_voltage = None
+    session.project.sheets[0].control_voltage = None
+
+    def healthy() -> None:
+        session.place(
+            f"{prefix}.power.control_transformer",
+            ref="T1",
+            x=40,
+            y=40,
+            properties={"secondary": "120 VAC"},
+        )
+        session.place(f"{prefix}.operators.pilot_light", ref="H1", x=160, y=40)
+        session.wire("T1.X1", "H1.X1", net="CTRL1", number="100")
+
+    def second() -> None:
+        properties: dict[str, Any] = {}
+        session.place(
+            f"{prefix}.power.control_transformer",
+            ref="T2",
+            x=40,
+            y=140,
+            properties=properties,
+        )
+        if secondary is not _MISSING_SECONDARY:
+            component = next(c for c in session.project.sheets[0].components if c.id == "T2")
+            component.properties["secondary"] = secondary
+        session.place(f"{prefix}.operators.pilot_light", ref="H2", x=160, y=140)
+        start, end = ("H2.X1", "T2.X1") if reverse else ("T2.X1", "H2.X1")
+        kwargs: dict[str, Any] = {"net": "CTRL2", "number": "200"}
+        if color:
+            kwargs["color"] = color
+        session.wire(start, end, **kwargs)
+        if downstream:
+            session.place(f"{prefix}.operators.pilot_light", ref="H4", x=280, y=140)
+            session.wire("H4.X1", "H2.X1", net="CTRL2", number="201")
+
+    if second_first:
+        second()
+        healthy()
+    else:
+        healthy()
+        second()
+
+    button_pin = "14" if standard == "IEC" else "4"
+    session.place(f"{prefix}.operators.pb_no", ref="S1", x=40, y=240)
+    session.place(f"{prefix}.operators.pilot_light", ref="H3", x=160, y=240)
+    session.wire(f"S1.{button_pin}", "H3.X1", net="CTRL3", number="300")
+    return session
+
+
+def _assert_sheet_colors(session: Session, second_color: str, *, downstream: bool = False) -> None:
+    expected = {"100": "RD", "200": second_color, "300": "RD"}
+    if downstream:
+        expected["201"] = second_color
+    wire_list = {str(row["number"]): row["color"] for row in session.wire_list_rows()}
+    from_to = {str(row["wire_number"]): row["color"] for row in session.from_to_rows()}
+    assert wire_list == expected
+    assert from_to == expected
+
+
+@pytest.mark.parametrize("standard", ["IEC", "NEMA/ANSI"])
+@pytest.mark.parametrize("secondary", _ROUND3_AMBIGUOUS_SECONDARIES)
+def test_ambiguous_transformer_beside_120v_transformer_stays_tbd(
+    standard: str, secondary: str
+) -> None:
+    _assert_sheet_colors(_two_transformer_sheet(standard, secondary), "TBD")
+
+
+@pytest.mark.parametrize("standard", ["IEC", "NEMA/ANSI"])
+@pytest.mark.parametrize("secondary", _ROUND3_AMBIGUOUS_SECONDARIES)
+def test_ambiguous_transformer_network_is_order_independent(standard: str, secondary: str) -> None:
+    session = _two_transformer_sheet(
+        standard, secondary, reverse=True, second_first=True, downstream=True
+    )
+    _assert_sheet_colors(session, "TBD", downstream=True)
+
+
+@pytest.mark.parametrize("standard", ["IEC", "NEMA/ANSI"])
+@pytest.mark.parametrize("secondary", ["480/120 VAC", "TBD"])
+def test_ambiguous_transformer_beside_120v_keeps_explicit_wire_color(
+    standard: str, secondary: str
+) -> None:
+    _assert_sheet_colors(_two_transformer_sheet(standard, secondary, color="BK"), "BK")
+
+
+@pytest.mark.parametrize("standard", ["IEC", "NEMA/ANSI"])
+@pytest.mark.parametrize("secondary", [_MISSING_SECONDARY, None, "", "   "])
+def test_blank_transformer_secondary_beside_120v_uses_library_default(
+    standard: str, secondary: Any
+) -> None:
+    expected = "TBD" if standard == "IEC" else "RD"
+    _assert_sheet_colors(_two_transformer_sheet(standard, secondary), expected)
+
+
+@pytest.mark.parametrize("standard", ["IEC", "NEMA/ANSI"])
+@pytest.mark.parametrize("library_secondary", ["", "480/120 VAC", "TBD", "120V"])
+@pytest.mark.parametrize("secondary", [_MISSING_SECONDARY, "", "   ", "24 VDC", "TBD"])
+def test_library_secondary_with_blank_or_explicit_instance_beside_120v(
+    standard: str,
+    library_secondary: str,
+    secondary: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import copy
+
+    from panelcad.core import conductor
+
+    session = _two_transformer_sheet(standard, secondary)
+    original = conductor._device_of
+
+    def device_of(catalog: Any, component: Any) -> Any:
+        device = original(catalog, component)
+        if device is not None and component is not None and component.id == "T2":
+            device = copy.deepcopy(device)
+            for key in conductor._SECONDARY_KEYS:
+                device.properties.pop(key, None)
+            device.properties["secondary"] = library_secondary
+        return device
+
+    monkeypatch.setattr(conductor, "_device_of", device_of)
+    if secondary == "24 VDC":
+        expected = "BU"
+    elif secondary == "TBD":
+        expected = "TBD"
+    else:
+        expected = "RD" if library_secondary == "120V" else "TBD"
+    _assert_sheet_colors(session, expected)

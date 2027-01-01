@@ -739,8 +739,8 @@ def _transformer_secondary_domain(
         parsed = _parse_voltage_spec(raw)
         if parsed is None:
             # An explicit but ambiguous/unreadable instance secondary must not
-            # fall through to the library default secondary.
-            return "unknown"
+            # fall through to the library default or inherit the sheet voltage.
+            return "ambiguous"
         return _domain_from_voltage(parsed)
     library_props = (device.properties if device is not None else {}) or {}
     for key in _SECONDARY_KEYS:
