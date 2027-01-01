@@ -240,6 +240,18 @@ _MOTOR_ALIASES = {
 }
 
 _HP_TOKEN = re.compile(r"^\s*(\d+)\s*[-/]\s*(\d+)\s*$")
+_HP_HYPHEN_MIXED = re.compile(r"\s*(\d+)\s*[-\u2013]\s*(\d+)\s*/\s*(\d+)\s*")
+_VULGAR_FRACTIONS: dict[str, float] = {
+    "\u00bc": 0.25,
+    "\u00bd": 0.5,
+    "\u00be": 0.75,
+    "\u2153": 1.0 / 3.0,
+    "\u2154": 2.0 / 3.0,
+    "\u2159": 1.0 / 6.0,
+}
+_HP_VULGAR_MIXED = re.compile(
+    r"\s*(?:(\d+)(?:\s*[-\u2013]\s*|\s*))?([\u00bc\u00bd\u00be\u2153\u2154\u2159])\s*"
+)
 
 
 def fmt_amps(value: float) -> str:
@@ -259,10 +271,26 @@ def parse_hp(value: Any) -> float | None:
     text = str(value).strip().lower().replace("hp", "").strip()
     mixed = re.match(r"^(\d+)\s+(\d+)\s*/\s*(\d+)$", text)
     if mixed:
-        return float(mixed.group(1)) + float(mixed.group(2)) / float(mixed.group(3))
+        denom = float(mixed.group(3))
+        if denom == 0.0:
+            raise ValueError(f"invalid horsepower (zero denominator): {value!r}")
+        return float(mixed.group(1)) + float(mixed.group(2)) / denom
     slash = _HP_TOKEN.match(text)
     if slash:
-        return float(slash.group(1)) / float(slash.group(2))
+        denom = float(slash.group(2))
+        if denom == 0.0:
+            raise ValueError(f"invalid horsepower (zero denominator): {value!r}")
+        return float(slash.group(1)) / denom
+    hyphen_mixed = _HP_HYPHEN_MIXED.fullmatch(text)
+    if hyphen_mixed:
+        denom = float(hyphen_mixed.group(3))
+        if denom == 0.0:
+            raise ValueError(f"invalid horsepower (zero denominator): {value!r}")
+        return float(hyphen_mixed.group(1)) + float(hyphen_mixed.group(2)) / denom
+    vulgar = _HP_VULGAR_MIXED.fullmatch(text)
+    if vulgar:
+        whole = float(vulgar.group(1)) if vulgar.group(1) is not None else 0.0
+        return whole + _VULGAR_FRACTIONS[vulgar.group(2)]
     return float(text)
 
 
