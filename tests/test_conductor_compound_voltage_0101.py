@@ -379,3 +379,140 @@ def test_explicit_wire_color_bk_preserved_with_compound_voltage(standard: str) -
     )
     assert wl_dev == "BK"
     assert ft_dev == "BK"
+
+
+_ROUND2_AMBIGUOUS_SPECS = [
+    "480/120 VAC",
+    "480Y/277V",
+    "208/230V",
+    "24V AC/DC",
+    "120 VAC / 24 VDC",
+    "50/60 Hz",
+    "500 VA",
+    "10 A",
+]
+
+
+def _transformer_secondary_colors_optional(
+    secondary: str | None,
+    *,
+    standard: str,
+) -> tuple[str, str]:
+    """Transformer-to-pilot wire colors; None leaves the instance secondary absent."""
+
+    if secondary is not None:
+        return _transformer_control_wire_colors(secondary, standard=standard)
+
+    prefix = "iec" if standard == "IEC" else "nema"
+    session = Session.create(f"Transformer Secondary Absent {standard}")
+    session.set_title_block(standard=standard)
+    session.project.control_voltage = None
+    session.project.sheets[0].control_voltage = None
+    session.place(f"{prefix}.power.control_transformer", ref="T1", x=40, y=40)
+    session.place(f"{prefix}.operators.pilot_light", ref="H1", x=160, y=40)
+    wire = session.wire("T1.X1", "H1.X1", net="CTRL", number="101")
+    wl_color = next(row["color"] for row in session.wire_list_rows() if row["wire"] == wire.id)
+    ft_color = session.from_to_rows()[0]["color"]
+    return wl_color, ft_color
+
+
+def _device_colors_beside_transformer(
+    control_voltage: str | None,
+    *,
+    standard: str,
+    key: str = "control_voltage",
+) -> tuple[str, str]:
+    """Pushbutton-to-pilot wire colors on a sheet that also has a 120 V control transformer."""
+
+    prefix = "iec" if standard == "IEC" else "nema"
+    pb_pin = "14" if standard == "IEC" else "4"
+    session = Session.create(f"Device Beside Transformer {standard}")
+    session.set_title_block(standard=standard)
+    session.project.control_voltage = None
+    session.project.sheets[0].control_voltage = None
+
+    session.place(
+        f"{prefix}.power.control_transformer",
+        ref="T1",
+        x=40,
+        y=200,
+        properties={"secondary": "120 VAC"},
+    )
+    session.place(f"{prefix}.operators.pilot_light", ref="H2", x=160, y=200)
+    session.wire("T1.X1", "H2.X1", net="CTRL2", number="201")
+
+    props: dict[str, Any] = {} if control_voltage is None else {key: control_voltage}
+    session.place(f"{prefix}.operators.pb_no", ref="S1", x=40, y=40, properties=props)
+    session.place(f"{prefix}.operators.pilot_light", ref="H1", x=160, y=40)
+    wire = session.wire(f"S1.{pb_pin}", "H1.X1", net="CTRL", number="101")
+
+    wl_color = next(row["color"] for row in session.wire_list_rows() if row["wire"] == wire.id)
+    ft_colors = {
+        row["color"]
+        for row in session.from_to_rows()
+        if str(row.get("wire_number", row.get("number", ""))) == "101"
+    }
+    assert len(ft_colors) == 1
+    return wl_color, ft_colors.pop()
+
+
+@pytest.mark.parametrize("standard", ["IEC", "NEMA/ANSI"])
+@pytest.mark.parametrize("secondary", _ROUND2_AMBIGUOUS_SPECS)
+def test_transformer_explicit_ambiguous_secondary_stays_tbd(standard: str, secondary: str) -> None:
+    wl_color, ft_color = _transformer_secondary_colors_optional(secondary, standard=standard)
+    assert wl_color == "TBD"
+    assert ft_color == "TBD"
+
+
+@pytest.mark.parametrize(
+    ("standard", "expected_color"),
+    [("IEC", "TBD"), ("NEMA/ANSI", "RD")],
+)
+@pytest.mark.parametrize("secondary", [None, "", "   "])
+def test_transformer_blank_or_absent_secondary_keeps_library_default(
+    standard: str,
+    expected_color: str,
+    secondary: str | None,
+) -> None:
+    wl_color, ft_color = _transformer_secondary_colors_optional(secondary, standard=standard)
+    assert wl_color == expected_color
+    assert ft_color == expected_color
+
+
+@pytest.mark.parametrize("standard", ["IEC", "NEMA/ANSI"])
+@pytest.mark.parametrize("key", ["control_voltage", "coil", "voltage"])
+@pytest.mark.parametrize("control_voltage", _ROUND2_AMBIGUOUS_SPECS)
+def test_device_explicit_ambiguous_voltage_does_not_inherit_sheet_voltage(
+    standard: str,
+    key: str,
+    control_voltage: str,
+) -> None:
+    wl_color, ft_color = _device_colors_beside_transformer(control_voltage, standard=standard, key=key)
+    assert wl_color == "TBD"
+    assert ft_color == "TBD"
+
+
+@pytest.mark.parametrize("standard", ["IEC", "NEMA/ANSI"])
+@pytest.mark.parametrize("control_voltage", [None, "", "   "])
+def test_device_blank_or_absent_voltage_still_inherits_sheet_voltage(
+    standard: str,
+    control_voltage: str | None,
+) -> None:
+    wl_color, ft_color = _device_colors_beside_transformer(control_voltage, standard=standard)
+    assert wl_color == "RD"
+    assert ft_color == "RD"
+
+
+@pytest.mark.parametrize("standard", ["IEC", "NEMA/ANSI"])
+@pytest.mark.parametrize(
+    ("control_voltage", "expected_color"),
+    [("120 VAC", "RD"), ("24 VDC", "BU"), ("120 VA, 24 VDC", "BU"), ("60 Hz, 120 VAC", "RD")],
+)
+def test_device_readable_voltage_beside_transformer_keeps_own_domain(
+    standard: str,
+    control_voltage: str,
+    expected_color: str,
+) -> None:
+    wl_color, ft_color = _device_colors_beside_transformer(control_voltage, standard=standard)
+    assert wl_color == expected_color
+    assert ft_color == expected_color

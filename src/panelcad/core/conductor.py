@@ -701,6 +701,20 @@ def _parse_voltage_spec(value: Any) -> tuple[float, str] | None:
     return None
 
 
+_SECONDARY_KEYS: tuple[str, ...] = ("secondary", "Vout", "output_voltage", "control_voltage", "voltage")
+_DEVICE_VOLTAGE_KEYS: tuple[str, ...] = ("coil", "control_voltage", "circuit_voltage", "voltage")
+
+
+def _is_explicit_spec(value: Any) -> bool:
+    """True when a property holds a non-blank, explicitly stored specification."""
+
+    if value is None or isinstance(value, bool):
+        return False
+    if isinstance(value, str):
+        return bool(value.strip())
+    return True
+
+
 def _transformer_secondary_domain(
     comp: Component,
     device: Device | None,
@@ -717,16 +731,31 @@ def _transformer_secondary_domain(
                 return "ac_120"
             if v > 0:
                 return "ac_other"
-    for props in (comp.properties or {}, (device.properties if device is not None else {}) or {}):
-        for key in ("secondary", "Vout", "output_voltage", "control_voltage", "voltage"):
-            parsed = _parse_voltage_spec(props.get(key))
-            if parsed is not None:
-                v, kind = parsed
-                if kind == "dc":
-                    return "dc"
-                if 100.0 <= v <= 130.0:
-                    return "ac_120"
-                return "ac_other"
+    instance_props = comp.properties or {}
+    for key in _SECONDARY_KEYS:
+        raw = instance_props.get(key)
+        if not _is_explicit_spec(raw):
+            continue
+        parsed = _parse_voltage_spec(raw)
+        if parsed is None:
+            # An explicit but ambiguous/unreadable instance secondary must not
+            # fall through to the library default secondary.
+            return "unknown"
+        return _domain_from_voltage(parsed)
+    library_props = (device.properties if device is not None else {}) or {}
+    for key in _SECONDARY_KEYS:
+        parsed = _parse_voltage_spec(library_props.get(key))
+        if parsed is not None:
+            return _domain_from_voltage(parsed)
+    return "ac_other"
+
+
+def _domain_from_voltage(parsed: tuple[float, str]) -> str:
+    v, kind = parsed
+    if kind == "dc":
+        return "dc"
+    if 100.0 <= v <= 130.0:
+        return "ac_120"
     return "ac_other"
 
 
@@ -881,19 +910,30 @@ def _direct_wire_domain(
                 project,
             )
     # Check explicit user instance voltage property on a landed device (never library defaults).
+    ambiguous = False
     for end in ends:
         if end.component is None:
             continue
         props = end.component.properties or {}
-        for key in ("coil", "control_voltage", "circuit_voltage", "voltage"):
-            parsed = _parse_voltage_spec(props.get(key))
+        end_parsed = False
+        end_explicit_unparsed = False
+        for key in _DEVICE_VOLTAGE_KEYS:
+            raw = props.get(key)
+            parsed = _parse_voltage_spec(raw)
             if parsed is None:
+                if _is_explicit_spec(raw):
+                    end_explicit_unparsed = True
                 continue
+            end_parsed = True
             v, kind = parsed
             if kind == "dc":
                 return "dc"
             if kind == "ac" and 100.0 <= v <= 130.0:
                 return "ac_120"
+        if end_explicit_unparsed and not end_parsed:
+            ambiguous = True
+    if ambiguous:
+        return "ambiguous"
     return "unknown"
 
 
@@ -968,6 +1008,7 @@ class ProjectConductorContext:
         self.sheet_domain: dict[str, str] = {}
         self.wire_network_id: dict[int, int] = {}
         self.network_domain: dict[int, str] = {}
+        self.network_ambiguous: dict[int, bool] = {}
         self.network_grounded: dict[int, bool] = {}
         self.network_neutral: dict[int, bool] = {}
         self.network_dc_return: dict[int, bool] = {}
@@ -1000,6 +1041,7 @@ class ProjectConductorContext:
         for net_idx, group in enumerate(networks):
             doms: set[str] = set()
             sheet_doms: set[str] = set()
+            ambiguous = False
             grounded = False
             neutral = False
             dc_ret = False
@@ -1027,7 +1069,9 @@ class ProjectConductorContext:
                 if _wire_is_ac_return(sheet, wire, ends, sheet_domain=sdom):
                     ac_ret = True
                 ddom = _direct_wire_domain(sheet, project, wire, ends, self.catalog)
-                if ddom != "unknown":
+                if ddom == "ambiguous":
+                    ambiguous = True
+                elif ddom != "unknown":
                     doms.add(ddom)
                 elif sdom != "unknown":
                     sheet_doms.add(sdom)
@@ -1039,6 +1083,10 @@ class ProjectConductorContext:
             chosen = "unknown"
             if len(doms) == 1:
                 chosen = next(iter(doms))
+            elif not doms and ambiguous:
+                # A device on this network carries an explicit ambiguous voltage;
+                # do not inherit the sheet voltage for it.
+                chosen = "unknown"
             elif not doms and len(sheet_doms) == 1:
                 chosen = next(iter(sheet_doms))
             elif "dc" in doms and "ac_120" not in doms and "ac_other" not in doms:
@@ -1046,6 +1094,7 @@ class ProjectConductorContext:
             elif "ac_120" in doms and "dc" not in doms:
                 chosen = "ac_120"
             self.network_domain[net_idx] = chosen
+            self.network_ambiguous[net_idx] = ambiguous and not doms
             self.network_grounded[net_idx] = grounded
             self.network_neutral[net_idx] = neutral
             self.network_dc_return[net_idx] = dc_ret
@@ -1224,6 +1273,7 @@ def classify_conductor(
 
     # 5. Control circuit domain and grounding status.
     net_dom = "unknown"
+    net_ambiguous = False
     net_grounded = False
     net_dc_ret = False
     net_ac_ret = False
@@ -1231,6 +1281,8 @@ def classify_conductor(
         nd = ctx.network_domain.get(nid, "unknown")
         if nd != "unknown" and net_dom == "unknown":
             net_dom = nd
+        if ctx.network_ambiguous.get(nid, False):
+            net_ambiguous = True
         if ctx.network_grounded.get(nid, False):
             net_grounded = True
         if ctx.network_dc_return.get(nid, False):
@@ -1260,7 +1312,12 @@ def classify_conductor(
                 direct_dom = "dc"
                 break
 
-    domain = direct_dom if direct_dom != "unknown" else (net_dom if net_dom != "unknown" else sdom)
+    if direct_dom == "ambiguous":
+        domain = net_dom
+    else:
+        domain = direct_dom if direct_dom != "unknown" else net_dom
+        if domain == "unknown" and not net_ambiguous:
+            domain = sdom
     if domain == "unknown" and (str(net or "").strip().upper() == "24V" or str(number or "").strip().upper() == "24V"):
         domain = "dc"
 
