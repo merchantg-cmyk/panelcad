@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import copy
 import csv
 import json
 from pathlib import Path
+from typing import Any
+
+import pytest
 
 from panelcad import Session
 from panelcad.core.models import Component, Project
@@ -517,3 +521,653 @@ def test_grouped_bom_preserves_repeated_ref_bucket_and_occurrence_notes() -> Non
     assert k1_row["qty"] == "1"
     assert k1_row["sheet"] == "main,extra"
     assert k1_row["notes"] == "Schematic note; Panel representation note"
+
+
+def _edit_csv_rows(
+    path: Path,
+    predicate: Any,
+    updates: dict[str, str],
+) -> int:
+    with path.open("r", encoding="utf-8-sig", newline="") as handle:
+        reader = csv.DictReader(handle)
+        assert reader.fieldnames is not None
+        fieldnames = list(reader.fieldnames)
+        rows = list(reader)
+    edited = 0
+    for row in rows:
+        if predicate(row):
+            for key, value in updates.items():
+                assert key in fieldnames, f"missing column {key!r} in {fieldnames!r}"
+                row[key] = value
+            edited += 1
+    with path.open("w", encoding="utf-8-sig", newline="") as handle:
+        writer = csv.DictWriter(handle, fieldnames=fieldnames, lineterminator="\r\n")
+        writer.writeheader()
+        writer.writerows(rows)
+    return edited
+
+
+def _all_component_properties(session: Session) -> dict[tuple[str, str], dict[str, Any]]:
+    return {
+        (sheet.id, comp.id): copy.deepcopy(comp.properties)
+        for sheet in session.project.sheets
+        for comp in sheet.components
+    }
+
+
+def _relay_spec(standard: str) -> tuple[str, str]:
+    if standard == "NEMA":
+        return "nema.relays.k_4co_24vdc", "CR"
+    return "iec.relays.k_4co_24vdc", "K"
+
+
+def _breaker_spec(standard: str) -> tuple[str, str]:
+    if standard == "NEMA":
+        return "nema.breakers.mcb_3p_32a", "CB"
+    return "iec.breakers.mcb_3p_32a", "Q"
+
+
+def _make_three_copy_relay_session(
+    standard: str,
+    *,
+    explicit_empty_first: bool = False,
+    shared_props: dict[str, Any] | None = None,
+) -> tuple[Session, tuple[str, str, str]]:
+    library_id, prefix = _relay_spec(standard)
+    refs = (f"{prefix}1", f"{prefix}2", f"{prefix}3")
+    session = Session.create(f"Three copy notes {standard}")
+    session.set_title_block(standard=standard)
+    base = dict(shared_props or {})
+    first_props = {**base, "notes": ""} if explicit_empty_first else dict(base)
+    session.place(library_id, ref=refs[0], x=40, y=40, properties=first_props or None)
+    session.place(
+        library_id,
+        ref=refs[1],
+        x=80,
+        y=40,
+        properties={**base, "notes": "Customer supplied"},
+    )
+    session.place(
+        library_id,
+        ref=refs[2],
+        x=120,
+        y=40,
+        properties={**base, "notes": "Verify 24VDC coil"},
+    )
+    return session, refs
+
+
+@pytest.mark.parametrize("standard", ("IEC", "NEMA"))
+@pytest.mark.parametrize("explicit_empty_first", (False, True))
+def test_grouped_bom_roundtrip_three_copies_preserves_per_copy_notes(
+    standard: str,
+    explicit_empty_first: bool,
+    tmp_path: Path,
+) -> None:
+    session, (ref1, ref2, ref3) = _make_three_copy_relay_session(
+        standard,
+        explicit_empty_first=explicit_empty_first,
+    )
+    project_path = tmp_path / f"three_copies_{standard.lower()}_{explicit_empty_first}.pcad.yaml"
+    session.save(project_path)
+
+    before_props = _all_component_properties(session)
+    before_flat = instance_rows(session.project, session.catalog)
+    before_grouped = grouped_rows(session.project, session.catalog)
+    undo_before = list(session.undo_command_names())
+
+    csv_path = tmp_path / f"grouped_three_{standard.lower()}_{explicit_empty_first}.csv"
+    session.export_bom(csv_path, grouped=True)
+    exported = _row_by_ref(read_bom_csv(csv_path), f"{ref1}, {ref2}, {ref3}")
+    assert exported["qty"] == "3"
+    assert exported["notes"] == "Customer supplied; Verify 24VDC coil"
+
+    result = session.import_bom(csv_path, place_missing=False)
+    assert result["errors"] == []
+    assert result["warnings"] == []
+    assert result["created"] == []
+    assert result["skipped"] == []
+
+    sheet = session.sheet()
+    if explicit_empty_first:
+        assert sheet.component(ref1).properties["notes"] == ""
+    else:
+        assert "notes" not in sheet.component(ref1).properties
+    assert sheet.component(ref2).properties["notes"] == "Customer supplied"
+    assert sheet.component(ref3).properties["notes"] == "Verify 24VDC coil"
+
+    assert _all_component_properties(session) == before_props
+    assert instance_rows(session.project, session.catalog) == before_flat
+    assert grouped_rows(session.project, session.catalog) == before_grouped
+    assert list(session.undo_command_names()) == undo_before
+    assert session.preview_diff() == "No text difference."
+
+
+@pytest.mark.parametrize("standard", ("IEC", "NEMA"))
+def test_grouped_bom_roundtrip_two_copies_preserves_distinct_notes(
+    standard: str,
+    tmp_path: Path,
+) -> None:
+    library_id, prefix = _relay_spec(standard)
+    ref1, ref2 = f"{prefix}1", f"{prefix}2"
+    session = Session.create(f"Two copy notes {standard}")
+    session.set_title_block(standard=standard)
+    session.place(library_id, ref=ref1, x=40, y=40, properties={"notes": "Note 1"})
+    session.place(library_id, ref=ref2, x=80, y=40, properties={"notes": "Note 2"})
+
+    project_path = tmp_path / f"two_copies_{standard.lower()}.pcad.yaml"
+    session.save(project_path)
+    before_props = _all_component_properties(session)
+    undo_before = list(session.undo_command_names())
+
+    csv_path = tmp_path / f"grouped_two_{standard.lower()}.csv"
+    session.export_bom(csv_path, grouped=True)
+    exported = _row_by_ref(read_bom_csv(csv_path), f"{ref1}, {ref2}")
+    assert exported["qty"] == "2"
+    assert exported["notes"] == "Note 1; Note 2"
+
+    result = session.import_bom(csv_path, place_missing=False)
+    assert result["errors"] == []
+    assert result["warnings"] == []
+    assert result["created"] == []
+    assert result["skipped"] == []
+
+    sheet = session.sheet()
+    assert sheet.component(ref1).properties["notes"] == "Note 1"
+    assert sheet.component(ref2).properties["notes"] == "Note 2"
+    assert _all_component_properties(session) == before_props
+    assert list(session.undo_command_names()) == undo_before
+    assert session.preview_diff() == "No text difference."
+
+
+@pytest.mark.parametrize("standard", ("IEC", "NEMA"))
+def test_grouped_bom_roundtrip_edited_notes_applies_to_group(
+    standard: str,
+    tmp_path: Path,
+) -> None:
+    session, (ref1, ref2, ref3) = _make_three_copy_relay_session(standard)
+    project_path = tmp_path / f"edited_notes_{standard.lower()}.pcad.yaml"
+    session.save(project_path)
+    undo_before = list(session.undo_command_names())
+
+    csv_path = tmp_path / f"grouped_edit_notes_{standard.lower()}.csv"
+    session.export_bom(csv_path, grouped=True)
+    assert (
+        _edit_csv_rows(
+            csv_path,
+            lambda row: row["ref"] == f"{ref1}, {ref2}, {ref3}",
+            {"notes": "Use UL listed spare"},
+        )
+        == 1
+    )
+
+    result = session.import_bom(csv_path, place_missing=False)
+    assert result["errors"] == []
+    assert result["warnings"] == []
+    assert result["created"] == []
+    assert result["skipped"] == []
+
+    sheet = session.sheet()
+    for ref in (ref1, ref2, ref3):
+        assert sheet.component(ref).properties["notes"] == "Use UL listed spare"
+    grouped = _row_by_ref(grouped_rows(session.project, session.catalog), f"{ref1}, {ref2}, {ref3}")
+    assert grouped["notes"] == "Use UL listed spare"
+    assert list(session.undo_command_names()) == [*undo_before, "import_bom"]
+    assert "Use UL listed spare" in session.preview_diff()
+
+
+@pytest.mark.parametrize("standard", ("IEC", "NEMA"))
+@pytest.mark.parametrize(
+    ("edited_field", "new_value"),
+    (
+        ("part_number", "PN-UPDATED-24V"),
+        ("manufacturer", "GenericMaker"),
+    ),
+)
+def test_grouped_bom_roundtrip_other_column_edit_preserves_per_copy_notes(
+    standard: str,
+    edited_field: str,
+    new_value: str,
+    tmp_path: Path,
+) -> None:
+    session, (ref1, ref2, ref3) = _make_three_copy_relay_session(
+        standard,
+        shared_props={"manufacturer": "InitialMaker", "part_number": "PN-ORIG-24V"},
+    )
+    project_path = tmp_path / f"other_col_{standard.lower()}_{edited_field}.pcad.yaml"
+    session.save(project_path)
+    undo_before = list(session.undo_command_names())
+
+    csv_path = tmp_path / f"grouped_other_{standard.lower()}_{edited_field}.csv"
+    session.export_bom(csv_path, grouped=True)
+    exported = _row_by_ref(read_bom_csv(csv_path), f"{ref1}, {ref2}, {ref3}")
+    assert exported["notes"] == "Customer supplied; Verify 24VDC coil"
+
+    assert (
+        _edit_csv_rows(
+            csv_path,
+            lambda row: row["ref"] == f"{ref1}, {ref2}, {ref3}",
+            {edited_field: new_value},
+        )
+        == 1
+    )
+
+    result = session.import_bom(csv_path, place_missing=False)
+    assert result["errors"] == []
+    assert result["warnings"] == []
+    assert result["created"] == []
+    assert result["skipped"] == []
+
+    sheet = session.sheet()
+    for ref in (ref1, ref2, ref3):
+        assert sheet.component(ref).properties[edited_field] == new_value
+    assert "notes" not in sheet.component(ref1).properties
+    assert sheet.component(ref2).properties["notes"] == "Customer supplied"
+    assert sheet.component(ref3).properties["notes"] == "Verify 24VDC coil"
+
+    assert list(session.undo_command_names()) == [*undo_before, "import_bom"]
+    diff_lines = [
+        line
+        for line in session.preview_diff().splitlines()
+        if line.startswith(("+", "-")) and not line.startswith(("+++", "---"))
+    ]
+    assert any(new_value in line for line in diff_lines)
+    assert not any("notes:" in line for line in diff_lines)
+
+
+@pytest.mark.parametrize("standard", ("IEC", "NEMA"))
+@pytest.mark.parametrize(
+    ("updates", "expected_part", "expected_mfr", "expect_catalog_key"),
+    (
+        (
+            {"part_number": "1489-M3C200"},
+            "1489-M3C200",
+            "Allen-Bradley",
+            "Allen-Bradley|1489-m3c200",
+        ),
+        (
+            {"manufacturer": "CustomMaker"},
+            "1489-M3C160",
+            "CustomMaker",
+            None,
+        ),
+    ),
+)
+def test_grouped_bom_roundtrip_catalog_substitution_preserves_per_copy_notes(
+    standard: str,
+    updates: dict[str, str],
+    expected_part: str,
+    expected_mfr: str,
+    expect_catalog_key: str | None,
+    tmp_path: Path,
+) -> None:
+    library_id, prefix = _breaker_spec(standard)
+    ref1, ref2, ref3 = f"{prefix}1", f"{prefix}2", f"{prefix}3"
+    session = Session.create(f"Grouped catalog sub {standard}")
+    session.set_title_block(standard=standard)
+    session.place(library_id, ref=ref1, x=40, y=40)
+    session.place(library_id, ref=ref2, x=80, y=40, properties={"notes": "Customer supplied"})
+    session.place(library_id, ref=ref3, x=120, y=40, properties={"notes": "Verify 24VDC coil"})
+    for ref in (ref1, ref2, ref3):
+        session.assign_part(ref, "1489-M3C160", manufacturer="Allen-Bradley")
+
+    project_path = tmp_path / f"sub_{standard.lower()}_{expected_mfr}.pcad.yaml"
+    session.save(project_path)
+
+    csv_path = tmp_path / f"sub_{standard.lower()}_{expected_mfr}.csv"
+    session.export_bom(csv_path, grouped=True)
+    exported = _row_by_ref(read_bom_csv(csv_path), f"{ref1}, {ref2}, {ref3}")
+    assert exported["notes"] == "Customer supplied; Verify 24VDC coil"
+
+    assert (
+        _edit_csv_rows(
+            csv_path,
+            lambda row: row["ref"] == f"{ref1}, {ref2}, {ref3}",
+            updates,
+        )
+        == 1
+    )
+
+    result = session.import_bom(csv_path, place_missing=False)
+    assert result["errors"] == []
+    assert result["warnings"] == []
+
+    sheet = session.sheet()
+    for ref in (ref1, ref2, ref3):
+        props = sheet.component(ref).properties
+        assert props["part_number"] == expected_part
+        assert props["manufacturer"] == expected_mfr
+        if expect_catalog_key is None:
+            assert "catalog_key" not in props
+        else:
+            assert props["catalog_key"] == expect_catalog_key
+    assert "notes" not in sheet.component(ref1).properties
+    assert sheet.component(ref2).properties["notes"] == "Customer supplied"
+    assert sheet.component(ref3).properties["notes"] == "Verify 24VDC coil"
+
+    diff_lines = [
+        line
+        for line in session.preview_diff().splitlines()
+        if line.startswith(("+", "-")) and not line.startswith(("+++", "---"))
+    ]
+    assert not any("notes:" in line for line in diff_lines)
+
+
+@pytest.mark.parametrize("standard", ("IEC", "NEMA"))
+def test_grouped_bom_roundtrip_single_ref_and_blank_incoming_notes(
+    standard: str,
+    tmp_path: Path,
+) -> None:
+    relay_id, relay_prefix = _relay_spec(standard)
+    breaker_id, breaker_prefix = _breaker_spec(standard)
+    single_noted = f"{breaker_prefix}1"
+    single_blank = f"{breaker_prefix}2"
+    grp_a, grp_b = f"{relay_prefix}1", f"{relay_prefix}2"
+
+    session = Session.create(f"Single and blank {standard}")
+    session.set_title_block(standard=standard)
+    session.place(
+        breaker_id,
+        ref=single_noted,
+        x=40,
+        y=40,
+        properties={"part_number": "PN-SINGLE-1", "notes": "Single copy note"},
+    )
+    session.place(
+        breaker_id,
+        ref=single_blank,
+        x=80,
+        y=40,
+        properties={"part_number": "PN-SINGLE-2"},
+    )
+    session.place(relay_id, ref=grp_a, x=40, y=90)
+    session.place(relay_id, ref=grp_b, x=80, y=90, properties={"notes": "Customer supplied"})
+
+    project_path = tmp_path / f"single_blank_{standard.lower()}.pcad.yaml"
+    session.save(project_path)
+    before_props = _all_component_properties(session)
+    undo_before = list(session.undo_command_names())
+
+    # 1. Unedited grouped round-trip preserves single-ref and one-noted-in-pair notes without changes.
+    csv_path = tmp_path / f"single_blank_{standard.lower()}.csv"
+    session.export_bom(csv_path, grouped=True)
+    assert _row_by_ref(read_bom_csv(csv_path), f"{grp_a}, {grp_b}")["notes"] == "Customer supplied"
+
+    result = session.import_bom(csv_path, place_missing=False)
+    assert result["errors"] == []
+    assert result["warnings"] == []
+    assert _all_component_properties(session) == before_props
+    assert list(session.undo_command_names()) == undo_before
+    assert session.preview_diff() == "No text difference."
+
+    # 2. Blank incoming notes cell preserves existing notes on both single-ref and multi-ref rows.
+    blank_csv = tmp_path / f"blank_notes_{standard.lower()}.csv"
+    session.export_bom(blank_csv, grouped=True)
+    assert _edit_csv_rows(blank_csv, lambda _row: True, {"notes": ""}) == 3
+    blank_res = session.import_bom(blank_csv, place_missing=False)
+    assert blank_res["errors"] == []
+    assert blank_res["warnings"] == []
+    assert _all_component_properties(session) == before_props
+    assert list(session.undo_command_names()) == undo_before
+    assert session.preview_diff() == "No text difference."
+
+    # 3. Editing single-ref notes (both existing note and previously blank note) applies normally.
+    edit_csv = tmp_path / f"edit_single_{standard.lower()}.csv"
+    session.export_bom(edit_csv, grouped=True)
+    assert (
+        _edit_csv_rows(
+            edit_csv,
+            lambda row: row["ref"] == single_noted,
+            {"notes": "Updated single note"},
+        )
+        == 1
+    )
+    assert (
+        _edit_csv_rows(
+            edit_csv,
+            lambda row: row["ref"] == single_blank,
+            {"notes": "Added single note"},
+        )
+        == 1
+    )
+    edit_res = session.import_bom(edit_csv, place_missing=False)
+    assert edit_res["errors"] == []
+    assert edit_res["warnings"] == []
+    sheet = session.sheet()
+    assert sheet.component(single_noted).properties["notes"] == "Updated single note"
+    assert sheet.component(single_blank).properties["notes"] == "Added single note"
+    assert "notes" not in sheet.component(grp_a).properties
+    assert sheet.component(grp_b).properties["notes"] == "Customer supplied"
+
+
+@pytest.mark.parametrize("standard", ("IEC", "NEMA"))
+def test_grouped_bom_roundtrip_repeated_multisymbol_representations_and_placeholders(
+    standard: str,
+    tmp_path: Path,
+) -> None:
+    relay_id, relay_prefix = _relay_spec(standard)
+    breaker_id, breaker_prefix = _breaker_spec(standard)
+    single_rep = f"{breaker_prefix}1"
+    grp1, grp2 = f"{relay_prefix}1", f"{relay_prefix}2"
+    ph1, ph2 = f"{relay_prefix}10", f"{relay_prefix}11"
+
+    session = Session.create(f"Multi symbol roundtrip {standard}")
+    session.set_title_block(standard=standard)
+    session.place(
+        breaker_id,
+        ref=single_rep,
+        x=40,
+        y=40,
+        properties={"manufacturer": "InitialMaker", "notes": "Schematic note"},
+    )
+    session.place(
+        relay_id,
+        ref=grp1,
+        x=80,
+        y=40,
+        properties={"part_number": "PN-MS-1"},
+    )
+    session.place(
+        relay_id,
+        ref=grp2,
+        x=120,
+        y=40,
+        properties={"part_number": "PN-MS-1", "notes": "Customer supplied"},
+    )
+    session.place(
+        relay_id,
+        ref=ph1,
+        x=40,
+        y=100,
+        properties={"part_number": "PN-PH-1", "placeholder_footprint": True},
+    )
+    session.place(
+        relay_id,
+        ref=ph2,
+        x=80,
+        y=100,
+        properties={
+            "part_number": "PN-PH-1",
+            "placeholder_footprint": True,
+            "notes": "Customer supplied",
+        },
+    )
+
+    session.add_sheet("extra", kind="schematic")
+    extra = session.project.sheet("extra")
+    extra.components.append(
+        Component(
+            id=single_rep,
+            library_id=breaker_id,
+            x=40,
+            y=40,
+            properties={"manufacturer": "InitialMaker", "notes": "Panel representation note"},
+        )
+    )
+    extra.components.append(
+        Component(
+            id=grp1,
+            library_id=relay_id,
+            x=80,
+            y=40,
+            properties={"part_number": "PN-MS-1", "notes": "Panel layout note"},
+        )
+    )
+    extra.components.append(
+        Component(
+            id=grp2,
+            library_id=relay_id,
+            x=120,
+            y=40,
+            properties={"part_number": "PN-MS-1", "notes": "Verify 24VDC coil"},
+        )
+    )
+
+    project_path = tmp_path / f"multisymbol_{standard.lower()}.pcad.yaml"
+    session.save(project_path)
+    before_props = _all_component_properties(session)
+    undo_before = list(session.undo_command_names())
+
+    # 1. Unedited grouped round-trip preserves repeated-representation and placeholder notes.
+    csv_path = tmp_path / f"multisymbol_{standard.lower()}.csv"
+    session.export_bom(csv_path, grouped=True)
+    parsed = read_bom_csv(csv_path)
+    assert _row_by_ref(parsed, single_rep)["notes"] == "Schematic note; Panel representation note"
+    assert (
+        _row_by_ref(parsed, f"{grp1}, {grp2}")["notes"]
+        == "Customer supplied; Panel layout note; Verify 24VDC coil"
+    )
+    assert (
+        _row_by_ref(parsed, f"{ph1}, {ph2}")["notes"]
+        == "PLACEHOLDER footprint; Customer supplied PLACEHOLDER footprint"
+    )
+
+    res = session.import_bom(csv_path, place_missing=False)
+    assert res["errors"] == []
+    assert res["warnings"] == []
+    assert _all_component_properties(session) == before_props
+    assert list(session.undo_command_names()) == undo_before
+    assert session.preview_diff() == "No text difference."
+
+    # 2. Editing part_number/manufacturer preserves individual multi-symbol notes.
+    sub_csv = tmp_path / f"multisymbol_sub_{standard.lower()}.csv"
+    session.export_bom(sub_csv, grouped=True)
+    assert (
+        _edit_csv_rows(
+            sub_csv,
+            lambda row: row["ref"] == single_rep,
+            {"manufacturer": "UpdatedMaker"},
+        )
+        == 1
+    )
+    assert (
+        _edit_csv_rows(
+            sub_csv,
+            lambda row: row["ref"] == f"{grp1}, {grp2}",
+            {"part_number": "PN-MS-2"},
+        )
+        == 1
+    )
+    sub_res = session.import_bom(sub_csv, place_missing=False)
+    assert sub_res["errors"] == []
+    assert sub_res["warnings"] == []
+
+    main_sheet = session.project.sheet("main")
+    assert main_sheet.component(single_rep).properties["manufacturer"] == "UpdatedMaker"
+    assert extra.component(single_rep).properties["manufacturer"] == "UpdatedMaker"
+    assert main_sheet.component(single_rep).properties["notes"] == "Schematic note"
+    assert extra.component(single_rep).properties["notes"] == "Panel representation note"
+
+    for ref in (grp1, grp2):
+        assert main_sheet.component(ref).properties["part_number"] == "PN-MS-2"
+        assert extra.component(ref).properties["part_number"] == "PN-MS-2"
+    assert "notes" not in main_sheet.component(grp1).properties
+    assert main_sheet.component(grp2).properties["notes"] == "Customer supplied"
+    assert extra.component(grp1).properties["notes"] == "Panel layout note"
+    assert extra.component(grp2).properties["notes"] == "Verify 24VDC coil"
+    assert "notes" not in main_sheet.component(ph1).properties
+    assert main_sheet.component(ph2).properties["notes"] == "Customer supplied"
+
+    # 3. Explicitly editing notes on multi-symbol and placeholder rows updates all copies.
+    edit_csv = tmp_path / f"multisymbol_edit_{standard.lower()}.csv"
+    session.export_bom(edit_csv, grouped=True)
+    assert (
+        _edit_csv_rows(
+            edit_csv,
+            lambda row: row["ref"] in {single_rep, f"{ph1}, {ph2}"},
+            {"notes": "Use UL listed spare"},
+        )
+        == 2
+    )
+    edit_res = session.import_bom(edit_csv, place_missing=False)
+    assert edit_res["errors"] == []
+    assert edit_res["warnings"] == []
+    assert main_sheet.component(single_rep).properties["notes"] == "Use UL listed spare"
+    assert extra.component(single_rep).properties["notes"] == "Use UL listed spare"
+    assert main_sheet.component(ph1).properties["notes"] == "Use UL listed spare"
+    assert main_sheet.component(ph2).properties["notes"] == "Use UL listed spare"
+
+
+@pytest.mark.parametrize("standard", ("IEC", "NEMA"))
+def test_grouped_bom_roundtrip_with_panel_layout_sheet_representations(
+    standard: str,
+    tmp_path: Path,
+) -> None:
+    library_id, prefix = _breaker_spec(standard)
+    ref1, ref2 = f"{prefix}1", f"{prefix}2"
+    session = Session.create(f"Layout sheet roundtrip {standard}")
+    session.set_title_block(standard=standard)
+    session.place(library_id, ref=ref1, x=40, y=40)
+    session.place(library_id, ref=ref2, x=80, y=40)
+    for ref in (ref1, ref2):
+        session.assign_part(ref, "1489-M3C160", manufacturer="Allen-Bradley")
+
+    session.add_sheet("enclosure", kind="panel_layout")
+    session.set_enclosure(width_mm=600, height_mm=800, depth_mm=250, sheet_id="enclosure")
+    session.layout_from_schematic("enclosure")
+
+    main_sheet = session.project.sheet("main")
+    layout_sheet = session.project.sheet("enclosure")
+    main_sheet.component(ref1).properties["notes"] = "Customer supplied"
+    main_sheet.component(ref2).properties["notes"] = "Verify 24VDC coil"
+    layout_sheet.component(ref2).properties["notes"] = "Mount top rail"
+
+    project_path = tmp_path / f"layout_roundtrip_{standard.lower()}.pcad.yaml"
+    session.save(project_path)
+    before_props = _all_component_properties(session)
+    undo_before = list(session.undo_command_names())
+
+    csv_path = tmp_path / f"layout_roundtrip_{standard.lower()}.csv"
+    session.export_bom(csv_path, grouped=True)
+    exported = _row_by_ref(read_bom_csv(csv_path), f"{ref1}, {ref2}")
+    assert exported["notes"] == "Customer supplied; Verify 24VDC coil; Mount top rail"
+
+    result = session.import_bom(csv_path, place_missing=False)
+    assert result["errors"] == []
+    assert result["warnings"] == []
+    assert _all_component_properties(session) == before_props
+    assert list(session.undo_command_names()) == undo_before
+    assert session.preview_diff() == "No text difference."
+
+    # Substitute to another valid catalog SKU while leaving joined notes unchanged.
+    sub_csv = tmp_path / f"layout_sub_{standard.lower()}.csv"
+    session.export_bom(sub_csv, grouped=True)
+    assert (
+        _edit_csv_rows(
+            sub_csv,
+            lambda row: row["ref"] == f"{ref1}, {ref2}",
+            {"part_number": "1489-M3C200"},
+        )
+        == 1
+    )
+    sub_res = session.import_bom(sub_csv, place_missing=False)
+    assert sub_res["errors"] == []
+    assert sub_res["warnings"] == []
+    for sheet in (main_sheet, layout_sheet):
+        for ref in (ref1, ref2):
+            assert sheet.component(ref).properties["part_number"] == "1489-M3C200"
+            assert sheet.component(ref).properties["catalog_key"] == "Allen-Bradley|1489-m3c200"
+    assert main_sheet.component(ref1).properties["notes"] == "Customer supplied"
+    assert "notes" not in layout_sheet.component(ref1).properties
+    assert main_sheet.component(ref2).properties["notes"] == "Verify 24VDC coil"
+    assert layout_sheet.component(ref2).properties["notes"] == "Mount top rail"

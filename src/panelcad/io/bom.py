@@ -1534,6 +1534,103 @@ def _place_vendor_needs_info(
     return comp
 
 
+def _component_bom_note(device: Any, comp: Component) -> str:
+    """Exported BOM note text for one component occurrence, matching ``grouped_rows``."""
+
+    device_props = getattr(device, "properties", None) or {}
+    props = {**device_props, **(comp.properties or {})}
+    fp = effective_footprint(device, comp) if device is not None else None
+    return _with_placeholder(str(props.get("notes", "") or ""), props, fp)
+
+
+def _current_grouped_notes(session: Any, refs: list[str]) -> tuple[str, int]:
+    """Current joined BOM notes for ``refs`` before any component is mutated.
+
+    Collects counted component occurrences in project sheet order and joins them
+    with ``_merge_grouped_notes()`` so the result matches what ``grouped_rows()``
+    exports, including repeated multi-symbol representations and placeholder
+    footprint notes.
+    """
+
+    ref_set = {ref for ref in refs if ref}
+    if not ref_set:
+        return "", 0
+    project = session.project
+    catalog = getattr(session, "catalog", None)
+    is_stale_terminal_furniture: Any = None
+    is_info_needed_placeholder: Any = None
+    has_real_strips: bool | None = None
+    non_layout_ids: set[str] = set()
+    if catalog is not None:
+        from panelcad.library.panel import is_info_needed_placeholder as _is_info_needed
+
+        is_info_needed_placeholder = _is_info_needed
+
+    raw_notes: list[str] = []
+    for sheet in project.sheets:
+        for comp in sheet.components:
+            if comp.id not in ref_set:
+                continue
+            if catalog is not None and sheet.kind in _LAYOUT_SHEET_KINDS:
+                if has_real_strips is None:
+                    from panelcad.core.terminal_strip import (
+                        has_schematic_terminal_strips,
+                        is_stale_terminal_furniture as _is_stale,
+                    )
+
+                    is_stale_terminal_furniture = _is_stale
+                    has_real_strips = has_schematic_terminal_strips(project, catalog)
+                    if has_real_strips:
+                        non_layout_ids = {
+                            c.id
+                            for sh in project.sheets
+                            if sh.kind not in _LAYOUT_SHEET_KINDS
+                            for c in sh.components
+                        }
+                if is_stale_terminal_furniture is not None and is_stale_terminal_furniture(
+                    project,
+                    catalog,
+                    comp,
+                    has_real_strips=has_real_strips,
+                    non_layout_ids=non_layout_ids,
+                ):
+                    continue
+            device = None
+            if catalog is not None:
+                try:
+                    device = catalog.get(comp.library_id)
+                except (AttributeError, KeyError):
+                    device = None
+            if device is not None:
+                if is_jumper_device(device) or is_child_contact(device, comp):
+                    continue
+                if _component_bom_off(comp, device) or (
+                    is_info_needed_placeholder is not None
+                    and is_info_needed_placeholder(comp, device)
+                ):
+                    continue
+                if is_drawing_only_mark(device, comp):
+                    continue
+            raw_notes.append(_component_bom_note(device, comp))
+    return _merge_grouped_notes(raw_notes), len(raw_notes)
+
+
+def _row_with_preserved_grouped_notes(
+    session: Any,
+    refs: list[str],
+    row: dict[str, str],
+) -> dict[str, str]:
+    """Omit unchanged ``notes`` when incoming text equals the current joined notes."""
+
+    incoming_notes = str(row.get("notes") or "").strip()
+    if not incoming_notes or not refs:
+        return row
+    current_notes, matched_count = _current_grouped_notes(session, refs)
+    if matched_count >= 1 and incoming_notes == current_notes.strip():
+        return {key: value for key, value in row.items() if key != "notes"}
+    return row
+
+
 def apply_bom_rows(session: Any, rows: Iterable[dict[str, str]], *, place_missing: bool = True) -> BomResult:
     """Update existing refs; optionally place missing library items. Does not delete."""
     result = BomResult()
@@ -1634,11 +1731,12 @@ def apply_bom_rows(session: Any, rows: Iterable[dict[str, str]], *, place_missin
             return comp.id
 
         if refs:
+            existing_row = _row_with_preserved_grouped_notes(session, refs, row)
             for ref in refs:
                 found = _find_component(session.project, ref, sheet_hint)
                 if found is not None:
                     _sid, comp = found
-                    result.warnings.extend(_apply_props(session, comp, row))
+                    result.warnings.extend(_apply_props(session, comp, existing_row))
                     if x_raw and y_raw:
                         comp.x = float(x_raw)
                         comp.y = float(y_raw)
