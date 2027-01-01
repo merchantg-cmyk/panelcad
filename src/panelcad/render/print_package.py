@@ -811,20 +811,27 @@ def _plan_print_package(
 
     if "power" in enabled:
         from panelcad.core.power_budget import analyze
+        from panelcad.render.power_report import power_spans
 
         budgets = analyze(project, session.catalog, getattr(session, "parts", None))
         power_budgets_cache = budgets
         for budget in budgets:
-            report_pages.append(
-                PackagePage(
-                    "power",
-                    f"Control power {budget.ref}",
-                    report_w,
-                    report_h,
-                    sheet_id=budget.ref,
-                    report="power",
+            spans = power_spans(budget, report_w, report_h, title=project.name)
+            for sub_index, span in enumerate(spans):
+                report_pages.append(
+                    PackagePage(
+                        "power",
+                        f"Control power {budget.ref}",
+                        report_w,
+                        report_h,
+                        sheet_id=budget.ref,
+                        sheet_number=sub_index + 1,
+                        sheet_count=len(spans),
+                        report="power",
+                        row_start=span.row_start,
+                        row_count=span.row_count,
+                    )
                 )
-            )
 
     pending: list[dict[str, str]] = []
     if nameplate_pages:
@@ -863,7 +870,7 @@ def _plan_print_package(
         )
     seen_reports: set[tuple[str, str]] = set()
     for page in report_pages:
-        sid = page.sheet_id if page.section == "bom" else ""
+        sid = page.sheet_id if page.section in {"bom", "power"} else ""
         key = (page.section, sid)
         if key in seen_reports:
             continue
@@ -897,11 +904,11 @@ def _plan_print_package(
     pages = cover_pages + index_pages + rev_pages + nameplate_pages + drawing_pages + cutout_pages + report_pages
     index_rows: list[IndexRow] = []
     for entry in pending:
-        if entry["section"] == "bom" and entry.get("sheet_id"):
+        if entry["section"] in {"bom", "power"} and entry.get("sheet_id"):
             target = next(
                 i
                 for i, page in enumerate(pages)
-                if page.section == "bom" and page.sheet_id == entry["sheet_id"]
+                if page.section == entry["section"] and page.sheet_id == entry["sheet_id"]
             )
         elif entry["section"] in {"drawings", "cutouts"} and entry.get("sheet_id"):
             target = next(
@@ -983,25 +990,26 @@ def _bookmarks(pages: list[PackagePage]) -> list[Bookmark]:
     items: list[Bookmark] = []
     drawings: Bookmark | None = None
     cutouts: Bookmark | None = None
-    seen: set[str] = set()
+    seen: set[tuple[str, str]] = set()
     for index, page in enumerate(pages):
         if page.section == "drawings":
             if drawings is None:
                 drawings = Bookmark("Drawings", index)
                 items.append(drawings)
-                seen.add("drawings")
+                seen.add(("drawings", ""))
             drawings.children.append(Bookmark(page.title, index))
             continue
         if page.section == "cutouts":
             if cutouts is None:
                 cutouts = Bookmark("Cutouts", index)
                 items.append(cutouts)
-                seen.add("cutouts")
+                seen.add(("cutouts", ""))
             cutouts.children.append(Bookmark(page.title, index))
             continue
-        if page.section in seen:
+        key = (page.section, page.sheet_id if page.section == "power" else "")
+        if key in seen:
             continue
-        seen.add(page.section)
+        seen.add(key)
         items.append(Bookmark(page.title, index))
     return items
 
@@ -1722,15 +1730,21 @@ def _paint_power(
     match = next((item for item in budgets if item.ref == page.sheet_id), None)
     if match is None:
         return
-    paint_supply_page(
-        qp,
-        match,
-        title=session.project.name,
-        page_index=page_index,
-        page_count=page_count,
-        width=page.width_mm,
-        height=page.height_mm,
-    )
+    kwargs: dict[str, Any] = {
+        "title": session.project.name,
+        "page_index": page_index,
+        "page_count": page_count,
+        "width": page.width_mm,
+        "height": page.height_mm,
+    }
+    if page.sheet_number > 0:
+        kwargs["row_start"] = page.row_start
+        kwargs["row_count"] = page.row_count
+        kwargs["supply_page_index"] = page.sheet_number - 1
+    elif page.row_start > 0 or page.row_count > 0:
+        kwargs["row_start"] = page.row_start
+        kwargs["row_count"] = page.row_count
+    paint_supply_page(qp, match, **kwargs)
 
 
 def _paint_report(
