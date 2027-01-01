@@ -159,7 +159,63 @@ _AC_120_TOKEN_RE = re.compile(
     re.IGNORECASE,
 )
 _AC_OTHER_TOKEN_RE = re.compile(r"^(?:24|208|220|230|240|277|380|400|480)\s*VAC$", re.IGNORECASE)
-_VOLT_NUM_RE = re.compile(r"([0-9]+(?:\.[0-9]+)?)\s*V?(AC|DC)?\b", re.IGNORECASE)
+_VOLT_UNSIGNED_NUM = r"[0-9]+(?:\.[0-9]+)?"
+_VOLT_NON_VOLTAGE_NUM = r"(?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)(?:\.[0-9]+)?"
+_VOLT_NON_VOLTAGE_RE = re.compile(
+    rf"(?<![A-Za-z0-9.])(?:"
+    rf"{_VOLT_NON_VOLTAGE_NUM}(?:\s*[/\-–]\s*{_VOLT_NON_VOLTAGE_NUM})?\s*(?:[mkMG])?Hz"
+    rf"|{_VOLT_NON_VOLTAGE_NUM}(?:\s*[/\-–]\s*{_VOLT_NON_VOLTAGE_NUM})?\s*(?:(?:[mkMG])?VA(?:R)?|(?:[mkMG])?W|watts?)"
+    rf"|{_VOLT_NON_VOLTAGE_NUM}(?:\s*[/\-–]\s*{_VOLT_NON_VOLTAGE_NUM})?\s*(?:(?:[mkµu])?A|amps?)"
+    rf"|(?:[0-9]+(?:\s*[-–]\s*|\s+)[0-9]+\s*/\s*[1-9][0-9]*|[0-9]+\s*/\s*[1-9][0-9]*|{_VOLT_NON_VOLTAGE_NUM})\s*hp\.?"
+    rf"|[123](?:\s*[-–]\s*|\s*)?(?:phase|ph\.?)"
+    rf")(?![A-Za-z0-9])"
+    rf"|(?<![A-Za-z0-9.])[123]\s*[~ØøφΦ](?![0-9])"
+    rf"|(?<![A-Za-z0-9])(?:single|two|three)(?:\s*[-–]\s*|\s+)phase(?![A-Za-z0-9])"
+    rf"|(?:(?:\+/-|[±+-])\s*)?(?<![A-Za-z0-9.]){_VOLT_NON_VOLTAGE_NUM}\s*%",
+    re.IGNORECASE,
+)
+_VOLT_AC_MARKER_RE = re.compile(r"(?<![A-Za-z])V?AC(?![A-Za-z])", re.IGNORECASE)
+_VOLT_DC_MARKER_RE = re.compile(r"(?<![A-Za-z])V?DC(?![A-Za-z])", re.IGNORECASE)
+_VOLT_SCALED_UNIT_RE = re.compile(
+    rf"(?<![A-Za-z0-9.]){_VOLT_UNSIGNED_NUM}\s*[mkMµu](?:volts?|v)(?:\s*(?:AC|DC))?(?![A-Za-z0-9])",
+    re.IGNORECASE,
+)
+_VOLT_OPT_UNIT_KIND = (
+    r"(?:\s*(?:volts?(?:\s+(?:AC|DC))?|v(?:\s*(?:AC|DC))?|AC|DC)(?![A-Za-z0-9]))?"
+)
+_VOLT_SLASH_DUAL_RE = re.compile(
+    rf"(?<![A-Za-z0-9.]){_VOLT_UNSIGNED_NUM}(?:\s*Y)?{_VOLT_OPT_UNIT_KIND}"
+    rf"\s*/\s*(?:V?(?:AC|DC)\s*)?[+-]?{_VOLT_UNSIGNED_NUM}(?:\s*Y)?",
+    re.IGNORECASE,
+)
+_VOLT_CHAINED_DASH_RE = re.compile(
+    rf"(?<![A-Za-z0-9.]){_VOLT_UNSIGNED_NUM}\s*[-–]\s*{_VOLT_UNSIGNED_NUM}\s*[-–]\s*{_VOLT_UNSIGNED_NUM}(?![A-Za-z0-9.])"
+)
+_VOLT_STANDALONE_NUM_RE = re.compile(rf"(?<![A-Za-z0-9.]){_VOLT_UNSIGNED_NUM}(?![A-Za-z0-9.])")
+_VOLT_RANGE_PATTERN = (
+    rf"(?:(?<![A-Za-z0-9])V?(?P<rpkind>AC|DC)(?:\s+|(?=[0-9]))|(?<![A-Za-z0-9.]))"
+    rf"(?P<rv1>{_VOLT_UNSIGNED_NUM})"
+    rf"(?:\s*(?:volts?\s+(?P<rk1a>AC|DC)|v\s*(?P<rk1b>AC|DC)|(?P<ru1>volts?|v)|(?P<rk1c>AC|DC))(?![A-Za-z0-9]))?"
+    rf"\s*[-–]\s*"
+    rf"(?P<rv2>{_VOLT_UNSIGNED_NUM})"
+    rf"(?:\s*(?:volts?\s+(?P<rk2a>AC|DC)|v\s*(?P<rk2b>AC|DC)|(?P<ru2>volts?|v)|(?P<rk2c>AC|DC))(?![A-Za-z0-9])"
+    rf"|(?![A-Za-z0-9]|\.[0-9]))"
+)
+_VOLT_CANDIDATE_RE = re.compile(
+    rf"(?P<range>{_VOLT_RANGE_PATTERN})"
+    rf"|(?<![A-Za-z0-9])V?(?P<pk1>AC|DC)\s+(?:"
+    rf"(?P<psign1>\+/-|[±+-])?(?P<pv1>{_VOLT_UNSIGNED_NUM})"
+    rf"\s*(?:volts?\s+(?P<psk1a>AC|DC)|v\s*(?P<psk1b>AC|DC)|(?P<pu1>volts?|v)|(?P<psk1c>AC|DC))(?![A-Za-z0-9])"
+    rf"|(?P<psign1b>\+/-|[±+-])?(?P<pv1b>{_VOLT_UNSIGNED_NUM})(?![A-Za-z0-9]|\.[0-9])"
+    rf")"
+    rf"|(?<![A-Za-z0-9])V?(?P<pk2>AC|DC)(?P<pv2>{_VOLT_UNSIGNED_NUM})"
+    rf"\s*(?:volts?(?:\s+(?P<psk2a>AC|DC))?|v(?:\s*(?P<psk2b>AC|DC))?)(?![A-Za-z0-9])"
+    rf"|(?<![A-Za-z0-9.])(?P<ssign>\+/-|[±+-])?(?P<sv>{_VOLT_UNSIGNED_NUM})"
+    rf"\s*(?:volts?\s+(?P<sk1>AC|DC)|v\s*(?P<sk2>AC|DC)|(?P<su>volts?|v)|(?P<sk3>AC|DC))(?![A-Za-z0-9])",
+    re.IGNORECASE,
+)
+_VOLT_BARE_SINGLE_RE = re.compile(rf"^\+?({_VOLT_UNSIGNED_NUM})$")
+_VOLT_BARE_RANGE_RE = re.compile(rf"^({_VOLT_UNSIGNED_NUM})\s*[-–]\s*({_VOLT_UNSIGNED_NUM})$")
 _EXPLICIT_CONTROL_RAIL_TOKENS: frozenset[str] = frozenset(
     {
         "24V",
@@ -545,14 +601,118 @@ def _parse_voltage_spec(value: Any) -> tuple[float, str] | None:
     text = str(value).strip()
     if not text:
         return None
-    match = _VOLT_NUM_RE.search(text)
-    if not match:
+
+    # Replace non-voltage quantities with equal-length spaces so offsets match `text`.
+    cleaned = _VOLT_NON_VOLTAGE_RE.sub(lambda m: " " * len(m.group(0)), text)
+    if not cleaned.strip():
         return None
-    volts = float(match.group(1))
-    kind = str(match.group(2) or "").lower()
-    if volts <= 0:
+
+    has_ac = bool(_VOLT_AC_MARKER_RE.search(cleaned))
+    has_dc = bool(_VOLT_DC_MARKER_RE.search(cleaned))
+    if has_ac and has_dc:
         return None
-    return (volts, kind)
+
+    if _VOLT_SCALED_UNIT_RE.search(cleaned):
+        return None
+    if _VOLT_SLASH_DUAL_RE.search(cleaned) or _VOLT_CHAINED_DASH_RE.search(cleaned):
+        return None
+
+    def _same_domain_range(lo: float, hi: float, kind: str) -> bool:
+        if lo <= 0 or hi <= 0 or lo > hi:
+            return False
+        if kind == "dc":
+            return True
+        return (100.0 <= lo and hi <= 130.0) or hi < 100.0 or lo > 130.0
+
+    explicit_matches: list[tuple[re.Match[str], float, float | None, str, bool, str]] = []
+    for match in _VOLT_CANDIDATE_RE.finditer(cleaned):
+        if match.group("range") is not None:
+            pkind = match.group("rpkind") or ""
+            k1 = match.group("rk1a") or match.group("rk1b") or match.group("rk1c") or ""
+            k2 = match.group("rk2a") or match.group("rk2b") or match.group("rk2c") or ""
+            u1 = match.group("ru1") or ""
+            u2 = match.group("ru2") or ""
+            has_v_unit = bool(
+                u1
+                or u2
+                or match.group("rk1a")
+                or match.group("rk1b")
+                or match.group("rk2a")
+                or match.group("rk2b")
+            )
+            if not (pkind or k1 or k2 or u1 or u2):
+                continue
+            kind = (pkind or k1 or k2).lower()
+            explicit_matches.append(
+                (match, float(match.group("rv1")), float(match.group("rv2")), kind, has_v_unit, "")
+            )
+        elif match.group("pk1") is not None:
+            kind = match.group("pk1").lower()
+            raw_val = match.group("pv1") or match.group("pv1b")
+            sign = match.group("psign1") or match.group("psign1b") or ""
+            has_v_unit = bool(match.group("pu1") or match.group("psk1a") or match.group("psk1b"))
+            explicit_matches.append((match, float(raw_val), None, kind, has_v_unit, sign))
+        elif match.group("pk2") is not None:
+            kind = match.group("pk2").lower()
+            explicit_matches.append((match, float(match.group("pv2")), None, kind, True, ""))
+        else:
+            kind = (match.group("sk1") or match.group("sk2") or match.group("sk3") or "").lower()
+            has_v_unit = bool(match.group("su") or match.group("sk1") or match.group("sk2"))
+            sign = match.group("ssign") or ""
+            explicit_matches.append((match, float(match.group("sv")), None, kind, has_v_unit, sign))
+
+    if explicit_matches:
+        if len(explicit_matches) != 1:
+            return None
+        match, v1, v2, kind, has_v_unit, sign = explicit_matches[0]
+        remainder = cleaned[: match.start()] + " " * (match.end() - match.start()) + cleaned[match.end() :]
+        if _VOLT_STANDALONE_NUM_RE.search(remainder):
+            return None
+        if not kind and has_v_unit:
+            if has_ac:
+                kind = "ac"
+            elif has_dc:
+                kind = "dc"
+        if sign == "-" and kind == "ac":
+            prev_idx = match.start() - 1
+            if prev_idx < 0 or text[prev_idx].isspace() or text[prev_idx] in ",;(/":
+                return None
+        if v2 is not None:
+            if not _same_domain_range(v1, v2, kind):
+                return None
+            return (v1, kind)
+        if v1 <= 0:
+            return None
+        return (v1, kind)
+
+    bare = cleaned.strip(" \t\r\n,;()/").rstrip(" \t\r\n-–")
+    if not bare:
+        return None
+    bare_range = _VOLT_BARE_RANGE_RE.match(bare)
+    if bare_range:
+        lo, hi = float(bare_range.group(1)), float(bare_range.group(2))
+        if not _same_domain_range(lo, hi, ""):
+            return None
+        return (lo, "")
+    bare_single = _VOLT_BARE_SINGLE_RE.match(bare)
+    if bare_single:
+        volts = float(bare_single.group(1))
+        return (volts, "") if volts > 0 else None
+    return None
+
+
+_SECONDARY_KEYS: tuple[str, ...] = ("secondary", "Vout", "output_voltage", "control_voltage", "voltage")
+_DEVICE_VOLTAGE_KEYS: tuple[str, ...] = ("coil", "control_voltage", "circuit_voltage", "voltage")
+
+
+def _is_explicit_spec(value: Any) -> bool:
+    """True when a property holds a non-blank, explicitly stored specification."""
+
+    if value is None or isinstance(value, bool):
+        return False
+    if isinstance(value, str):
+        return bool(value.strip())
+    return True
 
 
 def _transformer_secondary_domain(
@@ -571,16 +731,31 @@ def _transformer_secondary_domain(
                 return "ac_120"
             if v > 0:
                 return "ac_other"
-    for props in (comp.properties or {}, (device.properties if device is not None else {}) or {}):
-        for key in ("secondary", "Vout", "output_voltage", "control_voltage", "voltage"):
-            parsed = _parse_voltage_spec(props.get(key))
-            if parsed is not None:
-                v, kind = parsed
-                if kind == "dc":
-                    return "dc"
-                if 100.0 <= v <= 130.0:
-                    return "ac_120"
-                return "ac_other"
+    instance_props = comp.properties or {}
+    for key in _SECONDARY_KEYS:
+        raw = instance_props.get(key)
+        if not _is_explicit_spec(raw):
+            continue
+        parsed = _parse_voltage_spec(raw)
+        if parsed is None:
+            # An explicit but ambiguous/unreadable instance secondary must not
+            # fall through to the library default or inherit the sheet voltage.
+            return "ambiguous"
+        return _domain_from_voltage(parsed)
+    library_props = (device.properties if device is not None else {}) or {}
+    for key in _SECONDARY_KEYS:
+        parsed = _parse_voltage_spec(library_props.get(key))
+        if parsed is not None:
+            return _domain_from_voltage(parsed)
+    return "ac_other"
+
+
+def _domain_from_voltage(parsed: tuple[float, str]) -> str:
+    v, kind = parsed
+    if kind == "dc":
+        return "dc"
+    if 100.0 <= v <= 130.0:
+        return "ac_120"
     return "ac_other"
 
 
@@ -735,19 +910,30 @@ def _direct_wire_domain(
                 project,
             )
     # Check explicit user instance voltage property on a landed device (never library defaults).
+    ambiguous = False
     for end in ends:
         if end.component is None:
             continue
         props = end.component.properties or {}
-        for key in ("coil", "control_voltage", "circuit_voltage", "voltage"):
-            parsed = _parse_voltage_spec(props.get(key))
+        end_parsed = False
+        end_explicit_unparsed = False
+        for key in _DEVICE_VOLTAGE_KEYS:
+            raw = props.get(key)
+            parsed = _parse_voltage_spec(raw)
             if parsed is None:
+                if _is_explicit_spec(raw):
+                    end_explicit_unparsed = True
                 continue
+            end_parsed = True
             v, kind = parsed
             if kind == "dc":
                 return "dc"
             if kind == "ac" and 100.0 <= v <= 130.0:
                 return "ac_120"
+        if end_explicit_unparsed and not end_parsed:
+            ambiguous = True
+    if ambiguous:
+        return "ambiguous"
     return "unknown"
 
 
@@ -822,6 +1008,7 @@ class ProjectConductorContext:
         self.sheet_domain: dict[str, str] = {}
         self.wire_network_id: dict[int, int] = {}
         self.network_domain: dict[int, str] = {}
+        self.network_ambiguous: dict[int, bool] = {}
         self.network_grounded: dict[int, bool] = {}
         self.network_neutral: dict[int, bool] = {}
         self.network_dc_return: dict[int, bool] = {}
@@ -854,6 +1041,7 @@ class ProjectConductorContext:
         for net_idx, group in enumerate(networks):
             doms: set[str] = set()
             sheet_doms: set[str] = set()
+            ambiguous = False
             grounded = False
             neutral = False
             dc_ret = False
@@ -881,7 +1069,9 @@ class ProjectConductorContext:
                 if _wire_is_ac_return(sheet, wire, ends, sheet_domain=sdom):
                     ac_ret = True
                 ddom = _direct_wire_domain(sheet, project, wire, ends, self.catalog)
-                if ddom != "unknown":
+                if ddom == "ambiguous":
+                    ambiguous = True
+                elif ddom != "unknown":
                     doms.add(ddom)
                 elif sdom != "unknown":
                     sheet_doms.add(sdom)
@@ -893,6 +1083,10 @@ class ProjectConductorContext:
             chosen = "unknown"
             if len(doms) == 1:
                 chosen = next(iter(doms))
+            elif not doms and ambiguous:
+                # A device on this network carries an explicit ambiguous voltage;
+                # do not inherit the sheet voltage for it.
+                chosen = "unknown"
             elif not doms and len(sheet_doms) == 1:
                 chosen = next(iter(sheet_doms))
             elif "dc" in doms and "ac_120" not in doms and "ac_other" not in doms:
@@ -900,6 +1094,7 @@ class ProjectConductorContext:
             elif "ac_120" in doms and "dc" not in doms:
                 chosen = "ac_120"
             self.network_domain[net_idx] = chosen
+            self.network_ambiguous[net_idx] = ambiguous and not doms
             self.network_grounded[net_idx] = grounded
             self.network_neutral[net_idx] = neutral
             self.network_dc_return[net_idx] = dc_ret
@@ -1078,6 +1273,7 @@ def classify_conductor(
 
     # 5. Control circuit domain and grounding status.
     net_dom = "unknown"
+    net_ambiguous = False
     net_grounded = False
     net_dc_ret = False
     net_ac_ret = False
@@ -1085,6 +1281,8 @@ def classify_conductor(
         nd = ctx.network_domain.get(nid, "unknown")
         if nd != "unknown" and net_dom == "unknown":
             net_dom = nd
+        if ctx.network_ambiguous.get(nid, False):
+            net_ambiguous = True
         if ctx.network_grounded.get(nid, False):
             net_grounded = True
         if ctx.network_dc_return.get(nid, False):
@@ -1114,7 +1312,12 @@ def classify_conductor(
                 direct_dom = "dc"
                 break
 
-    domain = direct_dom if direct_dom != "unknown" else (net_dom if net_dom != "unknown" else sdom)
+    if direct_dom == "ambiguous":
+        domain = net_dom
+    else:
+        domain = direct_dom if direct_dom != "unknown" else net_dom
+        if domain == "unknown" and not net_ambiguous:
+            domain = sdom
     if domain == "unknown" and (str(net or "").strip().upper() == "24V" or str(number or "").strip().upper() == "24V"):
         domain = "dc"
 
