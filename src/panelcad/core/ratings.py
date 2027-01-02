@@ -144,7 +144,7 @@ def parse_decimal_number(
 ) -> float | None:
     """Validate and parse a plain, leading-dot, grouped-thousands, or European decimal token."""
 
-    token = raw.replace(" ", "")
+    token = raw.strip()
     if not token:
         return None
     sign = 1.0
@@ -152,9 +152,9 @@ def parse_decimal_number(
         if not allow_negative:
             return None
         sign = -1.0
-        token = token[1:]
+        token = token[1:].lstrip(" ")
     elif token.startswith("+"):
-        token = token[1:]
+        token = token[1:].lstrip(" ")
     if not token:
         return None
 

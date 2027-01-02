@@ -325,3 +325,110 @@ def test_parse_phases_lenient_and_strict() -> None:
             parse_phases(bad, strict=True)
     assert parse_phases("TBD", strict=False) == 3
     assert parse_phases(0, strict=False) == 3
+
+
+_INTERNAL_DECIMAL_WHITESPACE = [
+    "1 2",
+    "120 240",
+    "24 12",
+    "100 500",
+    "1 2.5",
+    "1 000",
+    "1, 000",
+    "1 .5",
+    "1. 5",
+] + [
+    f"24{chr(sep)}12"
+    for sep in (9, 10, 13, 0x85, 0xA0, 0x1680, 0x2000, 0x2009, 0x2028, 0x202F, 0x205F, 0x3000)
+]
+_INTERNAL_DECIMAL_WHITESPACE += [
+    f"+24{chr(sep)}12" for sep in (32, 0xA0, 0x2009, 0x202F)
+]
+
+
+@pytest.mark.parametrize("raw", _INTERNAL_DECIMAL_WHITESPACE)
+def test_internal_decimal_whitespace_is_rejected(raw: str) -> None:
+    from panelcad.core.power_budget import _bare_number, _parse_voltage_field
+
+    assert parse_decimal_number(raw) is None
+    assert parse_decimal_number(raw, allow_euro_decimal=True, allow_trailing_dot=True) is None
+    assert _bare_number(raw) is None
+    assert _parse_voltage_field(raw) == (None, "")
+
+
+@pytest.mark.parametrize("pad", [" ", "\t", "\n", "\u00a0", "\u2009", "\u202f"])
+@pytest.mark.parametrize(("raw", "expected"), [("24", 24.0), ("1,200.5", 1200.5), (".5", 0.5)])
+def test_outer_decimal_whitespace_is_trimmed(pad: str, raw: str, expected: float) -> None:
+    from panelcad.core.power_budget import _bare_number, _parse_voltage_field
+
+    value = f"{pad}{raw}{pad}"
+    assert parse_decimal_number(value) == pytest.approx(expected)
+    assert _bare_number(value) == pytest.approx(expected)
+    assert _parse_voltage_field(value) == (pytest.approx(expected), "")
+
+
+def test_whitespace_after_sign_preserves_enclosure_watts() -> None:
+    from panelcad.core.enclosure import parse_watts_value
+
+    assert parse_decimal_number("+ 24") == 24.0
+    assert parse_decimal_number("- 24", allow_negative=True) == -24.0
+    assert parse_watts_value("+ 24 W") == 24.0
+    assert parse_watts_value("+ 2 kW") == 2000.0
+    assert parse_decimal_number("- 24", allow_negative=False) is None
+    for sep in (" ", "\u00a0", "\u2009", "\u202f"):
+        assert parse_decimal_number(f"-24{sep}12", allow_negative=True) is None
+
+
+@pytest.mark.parametrize("raw", [
+    "1 2",
+    "120 240",
+    "24 12",
+    "100 500",
+    "1 2.5",
+    "120\u00a0240",
+    "120\u2009240",
+    "120\u202f240",
+])
+def test_internal_voltage_whitespace_does_not_cause_false_power_overload(
+    raw: str, tmp_path: Path
+) -> None:
+    import csv
+
+    from panelcad import Session
+
+    session = Session.create("Whitespace voltage")
+    session.place("nema.power.psu_24v_5a", ref="PS1", x=30.0, y=30.0)
+    session.place("iec.loads.fan_24v", ref="FAN1", x=170.0, y=30.0)
+    session.wire("PS1.plus", "FAN1.Lplus", net="24V")
+    session.wire("FAN1.M", "PS1.minus", net="0V")
+    sheet = session.project.sheets[0]
+    supply = sheet.component("PS1")
+    supply.properties.clear()
+    supply.properties.update({"Vout": raw, "power_w": "1000 W"})
+    load = sheet.component("FAN1")
+    load.properties.clear()
+    load.properties.update({
+        "power_origin": "catalog",
+        "power_source": "https://example.invalid/load",
+        "current_a": "1.5 A",
+    })
+
+    report = session.power_budget()
+    row = next(item for item in report["supplies"] if item["ref"] == "PS1")
+    assert row["voltage"] == pytest.approx(24.0)
+    assert row["steady_va"] == pytest.approx(36.0)
+    assert row["ok_margin"] is True
+    assert report["failed"] is False
+    assert not [
+        check for check in session.design_checks()
+        if check["ref"] == "PS1" and str(check["check"]).startswith("control_power_")
+    ]
+
+    csv_path = tmp_path / "power_budget.csv"
+    session.export_power_budget(csv_path)
+    with csv_path.open("r", encoding="utf-8", newline="") as handle:
+        rows = list(csv.DictReader(handle))
+    assert len(rows) == 1
+    assert rows[0]["voltage"] == "24"
+    assert rows[0]["steady_va"] == "36"
+    assert rows[0]["ok_margin"] == "yes"
