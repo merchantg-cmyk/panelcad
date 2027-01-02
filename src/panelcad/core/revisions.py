@@ -818,13 +818,111 @@ def _compare_wires(
     return wires
 
 
-def _bom_key(row: dict[str, str]) -> tuple[str, str, str, str]:
+_BomBaseKey = tuple[str, str, str, str]
+_BomDetailKey = tuple[str, str, str, str, str, str, str]
+_BomMatchKey = tuple[str, str, str, str, str, str]
+
+
+def _bom_key(row: dict[str, str]) -> _BomBaseKey:
     return (
         str(row.get("library_id") or ""),
         str(row.get("manufacturer") or ""),
         str(row.get("part_number") or ""),
         str(row.get("catalog") or ""),
     )
+
+
+def _bom_detail_key(row: dict[str, str]) -> _BomDetailKey:
+    base = _bom_key(row)
+    return (
+        base[0],
+        base[1],
+        base[2],
+        base[3],
+        str(row.get("catalog_fallback") or ""),
+        str(row.get("description") or ""),
+        str(row.get("panel") or ""),
+    )
+
+
+def _bom_match_key(detail_key: _BomDetailKey) -> _BomMatchKey:
+    return (
+        detail_key[0],
+        detail_key[1],
+        detail_key[2],
+        detail_key[3],
+        detail_key[4],
+        detail_key[6],
+    )
+
+
+def _bom_refs(row: dict[str, str] | None) -> list[str]:
+    if not row:
+        return []
+    refs: list[str] = []
+    for token in str(row.get("ref") or "").split(","):
+        ref = token.strip()
+        if ref and ref not in refs:
+            refs.append(ref)
+    return refs
+
+
+def _bom_index(rows: list[dict[str, str]]) -> dict[_BomDetailKey, dict[str, str]]:
+    indexed: dict[_BomDetailKey, dict[str, str]] = {}
+    for row in rows:
+        key = _bom_detail_key(row)
+        existing = indexed.get(key)
+        if existing is None:
+            indexed[key] = dict(row)
+            continue
+        existing["qty"] = str(_qty(existing) + _qty(row))
+        refs = _bom_refs(existing)
+        for ref in _bom_refs(row):
+            if ref not in refs:
+                refs.append(ref)
+        existing["ref"] = ", ".join(refs)
+        sheets = [
+            part.strip() for part in str(existing.get("sheet") or "").split(",") if part.strip()
+        ]
+        for part in str(row.get("sheet") or "").split(","):
+            token = part.strip()
+            if token and token not in sheets:
+                sheets.append(token)
+        existing["sheet"] = ",".join(sheets)
+    return indexed
+
+
+def _pair_bom_group(
+    old_keys: list[_BomDetailKey],
+    new_keys: list[_BomDetailKey],
+    before: dict[_BomDetailKey, dict[str, str]],
+    after: dict[_BomDetailKey, dict[str, str]],
+) -> list[tuple[_BomDetailKey, _BomDetailKey]]:
+    old_refs = [set(_bom_refs(before[key])) for key in old_keys]
+    new_refs = [set(_bom_refs(after[key])) for key in new_keys]
+    candidates: list[tuple[int, int, int]] = []
+    for i, left_refs in enumerate(old_refs):
+        if not left_refs:
+            continue
+        for j, right_refs in enumerate(new_refs):
+            overlap = len(left_refs & right_refs)
+            if overlap > 0:
+                candidates.append((-overlap, i, j))
+    candidates.sort()
+    used_old: set[int] = set()
+    used_new: set[int] = set()
+    pairs: list[tuple[_BomDetailKey, _BomDetailKey]] = []
+    for _neg_overlap, i, j in candidates:
+        if i in used_old or j in used_new:
+            continue
+        used_old.add(i)
+        used_new.add(j)
+        pairs.append((old_keys[i], new_keys[j]))
+    rem_old = [i for i in range(len(old_keys)) if i not in used_old]
+    rem_new = [j for j in range(len(new_keys)) if j not in used_new]
+    for i, j in zip(rem_old, rem_new):
+        pairs.append((old_keys[i], new_keys[j]))
+    return pairs
 
 
 def _qty(row: dict[str, str] | None) -> int:
@@ -882,14 +980,55 @@ def _bom_faces(project: Any, catalog: Any) -> dict[tuple[str, str, str, str], di
 def _compare_bom(left: Any, right: Any, catalog: Any) -> list[dict[str, Any]]:
     from panelcad.io.bom import grouped_rows
 
-    before = {_bom_key(row): row for row in grouped_rows(left, catalog)}
-    after = {_bom_key(row): row for row in grouped_rows(right, catalog)}
+    before = _bom_index(grouped_rows(left, catalog))
+    after = _bom_index(grouped_rows(right, catalog))
     before_faces = _bom_faces(left, catalog)
     after_faces = _bom_faces(right, catalog)
+
+    before_base_counts: dict[_BomBaseKey, int] = {}
+    for detail_key in before:
+        base_key = detail_key[:4]
+        before_base_counts[base_key] = before_base_counts.get(base_key, 0) + 1
+    after_base_counts: dict[_BomBaseKey, int] = {}
+    for detail_key in after:
+        base_key = detail_key[:4]
+        after_base_counts[base_key] = after_base_counts.get(base_key, 0) + 1
+
+    matched_after: dict[_BomDetailKey, _BomDetailKey] = {}
+    consumed_after: set[_BomDetailKey] = set()
+    for detail_key in before:
+        if detail_key in after:
+            matched_after[detail_key] = detail_key
+            consumed_after.add(detail_key)
+
+    unmatched_before: dict[_BomMatchKey, list[_BomDetailKey]] = {}
+    for detail_key in before:
+        if detail_key not in matched_after:
+            unmatched_before.setdefault(_bom_match_key(detail_key), []).append(detail_key)
+    unmatched_after: dict[_BomMatchKey, list[_BomDetailKey]] = {}
+    for detail_key in after:
+        if detail_key not in consumed_after:
+            unmatched_after.setdefault(_bom_match_key(detail_key), []).append(detail_key)
+
+    for match_key, old_keys in unmatched_before.items():
+        new_keys = unmatched_after.get(match_key)
+        if not new_keys:
+            continue
+        for old_key, new_key in _pair_bom_group(old_keys, new_keys, before, after):
+            matched_after[old_key] = new_key
+            consumed_after.add(new_key)
+
+    ordered: list[tuple[dict[str, str] | None, dict[str, str] | None, _BomBaseKey]] = []
+    for old_key, old_row in before.items():
+        new_key = matched_after.get(old_key)
+        new_row = after[new_key] if new_key is not None else None
+        ordered.append((old_row, new_row, old_key[:4]))
+    for new_key, new_row in after.items():
+        if new_key not in consumed_after:
+            ordered.append((None, new_row, new_key[:4]))
+
     rows: list[dict[str, Any]] = []
-    for key in list(dict.fromkeys([*before.keys(), *after.keys()])):
-        old = before.get(key)
-        new = after.get(key)
+    for old, new, base_key in ordered:
         q0, q1 = _qty(old), _qty(new)
         if q0 == q1:
             continue
@@ -898,7 +1037,14 @@ def _compare_bom(left: Any, right: Any, catalog: Any) -> list[dict[str, Any]]:
             sample.get("part_number") or sample.get("catalog") or sample.get("library_id") or ""
         )
         added = q0 == 0 and q1 > 0
-        face = (after_faces if added else before_faces).get(key) or {}
+        face = (after_faces if added else before_faces).get(base_key) or {}
+        shared_base = (
+            before_base_counts.get(base_key, 0) > 1 or after_base_counts.get(base_key, 0) > 1
+        )
+        if shared_base:
+            name = str(sample.get("description") or face.get("name") or "")
+        else:
+            name = str(face.get("name") or sample.get("description") or "")
         rows.append(
             {
                 "change": "qty",
@@ -908,11 +1054,11 @@ def _compare_bom(left: Any, right: Any, catalog: Any) -> list[dict[str, Any]]:
                 "before": str(q0),
                 "after": str(q1),
                 "detail": part,
-                "library_id": key[0],
-                "manufacturer": key[1],
-                "part_number": key[2],
-                "catalog": key[3],
-                "name": str(face.get("name") or sample.get("description") or ""),
+                "library_id": base_key[0],
+                "manufacturer": base_key[1],
+                "part_number": base_key[2],
+                "catalog": base_key[3],
+                "name": name,
                 "rating": str(face.get("rating") or ""),
             }
         )
