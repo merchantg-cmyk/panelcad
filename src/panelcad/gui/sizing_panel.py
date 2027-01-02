@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
 )
 
 from panelcad.core.motor_sizing import parse_hp, size_motor_circuit
+from panelcad.core.ratings import parse_phases
 from panelcad.core.sizing_checks import _parse_motor_voltage
 
 _HORIZ_WS = r"[ \t\u00a0]"
@@ -26,16 +27,6 @@ _UNSIGNED_NUM = r"(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)"
 _KW_RE = re.compile(rf"^({_UNSIGNED_NUM}){_HORIZ_WS}*(kW|W)$", re.IGNORECASE)
 _AMPS_RE = re.compile(rf"^({_UNSIGNED_NUM}){_HORIZ_WS}*(mA|ma|[Aa]|(?i:amps?))$")
 _KILOAMPS_RE = re.compile(rf"^({_UNSIGNED_NUM}){_HORIZ_WS}*kA$", re.IGNORECASE)
-_PHASE_ONE_RE = re.compile(
-    rf"^(?:1(?:(?:{_HORIZ_WS}*[-\u2013]{_HORIZ_WS}*|{_HORIZ_WS}*)(?:ph\.?|phase))?"
-    rf"|single(?:{_HORIZ_WS}*[-\u2013]{_HORIZ_WS}*|{_HORIZ_WS}+)phase)$",
-    re.IGNORECASE,
-)
-_PHASE_THREE_RE = re.compile(
-    rf"^(?:3(?:(?:{_HORIZ_WS}*[-\u2013]{_HORIZ_WS}*|{_HORIZ_WS}*)(?:ph\.?|phase))?"
-    rf"|three(?:{_HORIZ_WS}*[-\u2013]{_HORIZ_WS}*|{_HORIZ_WS}+)phase)$",
-    re.IGNORECASE,
-)
 
 
 class SizingPanel(QWidget):
@@ -151,7 +142,7 @@ class SizingPanel(QWidget):
         self._set(self.nameplate, props.get("nameplate_fla"))
         had_phase_error = self._phase_error is not None
         try:
-            phases = _parse_phases(props.get("phases"))
+            phases = parse_phases(props.get("phases"), strict=True)
         except ValueError as exc:
             self._phase_error = str(exc)
             self.phases.setCurrentIndex(-1)
@@ -282,31 +273,6 @@ def _parse_nameplate_amps(text: str) -> float | None:
     if not math.isfinite(value):
         raise ValueError(f"Invalid Nameplate A value {raw!r}: must be a finite number.")
     return value
-
-
-def _parse_phases(value: Any) -> int:
-    if value is None:
-        return 3
-    if isinstance(value, bool):
-        raise ValueError(f"Invalid Phases value {value!r}: choose 1-phase or 3-phase.")
-    if isinstance(value, int):
-        if value in (1, 3):
-            return value
-        raise ValueError(f"Invalid Phases value {value!r}: choose 1-phase or 3-phase.")
-    if isinstance(value, float):
-        if math.isfinite(value) and value in (1.0, 3.0):
-            return int(value)
-        raise ValueError(f"Invalid Phases value {value!r}: choose 1-phase or 3-phase.")
-    if not isinstance(value, str):
-        raise ValueError(f"Invalid Phases value {value!r}: choose 1-phase or 3-phase.")
-    raw = value.strip()
-    if not raw:
-        return 3
-    if _PHASE_ONE_RE.fullmatch(raw):
-        return 1
-    if _PHASE_THREE_RE.fullmatch(raw):
-        return 3
-    raise ValueError(f"Invalid Phases value {raw!r}: choose 1-phase or 3-phase.")
 
 
 def _first_motor(session: Any) -> Any | None:

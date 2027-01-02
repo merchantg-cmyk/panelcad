@@ -22,10 +22,7 @@ LOCAL_NAMES = frozenset({"_num", "_optional_float"})
 # function is gone. A new ``def _num`` or ``def _optional_float`` fails.
 LOCAL_COERCIONS = frozenset(
     {
-        "src/panelcad/core/circuit_builder.py:_supply_capacity_w._num",
         "src/panelcad/core/motor_apply.py:_num",
-        "src/panelcad/core/power_budget.py:_num",
-        "src/panelcad/core/sizing_checks.py:_optional_float",
         "src/panelcad/core/thermal.py:_num",
         "src/panelcad/electrical/nameplate.py:_num",
         "src/panelcad/gui/quote_dock.py:_num",

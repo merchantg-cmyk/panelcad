@@ -49,6 +49,8 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from panelcad.core.ratings import VULGAR_CHARS, VULGAR_FRACTIONS
+
 HP_TO_KW = 0.746  # 1 hp = 746 W. Not an NEC ampere.
 
 # Shown wherever a UL 508A number or an unverified NEC rule reaches the user.
@@ -241,17 +243,7 @@ _MOTOR_ALIASES = {
 
 _HP_TOKEN = re.compile(r"^\s*(\d+)\s*[-/]\s*(\d+)\s*$")
 _HP_HYPHEN_MIXED = re.compile(r"\s*(\d+)\s*[-\u2013]\s*(\d+)\s*/\s*(\d+)\s*")
-_VULGAR_FRACTIONS: dict[str, float] = {
-    "\u00bc": 0.25,
-    "\u00bd": 0.5,
-    "\u00be": 0.75,
-    "\u2153": 1.0 / 3.0,
-    "\u2154": 2.0 / 3.0,
-    "\u2159": 1.0 / 6.0,
-}
-_HP_VULGAR_MIXED = re.compile(
-    r"\s*(?:(\d+)(?:\s*[-\u2013]\s*|\s*))?([\u00bc\u00bd\u00be\u2153\u2154\u2159])\s*"
-)
+_HP_VULGAR_MIXED = re.compile(rf"\s*(?:(\d+)(?:\s*[-\u2013]\s*|\s*))?([{VULGAR_CHARS}])\s*")
 
 
 def fmt_amps(value: float) -> str:
@@ -268,7 +260,7 @@ def parse_hp(value: Any) -> float | None:
         return None
     if isinstance(value, (int, float)):
         return float(value)
-    text = str(value).strip().lower().replace("hp", "").strip()
+    text = str(value).strip().replace("\u2044", "/").lower().replace("hp", "").strip()
     mixed = re.match(r"^(\d+)\s+(\d+)\s*/\s*(\d+)$", text)
     if mixed:
         denom = float(mixed.group(3))
@@ -290,7 +282,7 @@ def parse_hp(value: Any) -> float | None:
     vulgar = _HP_VULGAR_MIXED.fullmatch(text)
     if vulgar:
         whole = float(vulgar.group(1)) if vulgar.group(1) is not None else 0.0
-        return whole + _VULGAR_FRACTIONS[vulgar.group(2)]
+        return whole + VULGAR_FRACTIONS[vulgar.group(2)]
     return float(text)
 
 

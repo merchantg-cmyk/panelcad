@@ -27,6 +27,16 @@ from typing import Any, Iterable
 
 from panelcad.core.jumper import is_jumper_device
 from panelcad.core.models import Component, Device, Enclosure, Project, Sheet
+from panelcad.core.ratings import (
+    HP_TO_KW,
+    NONFINITE_RE as _NONFINITE_RE,
+    VULGAR_FRACTIONS,
+    normalize_rating_text,
+    parse_apparent_power_va,
+    parse_current_amps,
+    parse_power_kw,
+    parse_power_watts,
+)
 from panelcad.library.catalog import Catalog
 from panelcad.library.panel import NOT_IN_PANEL_CATEGORIES, effective_footprint
 from panelcad.library.parts import CatalogPart, PartsCatalog
@@ -36,7 +46,6 @@ THERMAL_KEY = "thermal"
 # 1 W = 3.412141633 BTU/h (International Table). 1 m³/h = 0.58857778 CFM.
 BTU_H_PER_W = 3.412141633
 CFM_PER_M3H = 35.314666721 / 60.0
-HP_TO_KW = 0.745699872
 
 # Shop caution when natural convection is inside the allowance but the tightest
 # part margin is this close. Not an IEC 60890 figure and not a code value.
@@ -203,84 +212,6 @@ _EFFICIENCY_SETTING_RE = re.compile(
     re.I,
 )
 _FT_TO_M = 0.3048
-_NONFINITE_RE = re.compile(r"\b(?:nan|inf(?:inity)?)\b", re.I)
-_VULGAR_FRACTIONS: dict[str, float] = {
-    "\u00bc": 1.0 / 4.0,
-    "\u00bd": 1.0 / 2.0,
-    "\u00be": 3.0 / 4.0,
-    "\u2150": 1.0 / 7.0,
-    "\u2151": 1.0 / 9.0,
-    "\u2152": 1.0 / 10.0,
-    "\u2153": 1.0 / 3.0,
-    "\u2154": 2.0 / 3.0,
-    "\u2155": 1.0 / 5.0,
-    "\u2156": 2.0 / 5.0,
-    "\u2157": 3.0 / 5.0,
-    "\u2158": 4.0 / 5.0,
-    "\u2159": 1.0 / 6.0,
-    "\u215a": 5.0 / 6.0,
-    "\u215b": 1.0 / 8.0,
-    "\u215c": 3.0 / 8.0,
-    "\u215d": 5.0 / 8.0,
-    "\u215e": 7.0 / 8.0,
-}
-_VULGAR_CHARS = "".join(_VULGAR_FRACTIONS)
-_RATING_PREFIX = r"(?:^|[\s(:=]|(?<!\d),)"
-_QTY_PAT = (
-    r"(?P<sign>[+-]?)"
-    r"(?:"
-    r"(?P<m_whole>\d+)(?:\s*[-\u2010\u2011\u2013]\s*|\s+)(?P<m_num>\d+)\s*/\s*(?P<m_den>\d+)"
-    rf"|(?P<mv_whole>\d+)(?:\s*[-\u2010\u2011\u2013]\s*|\s*)(?P<mv_frac>[{_VULGAR_CHARS}])"
-    r"|(?P<f_num>\d+)\s*/\s*(?P<f_den>\d+)"
-    rf"|(?P<v_frac>[{_VULGAR_CHARS}])"
-    r"|(?P<dec>[1-9]\d{0,2}(?:,\d{3})+(?:\.\d*)?|\d+(?:\.\d*)?|\.\d+)"
-    r")"
-)
-_BARE_QTY_RE = re.compile(rf"^\s*{_QTY_PAT}\s*$")
-_POWER_UNIT_RE = re.compile(
-    rf"{_RATING_PREFIX}{_QTY_PAT}\s*(?P<unit>kw|mw|watts?|w|horsepower|h\.p\.|hp)(?![a-z])",
-    re.I,
-)
-_WATTS_UNIT_RE = re.compile(
-    rf"{_RATING_PREFIX}{_QTY_PAT}\s*(?P<unit>kw|mw|watts?|w)(?![a-z])",
-    re.I,
-)
-_VA_UNIT_RE = re.compile(
-    rf"{_RATING_PREFIX}{_QTY_PAT}\s*(?P<unit>mva|kva|va)(?![a-z])",
-    re.I,
-)
-_CURRENT_UNIT_RE = re.compile(
-    rf"{_RATING_PREFIX}{_QTY_PAT}\s*(?P<unit>ma|amps?|a)(?:(?:dc|ac)(?![a-z]))?(?![a-z])",
-    re.I,
-)
-_POWER_UNIT_SCALES_KW: dict[str, float] = {
-    "kw": 1.0,
-    "w": 0.001,
-    "watt": 0.001,
-    "watts": 0.001,
-    "mw": 1e-6,
-    "hp": HP_TO_KW,
-    "h.p.": HP_TO_KW,
-    "horsepower": HP_TO_KW,
-}
-_WATTS_UNIT_SCALES_W: dict[str, float] = {
-    "kw": 1000.0,
-    "w": 1.0,
-    "watt": 1.0,
-    "watts": 1.0,
-    "mw": 0.001,
-}
-_VA_UNIT_SCALES_VA: dict[str, float] = {
-    "va": 1.0,
-    "kva": 1000.0,
-    "mva": 1_000_000.0,
-}
-_CURRENT_UNIT_SCALES_A: dict[str, float] = {
-    "a": 1.0,
-    "amp": 1.0,
-    "amps": 1.0,
-    "ma": 0.001,
-}
 _URL_RE = re.compile(r"^https?://", re.I)
 _PLC_OR_DRIVE = ("control.plc", "drive.", "control.hmi")
 
@@ -562,101 +493,6 @@ def _num(value: Any) -> float | None:
     return val if math.isfinite(val) else None
 
 
-def _normalize_rating_text(value: Any) -> str | None:
-    text = str(value).strip().replace("\u2212", "-").replace("\u2044", "/")
-    if not text or _NONFINITE_RE.search(text):
-        return None
-    return text
-
-
-def _eval_quantity(match: re.Match[str]) -> float | None:
-    groups = match.groupdict()
-    sign = -1.0 if groups.get("sign") == "-" else 1.0
-    try:
-        if groups.get("m_whole") is not None:
-            den = int(groups["m_den"])
-            if den == 0:
-                return None
-            mag = int(groups["m_whole"]) + int(groups["m_num"]) / den
-        elif groups.get("mv_whole") is not None:
-            mag = int(groups["mv_whole"]) + _VULGAR_FRACTIONS[groups["mv_frac"]]
-        elif groups.get("f_num") is not None:
-            den = int(groups["f_den"])
-            if den == 0:
-                return None
-            mag = int(groups["f_num"]) / den
-        elif groups.get("v_frac") is not None:
-            mag = _VULGAR_FRACTIONS[groups["v_frac"]]
-        elif groups.get("dec") is not None:
-            mag = float(groups["dec"].replace(",", ""))
-        else:
-            return None
-    except (ValueError, ZeroDivisionError, OverflowError):
-        return None
-    val = sign * mag
-    return val if math.isfinite(val) else None
-
-
-def _parse_unit_value(
-    value: Any,
-    *,
-    unit_re: re.Pattern[str],
-    unit_scales: dict[str, float],
-    default_scale: float,
-) -> float | None:
-    if isinstance(value, bool) or value is None:
-        return None
-    if isinstance(value, (int, float)):
-        val = float(value)
-        result = val * default_scale
-        return result if math.isfinite(result) else None
-    text = _normalize_rating_text(value)
-    if text is None:
-        return None
-    match = unit_re.search(text)
-    if match is not None:
-        val = _eval_quantity(match)
-        if val is None:
-            return None
-        result = val * unit_scales[match.group("unit").lower()]
-        return result if math.isfinite(result) else None
-    bare = _BARE_QTY_RE.fullmatch(text)
-    if bare is None:
-        return None
-    val = _eval_quantity(bare)
-    if val is None:
-        return None
-    result = val * default_scale
-    return result if math.isfinite(result) else None
-
-
-def _parse_power_kw(value: Any, *, default_unit: str = "kw") -> float | None:
-    return _parse_unit_value(
-        value,
-        unit_re=_POWER_UNIT_RE,
-        unit_scales=_POWER_UNIT_SCALES_KW,
-        default_scale=_POWER_UNIT_SCALES_KW[default_unit],
-    )
-
-
-def _parse_apparent_power_va(value: Any, *, default_unit: str = "va") -> float | None:
-    return _parse_unit_value(
-        value,
-        unit_re=_VA_UNIT_RE,
-        unit_scales=_VA_UNIT_SCALES_VA,
-        default_scale=_VA_UNIT_SCALES_VA[default_unit],
-    )
-
-
-def _parse_current_a(value: Any) -> float | None:
-    return _parse_unit_value(
-        value,
-        unit_re=_CURRENT_UNIT_RE,
-        unit_scales=_CURRENT_UNIT_SCALES_A,
-        default_scale=1.0,
-    )
-
-
 def _parse_watts(value: Any) -> float | None:
     from panelcad.core.enclosure import parse_watts_value
 
@@ -665,28 +501,20 @@ def _parse_watts(value: Any) -> float | None:
     if isinstance(value, (int, float)):
         val = float(value)
         return val if math.isfinite(val) and val >= 0.0 else None
-    text = _normalize_rating_text(value)
+    text = normalize_rating_text(value)
     if text is None or text.startswith("-"):
         return None
-    has_fraction = "/" in text or any(ch in _VULGAR_FRACTIONS for ch in text)
+    has_fraction = "/" in text or any(ch in VULGAR_FRACTIONS for ch in text)
     if not has_fraction:
         parsed = parse_watts_value(value)
         if parsed is not None:
             return parsed
-    match = _WATTS_UNIT_RE.search(text)
-    if match is not None:
-        val = _eval_quantity(match)
-        if val is None or val < 0.0:
-            return None
-        result = val * _WATTS_UNIT_SCALES_W[match.group("unit").lower()]
-        return result if math.isfinite(result) else None
-    if has_fraction:
-        bare = _BARE_QTY_RE.fullmatch(text)
-        if bare is not None:
-            val = _eval_quantity(bare)
-            if val is not None and val >= 0.0:
-                return val
-    return None
+    return parse_power_watts(
+        value,
+        allow_negative=False,
+        include_mw=True,
+        allow_trailing_dot=True,
+    )
 
 
 def _parse_setting_float(
@@ -902,14 +730,28 @@ def _output_kw(props: dict[str, Any]) -> float | None:
         raw = props.get(key)
         if raw is None or str(raw).strip() == "":
             continue
-        kw = _parse_power_kw(raw, default_unit="kw")
+        kw = parse_power_kw(
+            raw,
+            default_unit="kw",
+            hp_to_kw=HP_TO_KW,
+            allow_negative=True,
+            include_mw=True,
+            allow_trailing_dot=True,
+        )
         if kw is not None and kw > 0:
             return kw
     for key in ("hp", "HP", "horsepower"):
         raw = props.get(key)
         if raw is None or str(raw).strip() == "":
             continue
-        kw = _parse_power_kw(raw, default_unit="hp")
+        kw = parse_power_kw(
+            raw,
+            default_unit="hp",
+            hp_to_kw=HP_TO_KW,
+            allow_negative=True,
+            include_mw=True,
+            allow_trailing_dot=True,
+        )
         if kw is not None and kw > 0:
             return kw
     return None
@@ -981,7 +823,11 @@ def _efficiency_estimate(props: dict[str, Any], category: str, settings: Thermal
         )
     if cat.startswith("power.supply"):
         volts = _num(props.get("Vout") or props.get("V"))
-        amps = _parse_current_a(props.get("Iout") or props.get("current"))
+        amps = parse_current_amps(
+            props.get("Iout") or props.get("current"),
+            allow_negative=True,
+            allow_trailing_dot=True,
+        )
         if volts is None or amps is None or volts <= 0 or amps <= 0:
             kw = _output_kw(props)
             if kw is None:
@@ -996,11 +842,20 @@ def _efficiency_estimate(props: dict[str, Any], category: str, settings: Thermal
             f"({watts:.2f} W). Not a maker efficiency or watt-loss figure."
         )
     if cat.startswith("power.transformer"):
-        va = _parse_apparent_power_va(props.get("VA") or props.get("va") or props.get("rating_va"))
+        va = parse_apparent_power_va(
+            props.get("VA") or props.get("va") or props.get("rating_va"),
+            default_unit="va",
+            allow_negative=True,
+            include_mva=True,
+            allow_trailing_dot=True,
+        )
         if va is None:
-            va = _parse_apparent_power_va(
+            va = parse_apparent_power_va(
                 props.get("kVA") or props.get("kva") or props.get("rating_kva"),
                 default_unit="kva",
+                allow_negative=True,
+                include_mva=True,
+                allow_trailing_dot=True,
             )
         if va is None or va <= 0:
             return None
