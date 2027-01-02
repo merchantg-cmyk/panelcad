@@ -37,14 +37,21 @@ _KA_BARE_RE = re.compile(rf"^\s*({_KA_NUMBER_PAT})\s*$")
 _KA_SERIES_SPLIT_RE = re.compile(r"\s*[/–-]\s*")
 _KA_STANDARD_RE = re.compile(r"(?<![A-Za-z0-9])UL\s+508A(?![A-Za-z0-9])", re.IGNORECASE)
 _NUM_RE = re.compile(r"([0-9]+(?:\.[0-9]+)?)")
-_VOLT_TOKEN_RE = re.compile(
-    r"(?<![A-Za-z0-9])"
-    r"([0-9]+(?:\.[0-9]+)?(?:\s*[-–/]\s*[0-9]+(?:\.[0-9]+)?)*)"
-    r"\s*V(?:\s*(?:AC|DC))?"
-    r"(?=$|[^A-Za-z0-9]|_)",
+_VA_UNIT_RE = re.compile(
+    rf"(?<![A-Za-z0-9_.])(?<![0-9],)"
+    rf"({_KA_NUMBER_PAT}(?:\s*[/–-]\s*{_KA_NUMBER_PAT})*)"
+    rf"\s*(kVA|VA)"
+    rf"(?![A-Za-z0-9_]|\.[A-Za-z])",
     re.IGNORECASE,
 )
-_BARE_NUM_RE = re.compile(r"^[0-9]+(?:\.[0-9]+)?$")
+_VOLT_TOKEN_RE = re.compile(
+    rf"(?<![A-Za-z0-9.])(?<![0-9],)"
+    rf"({_KA_NUMBER_PAT}(?:Y?\s*[-–/]\s*{_KA_NUMBER_PAT})*)"
+    rf"\s*V(?:\s*(?:AC|DC))?"
+    rf"(?=$|[^A-Za-z0-9]|_)",
+    re.IGNORECASE,
+)
+_VOLT_SERIES_SPLIT_RE = re.compile(r"Y?\s*[-–/]\s*", re.IGNORECASE)
 
 _SHEET_RANK = {
     "schematic": 0,
@@ -541,27 +548,164 @@ class _WireContext:
     connected_to_power_circuit: bool = False
 
 
+def _is_present(raw: Any) -> bool:
+    if raw is None:
+        return False
+    if isinstance(raw, str):
+        return bool(raw.strip())
+    return True
+
+
+def _extract_voltage_values(
+    raw: Any,
+    *,
+    allow_bare_number: bool = True,
+    allow_zero: bool = True,
+) -> list[float]:
+    """Extract all non-negative (or positive when ``allow_zero`` is False) voltages in volts."""
+
+    if raw is None or raw == "" or isinstance(raw, bool):
+        return []
+    if isinstance(raw, (int, float)):
+        if not allow_bare_number or not math.isfinite(raw):
+            return []
+        val = float(raw)
+        if val < 0 or (not allow_zero and val <= 0):
+            return []
+        return [val]
+    text = str(raw).strip()
+    if not text or text[0] in "-−":
+        return []
+    values: list[float] = []
+    for match in _VOLT_TOKEN_RE.finditer(text):
+        if match.start() > 0 and text[match.start() - 1] in "-−":
+            if match.start() == 1 or text[match.start() - 2] in " \t(,;:=@/-–":
+                return []
+        for piece in _VOLT_SERIES_SPLIT_RE.split(match.group(1)):
+            piece = piece.strip()
+            if piece:
+                val = _parse_ka_number(piece)
+                if val < 0 or (not allow_zero and val <= 0):
+                    return []
+                values.append(val)
+    if values:
+        return values
+    if allow_bare_number:
+        bare = _KA_BARE_RE.fullmatch(text)
+        if bare:
+            val = _parse_ka_number(bare.group(1))
+            if val < 0 or (not allow_zero and val <= 0):
+                return []
+            return [val]
+    return []
+
+
 def _parse_voltage_value(raw: Any, *, allow_bare_number: bool = True) -> float | None:
     """Parse a voltage in volts. Ranges such as ``100-240VAC`` return the upper bound."""
 
+    values = _extract_voltage_values(raw, allow_bare_number=allow_bare_number, allow_zero=True)
+    return max(values) if values else None
+
+
+def _parse_positive_voltage(raw: Any, *, mode: str = "max") -> tuple[float | None, bool]:
+    """Parse a positive voltage in volts, returning ``(volts, has_multiple)``."""
+
+    upper = _parse_voltage_value(raw, allow_bare_number=True)
+    if upper is None or upper <= 0:
+        return None, False
+    values = _extract_voltage_values(raw, allow_bare_number=True, allow_zero=False)
+    if not values:
+        return None, False
+    low = min(values)
+    high = max(values)
+    multi = (high - low) > 1e-9
+    return (low if mode == "min" else upper), multi
+
+
+def _read_voltage_prop(
+    props: dict[str, Any],
+    *keys: str,
+    mode: str = "max",
+) -> tuple[float | None, bool, bool, str, str]:
+    """Read the first present voltage property without falling through on invalid values.
+
+    Returns ``(volts, present_invalid, has_multiple, key, raw_text)``.
+    """
+
+    for key in keys:
+        if key not in props:
+            continue
+        raw = props.get(key)
+        if not _is_present(raw):
+            continue
+        volts, multi = _parse_positive_voltage(raw, mode=mode)
+        raw_text = str(raw).strip()
+        if volts is None:
+            return None, True, False, key, raw_text
+        return volts, False, multi, key, raw_text
+    return None, False, False, "", ""
+
+
+def _parse_transformer_kva(raw: Any, *, default_unit: str = "kva") -> float | None:
+    """Parse a transformer VA or kVA rating into kVA.
+
+    Explicit ``VA`` and ``kVA`` units override ``default_unit``. Bare numeric
+    values use ``default_unit`` (``"va"`` divides by 1000; ``"kva"`` stays kVA).
+    """
+
     if raw is None or raw == "" or isinstance(raw, bool):
         return None
+    divisor = 1000.0 if default_unit == "va" else 1.0
     if isinstance(raw, (int, float)):
-        return float(raw) if allow_bare_number else None
-    text = str(raw).strip().replace(",", "")
-    if not text:
+        if not math.isfinite(raw):
+            return None
+        val = float(raw)
+        return None if val <= 0 else val / divisor
+    text = str(raw).strip()
+    if not text or text[0] in "-−":
         return None
     values: list[float] = []
-    for match in _VOLT_TOKEN_RE.finditer(text):
-        for piece in re.split(r"[-–/]", match.group(1)):
-            piece = piece.strip()
-            if piece:
-                values.append(float(piece))
+    for match in _VA_UNIT_RE.finditer(text):
+        if match.start() > 0 and text[match.start() - 1] in "-−":
+            if match.start() == 1 or text[match.start() - 2] in " \t(,;:=@/-–":
+                return None
+        unit = match.group(2).lower()
+        unit_divisor = 1.0 if unit == "kva" else 1000.0
+        for token in _KA_SERIES_SPLIT_RE.split(match.group(1)):
+            val = _parse_ka_number(token)
+            if val <= 0:
+                return None
+            values.append(val / unit_divisor)
     if values:
-        return max(values)
-    if allow_bare_number and _BARE_NUM_RE.fullmatch(text):
-        return float(text)
+        first = values[0]
+        if all(abs(item - first) <= 1e-9 for item in values[1:]):
+            return first
+        return None
+    bare = _KA_BARE_RE.fullmatch(text)
+    if bare:
+        val = _parse_ka_number(bare.group(1))
+        return None if val <= 0 else val / divisor
     return None
+
+
+def _read_transformer_kva(props: dict[str, Any]) -> tuple[float | None, bool, str]:
+    """Read transformer kVA with priority ``kva``, ``kVA``, ``VA``.
+
+    Returns ``(kva, present_invalid, key)``. A present but unreadable
+    higher-priority field does not fall through to a lower-priority field.
+    """
+
+    for key, default_unit in (("kva", "kva"), ("kVA", "kva"), ("VA", "va")):
+        if key not in props:
+            continue
+        raw = props.get(key)
+        if not _is_present(raw):
+            continue
+        kva = _parse_transformer_kva(raw, default_unit=default_unit)
+        if kva is None:
+            return None, True, key
+        return kva, False, key
+    return None, False, ""
 
 
 def _declared_voltage(props: dict[str, Any] | None) -> float | None:
@@ -1522,27 +1666,68 @@ def _apply_transformers(nodes: list[_Node], down: dict[str, set[str]]) -> None:
     for node in nodes:
         if node.kind != "transformer":
             continue
-        kva = _first(node.props, "kva", "kVA")
-        if kva is None and node.props.get("VA") not in (None, ""):
-            va = _plain_float(node.props.get("VA"))
-            kva = None if va is None else va / 1000.0
-        voltage = _first(node.props, "secondary_voltage", "secondary_v")
-        ceiling = _first(node.props, "secondary_voltage_ceiling")
-        impedance = _first(node.props, "impedance_pct", "z_pct", "Z")
         isc_user = _first(node.props, "transformer_isc_ka", ka=True)
-        threshold, source, flags, mode = transformer_secondary_ka(
-            kva=kva,
-            secondary_voltage=voltage,
-            phases=_phases_of(node),
-            impedance_pct=impedance,
-            isc_ka=isc_user,
-            voltage_ceiling=ceiling,
-        )
-        node.flags.extend(flags)
-        node.base_source = source or "transformer body exempt"
-        if threshold is None or mode == "missing":
-            node.flags.append("Enter kVA, secondary_voltage, and phases, or transformer_isc_ka.")
-            continue
+        if isc_user is not None:
+            threshold, source, flags, mode = transformer_secondary_ka(
+                kva=None,
+                secondary_voltage=None,
+                phases=None,
+                impedance_pct=None,
+                isc_ka=isc_user,
+                voltage_ceiling=None,
+            )
+            node.flags.extend(flags)
+            node.base_source = source or "transformer body exempt"
+        else:
+            kva, kva_invalid, kva_key = _read_transformer_kva(node.props)
+            voltage, voltage_invalid, voltage_multi, voltage_key, voltage_raw = _read_voltage_prop(
+                node.props, "secondary_voltage", "secondary_v", mode="min"
+            )
+            ceiling, ceiling_invalid, ceiling_multi, ceiling_key, ceiling_raw = _read_voltage_prop(
+                node.props, "secondary_voltage_ceiling", mode="max"
+            )
+            invalid_fields: list[str] = []
+            if kva_invalid:
+                invalid_fields.append(kva_key)
+            if voltage_invalid:
+                invalid_fields.append(voltage_key)
+            if ceiling_invalid:
+                invalid_fields.append(ceiling_key)
+            if invalid_fields:
+                node.flags.append(
+                    "Tables SB4.3 and SB4.4 are not encoded. The SB4.3.1 formula or a screen is used."
+                )
+                for bad_key in invalid_fields:
+                    node.flags.append(
+                        f"Transformer {bad_key} value could not be read. SB4.3.1 was not applied."
+                    )
+                node.flags.append("Enter kVA, secondary_voltage, and phases, or transformer_isc_ka.")
+                node.base_source = "transformer body exempt"
+                continue
+            if voltage_multi and voltage is not None:
+                node.flags.append(
+                    f"Multiple secondary voltages declared ({voltage_raw}); "
+                    f"lowest voltage ({format_ka(voltage)} V) is used for SB4.3.1."
+                )
+            if ceiling_multi and ceiling is not None:
+                node.flags.append(
+                    f"Multiple secondary voltage ceilings declared ({ceiling_raw}); "
+                    f"upper voltage ({format_ka(ceiling)} V) is used for SB4.3.1."
+                )
+            impedance = _first(node.props, "impedance_pct", "z_pct", "Z")
+            threshold, source, flags, mode = transformer_secondary_ka(
+                kva=kva,
+                secondary_voltage=voltage,
+                phases=_phases_of(node),
+                impedance_pct=impedance,
+                isc_ka=None,
+                voltage_ceiling=ceiling,
+            )
+            node.flags.extend(flags)
+            node.base_source = source or "transformer body exempt"
+            if threshold is None or mode == "missing":
+                node.flags.append("Enter kVA, secondary_voltage, and phases, or transformer_isc_ka.")
+                continue
         secondary = [
             by_ref[ref]
             for ref in down[node.ref]
@@ -1577,15 +1762,41 @@ def _apply_transformers(nodes: list[_Node], down: dict[str, set[str]]) -> None:
 
 
 def _voltage(project: Project, nodes: list[_Node]) -> tuple[float | None, str, list[str]]:
-    entered = _first(project.properties, "sccr_voltage")
+    flags: list[str] = []
+    entered, entered_invalid, entered_multi, _key, entered_raw = _read_voltage_prop(
+        project.properties, "sccr_voltage", mode="max"
+    )
     if entered is not None:
-        return entered, "project sccr_voltage", []
+        if entered_multi:
+            flags.append(
+                f"Multiple voltages declared in project sccr_voltage ({entered_raw}); "
+                f"upper voltage ({format_ka(entered)} V) is used."
+            )
+        return entered, "project sccr_voltage", flags
+    if entered_invalid:
+        flags.append("Project sccr_voltage value could not be read.")
+        flags.append(
+            "Panel voltage was not on the drawing. 480 V is a stand-in. Enter sccr_voltage."
+        )
+        return 480.0, "assumed 480 V", flags
     for node in nodes:
         if node.role == "motor" or node.category.startswith("load.motor"):
-            volts = _first(node.props, "voltage", "volts")
+            volts, volts_invalid, volts_multi, volts_key, volts_raw = _read_voltage_prop(
+                node.props, "voltage", "volts", mode="max"
+            )
             if volts is not None:
-                return volts, "motor nameplate voltage", []
-    return 480.0, "assumed 480 V", ["Panel voltage was not on the drawing. 480 V is a stand-in. Enter sccr_voltage."]
+                if volts_multi:
+                    flags.append(
+                        f"Multiple voltages declared on motor {node.ref} ({volts_raw}); "
+                        f"upper voltage ({format_ka(volts)} V) is used."
+                    )
+                return volts, "motor nameplate voltage", flags
+            if volts_invalid:
+                flags.append(f"Motor {node.ref} {volts_key} value could not be read.")
+    flags.append(
+        "Panel voltage was not on the drawing. 480 V is a stand-in. Enter sccr_voltage."
+    )
+    return 480.0, "assumed 480 V", flags
 
 
 def compute_sccr(project: Project, catalog: Any = None, parts: Any = None) -> SccrResult:
@@ -1617,9 +1828,18 @@ def compute_sccr(project: Project, catalog: Any = None, parts: Any = None) -> Sc
             node.limits = True
 
     available = _first(project.properties, "available_fault_ka", ka=True)
-    available_v = _first(project.properties, "available_fault_voltage")
+    available_v, available_v_invalid, available_v_multi, _avail_key, available_v_raw = (
+        _read_voltage_prop(project.properties, "available_fault_voltage", mode="max")
+    )
     below = False
     flags = list(voltage_flags)
+    if available_v_invalid:
+        flags.append("Project available_fault_voltage value could not be read.")
+    elif available_v_multi and available_v is not None:
+        flags.append(
+            f"Multiple voltages declared in available_fault_voltage ({available_v_raw}); "
+            f"upper voltage ({format_ka(available_v)} V) is used."
+        )
     if available is not None and (panel is None or panel + 1e-9 < available):
         below = True
     for node in nodes:
