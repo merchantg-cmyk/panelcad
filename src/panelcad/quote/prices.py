@@ -127,6 +127,8 @@ _DOZEN_BASIS_RE = re.compile(r"^(?:per\s+|/\s*)dozen$")
 _QTY_BASIS_RE = re.compile(
     r"^(?:per\s+|/\s*)(?P<qty>[1-9]\d{0,2}(?:,\d{3})+|[1-9]\d*)(?:\s+(?:pcs?|pieces?|units?))?$"
 )
+_PER_BASIS_WORD_RE = re.compile(r"(?<![a-z0-9])per(?![a-z0-9])")
+_SLASH_BASIS_PREFIX_RE = re.compile(r"(?:^|[\s,])/\S")
 
 
 def norm_catalog(value: object) -> str:
@@ -204,12 +206,35 @@ def _parse_basis_expr(expr: str) -> Decimal | None:
     return None
 
 
+def _looks_like_basis_group(text: str) -> bool:
+    """True when an unrecognized parenthetical appears to state a quantity or packaging basis."""
+
+    if _PER_BASIS_WORD_RE.search(text):
+        return True
+    if text.startswith("/") or _SLASH_BASIS_PREFIX_RE.search(text):
+        return True
+    start = 0
+    while True:
+        slash = text.find("/", start)
+        if slash < 0:
+            return False
+        before = text[:slash].strip()
+        after = text[slash + 1 :].strip()
+        left_token = before.rsplit(" ", 1)[-1].removesuffix(",") if before else ""
+        right_token = after.split(" ", 1)[0].removesuffix(",") if after else ""
+        if _is_currency_token(left_token) and not _is_currency_token(right_token):
+            return True
+        start = slash + 1
+
+
 def _parse_parenthetical_group(raw: str) -> tuple[str, Decimal | None] | None:
     """Parse one parenthesized group from the selected cost header.
 
     Returns ``("empty", None)`` for blank parentheses, ``("currency", None)``
     for currency-only notes, ``("basis", qty)`` for a recognized quantity basis
-    (optionally preceded or followed by a currency), or ``None`` if unsupported.
+    (optionally preceded or followed by a currency), ``("note", None)`` for
+    non-quantity descriptive notes, or ``None`` for an unsupported or invalid
+    quantity/packaging basis.
     """
 
     text = " ".join(raw.strip().split()).lower()
@@ -238,7 +263,9 @@ def _parse_parenthetical_group(raw: str) -> tuple[str, Decimal | None] | None:
             before_currency = _parse_basis_expr(head.removesuffix(","))
             if before_currency is not None:
                 return ("basis", before_currency)
-    return None
+    if _looks_like_basis_group(text):
+        return None
+    return ("note", None)
 
 
 def _cost_header_basis(header: str) -> Decimal:

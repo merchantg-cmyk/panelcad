@@ -79,6 +79,11 @@ def _part_row(quote: dict, catalog: str) -> dict:
         ("Price (/dozen)", "6.00", 0.5),
         ("Price (USD) (per 100)", "50.00", 0.5),
         ("Price (per 100) (USD)", "50.00", 0.5),
+        ("Price (net) (per 100)", "50.00", 0.5),
+        ("Price (per 100) (list)", "50.00", 0.5),
+        ("Price (ex VAT) (USD) (per 100)", "50.00", 0.5),
+        ("Price (as of 01/01/2026) (per 100)", "50.00", 0.5),
+        ("Price (2026) (per dozen)", "6.00", 0.5),
         ("  Unit Cost ( PER 100 )  ", "50.00", 0.5),
     ],
 )
@@ -168,6 +173,96 @@ def test_ordinary_unit_headers_keep_price_unchanged(
     assert rows[0]["cost"] == 50.0
     assert rows[0]["date"] == _PRICE_DATE
     assert rows[0]["lead_time"] == "5 days"
+
+
+@pytest.mark.parametrize(
+    "header",
+    [
+        "Price (net)",
+        "Price (list)",
+        "Price (ex VAT)",
+        "Price (2026)",
+        "Price (USD)",
+        "Price ($)",
+        "Price (each)",
+        "Price (per unit)",
+        "Price (super)",
+        "Price (copper)",
+        "Price (as of 01/01/2026)",
+        "Price (net/list)",
+        "Price (w/o VAT)",
+        "Price (2025/2026)",
+        "Price (USD/CAD)",
+        "Price (USD, net)",
+        "Price (box)",
+        "Price (100)",
+        "Price (net) (2026)",
+        "Price (net) (each)",
+        "Price ()",
+    ],
+)
+def test_descriptive_parenthetical_headers_import_as_unit_prices_csv_and_xlsx(
+    tmp_path: Path,
+    header: str,
+) -> None:
+    csv_path = _write_csv(
+        tmp_path / "descriptive.csv",
+        [
+            ["Catalog", "Vendor", header, "Date"],
+            [TERMINAL_CATALOG, "Vendor A", "50.00", _PRICE_DATE],
+        ],
+    )
+    csv_rows, csv_skipped, csv_encoding = read_price_list(csv_path)
+    assert csv_encoding == "utf-8"
+    assert csv_skipped == []
+    assert len(csv_rows) == 1
+    assert csv_rows[0]["cost"] == 50.0
+
+    xlsx_path = _write_xlsx_rows(
+        tmp_path / "descriptive.xlsx",
+        [
+            ["Catalog", "Vendor", header, "Date"],
+            [TERMINAL_CATALOG, "Vendor A", 50.0, _PRICE_DATE],
+        ],
+    )
+    xlsx_rows, xlsx_skipped, xlsx_encoding = read_price_list(xlsx_path)
+    assert xlsx_encoding == "xlsx"
+    assert xlsx_skipped == []
+    assert len(xlsx_rows) == 1
+    assert xlsx_rows[0]["cost"] == 50.0
+
+
+@pytest.mark.parametrize("header", ["Price (net)", "Price (list)", "Price (ex VAT)", "Price (2026)"])
+@pytest.mark.parametrize("kind", ("csv", "xlsx"))
+def test_descriptive_parenthetical_headers_quote_import_end_to_end(
+    tmp_path: Path,
+    header: str,
+    kind: str,
+) -> None:
+    session = _booster_session()
+    if kind == "csv":
+        price_file = _write_csv(
+            tmp_path / "vendor_prices.csv",
+            [
+                ["Catalog", "Vendor", header, "Date"],
+                [TERMINAL_CATALOG, "Vendor A", "12.50", _PRICE_DATE],
+            ],
+        )
+    else:
+        price_file = _write_xlsx_rows(
+            tmp_path / "vendor_prices.xlsx",
+            [
+                ["Catalog", "Vendor", header, "Date"],
+                [TERMINAL_CATALOG, "Vendor A", 12.5, _PRICE_DATE],
+            ],
+        )
+    imported = session.quote_import_prices(price_file)
+    assert imported["rows"] == 1
+    assert imported["skipped"] == []
+    row = _part_row(session.quote_build(today=_TODAY), TERMINAL_CATALOG)
+    assert row["qty"] == 9
+    assert row["unit_cost"] == Decimal("12.50")
+    assert row["extended_cost"] == Decimal("112.50")
 
 
 @pytest.mark.parametrize(
@@ -338,9 +433,12 @@ def test_zero_price_with_quantity_basis_quotes_as_free_part(tmp_path: Path) -> N
     [
         "Price (per 0)",
         "Price (per box)",
+        "Price (per pack)",
         "Cost (per 0 pcs)",
         "Price (/0)",
         "Price (/box)",
+        "Price (/pack)",
+        "Price (per -5)",
         "Price (per -10)",
         "Price (per 1.5)",
         "Price (per 1,00)",
@@ -348,12 +446,17 @@ def test_zero_price_with_quantity_basis_quotes_as_free_part(tmp_path: Path) -> N
         "Price (per 100 ft)",
         "Price (USD per 0)",
         "Price (USD per box)",
+        "Price (USD per reel)",
         "Price (per box USD)",
         "Price (USD per 100 EUR)",
+        "Price ($/box)",
+        "Price (USD/reel)",
+        "Price (net /box)",
+        "Price (net, /100)",
+        "Price (net) (per box)",
         "Price (per 10) (per 100)",
         "Price (each) (per 100)",
-        "Price (box)",
-        "Price (100)",
+        "Price (net) (per 10) (per 100)",
     ],
 )
 def test_unsupported_or_invalid_basis_raises_and_preserves_existing_prices(
