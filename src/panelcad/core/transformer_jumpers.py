@@ -9,11 +9,22 @@ else is reported, never guessed.
 
 from __future__ import annotations
 
+import math
 import re
 from dataclasses import dataclass
 from typing import Any
 
 from panelcad.core.pins import pin_caption
+from panelcad.core.ratings import (
+    HORIZ_WS,
+    STRICT_DECIMAL_PAT,
+    VULGAR_CHARS,
+    QuantityPolicy,
+    eval_quantity_match,
+    is_present,
+    preceded_by_numeric_slash,
+    quantity_pattern,
+)
 
 SERIES = (("H2", "H3"),)
 PARALLEL = (("H1", "H3"), ("H2", "H4"))
@@ -36,12 +47,53 @@ _FREQ_RE = re.compile(
     re.IGNORECASE | re.VERBOSE,
 )
 
+_APPARENT_POWER_QTY = quantity_pattern(
+    allow_vulgar=True,
+    allow_slash_whitespace=True,
+    allow_dash_whitespace=True,
+    allow_grouped_whole=True,
+    allow_trailing_dot=False,
+    slash_part=r"[0-9]+",
+    hws=HORIZ_WS,
+)
+_APPARENT_POWER_POLICY = QuantityPolicy(
+    allow_negative=False,
+    allow_zero=True,
+    allow_vulgar=True,
+    allow_euro_decimal=True,
+    proper_fraction_only=True,
+    reduced_fraction_only=True,
+    require_positive_whole=True,
+    allowed_denominators=frozenset({2, 3, 4, 5, 6, 8, 16}),
+    single_digit_numerator=True,
+    reject_leading_zero_frac=True,
+    allow_grouped_mixed_whole=True,
+)
+_APPARENT_POWER_RE = re.compile(
+    rf"(?<![A-Za-z0-9_.{VULGAR_CHARS}])(?:{_APPARENT_POWER_QTY}){HORIZ_WS}*(?P<unit>mva|kva|va)(?![A-Za-z])",
+    re.IGNORECASE,
+)
+_APPLIED_NUM_RE = re.compile(rf"(?<![0-9.])({STRICT_DECIMAL_PAT})(?![0-9.])")
+_APPLIED_AFTER_RE = re.compile(
+    r"^\s*(?:$|(?![A-Za-z])|(?:v(?:olts?|ac|dc)?|v\s+(?:ac|dc)|ac|dc|x(?=\s*[0-9])"
+    r"|or|and|to|nom|nominal|rms|line|supply|primary|pri|input)(?![A-Za-z]))",
+    re.IGNORECASE,
+)
+
 
 @dataclass(frozen=True)
 class JumperPlan:
     mode: str  # "series", "parallel", or "unknown"
     links: tuple[tuple[str, str], ...]  # pairs of pin ids to tie
     reason: str = ""
+
+
+@dataclass(frozen=True)
+class _AppliedPrimarySpec:
+    key: str
+    raw: Any
+    voltages: tuple[float, ...]
+    had_apparent_power: bool
 
 
 def _volts(text: Any) -> list[float]:
@@ -51,6 +103,89 @@ def _volts(text: Any) -> list[float]:
     if not found:
         found = [float(v) for v in re.findall(r"\d+(?:\.\d+)?", head)]
     return [v for v in found if 24.0 <= v <= 1000.0]
+
+
+def _strip_apparent_power(text: str) -> tuple[str, bool]:
+    """Remove explicit VA/kVA/MVA quantities from applied-supply text."""
+    stripped = False
+
+    def _replace(match: re.Match[str]) -> str:
+        nonlocal stripped
+        if eval_quantity_match(match, policy=_APPARENT_POWER_POLICY) is not None:
+            stripped = True
+            return " "
+        if match.group("m_whole") is not None:
+            stripped = True
+            return match.group(0)[: match.start("m_num") - match.start()] + " "
+        if match.group("f_num") is not None:
+            stripped = True
+            if preceded_by_numeric_slash(text, match.start()):
+                return match.group(0)[: match.start("f_den") - match.start()] + " "
+            return " "
+        return match.group(0)
+
+    return _APPARENT_POWER_RE.sub(_replace, text), stripped
+
+
+def _extract_cleaned_applied_voltages(cleaned: str, *, had_apparent_power: bool) -> list[float]:
+    out: list[float] = []
+    for match in _APPLIED_NUM_RE.finditer(cleaned):
+        start = match.start()
+        if not had_apparent_power and cleaned[:start].strip() in ("-", "\u2212"):
+            continue
+        if start > 0:
+            prev = cleaned[start - 1]
+            if prev == "_":
+                continue
+            if prev.isalpha() and not (
+                prev in ("x", "X")
+                and start >= 2
+                and (cleaned[start - 2].isdigit() or cleaned[start - 2] in ("v", "V"))
+            ):
+                continue
+        if _APPLIED_AFTER_RE.match(cleaned[match.end() :]) is None:
+            continue
+        val = float(match.group(1).replace(",", ""))
+        if 24.0 <= val <= 1000.0:
+            out.append(val)
+    return out
+
+
+def _parse_applied_voltages(value: Any) -> tuple[list[float], bool]:
+    """Extract real applied voltages after removing parentheticals, Hz, and VA/kVA/MVA."""
+    if value is None or isinstance(value, bool):
+        return [], False
+    if isinstance(value, (int, float)):
+        val = float(value)
+        if not math.isfinite(val) or val < 24.0 or val > 1000.0:
+            return [], False
+        return [val], False
+
+    raw = str(value).replace("\u2044", "/")
+    head = raw.split("(", 1)[0]
+    head = _FREQ_RE.sub(" ", head)
+    cleaned, had_apparent_power = _strip_apparent_power(head)
+    return _extract_cleaned_applied_voltages(cleaned, had_apparent_power=had_apparent_power), had_apparent_power
+
+
+def _applied_primary_spec(component: Any) -> _AppliedPrimarySpec | None:
+    props = component.properties or {}
+    for key in ("primary_voltage", "supply_voltage"):
+        if key not in props:
+            continue
+        raw = props[key]
+        if not is_present(raw, allow_bool=False):
+            continue
+        voltages, had_apparent_power = _parse_applied_voltages(raw)
+        if not voltages and not had_apparent_power:
+            continue
+        return _AppliedPrimarySpec(
+            key=key,
+            raw=raw,
+            voltages=tuple(voltages),
+            had_apparent_power=had_apparent_power,
+        )
+    return None
 
 
 def is_dual_primary(device: Any) -> bool:
@@ -66,11 +201,10 @@ def rated_primaries(device: Any, component: Any) -> list[float]:
 
 
 def applied_primary(component: Any) -> float | None:
-    for key in ("primary_voltage", "supply_voltage"):
-        vals = _volts(component.properties.get(key))
-        if vals:
-            return vals[0]
-    return None
+    spec = _applied_primary_spec(component)
+    if spec is None or not spec.voltages:
+        return None
+    return spec.voltages[0]
 
 
 def _pin_by_caption(device: Any, component: Any) -> dict[str, str] | None:
@@ -99,18 +233,59 @@ def jumper_plan(device: Any, component: Any) -> JumperPlan | None:
     if component is None or not is_dual_primary(device):
         return None
     rated = rated_primaries(device, component)
-    applied = applied_primary(component)
     if len(rated) < 2:
         return JumperPlan("unknown", (), "the part's dual primary rating (for example 480/240 V) is not given")
-    if applied is None:
+    spec = _applied_primary_spec(component)
+    if spec is None:
         return JumperPlan("unknown", (), "the applied primary voltage is not set (primary_voltage)")
+    if not spec.voltages:
+        if spec.had_apparent_power:
+            raw_text = str(spec.raw).strip()
+            return JumperPlan(
+                "unknown",
+                (),
+                f"{spec.key} ({raw_text}) gives only apparent power, not an applied primary voltage",
+            )
+        return JumperPlan("unknown", (), "the applied primary voltage is not set (primary_voltage)")
+
     high, low = rated[0], rated[-1]
-    if abs(applied - high) <= high * _TOL:
-        mode, wanted = "series", SERIES
-    elif abs(applied - low) <= low * _TOL:
-        mode, wanted = "parallel", PARALLEL
-    else:
+    modes: set[str] = set()
+    unmatched: list[float] = []
+    for volts in spec.voltages:
+        matches_high = abs(volts - high) <= high * _TOL
+        matches_low = abs(volts - low) <= low * _TOL
+        if matches_high and matches_low:
+            modes.update(("series", "parallel"))
+        elif matches_high:
+            modes.add("series")
+        elif matches_low:
+            modes.add("parallel")
+        else:
+            unmatched.append(volts)
+
+    if not unmatched and len(modes) == 1:
+        mode = next(iter(modes))
+        wanted = SERIES if mode == "series" else PARALLEL
+    elif not modes and len(set(unmatched)) == 1:
+        applied = unmatched[0]
         return JumperPlan("unknown", (), f"{applied:g} V matches neither primary rating ({high:g} V / {low:g} V)")
+    else:
+        raw_text = str(spec.raw).strip()
+        unique_volts = list(dict.fromkeys(spec.voltages))
+        if len(unique_volts) == 1:
+            return JumperPlan(
+                "unknown",
+                (),
+                f"applied supply {spec.key} ({raw_text}) is ambiguous for primary rating ({high:g} V / {low:g} V)",
+            )
+        volt_list = ", ".join(f"{v:g} V" for v in unique_volts)
+        return JumperPlan(
+            "unknown",
+            (),
+            f"applied supply {spec.key} ({raw_text}) has conflicting voltages ({volt_list}) "
+            f"for primary rating ({high:g} V / {low:g} V)",
+        )
+
     pins = _pin_by_caption(device, component)
     if pins is None:
         return JumperPlan("unknown", (), "terminals H1-H4 cannot each be matched to one pin")
