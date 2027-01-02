@@ -16,6 +16,8 @@ brown/orange/yellow are a US shop convention.
 
 from __future__ import annotations
 
+import math
+import re
 from collections import deque
 from dataclasses import dataclass
 
@@ -296,6 +298,129 @@ def _sheet_is_iec(project: Project, sheet: Sheet) -> bool:
     return sheet_drawing_standard(project, sheet) == "IEC"
 
 
+_NUM_PATTERN = r"\d+(?:\.\d+)?"
+_CURRENT_KIND = r"(?:AC\s*/\s*V?DC|AC|DC)"
+_VOLT_UNIT = (
+    rf"(?:volts?(?:\s+{_CURRENT_KIND})?|V(?:\s*{_CURRENT_KIND}|\s*rms|\s*~)?)(?![A-Za-z0-9_])"
+)
+_AC_VOLT_UNIT = r"(?:volts?(?:\s+AC)?|V(?:\s*AC|\s*rms|\s*~)?)(?![A-Za-z0-9_])"
+_WYE_VOLTAGE_RE = re.compile(
+    rf"(?:(?P<ll>{_NUM_PATTERN})\s*(?:V\s*)?Y\s*/\s*(?P<ln>{_NUM_PATTERN})"
+    rf"(?:\s*{_AC_VOLT_UNIT}|(?![A-Za-z0-9_]))"
+    rf"|(?P<ll2>{_NUM_PATTERN})(?:\s*V)?\s*/\s*(?P<ln2>{_NUM_PATTERN})"
+    rf"\s*{_AC_VOLT_UNIT}\s*(?:Y|WYE)(?![A-Za-z0-9_]))",
+    re.IGNORECASE,
+)
+_RANGE_VOLTAGE_RE = re.compile(
+    rf"(?P<lo>{_NUM_PATTERN})(?:\s*{_VOLT_UNIT})?\s*[-–—]\s*(?P<hi>{_NUM_PATTERN})\s*{_VOLT_UNIT}",
+    re.IGNORECASE,
+)
+_SINGLE_VOLTAGE_RE = re.compile(
+    rf"(?P<val>{_NUM_PATTERN})\s*{_VOLT_UNIT}",
+    re.IGNORECASE,
+)
+_FREQ_QUAL_RE = re.compile(
+    rf"{_NUM_PATTERN}(?:\s*[/\-–—]\s*{_NUM_PATTERN})?\s*Hz(?![A-Za-z0-9_])",
+    re.IGNORECASE,
+)
+_PHASE_QUAL_RE = re.compile(
+    r"(?:(?:(?:single|three)[\s\-–—]+(?:phase|ph)|[123]\s*[\-–—]?\s*(?:phase|ph|p)|AC|DC)"
+    r"(?![A-Za-z0-9_])|[123]\s*[~ØøΦφ])",
+    re.IGNORECASE,
+)
+_TOKEN_SEP_RE = re.compile(r"[,;/]\s*")
+
+
+def _parse_voltage_text(text: str) -> float | None:
+    cleaned = text.strip()
+    if not cleaned:
+        return None
+    pos = 0
+    end = len(cleaned)
+    paren_depth = 0
+    voltages: list[float] = []
+    expect_token = True
+    token_end = 0
+
+    while pos < end:
+        if expect_token:
+            while pos < end and cleaned[pos] == "(":
+                paren_depth += 1
+                pos += 1
+                while pos < end and cleaned[pos].isspace():
+                    pos += 1
+            if pos >= end:
+                return None
+            match = _WYE_VOLTAGE_RE.match(cleaned, pos)
+            if match is not None:
+                ll_text = match.group("ll") or match.group("ll2")
+                ln_text = match.group("ln") or match.group("ln2")
+                ll = float(ll_text)
+                ln = float(ln_text)
+                if not (math.isfinite(ll) and math.isfinite(ln) and ll > ln > 0.0):
+                    return None
+                voltages.append(ll)
+            elif (match := _RANGE_VOLTAGE_RE.match(cleaned, pos)) is not None:
+                lo = float(match.group("lo"))
+                hi = float(match.group("hi"))
+                if not (math.isfinite(lo) and math.isfinite(hi) and hi >= lo > 0.0):
+                    return None
+                voltages.append(hi)
+            elif (match := _SINGLE_VOLTAGE_RE.match(cleaned, pos)) is not None:
+                value = float(match.group("val"))
+                if not (math.isfinite(value) and value > 0.0):
+                    return None
+                voltages.append(value)
+            elif (match := _FREQ_QUAL_RE.match(cleaned, pos)) is not None:
+                pass
+            elif (match := _PHASE_QUAL_RE.match(cleaned, pos)) is not None:
+                pass
+            else:
+                return None
+            pos = match.end()
+            token_end = pos
+            expect_token = False
+            continue
+
+        while pos < end and cleaned[pos].isspace():
+            pos += 1
+        while pos < end and cleaned[pos] == ")":
+            if paren_depth == 0:
+                return None
+            paren_depth -= 1
+            pos += 1
+            while pos < end and cleaned[pos].isspace():
+                pos += 1
+        if pos >= end:
+            break
+        sep = _TOKEN_SEP_RE.match(cleaned, pos)
+        if sep is not None:
+            pos = sep.end()
+            expect_token = True
+        elif pos > token_end or cleaned[pos] == "(":
+            expect_token = True
+        else:
+            return None
+
+    if paren_depth != 0 or expect_token or len(voltages) != 1:
+        return None
+    return voltages[0]
+
+
+def _parse_component_voltage(raw: object) -> float | None:
+    if raw is None or raw == "":
+        return None
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        pass
+    else:
+        return value if math.isfinite(value) else None
+    if not isinstance(raw, str):
+        return None
+    return _parse_voltage_text(raw)
+
+
 def _infer_voltage(project: Project, sheet: Sheet) -> float:
     settings = phase_color_settings(project)
     if settings.system_voltage is not None:
@@ -304,13 +429,9 @@ def _infer_voltage(project: Project, sheet: Sheet) -> float:
     pages = [sheet, *[page for page in project.sheets if page.id != sheet.id]]
     for page in pages:
         for comp in page.components:
-            raw = comp.properties.get("voltage")
-            if raw is None or raw == "":
-                continue
-            try:
-                found.append(float(raw))
-            except (TypeError, ValueError):
-                continue
+            value = _parse_component_voltage(comp.properties.get("voltage"))
+            if value is not None:
+                found.append(value)
     if found:
         return max(found)
     return 400.0 if _sheet_is_iec(project, sheet) else 480.0
