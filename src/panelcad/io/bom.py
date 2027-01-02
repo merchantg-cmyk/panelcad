@@ -6,6 +6,7 @@ import csv
 import math
 import re
 from dataclasses import dataclass, field
+from decimal import Decimal
 from io import StringIO
 from pathlib import Path
 from typing import Any, Iterable
@@ -13,6 +14,7 @@ from typing import Any, Iterable
 from panelcad.core.electrical import is_drawing_only_mark
 from panelcad.core.jumper import is_jumper_device, jumper_bom_rows
 from panelcad.core.models import Component, Project
+from panelcad.core.ratings import parse_decimal_number
 from panelcad.library.catalog import Catalog
 from panelcad.library.panel import (
     ENVELOPE_AT_KEY,
@@ -1631,6 +1633,50 @@ def _row_with_preserved_grouped_notes(
     return row
 
 
+def _parse_bom_import_qty(raw: Any) -> int | None:
+    """Parse an unreferenced BOM row quantity as a positive whole number.
+
+    Blank, missing, or whitespace-only values default to 1.
+    Returns ``None`` for zero, negative, fractional, non-finite, or unreadable
+    values.
+    """
+
+    if raw is None:
+        return 1
+    if isinstance(raw, bool):
+        return None
+    if isinstance(raw, int):
+        return raw if raw >= 1 else None
+    if isinstance(raw, float):
+        if not math.isfinite(raw) or raw < 1.0 or not raw.is_integer():
+            return None
+        return int(raw)
+    if isinstance(raw, Decimal):
+        if not raw.is_finite() or raw < 1 or raw != int(raw):
+            return None
+        return int(raw)
+    if not isinstance(raw, str):
+        return None
+    text = raw.strip()
+    if not text:
+        return 1
+    parsed = parse_decimal_number(
+        text,
+        allow_negative=False,
+        allow_zero=False,
+    )
+    if parsed is None or not math.isfinite(parsed) or parsed < 1.0 or not parsed.is_integer():
+        return None
+    if "." in text and text.split(".", 1)[1].strip("0"):
+        return None
+    return int(parsed)
+
+
+def _format_invalid_qty_error(index: int, label: str, raw: Any) -> str:
+    shown = raw.strip() if isinstance(raw, str) else raw
+    return f"row {index} ({label}): invalid quantity {shown!r}; expected a positive whole number"
+
+
 def apply_bom_rows(session: Any, rows: Iterable[dict[str, str]], *, place_missing: bool = True) -> BomResult:
     """Update existing refs; optionally place missing library items. Does not delete."""
     result = BomResult()
@@ -1652,11 +1698,7 @@ def apply_bom_rows(session: Any, rows: Iterable[dict[str, str]], *, place_missin
         sheet_hint = row.get("sheet", "").strip() or origin_sheet
         refs = split_refs(row.get("ref", ""))
         identity = _vendor_identity(row)
-        try:
-            qty = int(float(row.get("qty") or 1))
-        except ValueError:
-            qty = 1
-        qty = max(1, qty)
+        raw_qty = row.get("qty")
 
         x_raw, y_raw = row.get("x", "").strip(), row.get("y", "").strip()
 
@@ -1763,6 +1805,10 @@ def apply_bom_rows(session: Any, rows: Iterable[dict[str, str]], *, place_missin
                         "or library_id to place one"
                     )
                     continue
+                qty = _parse_bom_import_qty(raw_qty)
+                if qty is None:
+                    result.errors.append(_format_invalid_qty_error(index, identity, raw_qty))
+                    continue
                 for _ in range(qty):
                     place_vendor(None)
                 continue
@@ -1772,6 +1818,10 @@ def apply_bom_rows(session: Any, rows: Iterable[dict[str, str]], *, place_missin
             continue
         if not place_missing:
             result.skipped.append(f"row {index} ({library_id}): not placed")
+            continue
+        qty = _parse_bom_import_qty(raw_qty)
+        if qty is None:
+            result.errors.append(_format_invalid_qty_error(index, library_id, raw_qty))
             continue
         for _ in range(qty):
             place_one(None)
