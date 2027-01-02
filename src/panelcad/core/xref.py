@@ -36,6 +36,7 @@ NC_MARKS = ("underline", "bar", "parentheses")
 RUNG_NUMBER_MODES = ("used", "all")
 
 _CHILD_RE = re.compile(r"^([A-Za-z]+\d+)[-.](\d+)$")
+_POLE_THROW_RE = re.compile(r"([SD]|[1-9][0-9]*)[ \t]*P[ \t]*([SD])[ \t]*T", re.I)
 _COUNT_RE = re.compile(r"(\d+)\s*(?:NO|NC|CO|C/?O|CHANGEOVER)?", re.I)
 _OFFPAGE_HINTS = ("offpage", "connection.offpage")
 
@@ -361,6 +362,21 @@ def library_contact_count(device: Device | None) -> int | None:
     return pairs if pairs else None
 
 
+def _parse_pole_throw(text: str) -> tuple[int, str, str] | None:
+    match = _POLE_THROW_RE.fullmatch(text.strip())
+    if match is None:
+        return None
+    pole_token = match.group(1).upper()
+    throw_token = match.group(2).upper()
+    if pole_token == "S":
+        poles = 1
+    elif pole_token == "D":
+        poles = 2
+    else:
+        poles = int(pole_token)
+    return poles, throw_token, f"{pole_token}P{throw_token}T"
+
+
 def _parse_contact_count(raw: Any) -> int | None:
     if raw is None or raw == "":
         return None
@@ -371,6 +387,9 @@ def _parse_contact_count(raw: Any) -> int | None:
     text = str(raw).strip()
     if not text:
         return None
+    pole_throw = _parse_pole_throw(text)
+    if pole_throw is not None:
+        return pole_throw[0]
     found = [int(n) for n in _COUNT_RE.findall(text)]
     if found:
         return sum(found)
@@ -1224,6 +1243,13 @@ def _assigned_contact_limit(member: XrefMember) -> tuple[int, str, str] | None:
 
 
 def _built_in_contacts(raw: str, count: int) -> str:
+    pole_throw = _parse_pole_throw(str(raw or ""))
+    if pole_throw is not None:
+        poles, throw, label = pole_throw
+        if throw == "D":
+            return f"{poles} CO ({label})"
+        unit = "contact" if poles == 1 else "contacts"
+        return f"{poles} {unit} ({label})"
     found = re.findall(r"(\d+)\s*(NO|NC|CO|C/?O)", str(raw or ""), re.I)
     if not found:
         return str(count)
