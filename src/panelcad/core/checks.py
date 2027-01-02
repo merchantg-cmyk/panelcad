@@ -32,10 +32,16 @@ from panelcad.core.ladder import endpoint_is_rail, is_rail_ref, rail_names
 from panelcad.core.layout import footprint_size, is_layout_sheet, rects_overlap
 from panelcad.core.models import Component, Device, Project, Sheet, Wire
 from panelcad.core.ratings import (
+    DASH_CHARS,
+    HORIZ_WS,
+    STRICT_DECIMAL_PAT,
     VULGAR_CHARS,
     QuantityPolicy,
     eval_quantity_match,
+    first_present,
     has_unary_minus,
+    normalize_rating_text,
+    parse_decimal_number,
     preceded_by_numeric_slash,
     quantity_pattern,
 )
@@ -233,6 +239,51 @@ _AMP_RE = re.compile(
 _AMP_BARE_RE = re.compile(rf"^(?:{_AMP_QTY})$")
 _NUM_RE = re.compile(r"([0-9]+(?:[.][0-9]+)?)")
 _VOLT_RE = re.compile(r"([0-9]+(?:[.][0-9]+)?)\s*V\s*(DC|AC)?", re.I)
+_COIL_VA_QTY = quantity_pattern(
+    "va_",
+    allow_vulgar=True,
+    allow_grouped_whole=True,
+    slash_part=_AMP_SLASH_PART,
+    hws=HORIZ_WS,
+    dash=DASH_CHARS,
+)
+_COIL_VA_RE = re.compile(
+    rf"(?<![A-Za-z0-9._{VULGAR_CHARS}])"
+    r"(?<![0-9],)"
+    rf"(?:{_COIL_VA_QTY}){HORIZ_WS}*(?:mva|kva|va)(?![A-Za-z0-9])",
+    re.IGNORECASE,
+)
+_COIL_QUAL_BODY = rf"(?:AC{HORIZ_WS}*/{HORIZ_WS}*DC|DC{HORIZ_WS}*/{HORIZ_WS}*AC|AC|DC)"
+_COIL_QUAL_LEFT_BOUNDARY = r"(?<![\w])(?<![\w]-)"
+_COIL_QUAL_RIGHT_BOUNDARY = r"(?![\w]|-[\w])"
+_COIL_VOLT_RE = re.compile(
+    rf"(?<![A-Za-z0-9._{VULGAR_CHARS}])"
+    r"(?<![0-9],)"
+    rf"(?P<num>{STRICT_DECIMAL_PAT})"
+    rf"{HORIZ_WS}*"
+    r"(?:"
+    rf"V(?P<q_attached>{_COIL_QUAL_BODY}){_COIL_QUAL_RIGHT_BOUNDARY}"
+    r"|"
+    r"V(?:olts?)?(?![A-Za-z0-9_])"
+    r"(?:"
+    rf"{HORIZ_WS}*(?:,{HORIZ_WS}*)?\({HORIZ_WS}*(?P<q_paren>{_COIL_QUAL_BODY}){_COIL_QUAL_RIGHT_BOUNDARY}"
+    rf"{HORIZ_WS}*(?:,{HORIZ_WS}*(?![^()]*\b(?:AC|DC)\b)[^()]+)?\)"
+    r"|"
+    rf"(?:{HORIZ_WS}*,{HORIZ_WS}*|{HORIZ_WS}+)(?P<q_after>{_COIL_QUAL_BODY}){_COIL_QUAL_RIGHT_BOUNDARY}"
+    r")?"
+    r")",
+    re.IGNORECASE,
+)
+_COIL_LEAD_QUAL_RE = re.compile(
+    rf"(?:"
+    rf"\({HORIZ_WS}*(?P<q_lead_paren>{_COIL_QUAL_BODY}){_COIL_QUAL_RIGHT_BOUNDARY}{HORIZ_WS}*\)"
+    rf"{HORIZ_WS}*(?:,{HORIZ_WS}*)?"
+    r"|"
+    rf"{_COIL_QUAL_LEFT_BOUNDARY}(?P<q_lead>{_COIL_QUAL_BODY}){_COIL_QUAL_RIGHT_BOUNDARY}"
+    rf"(?:{HORIZ_WS}*,{HORIZ_WS}*|{HORIZ_WS}+)"
+    r")$",
+    re.IGNORECASE,
+)
 _AWG_RE = re.compile(r"(?:#|AWG\s*)?(\d{1,2})\s*(?:AWG|GA|GAUGE)?\s*$", re.I)
 _MM2_RE = re.compile(r"([0-9]+(?:[.][0-9]+)?)\s*(?:MM2|MM²|MM\^2)\s*$", re.I)
 _RANGE_RE = re.compile(
@@ -3812,12 +3863,50 @@ def _end_voltage(sheet: Sheet, project: Project, pin_ref: str, wire: Wire) -> tu
     return None
 
 
+def _normalize_coil_kind(raw: str | None) -> str:
+    if not raw:
+        return ""
+    compact = re.sub(r"\s+", "", raw).lower()
+    if compact in {"ac/dc", "dc/ac"}:
+        return "ac/dc"
+    if compact in {"ac", "dc"}:
+        return compact
+    return ""
+
+
+def _parse_coil_volts(value: Any) -> tuple[float, str] | None:
+    """Parse a coil voltage and AC/DC/universal qualifier without disturbing ``parse_volts``."""
+
+    if value is None or isinstance(value, bool):
+        return None
+    text = normalize_rating_text(value)
+    if text is None:
+        return None
+    cleaned = _COIL_VA_RE.sub("\x00", text)
+    for match in _COIL_VOLT_RE.finditer(cleaned):
+        start = match.start()
+        if has_unary_minus(cleaned, start):
+            continue
+        volts = parse_decimal_number(match.group("num"), allow_negative=False, allow_zero=True)
+        if volts is None:
+            continue
+        raw_kind = match.group("q_attached") or match.group("q_paren") or match.group("q_after")
+        if raw_kind is None:
+            lead = _COIL_LEAD_QUAL_RE.search(cleaned[:start])
+            if lead is not None:
+                raw_kind = lead.group("q_lead_paren") or lead.group("q_lead")
+        return (volts, _normalize_coil_kind(raw_kind))
+    return None
+
+
 def _voltages_conflict(coil: tuple[float, str], circuit: tuple[float, str]) -> bool:
     if circuit[0] <= 0:
         return False
     if abs(coil[0] - circuit[0]) > 0.6:
         return True
     if coil[1] and circuit[1] and coil[1] != circuit[1]:
+        if coil[1] == "ac/dc" or circuit[1] == "ac/dc":
+            return False
         return True
     return False
 
@@ -3840,7 +3929,9 @@ def _coil_voltage_mismatch(
             if role not in {"coil", "parent"} and not is_coil_control_pin(comp.library_id, "A1"):
                 continue
             props = _merged_props(device, comp)
-            coil = parse_volts(props.get("coil") or props.get("voltage") or props.get("Un"))
+            coil = _parse_coil_volts(
+                first_present(props, "coil", "voltage", "Un", allow_bool=False)
+            )
             if coil is None:
                 continue
             landed = _lands_on(sheet, comp.id, wires_by_ref=wires_by_ref)
