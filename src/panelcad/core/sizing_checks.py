@@ -226,12 +226,10 @@ def real_amp_span(props: dict[str, Any]) -> tuple[float, float] | None:
 
     rng = parse_amp_range(props.get("range"))
     if rng is None:
-        low, high = props.get("amps_min"), props.get("amps_max")
-        if low not in (None, "") and high not in (None, ""):
-            try:
-                rng = (float(low), float(high))
-            except (TypeError, ValueError):
-                rng = None
+        low = _sizing_current(props.get("amps_min"))
+        high = _sizing_current(props.get("amps_max"))
+        if low is not None and high is not None:
+            rng = (low, high)
     if rng is None:
         return None
     lo, hi = float(rng[0]), float(rng[1])
@@ -487,8 +485,8 @@ def _motor_issues(sheet, catalog, motor, parse_amps, merged, parse_pin_ref, part
     connected = _connected_refs(sheet, motor.id, parse_pin_ref)
     issues: list[dict[str, Any]] = []
     if _needs_nameplate(props):
-        placeholder = props.get("table_flc", props.get("flc_a", props.get("FLA")))
-        shown = fmt_amps(float(placeholder)) if placeholder not in (None, "") else "the table"
+        placeholder = _sizing_current(_first_present(props, "table_flc", "flc_a", "FLA"))
+        shown = fmt_amps(placeholder) if placeholder is not None else "the table"
         issues.append(
             _issue(
                 "overload_needs_nameplate",
@@ -739,45 +737,34 @@ def _requirements_for_motor(props: dict[str, Any]) -> tuple[dict[str, Any] | Non
 
     conductor = props.get("conductor_min_a")
     ocpd_max = props.get("ocpd_max_a")
-    if conductor not in (None, ""):
+    if _is_present(conductor):
+        conductor_a = _sizing_current(conductor)
+        if conductor_a is None:
+            return None, None
+        ol_a = _sizing_current(_first_present(props, "ol_fla", "FLA", "fla"))
+        max_a = _sizing_current(ocpd_max)
         try:
-            conductor_a = float(conductor)
+            temp_c = int(props.get("wire_temp_c") or props.get("termination_c") or 60)
         except (TypeError, ValueError):
-            conductor_a = None
-        else:
-            ol = props.get("ol_fla", props.get("FLA", props.get("fla")))
-            try:
-                ol_a = None if ol in (None, "") else float(str(ol).lower().replace("a", "").strip())
-            except (TypeError, ValueError):
-                ol_a = None
-            try:
-                max_a = None if ocpd_max in (None, "") else float(ocpd_max)
-            except (TypeError, ValueError):
-                max_a = None
-            try:
-                temp_c = int(props.get("wire_temp_c") or props.get("termination_c") or 60)
-            except (TypeError, ValueError):
-                temp_c = 60
-            if temp_c not in {60, 75}:
-                temp_c = 60
-            flc_a = _optional_float(props.get("table_flc"))
-            if flc_a is None:
-                flc_a = _optional_float(props.get("flc_a"))
-            return (
-                {
-                    "conductor_min_a": conductor_a,
-                    "ocpd_max_a": max_a,
-                    "overload_current_a": ol_a,
-                    "flc_a": flc_a,
-                    "wire_table": "nec_310_16+ul_508a_28_1",
-                    "wire_temp_c": temp_c,
-                    "wire_citation": (
-                        f"NEC Table 310.16 and UL 508A Table 28.1 {temp_c}°C. {UL_UNVERIFIED}"
-                    ),
-                    "ocpd_citation": "NEC Table 430.52(C)(1)",
-                },
-                None,
-            )
+            temp_c = 60
+        if temp_c not in {60, 75}:
+            temp_c = 60
+        flc_a = _sizing_current(_first_present(props, "table_flc", "flc_a"))
+        return (
+            {
+                "conductor_min_a": conductor_a,
+                "ocpd_max_a": max_a,
+                "overload_current_a": ol_a,
+                "flc_a": flc_a,
+                "wire_table": "nec_310_16+ul_508a_28_1",
+                "wire_temp_c": temp_c,
+                "wire_citation": (
+                    f"NEC Table 310.16 and UL 508A Table 28.1 {temp_c}°C. {UL_UNVERIFIED}"
+                ),
+                "ocpd_citation": "NEC Table 430.52(C)(1)",
+            },
+            None,
+        )
     hp = props.get("hp")
     voltage = props.get("voltage")
     if hp in (None, "") or (isinstance(hp, str) and not hp.strip()):
@@ -787,15 +774,12 @@ def _requirements_for_motor(props: dict[str, Any]) -> tuple[dict[str, Any] | Non
     volts_v = _parse_motor_voltage(voltage)
     if volts_v is None:
         return None, voltage
-    try:
-        phases = int(props.get("phases") or 3)
-    except (TypeError, ValueError):
-        phases = 3
+    phases = _parse_phases(props.get("phases"))
     sized = size_motor_circuit(
         hp=hp,
         volts=volts_v,
         phases=phases,
-        fla=_optional_float(props.get("nameplate_fla")),
+        fla=_sizing_current(props.get("nameplate_fla")),
         device=str(props.get("ocpd_device") or "inverse_time_breaker"),
         wire_table=str(props.get("wire_table") or "auto"),
         temp_c=_optional_int(props.get("termination_c", props.get("wire_temp_c"))),
@@ -820,7 +804,7 @@ def _requirements_for_motor(props: dict[str, Any]) -> tuple[dict[str, Any] | Non
 def _needs_nameplate(props: dict[str, Any]) -> bool:
     """True when a NEC sizing used the table current because no nameplate was entered."""
 
-    if props.get("nameplate_fla") not in (None, ""):
+    if _sizing_current(props.get("nameplate_fla")) is not None:
         return False
     if str(props.get("fla_source") or "") == "nameplate":
         return False
@@ -875,6 +859,83 @@ def _limiting_ampacity(gauge: str, temp_c: int) -> tuple[float | None, str]:
             f"NEC Table 310.16 {temp_c}°C; UL 508A Table 28.1 {temp_c}°C is {fmt_amps(ul)} A"
         )
     return nec, _cite(f"NEC Table 310.16 and UL 508A Table 28.1 {temp_c}°C")
+
+
+def _is_present(value: Any) -> bool:
+    if value is None:
+        return False
+    if isinstance(value, str):
+        return bool(value.strip())
+    return True
+
+
+def _first_present(props: dict[str, Any], *keys: str) -> Any:
+    for key in keys:
+        value = props.get(key)
+        if _is_present(value):
+            return value
+    return None
+
+
+def _sizing_current(value: Any) -> float | None:
+    """Parse a stored motor sizing current in amperes, or None when unreadable."""
+
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        try:
+            number = float(value)
+        except (TypeError, ValueError, OverflowError):
+            return None
+        if not math.isfinite(number) or number < 0:
+            return None
+        return 0.0 if number == 0.0 else number
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    if not text:
+        return None
+    try:
+        number = float(text)
+    except ValueError:
+        number = None
+    if number is not None:
+        if not math.isfinite(number) or number < 0:
+            return None
+        return 0.0 if number == 0.0 else number
+
+    from panelcad.core.checks import parse_amps
+
+    parsed = parse_amps(text)
+    if parsed is None or not math.isfinite(parsed) or parsed < 0:
+        return None
+    return 0.0 if parsed == 0.0 else float(parsed)
+
+
+def _parse_phases(value: Any) -> int:
+    """Parse motor phase count from numeric or textual forms, defaulting to 3."""
+
+    if value is None or value == "" or value == 0:
+        return 3
+    if isinstance(value, str):
+        text = value.strip()
+        if not text:
+            return 3
+        try:
+            return int(text)
+        except ValueError:
+            pass
+        if _PHASE_TOKEN_RE.fullmatch(text):
+            lowered = text.lower()
+            if lowered.startswith(("1", "single")):
+                return 1
+            if lowered.startswith(("3", "three")):
+                return 3
+        return 3
+    try:
+        return int(value)
+    except (TypeError, ValueError, OverflowError):
+        return 3
 
 
 def _optional_float(value: Any) -> float | None:
