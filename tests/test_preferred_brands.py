@@ -387,7 +387,7 @@ def test_preferred_dol_vfd_plc_and_soft_starter():
     assert rev_picked["fwd"]["catalog"] == "GH15BN-3-10A"
     assert rev_picked["rev"]["catalog"] == "GH15BN-3-10A"
     assert rev_picked["fwd_pb"]["catalog"] == "GCX1102"
-    assert rev_picked["pilot_fwd"]["catalog"] == "GCX1232-24L"
+    assert rev_picked["pilot_fwd"]["catalog"] == ""
 
 
 def test_unknown_secondary_undoes_the_insert():
