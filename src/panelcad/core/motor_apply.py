@@ -200,6 +200,7 @@ def apply_sizing_to_motor(session: Any, motor_ref: str, sizing: dict[str, Any]) 
             if comp.id == motor.id or str(comp.properties.get("sizing_group") or "") == group:
                 members.append(comp)
     _stamp_motor(session, motor, sizing)
+    _stamp_reapplied_rating(motor, sizing)
     motor.properties["sizing_summary"] = str(sizing.get("report") or "")
     motor.properties["sizing_code"] = "NEC"
     for comp in members:
@@ -295,6 +296,35 @@ def _stamp_motor(session: Any, motor: Any, sizing: dict[str, Any]) -> None:
         motor.properties["contactor_note"] = _contactor_short_note(session, sizing)
     else:
         motor.properties.pop("contactor_note", None)
+
+
+def _stamp_reapplied_rating(motor: Any, sizing: dict[str, Any]) -> None:
+    from panelcad.core.sizing_checks import _parse_motor_voltage
+
+    kw = sizing.get("kw")
+    if kw not in (None, ""):
+        motor.properties["kW"] = kw
+        motor.properties.pop("hp", None)
+    else:
+        hp = sizing.get("hp_requested")
+        if hp in (None, ""):
+            hp = sizing.get("hp")
+        if hp not in (None, ""):
+            motor.properties["hp"] = hp
+            motor.properties.pop("kW", None)
+
+    volts = sizing.get("voltage")
+    if volts in (None, ""):
+        return
+    new_volts = _parse_motor_voltage(volts)
+    if new_volts is None:
+        return
+    existing = motor.properties.get("voltage")
+    old_volts = _parse_motor_voltage(existing) if existing not in (None, "") else None
+    if old_volts is not None and abs(old_volts - new_volts) <= 1e-6:
+        return
+    motor.properties["voltage"] = int(new_volts) if new_volts.is_integer() else new_volts
+    motor.properties.pop("voltage_label", None)
 
 
 _CONTACTOR_ROLES = frozenset({"contactor", "fwd", "rev", "main", "star", "delta", "bypass"})
@@ -480,10 +510,11 @@ def _stamp_wires(session: Any, rows: list[dict[str, Any]], by_ref: dict[str, Any
 
 
 def _set_gauge(wire: Any, gauge: str) -> None:
+    previous = str(wire.gauge or "").strip()
     wire.gauge = gauge
     label = str(wire.label or "").strip()
     net = str(wire.net or "").strip()
-    if not label or label == net:
+    if not label or label == net or (previous and label == previous):
         wire.label = gauge
 
 
