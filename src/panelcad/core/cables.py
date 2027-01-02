@@ -1531,26 +1531,33 @@ def _largest_gauge(labels: list[str]) -> str:
 
 def _awg_for_amps(amps: float, *, minimum: int) -> str:
     table = _awg_table()
-    chosen = f"#{minimum}"
     for size in _AWG_ORDER:
         if size > minimum:
             continue
-        chosen = f"#{size}"
         if table[size] >= amps:
-            return chosen
-    return chosen
+            return f"#{size}"
+    from panelcad.core.motor_sizing import select_wire
+
+    selected = select_wire(amps, table="nec_310_16", temp_c=75)
+    if selected is None:
+        return ""
+    label = str(selected.get("gauge") or "").strip()
+    if not label:
+        return ""
+    match = re.fullmatch(r"([1-9]\d*)\s*AWG", label, flags=re.I)
+    if match:
+        return f"#{int(match.group(1))}"
+    return label
 
 
 def _mm2_for_amps(amps: float, *, minimum: float) -> str:
     table = _mm2_table()
-    chosen = f"{minimum:g} mm²"
     for size in _MM2_ORDER:
         if size + 1e-9 < minimum:
             continue
-        chosen = f"{size:g} mm²"
         if table[size] >= amps:
-            return chosen
-    return chosen
+            return f"{size:g} mm²"
+    return ""
 
 
 def _fla(props: dict[str, Any]) -> float | None:
