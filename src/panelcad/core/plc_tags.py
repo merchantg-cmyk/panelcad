@@ -831,21 +831,86 @@ def _words_overlap(words: list[int], taken: set[int]) -> bool:
     return False
 
 
+def _is_stored_tia(point: _Point) -> bool:
+    return point.address_style == "tia" and bool(point.sheet_address)
+
+
+def _collect_stored_tia_claims(
+    points: list[_Point],
+) -> tuple[dict[str, set[int]], dict[str, set[tuple[int, int]]], dict[str, set[int]]]:
+    """Reserve stored TIA addresses, keeping I and Q images separate."""
+
+    whole_bytes: dict[str, set[int]] = {"I": set(), "Q": set()}
+    used_bits: dict[str, set[tuple[int, int]]] = {"I": set(), "Q": set()}
+    analog_occupied: dict[str, set[int]] = {"AI": set(), "AO": set()}
+    analog_kind_of = {"I": "AI", "Q": "AO"}
+    for point in points:
+        if not _is_stored_tia(point):
+            continue
+        point.tia = point.sheet_address
+        claim = _tia_claim(point.sheet_address)
+        if claim is None:
+            continue
+        image, byte_set, bit_set = claim
+        whole_bytes[image].update(byte_set)
+        used_bits[image].update(bit_set)
+        analog_occupied[analog_kind_of[image]].update(byte_set)
+        analog_occupied[analog_kind_of[image]].update(byte_num for byte_num, _bit in bit_set)
+    return whole_bytes, used_bits, analog_occupied
+
+
+def _tia_digital_block_free(
+    items: list[_Point],
+    byte_shift: int,
+    whole_bytes: set[int],
+    used_bits: set[tuple[int, int]],
+) -> bool:
+    for item in items:
+        number = item.global_index + byte_shift * 8
+        byte_num = number // 8
+        if byte_num in whole_bytes or (byte_num, number % 8) in used_bits:
+            return False
+    return True
+
+
 def _assign_tia(points: list[_Point], analog_start: int | None) -> None:
     """Map TIA addresses so %IWn never covers a byte that %Ib.x already uses."""
 
-    occupied: dict[str, set[int]] = {"AI": set(), "AO": set()}
+    whole_bytes, used_bits, occupied = _collect_stored_tia_claims(points)
+    image_of = {"DI": "I", "DO": "Q"}
+    analog_of = {"DI": "AI", "DO": "AO"}
+    digital_groups: dict[tuple[str, str], list[_Point]] = {}
+    digital_order: list[tuple[str, str]] = []
     for point in points:
+        if _is_stored_tia(point):
+            continue
         io_type = point.row.get("type") or "DI"
-        if io_type == "DI":
-            occupied["AI"].add(point.global_index // 8)
-            point.tia = _tia_address("DI", point.global_index)
-        elif io_type == "DO":
-            occupied["AO"].add(point.global_index // 8)
-            point.tia = _tia_address("DO", point.global_index)
+        if io_type not in {"DI", "DO"}:
+            continue
+        key = (point.row.get("module") or "", io_type)
+        if key not in digital_groups:
+            digital_order.append(key)
+            digital_groups[key] = []
+        digital_groups[key].append(point)
+    for key in digital_order:
+        items = digital_groups[key]
+        io_type = key[1]
+        image = image_of[io_type]
+        byte_shift = 0
+        while not _tia_digital_block_free(items, byte_shift, whole_bytes[image], used_bits[image]):
+            byte_shift += 1
+        analog_kind = analog_of[io_type]
+        for item in items:
+            number = item.global_index + byte_shift * 8
+            byte_num = number // 8
+            used_bits[image].add((byte_num, number % 8))
+            occupied[analog_kind].add(byte_num)
+            item.tia = _tia_address(io_type, number)
     groups: dict[tuple[str, str], list[_Point]] = {}
     order: list[tuple[str, str]] = []
     for point in points:
+        if _is_stored_tia(point):
+            continue
         io_type = point.row.get("type") or ""
         if io_type not in {"AI", "AO"}:
             continue
