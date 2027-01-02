@@ -161,11 +161,19 @@ _PHASE_RE = re.compile(r"([123])\s*(?:PH|P|Ø)?", re.IGNORECASE)
 _NUM_RE = re.compile(r"([0-9]+(?:\.[0-9]+)?)")
 _BARE_NUMBER_RE = re.compile(r"(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)")
 _QTY_NUM_PAT = r"(?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)(?:\.[0-9]+)?|\.[0-9]+"
-_BARE_QTY_RE = re.compile(rf"^\s*\+?({_QTY_NUM_PAT})\s*$")
+_FRAC_DENOMS = frozenset({2, 3, 4, 5, 6, 8, 16})
+_SLASH_PAT = r"[/\u2044]"
+_FRAC_WHOLE_PAT = r"(?:[1-9][0-9]{0,2}(?:,[0-9]{3})+|[1-9][0-9]*)"
+_FRAC_QTY_PAT = rf"(?:{_FRAC_WHOLE_PAT}(?:-|[ \t]+))?[0-9]+{_SLASH_PAT}[0-9]+"
+_QTY_TOKEN_PAT = rf"(?:{_FRAC_QTY_PAT}|{_QTY_NUM_PAT})"
+_BARE_QTY_RE = re.compile(rf"^\s*\+?({_QTY_TOKEN_PAT})\s*$")
+_BAD_FRAC_PREFIX_RE = re.compile(
+    r"(?:(?:^|[^A-Za-z0-9_])(?:[0-9]+(?:[.,/\u2044][0-9]+)*\.?|[.][0-9]+)(?:[ \t]+|[ \t]*[-+][ \t]*)|-[ \t]*-[ \t]*)$"
+)
 _STANDARD_REF_RE = re.compile(r"(?<![A-Za-z0-9])UL\s+508A(?![A-Za-z0-9])", re.IGNORECASE)
 _UNIT_TAIL = r"(?![A-Za-z0-9_]|\.[A-Za-z])"
 _CURRENT_UNIT_RE = re.compile(
-    rf"(?<![A-Za-z0-9_.])(?P<num>{_QTY_NUM_PAT})\s*"
+    rf"(?<![A-Za-z0-9_.])(?P<num>{_QTY_TOKEN_PAT})\s*"
     rf"(?P<unit>"
     rf"(?i:milliamp(?:ere)?s?)"
     rf"|(?i:kiloamp(?:ere)?s?)"
@@ -178,11 +186,11 @@ _CURRENT_UNIT_RE = re.compile(
     rf"){_UNIT_TAIL}"
 )
 _VA_UNIT_RE = re.compile(
-    rf"(?<![A-Za-z0-9_.])(?P<num>{_QTY_NUM_PAT})\s*"
+    rf"(?<![A-Za-z0-9_.])(?P<num>{_QTY_TOKEN_PAT})\s*"
     rf"(?P<unit>m(?i:va)|[Kk](?i:va)|MVA|(?i:va)){_UNIT_TAIL}"
 )
 _WATTS_UNIT_RE = re.compile(
-    rf"(?<![A-Za-z0-9_.])(?P<num>{_QTY_NUM_PAT})\s*"
+    rf"(?<![A-Za-z0-9_.])(?P<num>{_QTY_TOKEN_PAT})\s*"
     rf"(?P<unit>"
     rf"(?i:milliwatts?)"
     rf"|(?i:kilowatts?)"
@@ -736,7 +744,46 @@ def _project_electrical(project: Project) -> tuple[float | None, int | None, flo
 def _has_unary_minus(text: str, start: int) -> bool:
     if start <= 0 or text[start - 1] != "-":
         return False
-    return start == 1 or text[start - 2] in " \t\r\n(,;:=@"
+    return start == 1 or text[start - 2] in " \t\r\n(,;:=@/\u2044+"
+
+
+def _has_invalid_slash_prefix(prefix: str) -> bool:
+    stripped = prefix.rstrip(" \t")
+    if not stripped:
+        return False
+    if stripped.endswith("\u2044"):
+        return True
+    if not stripped.endswith("/"):
+        return False
+    before_slash = stripped[:-1].rstrip(" \t")
+    return not (before_slash and before_slash[-1].isascii() and before_slash[-1].isalpha())
+
+
+def _parse_qty_token(token: str) -> float | None:
+    normalized = token.replace("\u2044", "/")
+    if "/" not in normalized:
+        number = float(normalized.replace(",", ""))
+        return number if math.isfinite(number) else None
+    if "-" in normalized:
+        whole_text, frac_text = normalized.split("-", 1)
+    elif " " in normalized or "\t" in normalized:
+        whole_text, frac_text = normalized.split(None, 1)
+    else:
+        whole_text, frac_text = None, normalized
+    num_text, den_text = frac_text.split("/", 1)
+    if len(num_text) != 1 or not (num_text.isascii() and num_text.isdigit()):
+        return None
+    if not (den_text.isascii() and den_text.isdigit()) or den_text.startswith("0"):
+        return None
+    numerator = int(num_text)
+    denominator = int(den_text)
+    if denominator not in _FRAC_DENOMS:
+        return None
+    if numerator <= 0 or numerator >= denominator or math.gcd(numerator, denominator) != 1:
+        return None
+    whole = int(whole_text.replace(",", "")) if whole_text is not None else 0
+    number = whole + (numerator / denominator)
+    return number if math.isfinite(number) else None
 
 
 def _scale_by_unit(raw: float, unit: str) -> float:
@@ -778,11 +825,19 @@ def _parse_unit_quantity(
     cleaned = _STANDARD_REF_RE.sub(" ", text)
     for match in unit_re.finditer(cleaned):
         start = match.start()
+        prefix = cleaned[:start]
         if start >= 2 and cleaned[start - 1] == "," and cleaned[start - 2].isdigit():
             return None
         if _has_unary_minus(cleaned, start):
             return None
-        raw = float(match.group("num").replace(",", ""))
+        if _has_invalid_slash_prefix(prefix):
+            return None
+        num_token = match.group("num")
+        if ("/" in num_token or "\u2044" in num_token) and _BAD_FRAC_PREFIX_RE.search(prefix):
+            return None
+        raw = _parse_qty_token(num_token)
+        if raw is None:
+            return None
         scaled = _scale_by_unit(raw, match.group("unit"))
         if not math.isfinite(scaled):
             return None
@@ -790,7 +845,9 @@ def _parse_unit_quantity(
     bare = _BARE_QTY_RE.fullmatch(text)
     if bare is None:
         return None
-    raw = float(bare.group(1).replace(",", ""))
+    raw = _parse_qty_token(bare.group(1))
+    if raw is None:
+        return None
     scaled = raw * default_scale
     if not math.isfinite(scaled):
         return None
