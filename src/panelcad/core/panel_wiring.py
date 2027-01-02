@@ -1233,7 +1233,68 @@ def _save_zip_tie_waypoints(sheet: Sheet, ties: list[ZipTieWaypoint]) -> None:
 
 def _installed_wire_set(sheet: Sheet) -> set[str]:
     raw = (sheet.properties or {}).get("installed_wires") or []
-    return {str(item) for item in raw}
+    return {token for item in raw if (token := str(item).strip())}
+
+
+def _route_endpoint_pair(route: PanelWireRoute) -> str:
+    return f"{route.from_endpoint}->{route.to_endpoint}"
+
+
+def _route_installed_tokens(
+    route: PanelWireRoute,
+    installed_set: set[str],
+    all_wire_numbers: set[str],
+    all_wire_ids: set[str],
+) -> set[str]:
+    """Return the tokens in `installed_set` that identify `route` as installed.
+
+    Exact wire numbers take precedence over wire IDs, which take precedence
+    over endpoint pairs. A token equal to any current wire number identifies
+    only routes with that wire number, never another route via fallback.
+    """
+    matched: set[str] = set()
+    if route.wire_number in installed_set:
+        matched.add(route.wire_number)
+    if route.wire_id in installed_set and route.wire_id not in all_wire_numbers:
+        matched.add(route.wire_id)
+    ep = _route_endpoint_pair(route)
+    if ep in installed_set and ep not in all_wire_numbers and ep not in all_wire_ids:
+        matched.add(ep)
+    return matched
+
+
+def _resolve_target_routes(
+    routes: list[PanelWireRoute],
+    wire_number_or_index: str | int,
+) -> list[PanelWireRoute]:
+    """Resolve a step index or string wire identifier to matching route(s)."""
+    if isinstance(wire_number_or_index, int) and not isinstance(wire_number_or_index, bool):
+        if 0 <= wire_number_or_index < len(routes):
+            return [routes[wire_number_or_index]]
+        return []
+
+    token = str(wire_number_or_index).strip()
+    if not token:
+        return []
+
+    by_number = [r for r in routes if r.wire_number == token]
+    if by_number:
+        return by_number
+
+    by_id = [r for r in routes if r.wire_id == token]
+    if by_id:
+        return by_id
+
+    by_endpoint = [r for r in routes if _route_endpoint_pair(r) == token]
+    if by_endpoint:
+        return by_endpoint
+
+    if token.isdigit():
+        idx = int(token)
+        if 0 <= idx < len(routes):
+            return [routes[idx]]
+
+    return []
 
 
 def _collect_raw_conductors(
@@ -1366,12 +1427,6 @@ def route_panel_wires(
             start.z_mm,
             end.z_mm,
         )
-        is_inst = (
-            wnum in installed_set
-            or wid in installed_set
-            or str(step_idx) in installed_set
-            or f"{cond['from_ref']}:{cond['from_pin']}->{cond['to_ref']}:{cond['to_pin']}" in installed_set
-        )
         routes.append(
             PanelWireRoute(
                 step_index=step_idx,
@@ -1392,11 +1447,19 @@ def route_panel_wires(
                 path_2d_mm=path_2d_mm,
                 z_drop_from_mm=start.z_mm,
                 z_drop_to_mm=end.z_mm,
-                installed=is_inst,
+                installed=False,
                 from_landing=start,
                 to_landing=end,
             )
         )
+
+    if installed_set and routes:
+        all_wire_numbers = {r.wire_number for r in routes}
+        all_wire_ids = {r.wire_id for r in routes}
+        for route in routes:
+            route.installed = bool(
+                _route_installed_tokens(route, installed_set, all_wire_numbers, all_wire_ids)
+            )
     return routes
 
 
@@ -1755,27 +1818,20 @@ def mark_wire_installed(
     project, cat = _unwrap_project_and_catalog(session_or_project, catalog)
     sheet = find_layout_sheet(project, sheet_id)
     routes = route_panel_wires(project, sheet.id, cat)
-    target_key: str | None = None
-    if isinstance(wire_number_or_index, int):
-        if 0 <= wire_number_or_index < len(routes):
-            target_key = routes[wire_number_or_index].wire_number
-    else:
-        token = str(wire_number_or_index).strip()
-        for r in routes:
-            if token in (r.wire_number, r.wire_id, f"{r.from_endpoint}->{r.to_endpoint}"):
-                target_key = r.wire_number
-                break
-        if target_key is None and token.isdigit():
-            idx = int(token)
-            if 0 <= idx < len(routes):
-                target_key = routes[idx].wire_number
-    if target_key is None:
+    target_routes = _resolve_target_routes(routes, wire_number_or_index)
+    if not target_routes:
         return False
     installed_set = _installed_wire_set(sheet)
     if installed:
-        installed_set.add(target_key)
+        for route in target_routes:
+            installed_set.add(route.wire_number)
     else:
-        installed_set.discard(target_key)
+        all_wire_numbers = {r.wire_number for r in routes}
+        all_wire_ids = {r.wire_id for r in routes}
+        for route in target_routes:
+            installed_set.difference_update(
+                _route_installed_tokens(route, installed_set, all_wire_numbers, all_wire_ids)
+            )
     if sheet.properties is None:
         sheet.properties = {}
     if installed_set:
