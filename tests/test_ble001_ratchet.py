@@ -4,10 +4,14 @@ PR #25 enabled ruff BLE001 with per-file-ignores for existing files. Because
 those files were ignored as a whole, PR #30 (98fa404) silently added three new
 blind ``except Exception`` handlers in already-ignored files
 (``src/panelcad/convert/flags.py`` and ``src/panelcad/ocr/ppocr.py``).
+Later, PR #35 (220494b) bypassed both ``pyproject.toml`` and this ratchet by
+adding inline ``# noqa: BLE001`` comments in ``src/panelcad/library/vendor_import.py``.
 
-This test freezes each ignored file's exact BLE001 count so the list can only
-shrink. Adding a blind catch fails; narrowing or removing one fails until the
-cap is lowered (and the file is removed from ``per-file-ignores`` at 0).
+This test freezes each ignored file's exact BLE001 count with ``--ignore-noqa``
+so the list can only shrink, and scans ``src``, ``tests``, and ``scripts`` with
+``--ignore-noqa`` so no unlisted file can hide a blind catch behind ``# noqa``.
+Adding a blind catch fails; narrowing or removing one fails until the cap is
+lowered (and the file is removed from ``per-file-ignores`` at 0).
 """
 
 from __future__ import annotations
@@ -141,13 +145,13 @@ def ble001_ignored_files(pyproject_path: Path = PYPROJECT) -> set[str]:
     }
 
 
-def ble001_counts(root: Path, rel_paths: Iterable[str]) -> dict[str, int]:
-    """Count ruff BLE001 findings per POSIX relative path with ignores disabled."""
+def _run_ruff_ble001(root: Path, targets: Iterable[str]) -> list[dict]:
+    """Run ruff BLE001 with per-file ignores and inline ``# noqa`` disabled."""
 
     resolved_root = root.resolve()
-    files = sorted(Path(rel).as_posix() for rel in rel_paths)
-    if not files:
-        return {}
+    items = sorted(Path(rel).as_posix() for rel in targets)
+    if not items:
+        return []
     proc = subprocess.run(
         [
             sys.executable,
@@ -156,13 +160,14 @@ def ble001_counts(root: Path, rel_paths: Iterable[str]) -> dict[str, int]:
             "check",
             "--isolated",
             "--no-cache",
+            "--ignore-noqa",
             "--select",
             "BLE001",
             "--target-version",
             "py311",
             "--output-format",
             "json",
-            *files,
+            *items,
         ],
         cwd=resolved_root,
         capture_output=True,
@@ -171,12 +176,44 @@ def ble001_counts(root: Path, rel_paths: Iterable[str]) -> dict[str, int]:
     )
     if proc.returncode not in (0, 1):
         raise RuntimeError(f"ruff check failed (rc={proc.returncode}): {proc.stderr.strip()}")
-    findings = json.loads(proc.stdout or "[]")
+    return json.loads(proc.stdout or "[]")
+
+
+def ble001_counts(root: Path, rel_paths: Iterable[str]) -> dict[str, int]:
+    """Count ruff BLE001 findings per POSIX relative path with ignores and noqa disabled."""
+
+    resolved_root = root.resolve()
+    files = sorted(Path(rel).as_posix() for rel in rel_paths)
+    if not files:
+        return {}
+    findings = _run_ruff_ble001(resolved_root, files)
     counts = Counter(
         Path(item["filename"]).resolve().relative_to(resolved_root).as_posix()
         for item in findings
     )
     return {rel: counts.get(rel, 0) for rel in files}
+
+
+def ble001_unlisted_findings(
+    root: Path,
+    scan_paths: Iterable[str],
+    ignored: set[str],
+) -> list[str]:
+    """Return violations for any BLE001 finding outside ``ignored``, including ``# noqa``."""
+
+    resolved_root = root.resolve()
+    findings = _run_ruff_ble001(resolved_root, scan_paths)
+    problems: list[str] = []
+    for item in findings:
+        rel = Path(item["filename"]).resolve().relative_to(resolved_root).as_posix()
+        if rel in ignored:
+            continue
+        lineno = item.get("location", {}).get("row", 0)
+        problems.append(
+            f"{rel}:{lineno}: unlisted BLE001 finding (possibly silenced with `# noqa: BLE001`). "
+            "Narrow the exception, re-raise, or log with exc_info=True instead of suppressing BLE001."
+        )
+    return sorted(problems)
 
 
 def check_ble001_ratchet(
@@ -223,6 +260,29 @@ def test_ble001_ignored_files_ratchet() -> None:
     counts = ble001_counts(ROOT, ignored)
     problems = check_ble001_ratchet(counts, BLE001_CAPS, ignored)
     assert problems == [], "\n".join(problems)
+
+
+def test_no_unlisted_or_noqa_ble001_bypasses() -> None:
+    ignored = ble001_ignored_files(PYPROJECT)
+    problems = ble001_unlisted_findings(ROOT, ("src", "tests", "scripts"), ignored)
+    assert problems == [], "\n".join(problems)
+
+
+def test_unlisted_ble001_check_catches_noqa_bypass(tmp_path: Path) -> None:
+    bad = tmp_path / "src" / "bypass.py"
+    bad.parent.mkdir(parents=True)
+    bad.write_text(
+        "def f():\n"
+        "    try:\n"
+        "        return 1\n"
+        "    except Exception:  # noqa: BLE001\n"
+        "        return 0\n",
+        encoding="utf-8",
+    )
+    problems = ble001_unlisted_findings(tmp_path, ("src",), set())
+    assert len(problems) == 1
+    assert "src/bypass.py:4:" in problems[0]
+    assert "exc_info=True" in problems[0]
 
 
 def test_ble001_caps_use_posix_paths_and_existing_files() -> None:
@@ -301,5 +361,71 @@ def test_reorient_vertical_spans_logs_exc_info_on_predict_error(
     assert out == [span]
     assert any(
         rec.exc_info is not None and "vertical span reorient failed" in rec.getMessage()
+        for rec in caplog.records
+    )
+
+
+def test_vendor_import_logs_exc_info_on_cad_parse_and_normalize_errors(
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from panelcad.library import vendor_import
+
+    cad_dir = tmp_path / "cad"
+    cad_dir.mkdir()
+    (cad_dir / "bad_parse.svg").write_text("<svg/>", encoding="utf-8")
+    (cad_dir / "bad_norm.svg").write_text("<svg/>", encoding="utf-8")
+
+    manifest = tmp_path / "verified_dimensions.json"
+    manifest.write_text(
+        json.dumps(
+            {
+                "schema_version": "1.0",
+                "parts": [
+                    {
+                        "manufacturer": "Synthetic",
+                        "part_number": "SYN-ERR-1",
+                        "category": "switching.contactor",
+                        "verification_status": "verified",
+                        "datasheet": {"source_url": "https://example.invalid/syn-err-1.pdf"},
+                        "dimensions_mm": {"width": 45.0, "height": 80.0, "depth": 80.0},
+                        "vendor_cad": {
+                            "local_files": ["bad_parse.svg", "bad_norm.svg"],
+                        },
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    def fake_extract(path: Path):
+        if path.name == "bad_parse.svg":
+            raise RuntimeError("corrupt svg")
+        return [{"type": "line", "x1": 0.0, "y1": 0.0, "x2": 10.0, "y2": 10.0}]
+
+    def fake_normalize(*_args, **_kwargs):
+        raise RuntimeError("degenerate geometry")
+
+    monkeypatch.setattr(vendor_import, "extract_svg_geometry", fake_extract)
+    monkeypatch.setattr(vendor_import, "normalize_cad_footprint", fake_normalize)
+
+    with caplog.at_level(logging.DEBUG, logger="panelcad.library.vendor_import"):
+        result = vendor_import.import_verified_catalog(manifest, cad_dir=cad_dir)
+
+    assert len(result.entries) == 1
+    warnings = result.entries[0].warnings
+    assert any("CAD parse error (bad_parse.svg): RuntimeError: corrupt svg" in w for w in warnings)
+    assert any(
+        "CAD normalization error (bad_norm.svg): RuntimeError: degenerate geometry" in w
+        for w in warnings
+    )
+    assert any(
+        rec.exc_info is not None and "CAD parse failed for bad_parse.svg" in rec.getMessage()
+        for rec in caplog.records
+    )
+    assert any(
+        rec.exc_info is not None and "CAD normalization failed for bad_norm.svg" in rec.getMessage()
         for rec in caplog.records
     )

@@ -12,6 +12,7 @@ Follows ``catalog/SCHEMA.md`` strictly:
 from __future__ import annotations
 
 import json
+import logging
 import math
 import re
 import xml.etree.ElementTree as ET
@@ -34,6 +35,8 @@ SCHEMA_VERSION = "1.0"
 ASPECT_TOL_MM = 0.1
 IN_TO_MM = 25.4
 INCH_TOL_MM = 0.1
+
+log = logging.getLogger("panelcad.library.vendor_import")
 
 _DROP_LAYER_RE = re.compile(
     r"(^|[_\-\s])(dim|dims|dimension|dimensions|text|txt|annot|annotation|annotations|"
@@ -1173,7 +1176,8 @@ def import_verified_catalog(
                 else:
                     entry.warnings.append(f"Skipped unsupported CAD file ({cand_rel})")
                     continue
-            except Exception as exc:  # noqa: BLE001 - vendor CAD files can raise arbitrary parser errors
+            except Exception as exc:
+                log.debug("CAD parse failed for %s", cand_rel, exc_info=True)
                 entry.warnings.append(
                     f"CAD parse error ({cand_rel}): {type(exc).__name__}: {exc}"
                 )
@@ -1185,7 +1189,8 @@ def import_verified_catalog(
 
             try:
                 norm_prims, metrics = normalize_cad_footprint(raw_prims, w_mm, h_mm, tol_mm=ASPECT_TOL_MM)
-            except Exception as exc:  # noqa: BLE001 - malformed geometry must never crash import
+            except Exception as exc:
+                log.debug("CAD normalization failed for %s", cand_rel, exc_info=True)
                 entry.warnings.append(
                     f"CAD normalization error ({cand_rel}): {type(exc).__name__}: {exc}"
                 )
