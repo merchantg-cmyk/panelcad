@@ -82,6 +82,7 @@ from panelcad.core.models import (
     SheetKind,
     WireTray,
     Wire,
+    clamp_component_scale,
     infer_pin_side,
 )
 from panelcad.library.ports import (
@@ -6916,13 +6917,7 @@ class Session(
 
     def set_scale(self, ref: str, scale: float, sheet_id: str | None = None) -> Component:
         comp = self.sheet(sheet_id).component(ref)
-        try:
-            s = float(scale)
-        except (TypeError, ValueError):
-            s = 1.0
-        if s <= 0:
-            s = 1.0
-        comp.scale = max(0.15, min(8.0, s))
+        comp.scale = clamp_component_scale(scale)
         return comp
 
     def set_display_size(
