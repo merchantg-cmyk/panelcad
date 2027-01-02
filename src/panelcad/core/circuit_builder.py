@@ -19,6 +19,18 @@ from typing import Any
 from panelcad.core.circuit import sto_pins_for_device
 from panelcad.core.coerce import strict_optional_float as _optional_float
 from panelcad.core.ink import schematic_ink_rect
+from panelcad.core.ratings import (
+    DASH_CHARS,
+    HORIZ_WS,
+    VULGAR_CHARS,
+    QuantityPolicy,
+    eval_quantity_match,
+    first_present,
+    has_unary_minus,
+    parse_quantity,
+    preceded_by_numeric_slash,
+    quantity_pattern,
+)
 from panelcad.core.refs import resolve_drawing_standard, resolve_ref_prefix
 from panelcad.core.route import component_aabb
 from panelcad.library.catalog import normalize_standard
@@ -1435,131 +1447,51 @@ def _share_panel_controls(
     return warnings
 
 
-_SUPPLY_VULGAR_FRACTIONS: dict[str, float] = {
-    "\u00bc": 1.0 / 4.0,
-    "\u00bd": 1.0 / 2.0,
-    "\u00be": 3.0 / 4.0,
-    "\u2150": 1.0 / 7.0,
-    "\u2151": 1.0 / 9.0,
-    "\u2152": 1.0 / 10.0,
-    "\u2153": 1.0 / 3.0,
-    "\u2154": 2.0 / 3.0,
-    "\u2155": 1.0 / 5.0,
-    "\u2156": 2.0 / 5.0,
-    "\u2157": 3.0 / 5.0,
-    "\u2158": 4.0 / 5.0,
-    "\u2159": 1.0 / 6.0,
-    "\u215a": 5.0 / 6.0,
-    "\u215b": 1.0 / 8.0,
-    "\u215c": 3.0 / 8.0,
-    "\u215d": 5.0 / 8.0,
-    "\u215e": 7.0 / 8.0,
-}
-_SUPPLY_VULGAR_CHARS = "".join(_SUPPLY_VULGAR_FRACTIONS)
-_SUPPLY_HWS = r"[ \t\u00a0\u2009]"
-_SUPPLY_DASH = r"[-\u2010\u2011\u2013]"
-_SUPPLY_SLASH_PART = r"(?:[0-9]+(?:,[0-9]+)*(?:\.[0-9]+)*|\.[0-9]+(?:\.[0-9]+)*)"
-_SUPPLY_LEFT_BOUNDARY = rf"(?<![A-Za-z0-9._{_SUPPLY_VULGAR_CHARS}])(?<![0-9],)"
-_SUPPLY_QTY_PATTERN = (
-    rf"(?P<m_whole>[0-9]+)(?:{_SUPPLY_HWS}*{_SUPPLY_DASH}{_SUPPLY_HWS}*|{_SUPPLY_HWS}+)"
-    rf"(?P<m_num>{_SUPPLY_SLASH_PART}){_SUPPLY_HWS}*/{_SUPPLY_HWS}*(?P<m_den>{_SUPPLY_SLASH_PART})"
-    rf"|(?P<mv_whole>[0-9]+)(?:{_SUPPLY_HWS}*{_SUPPLY_DASH}{_SUPPLY_HWS}*|{_SUPPLY_HWS}*)"
-    rf"(?P<mv_frac>[{_SUPPLY_VULGAR_CHARS}])"
-    rf"|(?P<f_num>{_SUPPLY_SLASH_PART}){_SUPPLY_HWS}*/{_SUPPLY_HWS}*(?P<f_den>{_SUPPLY_SLASH_PART})"
-    rf"|(?P<v_frac>[{_SUPPLY_VULGAR_CHARS}])"
-    rf"|(?P<dec>[0-9]+(?:,[0-9]+)*(?:\.[0-9]+)*|\.[0-9]+(?:\.[0-9]+)*)"
+_SUPPLY_LEFT_BOUNDARY = rf"(?<![A-Za-z0-9._{VULGAR_CHARS}])(?<![0-9],)"
+_SUPPLY_QTY_PATTERN = quantity_pattern(
+    allow_vulgar=True,
+    allow_grouped_whole=False,
+    hws=HORIZ_WS,
+    dash=DASH_CHARS,
 )
-_SUPPLY_BARE_QTY_RE = re.compile(rf"^\+?(?:{_SUPPLY_QTY_PATTERN})$")
-_SUPPLY_THOUSANDS_RE = re.compile(r"^[1-9][0-9]{0,2}(?:,[0-9]{3})+(?:\.[0-9]+)?$")
-_SUPPLY_PLAIN_DEC_RE = re.compile(r"^(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)$")
+_SUPPLY_QTY_POLICY = QuantityPolicy(
+    allow_negative=False,
+    allow_zero=False,
+    allow_vulgar=True,
+    proper_fraction_only=True,
+    reduced_fraction_only=True,
+    require_positive_whole=True,
+    allow_grouped_mixed_whole=False,
+)
+_SUPPLY_VOLT_QTY_POLICY = QuantityPolicy(
+    allow_negative=False,
+    allow_zero=False,
+    allow_vulgar=True,
+    proper_fraction_only=True,
+    reduced_fraction_only=True,
+    require_positive_whole=True,
+    max_simple_denominator=10,
+    allow_grouped_mixed_whole=False,
+)
 _SUPPLY_RANGE_PREFIX_RE = re.compile(
     rf"(?:^|[\s(\[:=,;@/])(?:{_SUPPLY_QTY_PATTERN})"
-    rf"(?:{_SUPPLY_HWS}*[-\u2010\u2011\u2013\u2212~]{_SUPPLY_HWS}*|{_SUPPLY_HWS}+(?:to|or){_SUPPLY_HWS}+)$",
+    rf"(?:{HORIZ_WS}*[-\u2010\u2011\u2013\u2212~]{HORIZ_WS}*|{HORIZ_WS}+(?:to|or){HORIZ_WS}+)$",
     re.I,
 )
 _SUPPLY_SCI_PREFIX_RE = re.compile(r"[0-9][eE][+-]$")
 _SUPPLY_VOLT_RE = re.compile(
-    rf"{_SUPPLY_LEFT_BOUNDARY}(?:{_SUPPLY_QTY_PATTERN}){_SUPPLY_HWS}*(?P<unit>V(?:{_SUPPLY_HWS}*(?:AC|DC))?)\b",
+    rf"{_SUPPLY_LEFT_BOUNDARY}(?:{_SUPPLY_QTY_PATTERN}){HORIZ_WS}*(?P<unit>V(?:{HORIZ_WS}*(?:AC|DC))?)\b",
     re.I,
 )
 _SUPPLY_AMP_RE = re.compile(
-    rf"{_SUPPLY_LEFT_BOUNDARY}(?:{_SUPPLY_QTY_PATTERN}){_SUPPLY_HWS}*"
-    rf"(?P<unit>(?:kA|mA|A)(?:{_SUPPLY_HWS}*(?:AC|DC))?)\b",
+    rf"{_SUPPLY_LEFT_BOUNDARY}(?:{_SUPPLY_QTY_PATTERN}){HORIZ_WS}*"
+    rf"(?P<unit>(?:kA|mA|A)(?:{HORIZ_WS}*(?:AC|DC))?)\b",
     re.I,
 )
 _SUPPLY_VA_RE = re.compile(
-    rf"{_SUPPLY_LEFT_BOUNDARY}(?:{_SUPPLY_QTY_PATTERN}){_SUPPLY_HWS}*(?P<unit>kVA|VA)\b",
+    rf"{_SUPPLY_LEFT_BOUNDARY}(?:{_SUPPLY_QTY_PATTERN}){HORIZ_WS}*(?P<unit>kVA|VA)\b",
     re.I,
 )
-
-
-def _eval_supply_quantity(
-    match: re.Match[str],
-    *,
-    max_simple_den: int | None = None,
-) -> float | None:
-    """Evaluate a matched positive quantity token, rejecting invalid fractions and commas."""
-
-    groups = match.groupdict()
-    try:
-        m_whole = groups.get("m_whole")
-        if m_whole is not None:
-            whole = int(m_whole)
-            m_num = groups["m_num"]
-            m_den = groups["m_den"]
-            if whole < 1 or not (m_num.isdigit() and m_den.isdigit()):
-                return None
-            num, den = int(m_num), int(m_den)
-            if den <= 0 or num <= 0 or num >= den or math.gcd(num, den) != 1:
-                return None
-            val = whole + num / den
-        elif groups.get("mv_whole") is not None:
-            whole = int(groups["mv_whole"])
-            if whole < 1:
-                return None
-            val = whole + _SUPPLY_VULGAR_FRACTIONS[groups["mv_frac"]]
-        elif groups.get("f_num") is not None:
-            f_num = groups["f_num"]
-            f_den = groups["f_den"]
-            if not (f_num.isdigit() and f_den.isdigit()):
-                return None
-            num, den = int(f_num), int(f_den)
-            if den <= 0 or num <= 0 or num >= den or math.gcd(num, den) != 1:
-                return None
-            if max_simple_den is not None and den > max_simple_den:
-                return None
-            val = num / den
-        elif groups.get("v_frac") is not None:
-            val = _SUPPLY_VULGAR_FRACTIONS[groups["v_frac"]]
-        elif groups.get("dec") is not None:
-            raw = groups["dec"]
-            if "," in raw:
-                if not _SUPPLY_THOUSANDS_RE.fullmatch(raw):
-                    return None
-                val = float(raw.replace(",", ""))
-            else:
-                if not _SUPPLY_PLAIN_DEC_RE.fullmatch(raw):
-                    return None
-                val = float(raw)
-        else:
-            return None
-    except (ValueError, ZeroDivisionError, OverflowError):
-        return None
-    return val if math.isfinite(val) and val > 0 else None
-
-
-def _supply_preceded_by_numeric_slash(text: str, start: int) -> bool:
-    """True when ``text[start]`` follows a numeric slash, even across horizontal spaces."""
-
-    idx = start - 1
-    while idx >= 0 and text[idx] in " \t\u00a0\u2009":
-        idx -= 1
-    if idx < 0 or text[idx] != "/":
-        return False
-    idx -= 1
-    while idx >= 0 and text[idx] in " \t\u00a0\u2009":
-        idx -= 1
-    return idx >= 0 and (text[idx].isdigit() or text[idx] in _SUPPLY_VULGAR_FRACTIONS)
 
 
 def _has_invalid_supply_prefix(text: str, start: int) -> bool:
@@ -1568,9 +1500,8 @@ def _has_invalid_supply_prefix(text: str, start: int) -> bool:
     if start <= 0:
         return False
     prefix = text[:start]
-    if text[start - 1] in {"-", "\u2212"}:
-        if start == 1 or text[start - 2].isspace() or text[start - 2] in "([:=,;@/+":
-            return True
+    if has_unary_minus(text, start, before_chars="([:=,;@/+"):
+        return True
     stripped = prefix.rstrip(" \t\u00a0\u2009")
     if stripped.endswith(("\u00b1", "+/-", "-/+")):
         return True
@@ -1612,7 +1543,7 @@ def _extract_supply_unit_quantity(
     pattern: re.Pattern[str],
     scaler: Any,
     *,
-    max_simple_den: int | None = None,
+    policy: QuantityPolicy = _SUPPLY_QTY_POLICY,
     skip_ka: bool = False,
 ) -> tuple[bool, float | None]:
     """Scan ``text`` for unit-tagged quantities; reject invalid, dual, or conflicting tokens."""
@@ -1632,11 +1563,11 @@ def _extract_supply_unit_quantity(
             pos = match.end()
             continue
         saw_token = True
-        if _supply_preceded_by_numeric_slash(normalized, start):
+        if preceded_by_numeric_slash(normalized, start, allow_thin_space=True):
             return True, None
         if _has_invalid_supply_prefix(normalized, start):
             return True, None
-        qty = _eval_supply_quantity(match, max_simple_den=max_simple_den)
+        qty = eval_quantity_match(match, policy=policy)
         if qty is None:
             return True, None
         scaled = scaler(qty, unit)
@@ -1652,21 +1583,6 @@ def _extract_supply_unit_quantity(
     return True, first
 
 
-def _first_present_prop(props: dict[str, Any], *keys: str) -> Any:
-    """Return the first property value that is neither None nor blank text."""
-
-    for key in keys:
-        if key not in props:
-            continue
-        value = props[key]
-        if value is None:
-            continue
-        if isinstance(value, str) and not value.strip():
-            continue
-        return value
-    return None
-
-
 def _supply_capacity_w(session: Any, part: _Part) -> float | None:
     try:
         device = session.catalog.get(part.library_id)
@@ -1677,30 +1593,18 @@ def _supply_capacity_w(session: Any, part: _Part) -> float | None:
     if schematic is not None:
         props.update(schematic.properties)
 
-    def _num(value: Any, *, max_simple_den: int | None = None) -> float | None:
-        if value is None or isinstance(value, bool):
-            return None
-        if isinstance(value, (int, float)):
-            val = float(value)
-            return val if math.isfinite(val) and val > 0 else None
-        text = str(value).strip()
-        if not text:
-            return None
-        bare = _SUPPLY_BARE_QTY_RE.fullmatch(text.replace("\u2044", "/"))
-        return _eval_supply_quantity(bare, max_simple_den=max_simple_den) if bare else None
-
     def _parse_field(
         raw: Any,
         pattern: re.Pattern[str],
         scaler: Any,
         *,
-        max_simple_den: int | None = None,
+        policy: QuantityPolicy = _SUPPLY_QTY_POLICY,
         skip_ka: bool = False,
     ) -> float | None:
         if raw is None or isinstance(raw, bool):
             return None
         if isinstance(raw, (int, float)):
-            return _num(raw, max_simple_den=max_simple_den)
+            return parse_quantity(raw, policy=policy)
         text = str(raw).strip()
         if not text:
             return None
@@ -1708,22 +1612,27 @@ def _supply_capacity_w(session: Any, part: _Part) -> float | None:
             text,
             pattern,
             scaler,
-            max_simple_den=max_simple_den,
+            policy=policy,
             skip_ka=skip_ka,
         )
         if saw_token:
             return parsed
-        return _num(text, max_simple_den=max_simple_den)
+        return parse_quantity(text, policy=policy, allow_leading_plus=True)
 
-    volts_raw = _first_present_prop(props, "Vout", "V")
-    amps_raw = _first_present_prop(props, "Iout", "current")
-    volts = _parse_field(volts_raw, _SUPPLY_VOLT_RE, _scale_supply_volts, max_simple_den=10)
+    volts_raw = first_present(props, "Vout", "V")
+    amps_raw = first_present(props, "Iout", "current")
+    volts = _parse_field(
+        volts_raw,
+        _SUPPLY_VOLT_RE,
+        _scale_supply_volts,
+        policy=_SUPPLY_VOLT_QTY_POLICY,
+    )
     amps = _parse_field(amps_raw, _SUPPLY_AMP_RE, _scale_supply_amps, skip_ka=True)
     if volts is not None and amps is not None:
         watts = volts * amps
         if math.isfinite(watts) and watts > 0:
             return watts
-    va_raw = _first_present_prop(props, "VA", "va", "rating_va")
+    va_raw = first_present(props, "VA", "va", "rating_va")
     if va_raw is not None:
         return _parse_field(va_raw, _SUPPLY_VA_RE, _scale_supply_va)
     return None

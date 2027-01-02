@@ -72,6 +72,16 @@ from typing import Any
 
 from panelcad.core.checks import parse_amps, parse_volts
 from panelcad.core.models import Component, Device, Project
+from panelcad.core.ratings import (
+    STANDARD_REF_RE,
+    QuantityPolicy,
+    eval_quantity_match,
+    has_invalid_slash_prefix,
+    has_unary_minus,
+    parse_quantity,
+    quantity_pattern,
+    scale_si_unit,
+)
 from panelcad.electrical.sccr import compute_sccr, format_ka as _format_ka
 from panelcad.library.catalog import Catalog
 
@@ -160,20 +170,33 @@ _HZ_RE = re.compile(r"([0-9]+(?:\.[0-9]+)?)\s*(?:Hz|HZ|hz)?")
 _PHASE_RE = re.compile(r"([123])\s*(?:PH|P|Ø)?", re.IGNORECASE)
 _NUM_RE = re.compile(r"([0-9]+(?:\.[0-9]+)?)")
 _BARE_NUMBER_RE = re.compile(r"(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)")
-_QTY_NUM_PAT = r"(?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)(?:\.[0-9]+)?|\.[0-9]+"
-_FRAC_DENOMS = frozenset({2, 3, 4, 5, 6, 8, 16})
-_SLASH_PAT = r"[/\u2044]"
-_FRAC_WHOLE_PAT = r"(?:[1-9][0-9]{0,2}(?:,[0-9]{3})+|[1-9][0-9]*)"
-_FRAC_QTY_PAT = rf"(?:{_FRAC_WHOLE_PAT}(?:-|[ \t]+))?[0-9]+{_SLASH_PAT}[0-9]+"
-_QTY_TOKEN_PAT = rf"(?:{_FRAC_QTY_PAT}|{_QTY_NUM_PAT})"
-_BARE_QTY_RE = re.compile(rf"^\s*\+?({_QTY_TOKEN_PAT})\s*$")
+_NAMEPLATE_QTY_POLICY = QuantityPolicy(
+    allow_negative=False,
+    allow_zero=True,
+    allow_vulgar=False,
+    proper_fraction_only=True,
+    reduced_fraction_only=True,
+    require_positive_whole=True,
+    allowed_denominators=frozenset({2, 3, 4, 5, 6, 8, 16}),
+    single_digit_numerator=True,
+    reject_leading_zero_frac=True,
+    allow_grouped_mixed_whole=True,
+)
+_NAMEPLATE_QTY_PAT = quantity_pattern(
+    allow_vulgar=False,
+    allow_slash_whitespace=False,
+    allow_dash_whitespace=False,
+    allow_grouped_whole=True,
+    slash_part=r"[0-9]+",
+    hws=r"[ \t]",
+    dash="-",
+)
 _BAD_FRAC_PREFIX_RE = re.compile(
     r"(?:(?:^|[^A-Za-z0-9_])(?:[0-9]+(?:[.,/\u2044][0-9]+)*\.?|[.][0-9]+)(?:[ \t]+|[ \t]*[-+][ \t]*)|-[ \t]*-[ \t]*)$"
 )
-_STANDARD_REF_RE = re.compile(r"(?<![A-Za-z0-9])UL\s+508A(?![A-Za-z0-9])", re.IGNORECASE)
 _UNIT_TAIL = r"(?![A-Za-z0-9_]|\.[A-Za-z])"
 _CURRENT_UNIT_RE = re.compile(
-    rf"(?<![A-Za-z0-9_.])(?P<num>{_QTY_TOKEN_PAT})\s*"
+    rf"(?<![A-Za-z0-9_.])(?:{_NAMEPLATE_QTY_PAT})\s*"
     rf"(?P<unit>"
     rf"(?i:milliamp(?:ere)?s?)"
     rf"|(?i:kiloamp(?:ere)?s?)"
@@ -186,11 +209,11 @@ _CURRENT_UNIT_RE = re.compile(
     rf"){_UNIT_TAIL}"
 )
 _VA_UNIT_RE = re.compile(
-    rf"(?<![A-Za-z0-9_.])(?P<num>{_QTY_TOKEN_PAT})\s*"
+    rf"(?<![A-Za-z0-9_.])(?:{_NAMEPLATE_QTY_PAT})\s*"
     rf"(?P<unit>m(?i:va)|[Kk](?i:va)|MVA|(?i:va)){_UNIT_TAIL}"
 )
 _WATTS_UNIT_RE = re.compile(
-    rf"(?<![A-Za-z0-9_.])(?P<num>{_QTY_TOKEN_PAT})\s*"
+    rf"(?<![A-Za-z0-9_.])(?:{_NAMEPLATE_QTY_PAT})\s*"
     rf"(?P<unit>"
     rf"(?i:milliwatts?)"
     rf"|(?i:kilowatts?)"
@@ -741,111 +764,59 @@ def _project_electrical(project: Project) -> tuple[float | None, int | None, flo
     return voltage, phases, frequency
 
 
-def _has_unary_minus(text: str, start: int) -> bool:
-    if start <= 0 or text[start - 1] != "-":
-        return False
-    return start == 1 or text[start - 2] in " \t\r\n(,;:=@/\u2044+"
-
-
-def _has_invalid_slash_prefix(prefix: str) -> bool:
-    stripped = prefix.rstrip(" \t")
-    if not stripped:
-        return False
-    if stripped.endswith("\u2044"):
-        return True
-    if not stripped.endswith("/"):
-        return False
-    before_slash = stripped[:-1].rstrip(" \t")
-    return not (before_slash and before_slash[-1].isascii() and before_slash[-1].isalpha())
-
-
-def _parse_qty_token(token: str) -> float | None:
-    normalized = token.replace("\u2044", "/")
-    if "/" not in normalized:
-        number = float(normalized.replace(",", ""))
-        return number if math.isfinite(number) else None
-    if "-" in normalized:
-        whole_text, frac_text = normalized.split("-", 1)
-    elif " " in normalized or "\t" in normalized:
-        whole_text, frac_text = normalized.split(None, 1)
-    else:
-        whole_text, frac_text = None, normalized
-    num_text, den_text = frac_text.split("/", 1)
-    if len(num_text) != 1 or not (num_text.isascii() and num_text.isdigit()):
-        return None
-    if not (den_text.isascii() and den_text.isdigit()) or den_text.startswith("0"):
-        return None
-    numerator = int(num_text)
-    denominator = int(den_text)
-    if denominator not in _FRAC_DENOMS:
-        return None
-    if numerator <= 0 or numerator >= denominator or math.gcd(numerator, denominator) != 1:
-        return None
-    whole = int(whole_text.replace(",", "")) if whole_text is not None else 0
-    number = whole + (numerator / denominator)
-    return number if math.isfinite(number) else None
-
-
-def _scale_by_unit(raw: float, unit: str) -> float:
-    low = unit.lower()
-    if low.startswith("milli"):
-        return raw / 1000.0
-    if low.startswith("kilo"):
-        return raw * 1000.0
-    if low.startswith("mega"):
-        return raw * 1_000_000.0
-    if unit.startswith("m"):
-        return raw / 1000.0
-    if unit.startswith(("k", "K")):
-        return raw * 1000.0
-    if unit.startswith("M"):
-        return raw * 1_000_000.0
-    return raw
-
-
-def _parse_unit_quantity(
+def _nameplate_quantity(
     value: Any,
     unit_re: re.Pattern[str],
     *,
     default_scale: float = 1.0,
 ) -> float | None:
+    """Parse a nameplate current/power/VA quantity using shared rating grammar and SI scaling."""
+
     if value is None or isinstance(value, bool):
         return None
     if isinstance(value, (int, float)):
-        number = float(value)
-        if not math.isfinite(number) or number < 0.0:
+        base = parse_quantity(value, policy=_NAMEPLATE_QTY_POLICY)
+        if base is None:
             return None
-        scaled = number * default_scale
+        scaled = base * default_scale
         if not math.isfinite(scaled):
             return None
         return 0.0 if scaled == 0.0 else scaled
     text = str(value).strip().replace("\u2212", "-")
     if not text:
         return None
-    cleaned = _STANDARD_REF_RE.sub(" ", text)
-    for match in unit_re.finditer(cleaned):
+    raw_cleaned = STANDARD_REF_RE.sub(" ", text)
+    normalized = raw_cleaned.replace("\u2044", "/")
+    for match in unit_re.finditer(normalized):
         start = match.start()
-        prefix = cleaned[:start]
-        if start >= 2 and cleaned[start - 1] == "," and cleaned[start - 2].isdigit():
+        raw_prefix = raw_cleaned[:start]
+        if start >= 2 and raw_cleaned[start - 1] == "," and raw_cleaned[start - 2].isdigit():
             return None
-        if _has_unary_minus(cleaned, start):
+        if has_unary_minus(
+            raw_cleaned,
+            start,
+            before_chars=" \t\r\n(,;:=@/\u2044+",
+            allow_unicode_minus=False,
+        ):
             return None
-        if _has_invalid_slash_prefix(prefix):
+        if has_invalid_slash_prefix(raw_prefix):
             return None
-        num_token = match.group("num")
-        if ("/" in num_token or "\u2044" in num_token) and _BAD_FRAC_PREFIX_RE.search(prefix):
+        is_fraction = match.group("m_whole") is not None or match.group("f_num") is not None
+        if is_fraction and _BAD_FRAC_PREFIX_RE.search(raw_prefix):
             return None
-        raw = _parse_qty_token(num_token)
+        raw = eval_quantity_match(match, policy=_NAMEPLATE_QTY_POLICY)
         if raw is None:
             return None
-        scaled = _scale_by_unit(raw, match.group("unit"))
+        scaled = scale_si_unit(raw, match.group("unit"))
         if not math.isfinite(scaled):
             return None
         return 0.0 if scaled == 0.0 else scaled
-    bare = _BARE_QTY_RE.fullmatch(text)
-    if bare is None:
-        return None
-    raw = _parse_qty_token(bare.group(1))
+    raw = parse_quantity(
+        text,
+        policy=_NAMEPLATE_QTY_POLICY,
+        allow_slash_whitespace=False,
+        allow_dash_whitespace=False,
+    )
     if raw is None:
         return None
     scaled = raw * default_scale
@@ -854,30 +825,11 @@ def _parse_unit_quantity(
     return 0.0 if scaled == 0.0 else scaled
 
 
-def _parse_current_amps(value: Any) -> float | None:
-    """Parse a current rating in amperes with SI unit awareness."""
-
-    return _parse_unit_quantity(value, _CURRENT_UNIT_RE, default_scale=1.0)
-
-
-def _parse_apparent_power_va(value: Any, *, default_unit: str = "va") -> float | None:
-    """Parse an apparent power rating in volt-amperes without double-converting explicit units."""
-
-    default_scale = 1000.0 if default_unit.lower() == "kva" else 1.0
-    return _parse_unit_quantity(value, _VA_UNIT_RE, default_scale=default_scale)
-
-
-def _parse_power_watts(value: Any) -> float | None:
-    """Parse an active power rating in watts with SI unit awareness."""
-
-    return _parse_unit_quantity(value, _WATTS_UNIT_RE, default_scale=1.0)
-
-
 def _explicit_load_amps(props: dict[str, Any]) -> tuple[float | None, str]:
     for key in ("FLA", "fla", "amps", "In", "Ie", "current", "Iin", "input_a"):
         if key not in props:
             continue
-        amps = _parse_current_amps(props.get(key))
+        amps = _nameplate_quantity(props.get(key), _CURRENT_UNIT_RE, default_scale=1.0)
         if amps is not None:
             return amps, f"drawing {key}"
     return None, ""
@@ -886,12 +838,12 @@ def _explicit_load_amps(props: dict[str, Any]) -> tuple[float | None, str]:
 def _va(props: dict[str, Any]) -> float | None:
     raw_kva = _first(props, "kva", "kVA", "KVA")
     if raw_kva is not None:
-        return _parse_apparent_power_va(raw_kva, default_unit="kva")
-    return _parse_apparent_power_va(_first(props, "VA", "va", "Va"), default_unit="va")
+        return _nameplate_quantity(raw_kva, _VA_UNIT_RE, default_scale=1000.0)
+    return _nameplate_quantity(_first(props, "VA", "va", "Va"), _VA_UNIT_RE, default_scale=1.0)
 
 
 def _watts(props: dict[str, Any]) -> float | None:
-    return _parse_power_watts(_first(props, "watts", "W", "power_w", "Pn_w"))
+    return _nameplate_quantity(_first(props, "watts", "W", "power_w", "Pn_w"), _WATTS_UNIT_RE, default_scale=1.0)
 
 
 def _excluded(props: dict[str, Any]) -> str:
@@ -1766,7 +1718,11 @@ def _main_ocpd(members: list[_Part]) -> tuple[float | None, str, str]:
     pool = marked or devices
     rated: list[tuple[_Part, float]] = []
     for part in pool:
-        amps = _parse_current_amps(_first(part.props, "In", "Ir", "amps", "rating"))
+        amps = _nameplate_quantity(
+            _first(part.props, "In", "Ir", "amps", "rating"),
+            _CURRENT_UNIT_RE,
+            default_scale=1.0,
+        )
         if amps is not None:
             rated.append((part, amps))
     if not rated:
@@ -1860,7 +1816,7 @@ def _resolved_field(
         text = "" if value is None else str(value).strip()
         base = key.split(":", 1)[0]
         if base in {"fla", "largest_load", "max_ocpd"}:
-            number = _parse_current_amps(value) if text else None
+            number = _nameplate_quantity(value, _CURRENT_UNIT_RE, default_scale=1.0) if text else None
         else:
             number = _num(value) if text else None
         if text:
@@ -2161,7 +2117,7 @@ def collect_issues(
         fla = (
             fla_field.raw
             if isinstance(fla_field.raw, (int, float)) and not isinstance(fla_field.raw, bool)
-            else _parse_current_amps(fla_field.value)
+            else _nameplate_quantity(fla_field.value, _CURRENT_UNIT_RE, default_scale=1.0)
         )
         if fla is None:
             continue

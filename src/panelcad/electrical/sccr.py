@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from panelcad.core.models import Component, Device, Project
+from panelcad.core.ratings import GROUPED_DECIMAL_PAT, STANDARD_REF_RE, has_unary_minus, is_present
 from panelcad.electrical.sccr_tables import (
     CURRENT_LIMITING_FUSE_CLASSES,
     FUSE_COLUMNS_KA,
@@ -25,28 +26,26 @@ from panelcad.electrical.sccr_tables import (
 )
 from panelcad.render.sheet import parse_pin_ref
 
-_KA_NUMBER_PAT = r"(?:(?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)(?:\.[0-9]+)?|\.[0-9]+)"
 _KA_UNIT_RE = re.compile(
     rf"(?<![A-Za-z0-9_.])"
-    rf"({_KA_NUMBER_PAT}(?:\s*[/–-]\s*{_KA_NUMBER_PAT})*)"
+    rf"({GROUPED_DECIMAL_PAT}(?:\s*[/–-]\s*{GROUPED_DECIMAL_PAT})*)"
     rf"\s*(kA(?:IC|IR|rms|sym)?|A(?:IC|IR|rms|sym)?)"
     rf"(?![A-Za-z0-9_]|\.[A-Za-z])",
     re.IGNORECASE,
 )
-_KA_BARE_RE = re.compile(rf"^\s*({_KA_NUMBER_PAT})\s*$")
+_KA_BARE_RE = re.compile(rf"^\s*({GROUPED_DECIMAL_PAT})\s*$")
 _KA_SERIES_SPLIT_RE = re.compile(r"\s*[/–-]\s*")
-_KA_STANDARD_RE = re.compile(r"(?<![A-Za-z0-9])UL\s+508A(?![A-Za-z0-9])", re.IGNORECASE)
 _NUM_RE = re.compile(r"([0-9]+(?:\.[0-9]+)?)")
 _VA_UNIT_RE = re.compile(
     rf"(?<![A-Za-z0-9_.])(?<![0-9],)"
-    rf"({_KA_NUMBER_PAT}(?:\s*[/–-]\s*{_KA_NUMBER_PAT})*)"
+    rf"({GROUPED_DECIMAL_PAT}(?:\s*[/–-]\s*{GROUPED_DECIMAL_PAT})*)"
     rf"\s*(kVA|VA)"
     rf"(?![A-Za-z0-9_]|\.[A-Za-z])",
     re.IGNORECASE,
 )
 _VOLT_TOKEN_RE = re.compile(
     rf"(?<![A-Za-z0-9.])(?<![0-9],)"
-    rf"({_KA_NUMBER_PAT}(?:Y?\s*[-–/]\s*{_KA_NUMBER_PAT})*)"
+    rf"({GROUPED_DECIMAL_PAT}(?:Y?\s*[-–/]\s*{GROUPED_DECIMAL_PAT})*)"
     rf"\s*V(?:\s*(?:AC|DC))?"
     rf"(?=$|[^A-Za-z0-9]|_)",
     re.IGNORECASE,
@@ -160,12 +159,11 @@ def _parse_ka_number(token: str) -> float:
 def _extract_unit_ka(text: str) -> list[float]:
     """Extract all explicitly unit-qualified short-circuit currents in kA."""
 
-    cleaned = _KA_STANDARD_RE.sub(" ", text).strip()
+    cleaned = STANDARD_REF_RE.sub(" ", text).strip()
     values: list[float] = []
     for match in _KA_UNIT_RE.finditer(cleaned):
-        if match.start() > 0 and cleaned[match.start() - 1] == "-":
-            if match.start() == 1 or cleaned[match.start() - 2] in " \t(,;:=@":
-                return []
+        if has_unary_minus(cleaned, match.start(), before_chars=" \t(,;:=@", allow_unicode_minus=False):
+            return []
         unit = match.group(2).lower()
         divisor = 1.0 if unit.startswith("k") else 1000.0
         for token in _KA_SERIES_SPLIT_RE.split(match.group(1)):
@@ -548,14 +546,6 @@ class _WireContext:
     connected_to_power_circuit: bool = False
 
 
-def _is_present(raw: Any) -> bool:
-    if raw is None:
-        return False
-    if isinstance(raw, str):
-        return bool(raw.strip())
-    return True
-
-
 def _extract_voltage_values(
     raw: Any,
     *,
@@ -578,9 +568,8 @@ def _extract_voltage_values(
         return []
     values: list[float] = []
     for match in _VOLT_TOKEN_RE.finditer(text):
-        if match.start() > 0 and text[match.start() - 1] in "-−":
-            if match.start() == 1 or text[match.start() - 2] in " \t(,;:=@/-–":
-                return []
+        if has_unary_minus(text, match.start(), before_chars=" \t(,;:=@/-–"):
+            return []
         for piece in _VOLT_SERIES_SPLIT_RE.split(match.group(1)):
             piece = piece.strip()
             if piece:
@@ -636,7 +625,7 @@ def _read_voltage_prop(
         if key not in props:
             continue
         raw = props.get(key)
-        if not _is_present(raw):
+        if not is_present(raw):
             continue
         volts, multi = _parse_positive_voltage(raw, mode=mode)
         raw_text = str(raw).strip()
@@ -666,9 +655,8 @@ def _parse_transformer_kva(raw: Any, *, default_unit: str = "kva") -> float | No
         return None
     values: list[float] = []
     for match in _VA_UNIT_RE.finditer(text):
-        if match.start() > 0 and text[match.start() - 1] in "-−":
-            if match.start() == 1 or text[match.start() - 2] in " \t(,;:=@/-–":
-                return None
+        if has_unary_minus(text, match.start(), before_chars=" \t(,;:=@/-–"):
+            return None
         unit = match.group(2).lower()
         unit_divisor = 1.0 if unit == "kva" else 1000.0
         for token in _KA_SERIES_SPLIT_RE.split(match.group(1)):
@@ -699,7 +687,7 @@ def _read_transformer_kva(props: dict[str, Any]) -> tuple[float | None, bool, st
         if key not in props:
             continue
         raw = props.get(key)
-        if not _is_present(raw):
+        if not is_present(raw):
             continue
         kva = _parse_transformer_kva(raw, default_unit=default_unit)
         if kva is None:

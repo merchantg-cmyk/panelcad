@@ -39,6 +39,7 @@ from panelcad.core.motor_sizing import (
     fmt_amps,
     size_motor_circuit,
 )
+from panelcad.core.ratings import first_present, is_present, parse_phases
 from panelcad.library.catalog import Catalog
 
 SIZING_CHECKS = (
@@ -485,7 +486,7 @@ def _motor_issues(sheet, catalog, motor, parse_amps, merged, parse_pin_ref, part
     connected = _connected_refs(sheet, motor.id, parse_pin_ref)
     issues: list[dict[str, Any]] = []
     if _needs_nameplate(props):
-        placeholder = _sizing_current(_first_present(props, "table_flc", "flc_a", "FLA"))
+        placeholder = _sizing_current(first_present(props, "table_flc", "flc_a", "FLA"))
         shown = fmt_amps(placeholder) if placeholder is not None else "the table"
         issues.append(
             _issue(
@@ -737,11 +738,11 @@ def _requirements_for_motor(props: dict[str, Any]) -> tuple[dict[str, Any] | Non
 
     conductor = props.get("conductor_min_a")
     ocpd_max = props.get("ocpd_max_a")
-    if _is_present(conductor):
+    if is_present(conductor):
         conductor_a = _sizing_current(conductor)
         if conductor_a is None:
             return None, None
-        ol_a = _sizing_current(_first_present(props, "ol_fla", "FLA", "fla"))
+        ol_a = _sizing_current(first_present(props, "ol_fla", "FLA", "fla"))
         max_a = _sizing_current(ocpd_max)
         try:
             temp_c = int(props.get("wire_temp_c") or props.get("termination_c") or 60)
@@ -749,7 +750,7 @@ def _requirements_for_motor(props: dict[str, Any]) -> tuple[dict[str, Any] | Non
             temp_c = 60
         if temp_c not in {60, 75}:
             temp_c = 60
-        flc_a = _sizing_current(_first_present(props, "table_flc", "flc_a"))
+        flc_a = _sizing_current(first_present(props, "table_flc", "flc_a"))
         return (
             {
                 "conductor_min_a": conductor_a,
@@ -774,7 +775,7 @@ def _requirements_for_motor(props: dict[str, Any]) -> tuple[dict[str, Any] | Non
     volts_v = _parse_motor_voltage(voltage)
     if volts_v is None:
         return None, voltage
-    phases = _parse_phases(props.get("phases"))
+    phases = parse_phases(props.get("phases"), default=3, strict=False)
     sized = size_motor_circuit(
         hp=hp,
         volts=volts_v,
@@ -861,22 +862,6 @@ def _limiting_ampacity(gauge: str, temp_c: int) -> tuple[float | None, str]:
     return nec, _cite(f"NEC Table 310.16 and UL 508A Table 28.1 {temp_c}°C")
 
 
-def _is_present(value: Any) -> bool:
-    if value is None:
-        return False
-    if isinstance(value, str):
-        return bool(value.strip())
-    return True
-
-
-def _first_present(props: dict[str, Any], *keys: str) -> Any:
-    for key in keys:
-        value = props.get(key)
-        if _is_present(value):
-            return value
-    return None
-
-
 def _sizing_current(value: Any) -> float | None:
     """Parse a stored motor sizing current in amperes, or None when unreadable."""
 
@@ -910,41 +895,6 @@ def _sizing_current(value: Any) -> float | None:
     if parsed is None or not math.isfinite(parsed) or parsed < 0:
         return None
     return 0.0 if parsed == 0.0 else float(parsed)
-
-
-def _parse_phases(value: Any) -> int:
-    """Parse motor phase count from numeric or textual forms, defaulting to 3."""
-
-    if value is None or value == "" or value == 0:
-        return 3
-    if isinstance(value, str):
-        text = value.strip()
-        if not text:
-            return 3
-        try:
-            return int(text)
-        except ValueError:
-            pass
-        if _PHASE_TOKEN_RE.fullmatch(text):
-            lowered = text.lower()
-            if lowered.startswith(("1", "single")):
-                return 1
-            if lowered.startswith(("3", "three")):
-                return 3
-        return 3
-    try:
-        return int(value)
-    except (TypeError, ValueError, OverflowError):
-        return 3
-
-
-def _optional_float(value: Any) -> float | None:
-    if value in (None, ""):
-        return None
-    try:
-        return float(str(value).lower().replace("a", "").strip())
-    except (TypeError, ValueError):
-        return None
 
 
 def _optional_int(value: Any) -> int | None:

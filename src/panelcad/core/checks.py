@@ -8,7 +8,6 @@ same walk. Do not invent a second validator.
 
 from __future__ import annotations
 
-import math
 import re
 from dataclasses import dataclass, field
 from typing import Any, Iterable, Literal
@@ -32,6 +31,14 @@ from panelcad.core.electrical import (
 from panelcad.core.ladder import endpoint_is_rail, is_rail_ref, rail_names
 from panelcad.core.layout import footprint_size, is_layout_sheet, rects_overlap
 from panelcad.core.models import Component, Device, Project, Sheet, Wire
+from panelcad.core.ratings import (
+    VULGAR_CHARS,
+    QuantityPolicy,
+    eval_quantity_match,
+    has_unary_minus,
+    preceded_by_numeric_slash,
+    quantity_pattern,
+)
 from panelcad.library.catalog import Catalog
 from panelcad.library.panel import effective_footprint, is_incabinet
 from panelcad.library.ports import effective_ports
@@ -182,76 +189,65 @@ CHECK_IDS: tuple[str, ...] = (
     "different_net_touch",
 )
 
-_VULGAR_FRACTIONS: dict[str, float] = {
-    "\u00bc": 1.0 / 4.0,
-    "\u00bd": 1.0 / 2.0,
-    "\u00be": 3.0 / 4.0,
-    "\u2150": 1.0 / 7.0,
-    "\u2151": 1.0 / 9.0,
-    "\u2152": 1.0 / 10.0,
-    "\u2153": 1.0 / 3.0,
-    "\u2154": 2.0 / 3.0,
-    "\u2155": 1.0 / 5.0,
-    "\u2156": 2.0 / 5.0,
-    "\u2157": 3.0 / 5.0,
-    "\u2158": 4.0 / 5.0,
-    "\u2159": 1.0 / 6.0,
-    "\u215a": 5.0 / 6.0,
-    "\u215b": 1.0 / 8.0,
-    "\u215c": 3.0 / 8.0,
-    "\u215d": 5.0 / 8.0,
-    "\u215e": 7.0 / 8.0,
-}
-_VULGAR_CHARS = "".join(_VULGAR_FRACTIONS)
 _AMP_HWS = r"[ \t\u00a0]"
 _AMP_DASH = r"[-\u2010\u2011\u2013]"
 _AMP_SLASH_PART = r"[0-9]+(?:\.[0-9]+)?"
 _AMP_LEFT_BOUNDARY = (
-    rf"(?<![A-Za-z0-9._{_VULGAR_CHARS}])"
+    rf"(?<![A-Za-z0-9._{VULGAR_CHARS}])"
     r"(?<![0-9],)"
-    rf"(?<![0-9{_VULGAR_CHARS}]/)"
+    rf"(?<![0-9{VULGAR_CHARS}]/)"
 )
 _AMP_UNIT = r"(?:kA|mA|A)\b"
-_AMP_THOUSANDS_RE = re.compile(r"^[1-9][0-9]{0,2}(?:,[0-9]{3})+(?:\.[0-9]+)?$")
-_AMP_PLAIN_DEC_RE = re.compile(r"^(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)$")
-
-
-def _amp_qty_pattern(prefix: str) -> str:
-    """Whole current-quantity token grammar: mixed, simple, vulgar, decimal/int."""
-
-    return (
-        rf"(?P<{prefix}m_whole>[0-9]+)(?:{_AMP_HWS}*{_AMP_DASH}{_AMP_HWS}*|{_AMP_HWS}+)"
-        rf"(?P<{prefix}m_num>{_AMP_SLASH_PART}){_AMP_HWS}*/{_AMP_HWS}*(?P<{prefix}m_den>{_AMP_SLASH_PART})"
-        rf"|(?P<{prefix}mv_whole>[0-9]+)(?:{_AMP_HWS}*{_AMP_DASH}{_AMP_HWS}*|{_AMP_HWS}*)"
-        rf"(?P<{prefix}mv_frac>[{_VULGAR_CHARS}])"
-        rf"|(?P<{prefix}f_num>{_AMP_SLASH_PART}){_AMP_HWS}*/{_AMP_HWS}*(?P<{prefix}f_den>{_AMP_SLASH_PART})"
-        rf"|(?P<{prefix}v_frac>[{_VULGAR_CHARS}])"
-        rf"|(?P<{prefix}dec>[0-9]+(?:,[0-9]+)*(?:\.[0-9]+)*|\.[0-9]+(?:\.[0-9]+)*)"
-    )
-
+_AMP_QTY_POLICY = QuantityPolicy(
+    allow_negative=False,
+    allow_zero=True,
+    allow_vulgar=True,
+    proper_fraction_only=True,
+)
+_AMP_QTY = quantity_pattern(
+    "",
+    allow_vulgar=True,
+    slash_part=_AMP_SLASH_PART,
+    hws=_AMP_HWS,
+    dash=_AMP_DASH,
+)
+_AMP_LO_QTY = quantity_pattern(
+    "lo_",
+    allow_vulgar=True,
+    slash_part=_AMP_SLASH_PART,
+    hws=_AMP_HWS,
+    dash=_AMP_DASH,
+)
+_AMP_HI_QTY = quantity_pattern(
+    "hi_",
+    allow_vulgar=True,
+    slash_part=_AMP_SLASH_PART,
+    hws=_AMP_HWS,
+    dash=_AMP_DASH,
+)
 
 _AMP_RE = re.compile(
-    rf"{_AMP_LEFT_BOUNDARY}(?:{_amp_qty_pattern('')})\s*(?P<unit>{_AMP_UNIT})",
+    rf"{_AMP_LEFT_BOUNDARY}(?:{_AMP_QTY})\s*(?P<unit>{_AMP_UNIT})",
     re.I,
 )
-_AMP_BARE_RE = re.compile(rf"^(?:{_amp_qty_pattern('')})$")
+_AMP_BARE_RE = re.compile(rf"^(?:{_AMP_QTY})$")
 _NUM_RE = re.compile(r"([0-9]+(?:[.][0-9]+)?)")
 _VOLT_RE = re.compile(r"([0-9]+(?:[.][0-9]+)?)\s*V\s*(DC|AC)?", re.I)
 _AWG_RE = re.compile(r"(?:#|AWG\s*)?(\d{1,2})\s*(?:AWG|GA|GAUGE)?\s*$", re.I)
 _MM2_RE = re.compile(r"([0-9]+(?:[.][0-9]+)?)\s*(?:MM2|MM²|MM\^2)\s*$", re.I)
 _RANGE_RE = re.compile(
     rf"{_AMP_LEFT_BOUNDARY}"
-    rf"(?:{_amp_qty_pattern('lo_')})"
+    rf"(?:{_AMP_LO_QTY})"
     rf"(?:\s*(?P<lo_unit>{_AMP_UNIT}))?"
     rf"{_AMP_HWS}*{_AMP_DASH}{_AMP_HWS}*"
-    rf"(?:{_amp_qty_pattern('hi_')})"
+    rf"(?:{_AMP_HI_QTY})"
     rf"\s*(?P<hi_unit>{_AMP_UNIT})",
     re.I,
 )
 _RANGE_BARE_RE = re.compile(
-    rf"^(?:{_amp_qty_pattern('lo_')})"
+    rf"^(?:{_AMP_LO_QTY})"
     rf"{_AMP_HWS}*{_AMP_DASH}{_AMP_HWS}*"
-    rf"(?:{_amp_qty_pattern('hi_')})$"
+    rf"(?:{_AMP_HI_QTY})$"
 )
 
 # Conservative chassis / control-panel ampacity. Used only when a gauge is set.
@@ -2330,51 +2326,6 @@ def _catalog_missing_dimensions(project: Project, catalog: Catalog) -> list[Find
     return findings
 
 
-def _eval_amp_quantity(match: re.Match[str], prefix: str = "") -> float | None:
-    """Evaluate a matched quantity token; reject zero denominators and improper slash pairs."""
-
-    groups = match.groupdict()
-    try:
-        m_whole = groups.get(f"{prefix}m_whole")
-        if m_whole is not None:
-            m_num = groups[f"{prefix}m_num"]
-            m_den = groups[f"{prefix}m_den"]
-            if not (m_num.isdigit() and m_den.isdigit()):
-                return None
-            num, den = int(m_num), int(m_den)
-            if den == 0 or num >= den:
-                return None
-            val = int(m_whole) + num / den
-        elif groups.get(f"{prefix}mv_whole") is not None:
-            val = int(groups[f"{prefix}mv_whole"]) + _VULGAR_FRACTIONS[groups[f"{prefix}mv_frac"]]
-        elif groups.get(f"{prefix}f_num") is not None:
-            f_num = groups[f"{prefix}f_num"]
-            f_den = groups[f"{prefix}f_den"]
-            if not (f_num.isdigit() and f_den.isdigit()):
-                return None
-            num, den = int(f_num), int(f_den)
-            if den == 0 or num >= den:
-                return None
-            val = num / den
-        elif groups.get(f"{prefix}v_frac") is not None:
-            val = _VULGAR_FRACTIONS[groups[f"{prefix}v_frac"]]
-        elif groups.get(f"{prefix}dec") is not None:
-            raw = groups[f"{prefix}dec"]
-            if "," in raw:
-                if not _AMP_THOUSANDS_RE.fullmatch(raw):
-                    return None
-                val = float(raw.replace(",", ""))
-            else:
-                if not _AMP_PLAIN_DEC_RE.fullmatch(raw):
-                    return None
-                val = float(raw)
-        else:
-            return None
-    except (ValueError, ZeroDivisionError, OverflowError):
-        return None
-    return val if math.isfinite(val) else None
-
-
 def _scale_amp_unit(val: float, unit: str | None) -> float | None:
     if unit is None:
         return val
@@ -2384,31 +2335,6 @@ def _scale_amp_unit(val: float, unit: str | None) -> float | None:
     if token == "ma":
         return val / 1000.0
     return None
-
-
-def _has_unary_minus(text: str, start: int) -> bool:
-    """True when ``text[start]`` is preceded directly by a unary minus rather than a range dash."""
-
-    if start <= 0 or text[start - 1] not in {"-", "\u2212"}:
-        return False
-    if start == 1:
-        return True
-    before = text[start - 2]
-    return before.isspace() or before in "([:=,;@"
-
-
-def _preceded_by_numeric_slash(text: str, start: int) -> bool:
-    """True when ``text[start]`` follows a numeric slash, even across horizontal spaces."""
-
-    idx = start - 1
-    while idx >= 0 and text[idx] in " \t\u00a0":
-        idx -= 1
-    if idx < 0 or text[idx] != "/":
-        return False
-    idx -= 1
-    while idx >= 0 and text[idx] in " \t\u00a0":
-        idx -= 1
-    return idx >= 0 and (text[idx].isdigit() or text[idx] in _VULGAR_FRACTIONS)
 
 
 def _range_is_mixed_fraction(match: re.Match[str]) -> bool:
@@ -2435,7 +2361,7 @@ def parse_amps(value: Any) -> float | None:
         if not match:
             break
         start = match.start()
-        if _preceded_by_numeric_slash(normalized, start):
+        if preceded_by_numeric_slash(normalized, start, allow_thin_space=False):
             pos = start + 1
             continue
         unit = match.group("unit").lower()
@@ -2443,9 +2369,9 @@ def parse_amps(value: Any) -> float | None:
             matched_unit_token = True
             pos = match.end()
             continue
-        if _has_unary_minus(normalized, start):
+        if has_unary_minus(normalized, start, before_chars="([:=,;@"):
             return None
-        qty = _eval_amp_quantity(match)
+        qty = eval_quantity_match(match, policy=_AMP_QTY_POLICY)
         if qty is None:
             return None
         return _scale_amp_unit(qty, unit)
@@ -2453,7 +2379,7 @@ def parse_amps(value: Any) -> float | None:
         return None
     bare = _AMP_BARE_RE.fullmatch(normalized)
     if bare:
-        return _eval_amp_quantity(bare)
+        return eval_quantity_match(bare, policy=_AMP_QTY_POLICY)
     return None
 
 
@@ -2468,7 +2394,7 @@ def parse_amp_range(value: Any) -> tuple[float, float] | None:
         if not match:
             break
         start = match.start()
-        if _preceded_by_numeric_slash(normalized, start):
+        if preceded_by_numeric_slash(normalized, start, allow_thin_space=False):
             pos = start + 1
             continue
         if start > 0 and normalized[start - 1] in {"-", "\u2010", "\u2011", "\u2013", "\u2212"}:
@@ -2478,8 +2404,8 @@ def parse_amp_range(value: Any) -> tuple[float, float] | None:
         if (lo_unit and lo_unit.lower() == "ka") or hi_unit.lower() == "ka":
             pos = match.end()
             continue
-        low_qty = _eval_amp_quantity(match, "lo_")
-        high_qty = _eval_amp_quantity(match, "hi_")
+        low_qty = eval_quantity_match(match, "lo_", policy=_AMP_QTY_POLICY)
+        high_qty = eval_quantity_match(match, "hi_", policy=_AMP_QTY_POLICY)
         if low_qty is None or high_qty is None:
             return None
         if _range_is_mixed_fraction(match):
@@ -2495,8 +2421,8 @@ def parse_amp_range(value: Any) -> tuple[float, float] | None:
     bare = _RANGE_BARE_RE.fullmatch(normalized)
     if not bare:
         return None
-    low_qty = _eval_amp_quantity(bare, "lo_")
-    high_qty = _eval_amp_quantity(bare, "hi_")
+    low_qty = eval_quantity_match(bare, "lo_", policy=_AMP_QTY_POLICY)
+    high_qty = eval_quantity_match(bare, "hi_", policy=_AMP_QTY_POLICY)
     if low_qty is None or high_qty is None or _range_is_mixed_fraction(bare):
         return None
     if high_qty < low_qty:
