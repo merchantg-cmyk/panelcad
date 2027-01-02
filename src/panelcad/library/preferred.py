@@ -6,6 +6,7 @@ adjustable range), coil text, voltage words in the description, and category.
 
 from __future__ import annotations
 
+import math
 import re
 from typing import Any
 
@@ -13,6 +14,41 @@ from panelcad.library.parts import CatalogPart, normalize_manufacturer
 
 _HV = re.compile(r"\b(380|400|415|440|460|480|575|600)\b")
 _LV = re.compile(r"\b(200|208|220|230|240)\b")
+
+_PILOT_NUM = r"\d+(?:\.\d+)?"
+_PILOT_UNIT = (
+    r"(?:"
+    r"V\s*(?:AC\s*/\s*V?\s*DC|DC\s*/\s*V?\s*AC|AC|DC)"
+    r"|VOLTS?(?:\s*(?:AC\s*/\s*DC|DC\s*/\s*AC|AC|DC))?"
+    r"|V"
+    r")(?![A-Za-z0-9])"
+)
+_PILOT_BOUNDARY = r"(?<![A-Za-z0-9.\-\u2013\u2014])"
+
+
+def _compile_pilot_voltage_re(*, spaced_sep: bool) -> re.Pattern[str]:
+    dash = (
+        r"(?:\s*[-\u2013\u2014]\s*|\s+to\s+)"
+        if spaced_sep
+        else r"(?:[-\u2013\u2014]|\s+to\s+)"
+    )
+    slash = r"\s*/\s*" if spaced_sep else r"/"
+    item = rf"{_PILOT_NUM}(?:{dash}{_PILOT_NUM})?"
+    dual_range = (
+        rf"(?P<r_lo>{_PILOT_NUM})\s*{_PILOT_UNIT}"
+        rf"(?:\s*[-\u2013\u2014]\s*|\s+to\s+)"
+        rf"(?P<r_hi>{_PILOT_NUM})\s*{_PILOT_UNIT}"
+    )
+    list_expr = rf"(?P<expr>{item}(?:{slash}{item})*)\s*{_PILOT_UNIT}"
+    return re.compile(rf"{_PILOT_BOUNDARY}(?:{dual_range}|{list_expr})", re.IGNORECASE)
+
+
+_PILOT_VOLT_COIL_RE = _compile_pilot_voltage_re(spaced_sep=True)
+_PILOT_VOLT_DESC_RE = _compile_pilot_voltage_re(spaced_sep=False)
+_PILOT_ITEM_RANGE_RE = re.compile(
+    rf"^(?P<lo>{_PILOT_NUM})(?:\s*[-\u2013\u2014]\s*|\s+to\s+)(?P<hi>{_PILOT_NUM})$",
+    re.IGNORECASE,
+)
 
 _CONTACTOR_ROLES = frozenset(
     {"contactor", "fwd", "rev", "main", "star", "delta", "bypass", "line"}
@@ -275,7 +311,7 @@ def _role_spec(role: str) -> tuple[str, str] | None:
     if role in _NC_ROLES:
         return ("operator.pushbutton", "nc")
     if role in _PILOT_ROLES:
-        return ("operator.light", "any")
+        return ("operator.light", "pilot")
     return None
 
 
@@ -353,6 +389,12 @@ def _choose(
         return _best(items, library_id, key=lambda part: (_color_rank(part, "stop"), part.catalog))
     if mode == "plc":
         return _best(items, library_id, key=lambda part: (part.catalog,))
+    if mode == "pilot":
+        if control_voltage is not None:
+            items = [part for part in items if _pilot_voltage_matches(part, control_voltage)]
+            if not items:
+                return None
+        return _best(items, library_id, key=lambda part: (0 if part.has_footprint() else 1, part.catalog))
     return _best(items, library_id, key=lambda part: (0 if part.has_footprint() else 1, part.catalog))
 
 
@@ -389,6 +431,57 @@ def _coil_matches(coil: str, control_voltage: float) -> bool:
     if 200 <= control_voltage <= 250:
         return any(token in text for token in ("200", "208", "220", "230", "240"))
     return True
+
+
+def _pilot_voltage_spans(text: str, *, spaced_sep: bool) -> list[tuple[float, float]]:
+    pattern = _PILOT_VOLT_COIL_RE if spaced_sep else _PILOT_VOLT_DESC_RE
+    spans: list[tuple[float, float]] = []
+    for match in pattern.finditer(text):
+        r_lo = match.group("r_lo")
+        if r_lo is not None:
+            lo = float(r_lo)
+            hi = float(match.group("r_hi"))
+            if 0 < lo <= hi:
+                spans.append((lo, hi))
+            continue
+        expr = match.group("expr")
+        parsed: list[tuple[float, float]] = []
+        valid = True
+        for raw_item in expr.split("/"):
+            token = raw_item.strip()
+            range_match = _PILOT_ITEM_RANGE_RE.match(token)
+            if range_match is not None:
+                lo = float(range_match.group("lo"))
+                hi = float(range_match.group("hi"))
+                if not (0 < lo <= hi):
+                    valid = False
+                    break
+                parsed.append((lo, hi))
+            else:
+                val = float(token)
+                if val <= 0:
+                    valid = False
+                    break
+                parsed.append((val, val))
+        if valid:
+            spans.extend(parsed)
+    return spans
+
+
+def _pilot_voltage_matches(part: CatalogPart, control_voltage: float) -> bool:
+    if not math.isfinite(control_voltage) or control_voltage <= 0:
+        return False
+    coil = str(part.coil_voltage or "").strip()
+    if coil:
+        spans = _pilot_voltage_spans(coil, spaced_sep=True)
+    else:
+        desc = str(part.description or "").strip()
+        if not desc:
+            return False
+        spans = _pilot_voltage_spans(desc, spaced_sep=False)
+    if not spans:
+        return False
+    return any(lo - 1e-6 <= control_voltage <= hi + 1e-6 for lo, hi in spans)
 
 
 def _covers(part: CatalogPart, amps: float) -> bool:
