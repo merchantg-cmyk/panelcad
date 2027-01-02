@@ -83,12 +83,22 @@ _CONTACT_PAIRS = (
 )
 _POLE_PAIRS = (("1", "2"), ("3", "4"), ("5", "6"))
 
-_NUM_TOKEN = r"(?:[0-9]+(?:[.][0-9]+)?|[.][0-9]+)"
+_GROUPED_INT_TOKEN = r"[1-9][0-9]{0,2}(?:,[0-9]{3})+"
+_GROUPED_NUM_TOKEN = rf"{_GROUPED_INT_TOKEN}(?:[.][0-9]+)?"
+_PLAIN_NUM_TOKEN = r"(?:[0-9]+(?:[.][0-9]+)?|[.][0-9]+)"
+_NUM_TOKEN = rf"(?:{_GROUPED_NUM_TOKEN}|{_PLAIN_NUM_TOKEN})"
+_FRAC_WHOLE_TOKEN = rf"(?:{_GROUPED_INT_TOKEN}|[0-9]+)"
+_FRAC_TOKEN = rf"(?<![0-9]-)(?:{_FRAC_WHOLE_TOKEN}(?:-|[ \t]+)[0-9]+/[0-9]+|[0-9]+/[0-9]+)"
+_RATING_NUM_TOKEN = rf"(?:{_FRAC_TOKEN}|{_NUM_TOKEN})"
+
 _BARE_NUM_RE = re.compile(rf"^\s*\+?({_NUM_TOKEN})\s*$")
+_BARE_RATING_RE = re.compile(rf"^\s*\+?({_RATING_NUM_TOKEN})\s*$")
+_BAD_FRAC_PREFIX_RE = re.compile(r"(?:^|[^A-Za-z0-9])(?:[0-9]+(?:[.,/][0-9]*)+|[.][0-9]+)[ \t]+$")
+_COMPOUND_SEP_PREFIX_RE = re.compile(r"[A-Za-z][ \t]*[,/]$")
 _VOLT_RE = re.compile(rf"(?<![A-Za-z0-9.])({_NUM_TOKEN})\s*(k?V)(?:\s*(AC|DC))?\b", re.I)
-_AMP_RE = re.compile(rf"(?<![A-Za-z0-9.])({_NUM_TOKEN})\s*(m?A)(?:\s*(?:AC|DC))?\b", re.I)
-_POWER_RE = re.compile(rf"(?<![A-Za-z0-9.])({_NUM_TOKEN})\s*([km]?W)\b", re.I)
-_VA_RE = re.compile(rf"(?<![A-Za-z0-9.])({_NUM_TOKEN})\s*(k?VA)\b", re.I)
+_AMP_RE = re.compile(rf"(?<![A-Za-z0-9.])({_RATING_NUM_TOKEN})\s*(m?A)(?:\s*(?:AC|DC))?\b", re.I)
+_POWER_RE = re.compile(rf"(?<![A-Za-z0-9.])({_RATING_NUM_TOKEN})\s*([km]?W)\b", re.I)
+_VA_RE = re.compile(rf"(?<![A-Za-z0-9.])({_RATING_NUM_TOKEN})\s*(k?VA)\b", re.I)
 _HTTP_RE = re.compile(r"^https?://", re.I)
 
 _SCHEMATIC_KINDS = frozenset({"schematic", "io"})
@@ -1124,6 +1134,51 @@ def _merged(device: Device, comp: Component) -> dict[str, Any]:
     return props
 
 
+def _parse_decimal_token(token: str) -> float | None:
+    number = float(token.replace(",", ""))
+    return number if math.isfinite(number) else None
+
+
+def _parse_rating_token(token: str) -> float | None:
+    if "/" not in token:
+        return _parse_decimal_token(token)
+    if "-" in token:
+        whole_text, frac_text = token.split("-", 1)
+    elif " " in token or "\t" in token:
+        whole_text, frac_text = token.split(None, 1)
+    else:
+        whole_text, frac_text = None, token
+    num_text, den_text = frac_text.split("/", 1)
+    den = int(den_text)
+    if den == 0:
+        return None
+    whole = int(whole_text.replace(",", "")) if whole_text is not None else 0
+    number = whole + (int(num_text) / den)
+    return number if math.isfinite(number) else None
+
+
+def _has_valid_rating_prefix(prefix: str, *, allow_slash: bool = False) -> bool:
+    if not prefix:
+        return True
+    last = prefix[-1]
+    if last == "," or (last == "/" and not allow_slash):
+        return _COMPOUND_SEP_PREFIX_RE.search(prefix) is not None
+    return True
+
+
+def _search_unit_rating(pattern: re.Pattern[str], text: str) -> tuple[float | None, str, bool]:
+    for match in pattern.finditer(text):
+        prefix = text[: match.start()]
+        if not _has_valid_rating_prefix(prefix):
+            continue
+        token = match.group(1)
+        unit = match.group(2)
+        if "/" in token and _BAD_FRAC_PREFIX_RE.search(prefix):
+            return None, unit, True
+        return _parse_rating_token(token), unit, True
+    return None, "", False
+
+
 def _bare_number(value: Any) -> float | None:
     if value is None or value == "" or isinstance(value, bool):
         return None
@@ -1133,7 +1188,19 @@ def _bare_number(value: Any) -> float | None:
     match = _BARE_NUM_RE.match(str(value))
     if not match:
         return None
-    return float(match.group(1))
+    return _parse_decimal_token(match.group(1))
+
+
+def _bare_rating_number(value: Any) -> float | None:
+    if value is None or value == "" or isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        number = float(value)
+        return number if math.isfinite(number) else None
+    match = _BARE_RATING_RE.match(str(value))
+    if not match:
+        return None
+    return _parse_rating_token(match.group(1))
 
 
 def _supply_voltage(device: Device, props: dict[str, Any], part: Any, kind: str) -> tuple[float, str]:
@@ -1159,13 +1226,19 @@ def _supply_voltage(device: Device, props: dict[str, Any], part: Any, kind: str)
 def _parse_volts(text: Any) -> tuple[float | None, str]:
     if text is None or text == "" or isinstance(text, bool):
         return None, ""
-    match = _VOLT_RE.search(str(text))
-    if not match:
-        return None, ""
-    value = float(match.group(1))
-    if match.group(2).lower() == "kv":
-        value *= 1000.0
-    return value, (match.group(3) or "").upper()
+    raw = str(text)
+    for match in _VOLT_RE.finditer(raw):
+        if not _has_valid_rating_prefix(raw[: match.start()], allow_slash=True):
+            continue
+        value = _parse_decimal_token(match.group(1))
+        if value is None:
+            return None, ""
+        if match.group(2).lower() == "kv":
+            value *= 1000.0
+        if not math.isfinite(value):
+            return None, ""
+        return value, (match.group(3) or "").upper()
+    return None, ""
 
 
 def _parse_voltage_field(value: Any) -> tuple[float | None, str]:
@@ -1184,13 +1257,14 @@ def _parse_current(value: Any) -> float | None:
     if isinstance(value, (int, float)):
         number = float(value)
         return number if math.isfinite(number) else None
-    match = _AMP_RE.search(str(value))
-    if match:
-        number = float(match.group(1))
-        if match.group(2).lower() == "ma":
+    number, unit, matched = _search_unit_rating(_AMP_RE, str(value))
+    if matched:
+        if number is None:
+            return None
+        if unit.lower() == "ma":
             return number / 1000.0
         return number
-    return _bare_number(value)
+    return _bare_rating_number(value)
 
 
 def _parse_power(value: Any) -> float | None:
@@ -1199,16 +1273,17 @@ def _parse_power(value: Any) -> float | None:
     if isinstance(value, (int, float)):
         number = float(value)
         return number if math.isfinite(number) else None
-    match = _POWER_RE.search(str(value))
-    if match:
-        number = float(match.group(1))
-        unit = match.group(2).lower()
-        if unit == "kw":
-            return number * 1000.0
-        if unit == "mw":
-            return number / 1000.0
-        return number
-    return _bare_number(value)
+    number, unit, matched = _search_unit_rating(_POWER_RE, str(value))
+    if matched:
+        if number is None:
+            return None
+        lower = unit.lower()
+        if lower == "kw":
+            number *= 1000.0
+        elif lower == "mw":
+            number /= 1000.0
+        return number if math.isfinite(number) else None
+    return _bare_rating_number(value)
 
 
 def _parse_va(value: Any) -> float | None:
@@ -1217,13 +1292,14 @@ def _parse_va(value: Any) -> float | None:
     if isinstance(value, (int, float)):
         number = float(value)
         return number if math.isfinite(number) else None
-    match = _VA_RE.search(str(value))
-    if match:
-        number = float(match.group(1))
-        if match.group(2).lower() == "kva":
-            return number * 1000.0
-        return number
-    return _bare_number(value)
+    number, unit, matched = _search_unit_rating(_VA_RE, str(value))
+    if matched:
+        if number is None:
+            return None
+        if unit.lower() == "kva":
+            number *= 1000.0
+        return number if math.isfinite(number) else None
+    return _bare_rating_number(value)
 
 
 def _first_amp(*values: Any) -> float | None:
