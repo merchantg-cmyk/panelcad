@@ -9,10 +9,16 @@ library ids.
 
 from __future__ import annotations
 
+from collections import deque
 import re
 from typing import Any
 
-from panelcad.core.electrical import is_coil_only_device, is_power_pole_device
+from panelcad.core.electrical import (
+    is_coil_only_device,
+    is_pe_terminal,
+    is_power_pole_device,
+    symbol_role,
+)
 from panelcad.core.models import Component, Device, Project, Sheet
 from panelcad.library.catalog import Catalog
 
@@ -53,6 +59,77 @@ _POLE_CATEGORIES = (
     "switching.contactor",
 )
 _CURRENT_CATEGORIES = _POLE_CATEGORIES + ("protection.overload",)
+_CONTACTOR_LINE_PINS = frozenset(
+    {
+        "L1",
+        "L2",
+        "L3",
+        "L4",
+        "F_L1",
+        "F_L2",
+        "F_L3",
+        "F_L4",
+        "R_L1",
+        "R_L2",
+        "R_L3",
+        "R_L4",
+    }
+)
+_CONTACTOR_LOAD_PINS = frozenset(
+    {
+        "T1",
+        "T2",
+        "T3",
+        "T4",
+        "F_T1",
+        "F_T2",
+        "F_T3",
+        "F_T4",
+        "R_T1",
+        "R_T2",
+        "R_T3",
+        "R_T4",
+    }
+)
+_PE_PINS = frozenset({"PE", "GND", "GROUND", "EARTH", "EGC"})
+_PE_ROLES = frozenset({"pe", "pe_bar", "protective_earth", "ground", "earth"})
+_DRIVE_LOAD_PINS = frozenset({"T1", "T2", "T3", "T4", "U", "V", "W", "U1", "V1", "W1"})
+_CONTROL_PINS = frozenset(
+    {
+        "A1",
+        "A2",
+        "F_A1",
+        "F_A2",
+        "R_A1",
+        "R_A2",
+        "B1",
+        "B2",
+        "13",
+        "14",
+        "21",
+        "22",
+        "31",
+        "32",
+        "43",
+        "44",
+        "95",
+        "96",
+        "97",
+        "98",
+        "X1",
+        "X2",
+        "COM",
+        "DCM",
+        "ST",
+    }
+)
+_SERIES_POWER_CATEGORIES = (
+    "protection.overload",
+    "protection.breaker",
+    "protection.mpcb",
+    "protection.fuse",
+    "protection.disconnect",
+)
 
 
 def remember_device_rating(comp: Component, _device: Device | None, _part: Any) -> None:
@@ -113,7 +190,7 @@ def _mismatches(project, catalog, sheet, comp, device, part) -> list[dict[str, A
         out.append(
             _issue("catalog_poles", poles, sheet, comp, str(getattr(part, "poles", "") or ""))
         )
-    current = _current_issue(project, sheet, comp, device, part, name)
+    current = _current_issue(project, catalog, sheet, comp, device, part, name)
     if current is not None:
         out.append(
             _issue(
@@ -198,14 +275,20 @@ def _pole_issue(comp: Component, device: Device, part: Any, name: str) -> str | 
 
 
 def _current_issue(
-    project: Project, sheet: Sheet, comp: Component, device: Device, part: Any, name: str
+    project: Project,
+    catalog: Catalog,
+    sheet: Sheet,
+    comp: Component,
+    device: Device,
+    part: Any,
+    name: str,
 ) -> str | None:
     if is_coil_only_device(device):
         return None
     cat = (device.category or "").lower()
     if not any(cat.startswith(prefix) for prefix in _CURRENT_CATEGORIES):
         return None
-    required = _required_amps(project, sheet, comp, device)
+    required = _required_amps(project, catalog, sheet, comp, device)
     if required is None or current_covers(part, required):
         return None
     rated = _part_amps_text(part)
@@ -220,7 +303,9 @@ def _catalog_assigned(props: dict[str, Any]) -> bool:
     return bool(key or number)
 
 
-def _required_amps(project: Project, sheet: Sheet, comp: Component, device: Device) -> float | None:
+def _required_amps(
+    project: Project, catalog: Catalog, sheet: Sheet, comp: Component, device: Device
+) -> float | None:
     """Sized current only. The symbol frame and the library-id suffix are not a sizing."""
 
     from panelcad.core.checks import parse_amps
@@ -243,11 +328,251 @@ def _required_amps(project: Project, sheet: Sheet, comp: Component, device: Devi
         if value is not None and value > 0:
             return value
     if category.startswith("switching.contactor"):
-        return _motor_fla(project, sheet, comp)
+        return _motor_fla(project, catalog, sheet, comp)
     return None
 
 
-def _motor_fla(project: Project, sheet: Sheet, comp: Component) -> float | None:
+def _is_motor_component(comp: Component, device: Device | None) -> bool:
+    if "motor" in (comp.library_id or "").lower():
+        return True
+    if device is None:
+        return False
+    return (device.category or "").lower().startswith("load.motor")
+
+
+def _is_pe_or_ground_component(comp: Component, device: Device | None) -> bool:
+    role = str((comp.properties or {}).get("role") or "").strip().lower()
+    if role in _PE_ROLES:
+        return True
+    lid = (comp.library_id or "").lower()
+    cat = (device.category or "").lower() if device is not None else ""
+    if cat == "connection.ground" or cat.startswith("connection.ground."):
+        return True
+    if ".connection.ground" in lid or lid == "connection.ground":
+        return True
+    if cat == "connection.terminal" or ".terminals." in lid:
+        return is_pe_terminal(comp, device)
+    return False
+
+
+def _is_passthrough_component(comp: Component, device: Device | None) -> bool:
+    if _is_pe_or_ground_component(comp, device):
+        return False
+    lid = (comp.library_id or "").lower()
+    cat = (device.category or "").lower() if device is not None else ""
+    if cat in {"connection.terminal", "connection.node", "connection.bus"}:
+        return True
+    if ".terminals." in lid:
+        return True
+    return any(
+        token in lid for token in (".connection.node", ".connection.junction", ".connection.waypoint")
+    )
+
+
+def _is_power_contactor(comp: Component, device: Device | None) -> bool:
+    if device is None or is_coil_only_device(device):
+        return False
+    if symbol_role(device) == "contact":
+        return False
+    cat = (device.category or "").lower()
+    lid = (comp.library_id or "").lower()
+    return cat.startswith("switching.contactor") and not lid.endswith(".coil") and "aux_" not in lid
+
+
+def _contactor_load_pins(device: Device | None) -> set[str]:
+    if device is None:
+        return set()
+    return {
+        str(pin.id).upper()
+        for pin in device.pins
+        if str(pin.id).upper() in _CONTACTOR_LOAD_PINS
+    }
+
+
+def _contactor_forward_load_pins(device: Device | None, entered_pin: str) -> set[str]:
+    load_pins = _contactor_load_pins(device)
+    if not load_pins:
+        return set()
+    if entered_pin.startswith("F_"):
+        scoped = {pin for pin in load_pins if pin.startswith("F_")}
+        return scoped or load_pins
+    if entered_pin.startswith("R_"):
+        scoped = {pin for pin in load_pins if pin.startswith("R_")}
+        return scoped or load_pins
+    return load_pins
+
+
+def _pin_electrical(device: Device | None, pin_u: str) -> str:
+    if device is None:
+        return ""
+    for pin in device.pins:
+        if str(pin.id).upper() == pin_u:
+            return str(getattr(pin, "electrical", "") or "").lower()
+    return ""
+
+
+def _wire_is_pe(wire: Any) -> bool:
+    for raw in (
+        getattr(wire, "net", None),
+        getattr(wire, "number", None),
+        getattr(wire, "label", None),
+    ):
+        token = str(raw or "").strip().upper()
+        if token in _PE_PINS:
+            return True
+    return False
+
+
+def _endpoint_allowed(comp: Component | None, device: Device | None, pin_u: str) -> bool:
+    if pin_u in _PE_PINS or comp is None:
+        return False
+    if _is_pe_or_ground_component(comp, device):
+        return False
+    if _is_motor_component(comp, device) or _is_passthrough_component(comp, device):
+        return True
+    if device is None:
+        return False
+    if is_coil_only_device(device) or symbol_role(device) == "contact":
+        return False
+    if _is_power_contactor(comp, device):
+        return pin_u in _CONTACTOR_LINE_PINS or pin_u in _CONTACTOR_LOAD_PINS
+    cat = (device.category or "").lower()
+    if any(cat.startswith(prefix) for prefix in _SERIES_POWER_CATEGORIES) or cat.startswith(
+        "drive."
+    ):
+        elec = _pin_electrical(device, pin_u)
+        if elec and elec != "power":
+            return False
+        return pin_u not in _CONTROL_PINS
+    return False
+
+
+def _internal_next_pins(
+    comp: Component,
+    device: Device | None,
+    entered_pin: str,
+    start_id: str,
+    wired_pins: set[str],
+) -> set[str]:
+    if _is_motor_component(comp, device):
+        return set()
+    if _is_passthrough_component(comp, device):
+        pins = {str(pin.id).upper() for pin in (device.pins if device is not None else [])}
+        pins |= wired_pins
+        return {pin for pin in pins if pin not in _PE_PINS and pin != entered_pin}
+    if device is None:
+        return set()
+    if _is_power_contactor(comp, device):
+        if comp.id == start_id:
+            return set()
+        if entered_pin in _CONTACTOR_LINE_PINS:
+            return _contactor_forward_load_pins(device, entered_pin)
+        return set()
+    cat = (device.category or "").lower()
+    if cat.startswith("drive."):
+        power_pins = {
+            str(pin.id).upper()
+            for pin in device.pins
+            if str(getattr(pin, "electrical", "") or "").lower() == "power"
+            and str(pin.id).upper() not in _PE_PINS
+        }
+        load_pins = {pin for pin in power_pins if pin in _DRIVE_LOAD_PINS}
+        if not load_pins or entered_pin in load_pins:
+            return set()
+        return load_pins
+    if any(cat.startswith(prefix) for prefix in _SERIES_POWER_CATEGORIES):
+        if symbol_role(device) == "contact":
+            return set()
+        power_pins = {
+            str(pin.id).upper()
+            for pin in device.pins
+            if str(getattr(pin, "electrical", "") or "").lower() == "power"
+            and str(pin.id).upper() not in _PE_PINS
+            and str(pin.id).upper() not in _CONTROL_PINS
+        }
+        return {pin for pin in power_pins if pin != entered_pin}
+    return set()
+
+
+def _load_side_motors(
+    catalog: Catalog,
+    sheet: Sheet,
+    comp: Component,
+    start_device: Device | None,
+) -> set[str]:
+    start_pins = _contactor_load_pins(start_device)
+    if not start_pins:
+        return set()
+
+    from panelcad.core.pin_geometry import parse_pin_ref
+
+    by_id: dict[str, list[tuple[Component, Device | None]]] = {}
+    for other in sheet.components:
+        by_id.setdefault(other.id, []).append((other, _device(catalog, other)))
+    wire_adj: dict[tuple[str, str], set[tuple[str, str]]] = {}
+    wired_pins: dict[str, set[str]] = {}
+
+    def _pin_allowed(cid: str, pin_u: str) -> bool:
+        entries = by_id.get(cid)
+        if not entries:
+            return False
+        if any(_is_pe_or_ground_component(item, dev) for item, dev in entries):
+            return False
+        return any(_endpoint_allowed(item, dev, pin_u) for item, dev in entries)
+
+    for wire in sheet.wires:
+        if _wire_is_pe(wire):
+            continue
+        parsed: list[tuple[str, str]] = []
+        for end in (wire.frm, wire.to):
+            try:
+                ref, pin = parse_pin_ref(str(end))
+            except ValueError:
+                break
+            parsed.append((ref, pin.upper()))
+        if len(parsed) != 2:
+            continue
+        (c1, p1), (c2, p2) = parsed
+        if not _pin_allowed(c1, p1) or not _pin_allowed(c2, p2):
+            continue
+        wire_adj.setdefault((c1, p1), set()).add((c2, p2))
+        wire_adj.setdefault((c2, p2), set()).add((c1, p1))
+        wired_pins.setdefault(c1, set()).add(p1)
+        wired_pins.setdefault(c2, set()).add(p2)
+
+    visited: set[tuple[str, str]] = set()
+    queue: deque[tuple[str, str]] = deque()
+    for pin in sorted(start_pins):
+        node = (comp.id, pin)
+        visited.add(node)
+        queue.append(node)
+
+    reached_motors: set[str] = set()
+    while queue:
+        cid, pin_u = queue.popleft()
+        entries = by_id.get(cid, ())
+        if any(_is_motor_component(item, dev) for item, dev in entries):
+            reached_motors.add(cid)
+        for nxt in wire_adj.get((cid, pin_u), ()):
+            if nxt not in visited:
+                visited.add(nxt)
+                queue.append(nxt)
+        for item, dev in entries:
+            if not _endpoint_allowed(item, dev, pin_u):
+                continue
+            for next_pin in _internal_next_pins(
+                item, dev, pin_u, comp.id, wired_pins.get(cid, set())
+            ):
+                nxt = (cid, next_pin)
+                if nxt not in visited:
+                    visited.add(nxt)
+                    queue.append(nxt)
+    return reached_motors
+
+
+def _motor_fla(
+    project: Project, catalog: Catalog, sheet: Sheet, comp: Component
+) -> float | None:
     """Full-load current written on the motor this contactor feeds. Not a library default."""
 
     from panelcad.core.checks import parse_amps
@@ -269,6 +594,21 @@ def _motor_fla(project: Project, sheet: Sheet, comp: Component) -> float | None:
                     stated = _stated(other)
                     if stated is not None:
                         return stated
+
+    start_device = _device(catalog, comp)
+    reached_motors = _load_side_motors(catalog, sheet, comp, start_device)
+    if reached_motors:
+        found = [
+            stated
+            for other in sheet.components
+            if other.id in reached_motors
+            and _is_motor_component(other, _device(catalog, other))
+            and (stated := _stated(other)) is not None
+        ]
+        if len(found) == 1:
+            return found[0]
+        return None
+
     connected: set[str] = {comp.id}
     changed = True
     while changed:
@@ -285,7 +625,7 @@ def _motor_fla(project: Project, sheet: Sheet, comp: Component) -> float | None:
                     if ref not in connected:
                         connected.add(ref)
                         changed = True
-    found: list[float] = []
+    found = []
     for other in sheet.components:
         if other.id not in connected or "motor" not in other.library_id.lower():
             continue
