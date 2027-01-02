@@ -6,6 +6,7 @@ import csv
 import io
 import re
 from datetime import date, datetime, timedelta
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
@@ -44,6 +45,90 @@ _COST_ALIASES = {"cost", "unit cost", "unit price", "price", "price each", "net"
 _DATE_ALIASES = {"date", "price date", "cost date", "as of", "effective", "effective date"}
 _LEAD_ALIASES = {"lead", "lead time", "leadtime", "lead days"}
 _ROW = "__row__"
+_CURRENCY_CODES = frozenset(
+    {
+        "aed",
+        "ars",
+        "aud",
+        "bgn",
+        "bhd",
+        "brl",
+        "cad",
+        "chf",
+        "clp",
+        "cny",
+        "cop",
+        "czk",
+        "dkk",
+        "egp",
+        "eur",
+        "gbp",
+        "hkd",
+        "huf",
+        "idr",
+        "ils",
+        "inr",
+        "isk",
+        "jod",
+        "jpy",
+        "kes",
+        "krw",
+        "kwd",
+        "mxn",
+        "myr",
+        "ngn",
+        "nok",
+        "nzd",
+        "omr",
+        "pen",
+        "php",
+        "pkr",
+        "pln",
+        "qar",
+        "rmb",
+        "ron",
+        "rub",
+        "sar",
+        "sek",
+        "sgd",
+        "thb",
+        "try",
+        "twd",
+        "uah",
+        "usd",
+        "vnd",
+        "zar",
+    }
+)
+_CURRENCY_SYMBOLS = frozenset(
+    {
+        "$",
+        "€",
+        "£",
+        "¥",
+        "₹",
+        "₩",
+        "us$",
+        "ca$",
+        "c$",
+        "au$",
+        "a$",
+        "nz$",
+        "hk$",
+        "sg$",
+        "s$",
+        "mx$",
+        "r$",
+        "nt$",
+    }
+)
+_UNIT_BASIS_RE = re.compile(r"^(?:each|ea|(?:per\s+|/\s*)(?:unit|each|ea))$")
+_DOZEN_BASIS_RE = re.compile(r"^(?:per\s+|/\s*)dozen$")
+_QTY_BASIS_RE = re.compile(
+    r"^(?:per\s+|/\s*)(?P<qty>[1-9]\d{0,2}(?:,\d{3})+|[1-9]\d*)(?:\s+(?:pcs?|pieces?|units?))?$"
+)
+_PER_BASIS_WORD_RE = re.compile(r"(?<![a-z0-9])per(?![a-z0-9])")
+_SLASH_BASIS_PREFIX_RE = re.compile(r"(?:^|[\s,])/\S")
 
 
 def norm_catalog(value: object) -> str:
@@ -106,6 +191,114 @@ def _pick(headers: list[str], aliases: set[str]) -> str | None:
     return None
 
 
+def _is_currency_token(token: str) -> bool:
+    return token in _CURRENCY_CODES or token in _CURRENCY_SYMBOLS
+
+
+def _parse_basis_expr(expr: str) -> Decimal | None:
+    if _UNIT_BASIS_RE.fullmatch(expr):
+        return Decimal(1)
+    if _DOZEN_BASIS_RE.fullmatch(expr):
+        return Decimal(12)
+    match = _QTY_BASIS_RE.fullmatch(expr)
+    if match:
+        return Decimal(match.group("qty").replace(",", ""))
+    return None
+
+
+def _looks_like_basis_group(text: str) -> bool:
+    """True when an unrecognized parenthetical appears to state a quantity or packaging basis."""
+
+    if _PER_BASIS_WORD_RE.search(text):
+        return True
+    if text.startswith("/") or _SLASH_BASIS_PREFIX_RE.search(text):
+        return True
+    start = 0
+    while True:
+        slash = text.find("/", start)
+        if slash < 0:
+            return False
+        before = text[:slash].strip()
+        after = text[slash + 1 :].strip()
+        left_token = before.rsplit(" ", 1)[-1].removesuffix(",") if before else ""
+        right_token = after.split(" ", 1)[0].removesuffix(",") if after else ""
+        if _is_currency_token(left_token) and not _is_currency_token(right_token):
+            return True
+        start = slash + 1
+
+
+def _parse_parenthetical_group(raw: str) -> tuple[str, Decimal | None] | None:
+    """Parse one parenthesized group from the selected cost header.
+
+    Returns ``("empty", None)`` for blank parentheses, ``("currency", None)``
+    for currency-only notes, ``("basis", qty)`` for a recognized quantity basis
+    (optionally preceded or followed by a currency), ``("note", None)`` for
+    non-quantity descriptive notes, or ``None`` for an unsupported or invalid
+    quantity/packaging basis.
+    """
+
+    text = " ".join(raw.strip().split()).lower()
+    if not text:
+        return ("empty", None)
+    if _is_currency_token(text):
+        return ("currency", None)
+    direct = _parse_basis_expr(text)
+    if direct is not None:
+        return ("basis", direct)
+    slash = text.find("/")
+    if slash > 0:
+        prefix = text[:slash].strip()
+        if _is_currency_token(prefix):
+            after_currency = _parse_basis_expr(text[slash:])
+            if after_currency is not None:
+                return ("basis", after_currency)
+    if " " in text:
+        first, rest = text.split(" ", 1)
+        if _is_currency_token(first.removesuffix(",")):
+            after_currency = _parse_basis_expr(rest)
+            if after_currency is not None:
+                return ("basis", after_currency)
+        head, last = text.rsplit(" ", 1)
+        if _is_currency_token(last):
+            before_currency = _parse_basis_expr(head.removesuffix(","))
+            if before_currency is not None:
+                return ("basis", before_currency)
+    if _looks_like_basis_group(text):
+        return None
+    return ("note", None)
+
+
+def _cost_header_basis(header: str) -> Decimal:
+    """Return the positive unit-quantity basis implied by a selected cost header."""
+
+    raw = str(header or "")
+    stripped = re.sub(r"\([^)]*\)", "", raw)
+    if "(" in stripped or ")" in stripped:
+        raise ValueError(
+            f"unsupported price basis in header {raw!r}; "
+            "use a unit price header or a positive quantity basis like "
+            "(per 100), (/100), or (per dozen)"
+        )
+    basis: Decimal | None = None
+    for group in re.findall(r"\(([^)]*)\)", raw):
+        parsed = _parse_parenthetical_group(group)
+        if parsed is None:
+            raise ValueError(
+                f"unsupported price basis in header {raw!r}; "
+                "use a unit price header or a positive quantity basis like "
+                "(per 100), (/100), or (per dozen)"
+            )
+        kind, value = parsed
+        if kind == "basis" and value is not None:
+            if basis is not None:
+                raise ValueError(
+                    f"conflicting price basis in header {raw!r}; "
+                    "specify at most one quantity basis"
+                )
+            basis = value
+    return basis if basis is not None else Decimal(1)
+
+
 def _row_date(row: dict[str, Any]) -> date | None:
     raw = row.get("date") or ""
     if not raw:
@@ -158,6 +351,7 @@ def _records_from_rows(rows: list[dict[str, str]]) -> tuple[list[dict[str, Any]]
             "price list needs a catalog number column and a cost column "
             f"(catalog, vendor, cost, date). Found headers: {found}"
         )
+    price_basis = _cost_header_basis(cost_col)
     vendor_col = _pick(headers, _VENDOR_ALIASES)
     date_col = _pick(headers, _DATE_ALIASES)
     lead_col = _pick(headers, _LEAD_ALIASES)
@@ -183,6 +377,16 @@ def _records_from_rows(rows: list[dict[str, str]]) -> tuple[list[dict[str, Any]]
         if cost < 0:
             skipped.append(f"row {source_row}: {catalog} cost is negative")
             continue
+        if cost == 0:
+            rounded_cost = Decimal("0.00")
+        else:
+            unit_cost = cost if price_basis == 1 else cost / price_basis
+            rounded_cost = cents(unit_cost)
+            if rounded_cost == 0:
+                skipped.append(
+                    f"row {source_row}: {catalog} converted unit price is below one cent"
+                )
+                continue
         price_date = ""
         if date_col:
             raw_date = row.get(date_col)
@@ -197,7 +401,7 @@ def _records_from_rows(rows: list[dict[str, str]]) -> tuple[list[dict[str, Any]]
             {
                 "catalog": catalog,
                 "vendor": str(row.get(vendor_col) or "").strip() if vendor_col else "",
-                "cost": money_num(cents(cost)),
+                "cost": money_num(rounded_cost),
                 "date": price_date,
                 "lead_time": str(row.get(lead_col) or "").strip() if lead_col else "",
             }
